@@ -22,7 +22,7 @@ from appsec_review.review.issue_stream import LEAD_SCOPE, Rating, merge_records,
 from appsec_review.review.lead_first_check import OUTAGE_LEADS, LeadCheckOutageError
 from appsec_review.review.line_owners import Node, ParsedFile
 from appsec_review.review.reach_judgment_estimate import FolderSources
-from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
+from appsec_review.review.reach_judgments import UNPROVED, _Step, judge_reachability, load_reach_judgment_guidance
 from appsec_review.review.without_input import WHO_CAN_RUN_IT, WRONG_ANYWAY
 from appsec_review.runtime.oom_guard import is_fail_closed_exception
 from appsec_review.storage.shared import SharedArtifacts
@@ -396,3 +396,15 @@ def test_a_weakness_that_needs_no_input_goes_on_and_both_steps_count_it(tmp_path
         "tls": (WRONG_ANYWAY,), "tls in C++": (WRONG_ANYWAY,), "admin": (WHO_CAN_RUN_IT,), "admin in C++": (WHO_CAN_RUN_IT,)}
     assert outcomes(records)["read"] == "set_aside_by_model"
     assert reach_totals(tmp_path / "attempt")["kept_in_by_reason"] == {WRONG_ANYWAY: 2, WHO_CAN_RUN_IT: 2}
+
+
+def test_an_issue_that_is_ruled_out_without_proof_goes_on_and_the_review_too(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(_Step, "_proof", lambda *_: {})
+    given, events = Step(tmp_path, always("no")), []
+    shared = gate(tmp_path / "attempt", given.step, stores=given.stores, record=lambda _name, **fields: events.append(fields))
+    records = shared.settle("hunt", "p", [scored(SCRIPT_READ), scored(TAGGED)])
+    assert outcomes(records) == {"script": "passed", "tagged": "passed"}
+    assert (records["script"].reachability.state, records["script"].reachability.reasons) == ("unknown", (UNPROVED,))
+    event, = events
+    assert event["kept_in_by_reason"] == reach_totals(tmp_path / "attempt")["kept_in_by_reason"] == {UNPROVED: 1}
+    assert event["states"] == {"reachable": 1, "model_judged": 0, "unknown": 1, "set_aside_by_model": 0, "not_reachable": 0}

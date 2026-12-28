@@ -37,6 +37,7 @@ import time
 from types import SimpleNamespace
 from typing import Any, NamedTuple, Protocol
 
+from appsec_review.reachability.cuts import Cuts, Found
 from appsec_review.reachability.query import (BASES, NOT_HERE, RESULTS, View, answer_items, locate, not_here, open_programs,
                                               view_of)
 from appsec_review.reachability.store import GAPS, OWN, Meter, Program, Progress, publish, short_name
@@ -67,6 +68,7 @@ YES, NO, CANNOT_TELL = ANSWERS = ("yes", "no", "cannot_tell")
 HAND_BACK, CALL, GAP, ITEM = "hand_back", "call", "gap", "item"
 ONLY_WHOLE = (GAP, ITEM)                    # only a no helps here, so they aren't asked if a no couldn't count
 STATES = ("reachable", "model_judged", "unknown", "set_aside_by_model", "not_reachable")
+UNPROVED = "ruled_out_without_proof"         # a fault: the answers that count as noes aren't all known, so the item goes on
 ASKED_REASON_CHARS = 240
 
 # What one question shows. A no about evidence with something left out doesn't count.
@@ -161,6 +163,7 @@ class _Build:
     graph: Graph
     judgments: Judgments
     view: View
+    marks: bytes                        # those of the first sweep, before any answer
     gap_rows: dict[int | str, set[_Place]] = field(default_factory=dict)
 
 
@@ -334,6 +337,20 @@ def _publish(path: Path, lines: Iterable[Mapping[str, Any]], *, indent: int | No
         partial.unlink(missing_ok=True)
 
 
+def proved(row: dict[str, Any]) -> dict[str, Any]:
+    """The row. If a model's answers set it aside and the two cited noes aren't in it, it goes on instead.
+
+    It doesn't raise: the stored answers would stop the review again after every restart.
+    """
+    if row["state"] != "set_aside_by_model":
+        return row
+    answers = [found["answers"] for found in row.get("ruled_out_by") or ()]
+    if answers and all([answer["answer"] for answer in pair if answer["evidence"]] == [NO, NO] for pair in answers):
+        return row
+    return {**{name: value for name, value in row.items() if name != "ruled_out_by"},
+            "decision": "goes_on", "state": "unknown", "reasons": [UNPROVED]}
+
+
 def judge_for(
         judge: type[_Judge], *, settings: ReachJudgmentSettings, profile: Any, infer: Callable[..., Any], guidance: TriageGuidance,
         schemas: Any, sources: FunctionSources, shared: SharedArtifacts | None, budget: JobBudget | None, slots: Slots,
@@ -423,6 +440,10 @@ class _Step:
         self.questions: dict[str, _Question] = {}
         self.by_subject: dict[Subject, _Question] = {}
         self.gap_keys: dict[int, dict[frozenset[_Place], tuple[str, ...]]] = {}     # per build: functions with the same gap
+        self.cuts: dict[int, Cuts] = {}                     # per build, when the answers are complete
+        self.subject_of: dict[tuple[int, int | tuple[int, ...]], Subject] = {}    # what a step or a gap was asked as
+        self.proofs: dict[str, dict[str, Any]] = {}
+        self.unproved: Counter[str] = Counter()
         self.rounds = 0
         self.base = 0                                       # tokens of a request without questions
 
@@ -445,7 +466,8 @@ class _Step:
         for program in self.programs:
             program.verify()
             graph, judgments = Graph(program, meter), Judgments()
-            self.builds.append(_Build(program, graph, judgments, view_of(program, run(graph, meter, judgments), judgments)))
+            view = view_of(program, run(graph, meter, judgments), judgments)
+            self.builds.append(_Build(program, graph, judgments, view, view.marks))
         fresh = self._questions(self._open_steps())
         self._estimate(fresh)
         if estimate_only:
@@ -564,24 +586,18 @@ class _Step:
                     found.setdefault((at, function), set()).add(number)
         return found
 
-    def _gap_groups(self, places: Iterable[tuple[int, int]], asked: bool = False) -> dict[tuple[int, int], Subject]:
-        """The functions with a gap that lead to these places. Those with the same gap make one question."""
+    def _gap_groups(self, places: Iterable[tuple[int, int]]) -> dict[tuple[int, int], Subject]:
+        """The functions with an open gap that lead to these places. Those with the same gap make one question."""
         behind: dict[int, list[int]] = defaultdict(list)
         for at, function in places:
             behind[at].append(function)
         found: dict[tuple[int, int], Subject] = {}
         for at, functions in behind.items():
-            graph, marks = self.builds[at].graph, self.builds[at].view.marks
-            seen, open_ = set(functions), list(functions)
-            names: set[int] = set()
-            while open_:
-                for caller in graph.callers_of(open_.pop(), names):
-                    if caller not in seen and (asked or marks[caller] & BEHIND_GAP):
-                        seen.add(caller)
-                        open_.append(caller)
-            for number in sorted((seen & graph.own) - graph.bodyless):
+            graph = self.builds[at].graph
+            above = graph.above(functions, self.builds[at].view.marks, BEHIND_GAP)
+            for number in sorted((above & graph.own) - graph.bodyless):
                 subject = at, GAP, self._same_gap(at, number)
-                if asked == (subject in self.by_subject):
+                if subject not in self.by_subject:
                     found[at, number] = subject
         return found
 
@@ -773,11 +789,7 @@ class _Step:
                 "it gets input back from this function" if back else
                 "this function has input and calls it" if view.marks[before] & HOLDS else "this function calls it")))
             lines.append(step["call_line"] if back else None)
-        begin, middle, end = graph.begin[number], graph.middle[number], graph.begin[number + 1]
-        called = dict.fromkeys([*graph.targets[begin + graph.returned.get(number, 0):middle],
-                                *graph.targets[middle + graph.returned_possible.get(number, 0):end],
-                                *graph.called_by_name(number)])
-        for target in called:
+        for target in graph.called(number):
             if view.marks[target] & HOLDS and target not in (before, number):
                 others.append(target)
                 if len(others) <= READERS:
@@ -1008,7 +1020,7 @@ class _Step:
 
         def decisions() -> Iterable[dict[str, Any]]:
             for number, answer in enumerate(answer_items(views, self.items)):
-                decision = self._decision(number, answer)
+                decision = self._proved(self._decision(number, answer))
                 states[decision["state"]] += 1
                 if decision["in_no_build"]:
                     nowhere.update(answer["reasons"])
@@ -1017,26 +1029,41 @@ class _Step:
 
         questions = sorted(self.questions.values(), key=lambda question: (question.kind, question.level or 0, question.id))
         _publish(self._beside("judgments.jsonl"), map(self._record, questions))
-        _publish(self.output, decisions())
+        self._write_rows(decisions())
         summary = self._summary(states, nowhere, started)
         _publish(self._beside("summary.json"), [summary], indent=2)
         return summary
 
+    def _proved(self, row: dict[str, Any]) -> dict[str, Any]:
+        checked = proved(row)
+        self.unproved.update([UNPROVED] if checked is not row else ())
+        return checked
+
+    def _write_rows(self, rows: Iterable[Mapping[str, Any]]) -> None:
+        _publish(self.output, rows)
+        if self.unproved:
+            _LOG.error("%s items count as ruled out by a model, but the answers that say so aren't all known. They go on "
+                       "with the reason %s: %s", self.unproved[UNPROVED], UNPROVED, self.output)
+
     def _decision(self, number: int, answer: dict[str, Any]) -> dict[str, Any]:
         state, basis, reasons = answer["result"], answer["basis"], answer["reasons"]
-        subjects = set(self.raised[number])
+        subjects, known = set(self.raised[number]), True
         if basis == "model_judged":
             state = basis
         elif state == "not_reachable" and self.own[number]:
             state, reasons = "unknown", sorted(self.own[number])
         elif state == "unknown" and self.builds:
-            effects = [self.by_subject[subject].effect if subject in self.by_subject else None for subject in self._rest(number)]
-            if YES in effects:
+            # Another item may have asked the question, so what decided isn't always among the questions of this one.
+            effects = {subject: self.by_subject[subject].effect if subject in self.by_subject else None
+                       for subject in self._rest(number)}
+            if YES in effects.values():
                 state, basis, reasons = "model_judged", "model_judged", []
-            elif all(effect == NO for effect in effects) and not self._reached(number) and not self._gaps(number):
+                subjects.update(subject for subject, effect in effects.items() if effect == YES)
+            elif all(effect == NO for effect in effects.values()) and not self._reached(number) and not self._gaps(number):
                 state, reasons = "set_aside_by_model", ["ruled_out_by_model"]
-                subjects.update(self._gap_groups((place for place in self.places[number] if self._settled(*place)),
-                                                 asked=True).values())
+                noes = [self._noes(*place) for place in self.places[number]]
+                known = None not in noes
+                subjects.update(*filter(None, noes))
             elif self.own[number]:
                 reasons = sorted(self.own[number]) + [reason for reason in reasons if reason != "ruled_out_by_model"]
         for at, build in enumerate(answer["builds"]):
@@ -1051,7 +1078,38 @@ class _Step:
                 "judgments": sorted(name for name, question in questions.items() if question.effect),
                 "open": [{"question": name, "status": question.status} for name, question in sorted(questions.items())
                          if question.status],
-                "answer": answer}
+                **(self._proof(questions.values()) if state == "set_aside_by_model" and known else {}), "answer": answer}
+
+    def _noes(self, at: int, function: int) -> set[Subject] | None:
+        """The questions whose noes keep input away from the function, or None if one of them isn't known."""
+        build, settled = self.builds[at], self._settled(at, function)
+        if at not in self.cuts:
+            self.cuts[at] = Cuts(build.graph, build.judgments, Found(build.graph.unjudged[0], build.marks),
+                                 Found(build.view.order, build.view.marks))
+        steps, gaps = self.cuts[at].of(function, settled)
+        found = {self._asked_as(at, one) for one in chain(steps, gaps)}
+        if not settled:
+            found.add((at, ITEM, (build.view.function(function)["key"],)))
+        said = found and all(subject in self.by_subject and self.by_subject[subject].effect == NO for subject in found)
+        return found if said or (not found and build.view.order[function] == NOTHING) else None
+
+    def _asked_as(self, at: int, one: int | tuple[int, ...]) -> Subject:
+        """The question about a return, a call or the gap of a function."""
+        if (at, one) not in self.subject_of:
+            self.subject_of[at, one] = (at, GAP, self._same_gap(at, one)) if isinstance(one, int) else (
+                at, HAND_BACK if len(one) == 1 else CALL,
+                tuple(self.builds[at].view.function(number)["key"] for number in one))
+        return self.subject_of[at, one]
+
+    def _proof(self, questions: Iterable[_Question]) -> dict[str, Any]:
+        """Both answers to each question that rules the item out, with their citations."""
+        for question in questions:
+            if question.effect == NO and question.id not in self.proofs:
+                told = [self._told(look) for look in question.looks]
+                self.proofs[question.id] = {"question": question.id, "kind": question.kind, "answers": [
+                    {name: answer.get(name) for name in ("answer", "evidence", "model")} for answer in told]}
+        return {"ruled_out_by": [self.proofs[name] for name in sorted(
+            question.id for question in questions if question.effect == NO)]}
 
     def _record(self, question: _Question) -> dict[str, Any]:
         return {"schema": JUDGMENT, "id": question.id, "kind": question.kind, "level": question.level,
@@ -1092,7 +1150,8 @@ class _Step:
         return {
             "schema": SUMMARY, "enabled": self.settings.enabled, "items": len(self.items), "estimate": self.estimate,
             "states": {state: states[state] for state in STATES}, "items_in_no_build": nowhere.pop("items", 0),
-            "in_no_build_by_reason": dict(sorted(nowhere.items())), "kept_in_by_reason": self._kept_in(),
+            "in_no_build_by_reason": dict(sorted(nowhere.items())),
+            "kept_in_by_reason": {**self._kept_in(), **self.unproved},
             "questions": {kind: dict(sorted(levels.items())) for kind, levels in kinds.items()}, "rounds": self.rounds,
             "steps_only_for_items_with_gaps": len(self.gap_steps),
             **self._answered(),

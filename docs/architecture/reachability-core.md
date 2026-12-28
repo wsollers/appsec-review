@@ -523,6 +523,16 @@ both answers and their citations) and `<name>.summary.json`. The settings are in
 `[jobs.job_inference_security_review.settings.reach_judgments]`. With `enabled = false` the decisions are the core's answers,
 with the check of the line below, and no call is made; that is also what runs with an older configuration get.
 
+A row's `judgments` name every answer that decided it, also if another item asked the question. A `set_aside_by_model` row
+has the proof with it: `ruled_out_by` lists each question that closed a way in, with both noes, the lines that they cite and
+the model. Each way is followed from the item's function back to its first no.
+
+If one of these answers isn't known, the row isn't set aside. It goes on as `unknown` with the reason
+`ruled_out_without_proof`, and the other rows are written as usual. The review doesn't stop, because the stored answers would
+stop it again after every restart. An error is logged, and `kept_in_by_reason` has the number of such rows: in the summary, in
+the event `INFERENCE_REVIEW_REACHABILITY_CHECKED` and in the run's totals. If the reason appears there at all, this step has a
+fault: report it. All of this also holds for issues outside functions.
+
 To see the numbers before anything is paid for, pass `estimate_only=True` (then `infer` can be `None`), or run:
 
 ```bash
@@ -541,7 +551,7 @@ questions about single items that can follow. Later levels depend on the answers
 estimate has more questions than a review asks.
 
 Two answers of one model can share a mistake, and a citation shows which line an answer rests on, not that it is right.
-`set_aside_by_model` items are therefore listed with their questions and can be checked.
+`set_aside_by_model` rows therefore carry their questions with both answers and can be checked.
 
 ### Items that no answer is about
 

@@ -23,8 +23,8 @@ from appsec_review.review.lead_first_check_sources import SourceBlock
 from appsec_review.review.reach_judgment_estimate import FolderSources
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
-from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
-from appsec_review.review.reach_outside_code import judge_outside_code, load_outside_code_guidance
+from appsec_review.review.reach_judgments import UNPROVED, judge_reachability, load_reach_judgment_guidance
+from appsec_review.review.reach_outside_code import _OutsideStep, judge_outside_code, load_outside_code_guidance
 from appsec_review.review.reach_outside_evidence import declared_names, movable_references
 from appsec_review.review.without_input import WRONG_ANYWAY
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner
@@ -309,9 +309,21 @@ def test_only_two_answers_of_no_that_cite_shown_lines_set_an_issue_aside(tmp_pat
             record, = rows(tmp_path / "no.judgments.jsonl")
             assert decisions["script"]["judgments"] == [record["id"]] and record["asked_about"] == ["script"]
             assert [look["evidence"] for look in record["looks"]] == [[{"path": "scripts/units.py", "line": 1}]] * 2
+            assert decisions["script"]["ruled_out_by"] == [{"question": record["id"], "kind": record["kind"], "answers": [
+                {name: look[name] for name in ("answer", "evidence", "model")} for look in record["looks"]]}]
         else:
             assert "file_not_in_program" in decisions["script"]["reasons"] and decisions["script"]["open"], name
             assert summary["states"]["set_aside_by_model"] == 0, name
+
+
+def test_an_issue_goes_on_when_the_two_noes_behind_it_are_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(_OutsideStep, "_proof", lambda *_: {})
+    decisions, summary = decide(tmp_path, always("no"), SCRIPT_READ, TAGGED)
+    assert states(decisions) == {"script": KEPT, "tagged": ("goes_on", "reachable", "movable_reference")}
+    assert decisions["script"]["reasons"] == [UNPROVED] and "ruled_out_by" not in decisions["script"]
+    assert summary["kept_in_by_reason"] == {UNPROVED: 1}
+    assert (summary["states"]["unknown"], summary["states"]["set_aside_by_model"]) == (1, 0)
+    assert summary["kinds"]["program"]["states"] == {"unknown": 1}
 
 
 def test_nothing_is_asked_when_a_no_could_not_count(tmp_path, monkeypatch):

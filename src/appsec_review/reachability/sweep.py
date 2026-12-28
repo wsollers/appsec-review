@@ -31,7 +31,7 @@ BY_NAME = ("virtual", "template")   # unresolved calls that say what they call, 
 _ADDRESS_TAKEN = frozenset(CODES[kind] for kind in (
     "thread_start", "thread_start_possible", "pointer_call", "callback", "address_taken", "data_table"))
 _CALLBACK = CODES["callback"]
-_WITH_INPUT = frozenset((DATA, CERTAIN, POSSIBLE, HANDED_BACK, UNCOVERED, JUDGED))
+WITH_INPUT = frozenset((DATA, CERTAIN, POSSIBLE, HANDED_BACK, UNCOVERED, JUDGED))
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,8 +214,29 @@ class Graph:
         if not proved:
             yield from self.targets[middle:middle + self.returned_possible.get(source, 0)]
 
+    @cached_property
+    def returned_from(self) -> dict[int, array[int]]:
+        """``returned_to`` turned round: the functions that a function gets input from, proved or possible."""
+        found: dict[int, array[int]] = {}
+        for source in sorted(self.returned.keys() | self.returned_possible.keys()):
+            for target in self.returned_to(source):
+                found.setdefault(target, array("I")).append(source)
+        return found
+
+    def direct_targets(self, number: int) -> array[int]:
+        """What the function may call, apart from calls whose target is only known by name."""
+        middle = self.middle[number]
+        return self.sure_targets(number) + self.targets[middle + self.returned_possible.get(number, 0):self.begin[number + 1]]
+
+    def called(self, number: int) -> list[int]:
+        """What the function may call."""
+        return list(dict.fromkeys([*self.direct_targets(number), *self.called_by_name(number)]))
+
+    def sure_targets(self, number: int) -> array[int]:
+        return self.targets[self.begin[number] + self.returned.get(number, 0):self.middle[number]]
+
     def calls_surely(self, source: int, target: int) -> bool:
-        return target in self.targets[self.begin[source] + self.returned.get(source, 0):self.middle[source]]
+        return target in self.sure_targets(source)
 
     @cached_property
     def reverse(self) -> tuple[array[int], array[int]]:
@@ -251,15 +272,30 @@ class Graph:
     def bodyless(self) -> set[int]:
         return {number for number, in self.program.store.execute("SELECT id FROM functions WHERE has_body=0")}
 
+    def direct_callers(self, number: int) -> array[int]:
+        start, sources = self.reverse
+        return sources[start[number]:start[number + 1]]
+
     def callers_of(self, number: int, done: set[int] | None = None) -> Iterator[int]:
         """The callers that may run, those that call it by name last. ``done``: names that were followed, to skip."""
-        start, sources = self.reverse
-        yield from sources[start[number]:start[number + 1]]
+        yield from self.direct_callers(number)
         for name in self.names_of.get(number, ()):
             if done is None or name not in done:
                 if done is not None:
                     done.add(name)
                 yield from (caller for caller in self.named_callers[name] if self.unjudged[0][caller])
+
+    def above(self, functions: Iterable[int], marks: bytes, mark: int) -> set[int]:
+        """The functions and what may call them, as far as the callers have the mark."""
+        seen = set(functions)
+        waiting = list(seen)
+        names: set[int] = set()
+        while waiting:
+            for caller in self.callers_of(waiting.pop(), names):
+                if caller not in seen and marks[caller] & mark:
+                    seen.add(caller)
+                    waiting.append(caller)
+        return seen
 
     def called_by_name(self, number: int) -> list[int]:
         """What calls of the function whose target is only known by name may run."""
@@ -269,7 +305,7 @@ class Graph:
     def _pointed_at(self) -> dict[int, tuple[int, int]]:
         """The functions whose address is taken where it may run, with their number of parameters."""
         order, _parent = self.unjudged
-        return {number: takes for number, *takes in self.program.store.execute(
+        return {number: (parameters, variadic) for number, parameters, variadic in self.program.store.execute(
                     "SELECT id,parameters,variadic FROM functions ORDER BY id")
                 if self.indirect[number] and (self.anywhere or not self.starts_known or order[number])}
 
@@ -277,18 +313,25 @@ class Graph:
         """The functions that a call through an unknown pointer may run, given the numbers of arguments that are passed."""
         return [number for number, takes in self._pointed_at.items() if _takes(*takes, arguments)]
 
+    def takes(self, number: int) -> tuple[int, int] | None:
+        """The parameters of a function that a call through an unknown pointer may run, None for any other function."""
+        return self._pointed_at.get(number)
+
+    def pointer_callers(self, takes: tuple[int, int], order: bytes | bytearray) -> list[int]:
+        """The functions with input that have a call through an unknown pointer that fits these parameters."""
+        return [caller for caller, passed in self.pointers.items() if order[caller] in WITH_INPUT and _takes(*takes, passed)]
+
     def pointer_calls(self, number: int, order: bytes | bytearray) -> Iterator[tuple[int, str, int]]:
         """The calls through an unknown pointer that may run this function, in functions with input: caller, path and line."""
-        takes = self._pointed_at.get(number)
+        takes = self.takes(number)
         if takes is None:
             return
-        for caller, passed in self.pointers.items():
-            if order[caller] in _WITH_INPUT and _takes(*takes, passed):
-                for kind, arguments, path, line in self.program.store.execute(
-                        "SELECT DISTINCT u.kind,u.arguments,p.path,u.line FROM unresolved u JOIN files p ON p.id=u.file "
-                        "WHERE u.function=? ORDER BY p.path,u.line", (caller,)).fetchall():
-                    if kind not in BY_NAME and _takes(*takes, {arguments if kind == "pointer" else -1}):
-                        yield caller, path, line
+        for caller in self.pointer_callers(takes, order):
+            for kind, arguments, path, line in self.program.store.execute(
+                    "SELECT DISTINCT u.kind,u.arguments,p.path,u.line FROM unresolved u JOIN files p ON p.id=u.file "
+                    "WHERE u.function=? ORDER BY p.path,u.line", (caller,)).fetchall():
+                if kind not in BY_NAME and _takes(*takes, {arguments if kind == "pointer" else -1}):
+                    yield caller, path, line
 
     def callers(self) -> tuple[array[int], array[int]]:
         """The calls turned round: the callers of f are ``sources[start[f]:start[f + 1]]``."""
@@ -637,7 +680,7 @@ def run(graph: Graph, meter: Meter, judgments: Judgments | None = None) -> Sweep
     if judgments is not None and facts is not None:
         metrics["judgments_sha256"] = judgments.sha256
         passed = {-1} if graph.open_calls else set()
-        passed.update(*(arguments for number, arguments in graph.pointers.items() if found.order[number] in _WITH_INPUT))
+        passed.update(*(arguments for number, arguments in graph.pointers.items() if found.order[number] in WITH_INPUT))
         marks = graph.marks(climbed, facts.no_gaps, passed)
     return Sweep(found.order, found.parent, sorted(found.anywhere), sorted(found.open_calls), not data | held,
                  graph.input_facts_missing, metrics, marks)

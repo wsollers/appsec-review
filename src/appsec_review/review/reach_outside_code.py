@@ -194,22 +194,26 @@ class _OutsideStep(_Step):
     def write_rows(self, rows: Iterable[Mapping[str, Any]], library: Mapping[str, Sequence[Mapping[str, Any]]],
                    started: float) -> dict[str, Any]:
         states: dict[str, Counter[str]] = defaultdict(Counter)
+        kept: Counter[str] = Counter()
+        for kind in self.kinds.values():
+            kept.update({reason: count for reason, count in kind["items_not_asked"].items() if reason in WITHOUT_INPUT_REASONS})
 
         def decided() -> Iterator[Mapping[str, Any]]:
             for number, row in enumerate(rows):
                 if (case := self.cases.get(number)) is not None:
-                    row = self._decided(number, case, row, library)
+                    row = self._proved(self._decided(number, case, row, library))
                     states[case.kind][row["state"]] += 1
                 states[""][row["state"]] += 1
                 yield row
 
         questions = sorted(self.questions.values(), key=self._place)
         _publish(self._beside("judgments.jsonl"), map(self._record, questions))
-        _publish(self.output, decided())
+        self._write_rows(decided())
         summary = {
             "schema": SUMMARY, "enabled": self.settings.enabled, "items": len(self.items),
             "items_without_a_function": len(self.cases), "estimate": self.estimate,
             "states": {state: states[""][state] for state in STATES},
+            "kept_in_by_reason": dict(sorted((kept + self.unproved).items())),
             "kinds": {kind: {**self.kinds.get(kind, {}), "states": dict(sorted(states[kind].items()))} for kind in KINDS},
             **self._answered(), "seconds": round(time.monotonic() - started, 1)}
         _publish(self._beside("summary.json"), [summary], indent=2)
@@ -237,7 +241,7 @@ class _OutsideStep(_Step):
                 "state": state, "basis": basis, "reasons": reasons,
                 "judgments": [question.id] if question is not None and effect else row["judgments"],
                 "open": [{"question": question.id, "status": question.status}] if question is not None and question.status
-                else row["open"], "outside": outside}
+                else row["open"], **(self._proof([question]) if question is not None and effect == NO else {}), "outside": outside}
 
     def _record(self, question: _Question) -> dict[str, Any]:
         return {"schema": JUDGMENT, "id": question.id, "kind": question.kind, "level": question.level,

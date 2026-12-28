@@ -31,7 +31,7 @@ from .issue_stream import (
 from .lead_first_check import OUTAGE_LEADS, REACHED, UNAVAILABLE, LeadCheckOutageError
 from .lead_triage import OVERLOADED
 from .reach_outside_evidence import C_FAMILY, NOT_INPUT
-from .without_input import REASONS as WITHOUT_INPUT_REASONS, types_without_input
+from .without_input import types_without_input
 
 #: ``judge(stores, items, output)`` decides one line per item in ``output`` and returns the step's summary.
 Judge = Callable[[Sequence[Path], Sequence[Mapping[str, Any]], Path], Mapping[str, Any]]
@@ -389,14 +389,11 @@ def _together(calls: Mapping[str, Any], outside: Mapping[str, Any]) -> dict[str,
     """One summary for both steps. The second one decides, so the states are its own."""
     added = {name: calls[name] + outside[name] for name in (
         "calls", "reused_answers", "second_looks", "second_look_disagreements", "citations_not_found", "seconds")}
-    split = {name: dict(Counter(calls[name]) + Counter(outside[name])) for name in ("answers", "unanswered", "tokens")}
-    kept = Counter(calls["kept_in_by_reason"])
-    for row in outside["kinds"].values():
-        kept.update({reason: count for reason, count in row.get("items_not_asked", {}).items()
-                     if reason in WITHOUT_INPUT_REASONS})
+    split = {name: dict(Counter(calls[name]) + Counter(outside[name])) for name in (
+        "kept_in_by_reason", "answers", "unanswered", "tokens")}
     return {
         **{name: calls[name] for name in ("items", "items_in_no_build", "in_no_build_by_reason")},
-        **added, **split, "kept_in_by_reason": dict(sorted(kept.items())), "states": outside["states"],
+        **added, **split, "states": outside["states"],
         "items_without_a_function": outside["items_without_a_function"],
         "outside": {f"{kind}:{state}": count for kind, row in outside["kinds"].items() for state, count in row["states"].items()},
         "stopped": calls["stopped"] or outside["stopped"], "model_switch": calls["model_switch"] or outside["model_switch"]}

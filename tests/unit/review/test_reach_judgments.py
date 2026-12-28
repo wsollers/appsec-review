@@ -15,6 +15,7 @@ from appsec_review.inference.recording import request_key
 from appsec_review.inference.response_contract import compile_request_response_contract
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.reachability import Builder, Edge, Function, Gap, Root, Unresolved
+from appsec_review.reachability.cuts import Cuts
 from appsec_review.review import lead_first_check, reach_judgment_estimate
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.lead_first_check_sources import SourceBlock
@@ -22,7 +23,7 @@ from appsec_review.review.lead_triage import TriageGuidance
 from appsec_review.review.line_owners import Node, ParsedFile
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
-from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
+from appsec_review.review.reach_judgments import UNPROVED, _Step, judge_reachability, load_reach_judgment_guidance, proved
 from appsec_review.review.without_input import WHO_CAN_RUN_IT, WRONG_ANYWAY
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner
 
@@ -37,11 +38,11 @@ CALLS = [("main", "serve", "direct_call"), ("serve", "reader", "direct_call"),
          *(("serve", f"parse{number}", "direct_call") for number in range(3))]
 
 
-def build(path, edges=CALLS, *, roots=(MAIN, READER), gaps=(), name="server", complete=True, virtual=(), bodyless=(), unresolved=()):
-    """Every function has a file of its own with nine lines."""
+def build(path, edges=CALLS, *, roots=(MAIN, READER), gaps=(), name="server", complete=True, virtual=(), bodyless=(), unresolved=(), files=None):
+    """Every function has a file of its own with nine lines, unless ``files`` names one."""
     names = sorted({end for edge in edges for end in edge[:2]})
     with Builder(path, build=name, producer="test") as builder:
-        builder.add_functions([Function(key, key, f"{key}.cpp", 1, 9, key not in bodyless, key in virtual) for key in names])
+        builder.add_functions([Function(key, key, (files or {}).get(key, f"{key}.cpp"), 1, 9, key not in bodyless, key in virtual) for key in names])
         builder.add_unresolved(unresolved)
         builder.add_edges([Edge(*edge, path=f"{edge[0]}.cpp", line=5) for edge in edges])
         builder.add_roots(roots)
@@ -162,6 +163,121 @@ def test_two_cited_noes_on_every_route_set_an_item_aside_and_nothing_less_does(t
 
     decisions, _ = judge(store, Model(lambda question, _look: "no" if question[0] == "hand_back" else "yes"), "parse0")
     assert states(decisions)["parse0"] == JUDGED
+
+
+def questions(folder):
+    """Every question by its id."""
+    return {row["id"]: row for row in map(json.loads, (folder / "decisions.judgments.jsonl").read_text().splitlines())}
+
+
+def decided_by(folder, row):
+    """The kind and the functions of the questions that a row names."""
+    asked = questions(folder)
+    return {(asked[name]["kind"], *asked[name]["functions"][0]["keys"]) for name in row["judgments"]}
+
+
+def test_a_yes_that_was_asked_for_another_item_is_named(tmp_path):
+    """The second item is kept in by its type of weakness, so nothing is asked for it."""
+    model = Model(lambda question, _look: "no" if question[0] == "hand_back" else "yes")
+    decisions, _ = judge(build(tmp_path / "a.sqlite"), model, *(
+        {"item": name, "function": "parse0", "weaknesses": [name]} for name in ("CWE-20", "CWE-295")))
+    assert states(decisions) == {"CWE-20": JUDGED, "CWE-295": JUDGED}
+    for row in decisions.values():
+        assert decided_by(tmp_path, row) == {("hand_back", "reader"), ("item", "parse0")}
+
+
+def test_a_yes_about_one_of_two_functions_at_a_place_is_named(tmp_path):
+    store = build(tmp_path / "a.sqlite", [*CALLS, ("reader", "sure", "direct_call")], files={"sure": "both.cpp", "parse0": "both.cpp"})
+    model = Model(lambda question, _look: "no" if question[0] == "hand_back" else "yes")
+    decisions, _ = judge(store, model, "parse0", {"item": "both", "path": "both.cpp", "line": 5})
+    assert decisions["both"]["answer"]["reasons"] == ["several_functions_match"] and states(decisions)["both"] == JUDGED
+    assert decided_by(tmp_path, decisions["both"]) == {("item", "parse0")}
+
+
+@pytest.mark.parametrize("kind, edges", [
+    ("hand_back", [("main", "read1", "direct_call"), ("main", "read2", "direct_call"),
+                   ("one", "read1", "direct_call"), ("two", "read2", "direct_call")]),
+    ("call", [("main", "read1", "direct_call"), ("main", "read2", "direct_call"),
+              ("read1", "one", "pointer_call"), ("read2", "two", "pointer_call")])])
+def test_every_no_that_closed_a_way_is_named_with_both_answers(tmp_path, kind, edges):
+    """Only the first way to ``shared`` is asked about for it. The other one is closed by a no for another item."""
+    edges += [("one", "only1", "direct_call"), ("one", "shared", "direct_call"),
+              ("two", "only2", "direct_call"), ("two", "shared", "direct_call")]
+    roots = [MAIN, *(Root(reader, "untrusted_input", source="network", detail="recv") for reader in ("read1", "read2"))]
+    model = Model(lambda *_: "no")
+    decisions, _ = judge(build(tmp_path / "a.sqlite", edges, roots=roots), model, "only1", "only2", "shared")
+    first, second = (("hand_back", "read1"), ("hand_back", "read2")) if kind == "hand_back" else (
+        ("call", "read1", "one"), ("call", "read2", "two"))
+    assert states(decisions) == dict.fromkeys(("only1", "only2", "shared"), ASIDE) and len(model.asked) == 4
+    assert {item: decided_by(tmp_path, row) for item, row in decisions.items()} == {
+        "only1": {first}, "only2": {second}, "shared": {first, second}}
+
+    asked = questions(tmp_path)
+    assert decisions["shared"]["ruled_out_by"] == [
+        {"question": name, "kind": kind, "answers": [
+            {"answer": "no", "evidence": [{"path": f"{asked[name]['functions'][0]['keys'][0]}.cpp", "line": 5}],
+             "model": PROFILE.model}] * 2} for name in decisions["shared"]["judgments"]]
+
+
+def test_the_no_about_a_missing_caller_is_named_when_the_item_is_asked_about(tmp_path):
+    """The question about the item doesn't show the gap any more, so its no holds only with the one about the gap."""
+    edges = [*HIDDEN, ("main", "Window::hidden", "direct_call")]
+    store = build(tmp_path / "a.sqlite", edges, gaps=[Gap("callers_not_recorded", name="hidden", path="macro.cpp", line=5)])
+    model = Model(lambda *_: "no")
+    decisions, _ = judge(store, model, "Window::hidden", *LATE)
+    assert states(decisions) == dict.fromkeys(("Window::hidden", *LATE), ASIDE)
+    finding = model.requests[-1].task_input["findings"][0]
+    assert finding["function"]["name"] == "Window::hidden" and "callers_may_be_missing_at" not in finding
+    gap = "gap", "Window::hidden", "hidden"
+    assert decided_by(tmp_path, decisions["late0"]) == {gap}
+    assert decided_by(tmp_path, decisions["Window::hidden"]) == {gap, ("hand_back", "reader"), ("item", "Window::hidden")}
+
+
+def test_the_no_that_took_the_input_from_a_pointer_call_is_named(tmp_path):
+    """``serve`` may call the item through a pointer. Without input it isn't shown with the question about the item.
+
+    The item's address is taken in a program that gets no input, so no other question on the way to it leads to ``reader``.
+    """
+    store = build(tmp_path / "a.sqlite", [*CALLS, ("start", "handler", "address_taken")], roots=(MAIN, READER, Root("start", "main")),
+                  unresolved=[Unresolved("serve", "(*p)", "serve.cpp", 4, "pointer", 1)])
+    model = Model(lambda *_: "no")
+    decisions, _ = judge(store, model, "handler", "parse0")
+    assert states(decisions) == {"handler": ASIDE, "parse0": ASIDE}
+    finding, = (finding for finding in model.requests[-1].task_input["findings"] if finding["function"]["name"] == "handler")
+    assert not finding.get("pointer_calls")
+    assert decided_by(tmp_path, decisions["handler"]) == {("hand_back", "reader"), ("item", "handler")}
+
+
+def test_a_row_is_set_aside_only_with_its_two_noes():
+    aside = {"item": "a", "decision": "set_aside", "state": "set_aside_by_model", "reasons": ["ruled_out_by_model"]}
+    goes_on = {"item": "a", "decision": "goes_on", "state": "unknown", "reasons": [UNPROVED]}
+    no, yes, uncited = ({"answer": answer, "evidence": evidence} for answer, evidence in (
+        ("no", [{"path": "a.cpp", "line": 1}]), ("yes", [{"path": "a.cpp", "line": 1}]), ("no", [])))
+    for row in ({**aside, "ruled_out_by": [{"answers": [no, no]}]}, goes_on, {**aside, "state": "not_reachable"}):
+        assert proved(row) is row
+    for given in ([], [[]], [[no]], [[no, yes]], [[no, uncited]], [[no, no], [no]]):
+        assert proved({**aside, "ruled_out_by": [{"answers": answers} for answers in given]}) == goes_on
+    assert proved(aside) == goes_on
+
+
+@pytest.mark.parametrize("owner, method, lost", [
+    (_Step, "_proof", {}), (Cuts, "of", (set(), set())), (Cuts, "of", ({(0,), (0, 1)}, set()))])
+def test_an_item_goes_on_when_the_noes_that_rule_it_out_are_not_known(tmp_path, monkeypatch, owner, method, lost):
+    """It is a fault, but one that must not stop the review: the stored answers would repeat it after every restart."""
+    store = build(tmp_path / "a.sqlite", HIDDEN, gaps=[Gap("callers_not_recorded", "hidden", "macro.cpp", line=5)])
+    items = ("late0", "reader", "late1")
+    good, summary = judge(store, Model(lambda *_: "no"), *items)
+    assert states(good) == {"late0": ASIDE, "reader": ("goes_on", "reachable", "call_path"), "late1": ASIDE}
+    assert UNPROVED not in summary["kept_in_by_reason"]
+
+    monkeypatch.setattr(owner, method, lambda *_: lost)
+    decisions, summary = judge(store, Model(lambda *_: "no"), *items)
+    assert list(decisions) == list(items) and decisions["reader"] == good["reader"]
+    for item in ("late0", "late1"):
+        assert states(decisions)[item] == KEPT and decisions[item]["reasons"] == [UNPROVED]
+        assert "ruled_out_by" not in decisions[item] and decisions[item]["judgments"]
+    assert summary["states"] == {"reachable": 1, "model_judged": 0, "unknown": 2, "set_aside_by_model": 0, "not_reachable": 0}
+    assert summary["kept_in_by_reason"][UNPROVED] == 2 and summary["items_settled"] == 0
 
 
 def test_the_second_request_does_not_tell_that_there_was_a_first_answer(tmp_path):
