@@ -14,7 +14,7 @@ from typing import Any, Mapping, Sequence
 from appsec_review.graph.bounds import BOUNDS_RULE
 from appsec_review.threat_model.assemble import Assembly, SOURCE_ROOT, bounded_evidence
 from appsec_review.threat_model.contract import (
-    AssetSensitivity, Basis, BoundaryKind, ControlAssessment, ControlAssessmentState, Element, ElementKind,
+    AssetKind, AssetSensitivity, Basis, BoundaryKind, ControlAssessment, ControlAssessmentState, Element, ElementKind,
     EvidenceRef, Fact, FactKind, Flow, Interaction,
     Limits, Mitigation, MitigationState, Stride, Threat, ThreatPriority, ThreatState, element_id,
 )
@@ -76,6 +76,8 @@ def _top_segment(path: str) -> str:
 
 
 _MAX_BOUNDARY_CONTROLS_PER_FLOW = 8
+# A program can hold thousands of assets; every one of its threats would repeat all their ids.
+MAX_ASSETS_PER_THREAT = 100
 
 
 def bind_boundary_controls(
@@ -395,9 +397,10 @@ def enumerate_threats(
 
         matched_assets = sorted(
             {a.id: a for eid in element_ids for a in assets_by_holder.get(eid, ())}.values(),
-            key=lambda a: a.id,
+            key=lambda a: (tuple(AssetSensitivity).index(a.sensitivity),
+                           a.asset_kind is AssetKind.APPLICATION_DATA, a.id),
         )
-        asset_ids = tuple(a.id for a in matched_assets)
+        asset_ids = tuple(sorted(a.id for a in matched_assets[:MAX_ASSETS_PER_THREAT]))
 
         ep_candidates = set().union(*(eps_by_proc.get(eid, set()) for eid in element_ids)) if element_ids else set()
         b_set = frozenset(boundary_ids)
@@ -453,15 +456,15 @@ def enumerate_threats(
             role_names=r_names,
             interaction=lead_interaction,
         )
-        asset_summaries = [
-            (a.name, tuple(p.value for p in a.cia_concerns))
-            for a in sorted(matched_assets, key=lambda a: tuple(AssetSensitivity).index(a.sensitivity))
-        ]
+        asset_summaries = [(a.name, tuple(p.value for p in a.cia_concerns)) for a in matched_assets]
         impact_summary = _build_impact_summary(
             stride=stride,
             element_names=elem_names,
             asset_summaries=asset_summaries,
         )
+        if len(matched_assets) > MAX_ASSETS_PER_THREAT:
+            impact_summary += (f" This threat lists the {MAX_ASSETS_PER_THREAT} most sensitive of the "
+                               f"{len(matched_assets)} assets held there.")
 
         return Threat(
             identity,

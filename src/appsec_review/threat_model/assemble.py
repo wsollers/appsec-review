@@ -1164,6 +1164,24 @@ def _asset_label(asset: Asset) -> str:
     return f"{asset.asset_kind.value} ({asset.sensitivity.value})"
 
 
+def _merged_assets(assets: Iterable[Asset], limit: int) -> dict[str, Asset]:
+    """One asset per name, kind and holders; assets without a holder must also come from the same files."""
+    groups: dict[tuple[Any, ...], list[Asset]] = {}
+    for asset in sorted(assets, key=lambda item: item.id):
+        files = () if asset.held_by else tuple(sorted({str(_evidence_path(ref)) for ref in asset.evidence}))
+        groups.setdefault((asset.name, asset.asset_kind, asset.held_by, files), []).append(asset)
+    merged: dict[str, Asset] = {}
+    for same in groups.values():
+        merged[same[0].id] = same[0] if len(same) == 1 else replace(
+            same[0],
+            evidence=bounded_evidence((ref for asset in same for ref in asset.evidence), limit),
+            basis=min((asset.basis for asset in same), key=lambda basis: _rank(basis, "")),
+            sensitivity=min((asset.sensitivity for asset in same), key=tuple(AssetSensitivity).index),
+            cia_concerns=tuple(p for p in SecurityProperty if any(p in asset.cia_concerns for asset in same)),
+        )
+    return merged
+
+
 def _build_assets(
     facts: Sequence[Fact],
     elements_by_id: Mapping[str, Element],
@@ -1205,6 +1223,7 @@ def _build_assets(
             bounded_evidence((ev for fact in group for ev in fact.evidence), limit),
             asset_kind, sensitivity, cia,
         )
+    candidates = _merged_assets(candidates.values(), limit)
     hinted = frozenset(candidates)
     unplaced = [asset for asset in candidates.values() if not asset.held_by]
     if unplaced:

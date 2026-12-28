@@ -7,7 +7,8 @@ from dataclasses import replace
 from appsec_review.interchange import GapCode
 from appsec_review.threat_model.assemble import Assembly
 from appsec_review.threat_model.contract import (
-    Basis, ControlAssessmentState, Fact, FactKind, Interaction, Limits, Mitigation, MitigationState, Origin,
+    AssetKind, AssetSensitivity, Basis, ControlAssessmentState, ElementKind, Fact, FactKind, Interaction, Limits,
+    Mitigation, MitigationState, Origin,
     ThreatState, canonical, cite, element_id,
 )
 from appsec_review.threat_model.documents import build_documents, plain
@@ -131,6 +132,22 @@ def test_threat_limit_reached_is_a_truncated_gap() -> None:
     assert (gap["code"], gap["scope_id"], gap["unit_id"]) == (GapCode.TRUNCATED.value, "threats.max_threats",
                                                              "threats.enumerate")
     assert enumerate_threats(assembly, reference(), Limits(max_threats=len(full)))[1] == ()
+
+
+def test_a_program_with_very_many_assets_does_not_repeat_them_all_in_each_threat() -> None:
+    assembly = _assembly()
+    (program, *_) = [e.id for e in assembly.elements if e.kind is ElementKind.PROCESS]
+    secret = next(iter(assembly.assets))
+    crowd = tuple(replace(secret, id=element_id("asset", {"n": number}), name=f"Record{number}", held_by=(program,),
+                          asset_kind=AssetKind.APPLICATION_DATA, sensitivity=AssetSensitivity.INTERNAL)
+                  for number in range(150))
+    key = replace(secret, id=element_id("asset", {"n": "key"}), name="Signing key", held_by=(program,),
+                  asset_kind=AssetKind.CREDENTIAL_SECRET, sensitivity=AssetSensitivity.RESTRICTED_SECRET)
+    threats, _ = enumerate_threats(replace(assembly, assets=(*crowd, key)), reference(), LIMITS)
+
+    listed = [threat for threat in threats if program in threat.element_ids]
+    assert listed and all(len(threat.asset_ids) == 100 and key.id in threat.asset_ids for threat in listed)
+    assert all("100 most sensitive of the 151 assets" in str(threat.impact_summary) for threat in listed)
 
 
 def _mitigation_fact(

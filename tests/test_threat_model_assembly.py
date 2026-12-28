@@ -5,6 +5,7 @@ stateless and are reused by the threat, document and validation tests.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 import random
@@ -891,3 +892,22 @@ def test_sites_without_an_owner_are_one_named_gap_with_their_count_and_kind() ->
     assert gap["code"] == GapCode.LOCATION_UNRESOLVED.value
     assert gap["reason"].startswith("3 of 4 interaction sites belong to no known process")
     assert "network_receive" in gap["reason"] and "file_read" in gap["reason"]
+
+
+def test_the_same_asset_seen_twice_is_one_asset_unless_its_owner_is_unknown() -> None:
+    def seen(number: int, path: str, sensitivity: str = "internal"):
+        fact = hint_fact(FactKind.ASSET_HINT, f"hint{number}", path=path, asset_kind="application_data",
+                         sensitivity=sensitivity)
+        return replace(fact, name="PlayerRecord")
+
+    assembly = built(
+        process("server", unit="u1", paths=("server/a.cpp", "server/b.cpp"), roots=("server/",)),
+        process("tool", unit="u2", roots=("tool/",)),
+        seen(1, "server/a.cpp"), seen(2, "server/b.cpp", "confidential"),
+        seen(3, "other/x.h"), seen(4, "other/x.h"), seen(5, "other/y.h"),
+    )
+
+    records = [asset for asset in assembly.assets if asset.name == "PlayerRecord"]
+    assert sorted((len(asset.held_by), len(asset.evidence)) for asset in records) == [(0, 1), (0, 2), (1, 2)]
+    (held,) = [asset for asset in records if asset.held_by]
+    assert held.sensitivity is AssetSensitivity.CONFIDENTIAL

@@ -383,9 +383,13 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
    of one build in two gaps.
 3. Apply deterministic identity/merge and bound rules, retaining the most important records and then
    the stronger evidence first, and recording truncated populations by kind instead of claiming a
-   complete DFD. At `max_assets = 1000`, secrets and what the programs and stores of the model hold
+   complete DFD. At `max_assets`, secrets and what the programs and stores of the model hold
    stay before application data named after a class or module. An asset or assumption that no
-   evidence ties to an element names none; a gap counts these.
+   evidence ties to an element names none; a gap counts these. The same asset seen twice (name, kind and
+   holder, or file when the holder is unknown) is one record. A threat lists at most the 100 most
+   sensitive assets of its elements and says how many they hold. `max_assets` (1000) can be
+   raised for a large target: 5,000 assets add about 5 MB to the documents, and an existing run accepts
+   the new value and runs this job again.
 4. In `assembly.pieces`, partition the assembled model into bounded functional subsystem pieces
    (such as authentication, API ingress, persistence, or build/CI) using `functional-pieces.json`,
    component/tag signals, and `max_pieces = 64` / `min_piece_elements = 1` when
