@@ -8,6 +8,8 @@ This module builds what the worker reads from a batch's finding packages: every 
 component context block and proof procedure appears once per request and rows reference them by
 identity. When the request still exceeds the budget it splits the batch down to one row, and a single
 row that does not fit is trimmed tier by tier with a named gap that states the estimate and the limit.
+Source cited by a supported question is never trimmed: a question whose own source does not fit is not
+sent, and its gap says so, while the other questions of the row still go out.
 Nothing here widens the worker's evidence or tools: trimmed material stays reachable only through the
 same bounded expansion by identity the worker already had.
 """
@@ -31,7 +33,7 @@ _SHARED_COMPONENT_KEYS = ("roles", "evidence")
 _PROCEDURE_KEYS = ("rule_version", "control_identity", "component_id", "procedure", "invariant", "prerequisites",
                    "subject_scope", "criteria", "evidence_mode", "required_categories", "static_limits",
                    "insufficient")
-TRIM_TIERS = ("graph_context", "routing_context", "limitations", "uncited_evidence", "excerpts")
+TRIM_TIERS = ("graph_context", "routing_context", "limitations", "uncited_evidence")
 READING_RULE = ("Each row cites its evidence by evidence_ids into `evidence`; its component context is under "
                 "`components`; the fields of a row's `procedure` apply to every one of its proof_obligations. "
                 "`trimmed` names material omitted for the input budget; it stays reachable only through the "
@@ -174,16 +176,6 @@ def _apply(view: dict[str, Any], tier: str) -> dict[str, Any] | None:
         for row in view["packages"]:
             row["evidence_ids"] = [identity for identity in row["evidence_ids"] if identity in cited]
         return {"uncited_evidence_records_omitted": len(omitted)}
-    if tier == "excerpts":
-        count = 0
-        for identity, record in list(view["evidence"].items()):
-            if "excerpt" in record:
-                view["evidence"][identity] = {**{key: value for key, value in record.items() if key != "excerpt"},
-                                              "excerpt_omitted": True}
-                count += 1
-        if not count:
-            return None
-        return {"evidence_excerpts_omitted": count, "kept": "typed references and source subjects"}
     raise ValueError(f"unknown trim tier: {tier}")
 
 
@@ -255,6 +247,20 @@ def _slice_package_obligations(package: Mapping[str, Any],
     return sliced
 
 
+def _not_dispatched(packages: Sequence[Mapping[str, Any]], view: Mapping[str, Any], tiers: Sequence[str], *,
+                    row_id: str, size: int, after: int, budget: int) -> Part:
+    """A part that is accounted for but never sent: its questions cannot travel with their own source."""
+    questions = [str((item.get("subject") or {}).get("name") or item.get("obligation_id"))
+                 for package in packages for item in package.get("proof_obligations", ()) if item.get("supported")]
+    names = ", ".join(tiers) if tiers else "nothing trimmable"
+    gap = (f"input_budget: request estimate {after} tokens exceeds max_input_tokens {budget} after trimming "
+           f"{names} (untrimmed estimate {size}); row not dispatched")
+    if questions:
+        gap = (f"{gap.removesuffix('row not dispatched')}{len(questions)} question(s) not dispatched because the "
+               f"cited source does not fit, so nothing is concluded about: {', '.join(questions)}")
+    return Part(tuple(packages), view, after, False, {row_id: (gap,)})
+
+
 def _split_obligations(package: Mapping[str, Any], *, estimate: Callable[[Mapping[str, Any]], int],
                        budget: int, max_supported_obligations: int | None = None) -> list[Part] | None:
     all_obligations = list(package.get("proof_obligations", ()))
@@ -265,15 +271,11 @@ def _split_obligations(package: Mapping[str, Any], *, estimate: Callable[[Mappin
     row_id = str(package.get("row_id", "row-0"))
     headroom_budget = max(1, budget * 4 // 5)
 
-    def _fit_slice(items: Sequence[Mapping[str, Any]], *, include_unsupported: bool) -> list[Part] | None:
+    def _fit_slice(items: Sequence[Mapping[str, Any]], *, include_unsupported: bool) -> list[Part]:
         if max_supported_obligations is not None and len(items) > max_supported_obligations and len(items) > 1:
             middle = len(items) // 2
             left = _fit_slice(items[:middle], include_unsupported=include_unsupported)
-            if left is None:
-                return None
             right = _fit_slice(items[middle:], include_unsupported=False)
-            if right is None:
-                return None
             return [*left, *right]
         slice_obligations = [*items, *(unsupported if include_unsupported else ())]
         sub_pkg = _slice_package_obligations(package, slice_obligations)
@@ -285,7 +287,7 @@ def _split_obligations(package: Mapping[str, Any], *, estimate: Callable[[Mappin
         sub_trimmed, sub_tiers, sub_after = trim(sub_view, estimate=estimate, budget=target, before=sub_size)
         if "trimmed" in sub_trimmed:
             sub_trimmed["trimmed"]["max_input_tokens"] = budget
-        if sub_after <= target and "excerpts" not in sub_tiers:
+        if sub_after <= target:
             names = ", ".join(sub_tiers) if sub_tiers else "nothing trimmable"
             gap = (f"input_budget: request estimate {sub_size} tokens exceeded max_input_tokens {budget}; trimmed "
                    f"{names} to {sub_after} tokens; omitted material stays reachable only through bounded "
@@ -294,30 +296,25 @@ def _split_obligations(package: Mapping[str, Any], *, estimate: Callable[[Mappin
         if len(items) > 1:
             middle = len(items) // 2
             left = _fit_slice(items[:middle], include_unsupported=include_unsupported)
-            if left is None:
-                return None
             right = _fit_slice(items[middle:], include_unsupported=False)
-            if right is None:
-                return None
             return [*left, *right]
-        if target < budget:
-            sub_trimmed, sub_tiers, sub_after = trim(sub_view, estimate=estimate, budget=budget, before=sub_size)
-        if sub_after <= budget:
-            names = ", ".join(sub_tiers) if sub_tiers else "nothing trimmable"
-            gap = (f"input_budget: request estimate {sub_size} tokens exceeded max_input_tokens {budget}; trimmed "
-                   f"{names} to {sub_after} tokens; omitted material stays reachable only through bounded "
-                   "expansion by identity")
-            return [Part((sub_pkg,), sub_trimmed, sub_after, True, {row_id: (gap,)})]
-        return None
+        return [_not_dispatched((sub_pkg,), sub_trimmed, sub_tiers, row_id=row_id, size=sub_size,
+                                after=sub_after, budget=budget)]
 
     middle = len(supported) // 2
-    left = _fit_slice(supported[:middle], include_unsupported=True)
-    if left is None:
-        return None
-    right = _fit_slice(supported[middle:], include_unsupported=False)
-    if right is None:
-        return None
-    return [*left, *right]
+    parts = [*_fit_slice(supported[:middle], include_unsupported=True),
+             *_fit_slice(supported[middle:], include_unsupported=False)]
+    refused = [part for part in parts if not part.dispatch]
+    if len(refused) < 2:
+        return parts
+    # One counted gap for all of them, with the estimate of the one that came closest to fitting.
+    closest = min(refused, key=lambda part: part.estimate)
+    together = _slice_package_obligations(
+        package, [item for part in refused for item in part.packages[0]["proof_obligations"]])
+    return [*(part for part in parts if part.dispatch),
+            _not_dispatched((together,), closest.view, (closest.view.get("trimmed") or {}).get("tiers", ()),
+                            row_id=row_id, size=estimate(assemble(closest.packages)), after=closest.estimate,
+                            budget=budget)]
 
 
 def plan_parts(packages: Sequence[Mapping[str, Any]], *, estimate: Callable[[Mapping[str, Any]], int],
@@ -365,7 +362,7 @@ def plan_parts(packages: Sequence[Mapping[str, Any]], *, estimate: Callable[[Map
     row_id = str(packages[0].get("row_id", "row-0"))
     trimmed, tiers, after = trim(view, estimate=estimate, budget=budget, before=size)
     headroom_budget = max(1, budget * 4 // 5)
-    if after > headroom_budget or "excerpts" in tiers:
+    if after > headroom_budget:
         split = _split_obligations(packages[0], estimate=estimate, budget=budget,
                                    max_supported_obligations=max_supported_obligations)
         if split is not None:
@@ -376,9 +373,7 @@ def plan_parts(packages: Sequence[Mapping[str, Any]], *, estimate: Callable[[Map
                f"{names} to {after} tokens; omitted material stays reachable only through bounded "
                "expansion by identity")
         return [Part((packages[0],), trimmed, after, True, {row_id: (gap,)})]
-    gap = (f"input_budget: request estimate {after} tokens exceeds max_input_tokens {budget} after trimming "
-           f"{names} (untrimmed estimate {size}); row not dispatched")
-    return [Part((packages[0],), trimmed, after, False, {row_id: (gap,)})]
+    return [_not_dispatched((packages[0],), trimmed, tiers, row_id=row_id, size=size, after=after, budget=budget)]
 
 
 def count_supported_obligations(packages: Sequence[Mapping[str, Any]]) -> int:

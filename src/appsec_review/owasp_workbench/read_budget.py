@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import json
 from typing import Any
 
-from .batching import TRIM_TIERS, trim
+from .batching import trim
 
 
 COMPLETE, SHORTENED, NOT_RETURNED = "complete", "shortened", "not_returned"
@@ -171,7 +171,7 @@ def fit_turn(answers: Sequence[Answer], *, view: Mapping[str, Any], limit: int, 
         return whole
     slack = limit // 100 + 256
     view, _, base = trim(view, estimate=lambda candidate: measure(candidate, answers, ()),
-                         budget=max(1, limit - slack - needed), before=base, tiers=TRIM_TIERS[:-1])
+                         budget=max(1, limit - slack - needed), before=base)
     if base + needed + slack <= limit and measure(view, answers, answers) <= limit:
         return whole
     target = base + int(max(0, limit - slack - base) * share)
