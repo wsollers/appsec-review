@@ -844,6 +844,9 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   The program source of a hunted unit is split at function boundaries (`review/source_windows.py`) into as many
   packages as `packages.max_view_source_lines` and half of `packages.max_view_bytes` require, so each non-blank line
   of the unit is shown in one of its packages. Each package names its share ("source share 2 of 3 of this unit").
+  A unit about one operation is assigned the functions around the operation's sites. A unit about files, a campaign
+  area for example, is assigned all of its files, including functions that a package about an operation shows too:
+  the two packages ask different questions about them.
   What a lead's view does not show of the lead's own function is in the package's `function_source.jsonl`.
 - **Panel.** Each hunt package's configured red cells use distinct (strategy, persona) pairs. They are
   chosen by `hunt-panel/1` from the unit's tag cloud and from the data sources available.

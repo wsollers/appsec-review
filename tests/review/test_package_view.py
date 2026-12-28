@@ -281,12 +281,10 @@ def test_hunt_view_labels_the_unit_leads_sinks_and_entries(graph) -> None:
         item["observation_id"] for item in hunt["lead_menu"]]
     refs = set(view.labels.values())
     assert {ids["sink_strcpy"], ids["entry_s"]} <= refs
-    # The packages together show every line of the unit's source; only operations of one function repeat it.
-    shown = {(row["path"], int(text.split("|")[0])) for item in hunts
-             for row in build_view(item, core, LIMITS).document["source"] for text in row["text"]}
-    assert not {(row["path"], int(text.split("|")[0])) for row in view.document["source"] for text in row["text"]} & {
-        (row["path"], int(text.split("|")[0])) for item in operations
-        for row in build_view(item, core, LIMITS).document["source"] for text in row["text"]}
+    # The package about the files shows every line of them, those of the operations' functions included.
+    shown = {(row["path"], int(text.split("|")[0])) for row in view.document["source"] for text in row["text"]}
+    assert {(row["path"], int(text.split("|")[0])) for item in operations
+            for row in build_view(item, core, LIMITS).document["source"] for text in row["text"]} <= shown
     for path in {path for path, _line in shown}:
         text = (fixture.target / path).read_text(encoding="utf-8").splitlines()
         assert {line for name, line in shown if name == path} >= {

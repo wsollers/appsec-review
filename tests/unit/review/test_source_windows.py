@@ -1,4 +1,4 @@
-"""Every program source line of the hunted units is in exactly one package (``review.source_windows``)."""
+"""Every program source line of a hunted unit is in exactly one of its packages (``review.source_windows``)."""
 from __future__ import annotations
 
 from collections import Counter
@@ -47,16 +47,17 @@ def test_a_unit_larger_than_a_package_is_split_at_function_boundaries_without_lo
             assert holders == (1 if last - first < BUDGET.lines else 3), name
 
 
-def test_an_operations_package_is_filled_and_its_lines_are_not_shown_again_by_the_unit_about_the_file() -> None:
-    files = {"a.c": _source([10, 10, 10, 10, 10, 10])}
-    operation = UnitSource("operation", ("a.c",), {"a.c": (26,)})
-    found = _assigned(files, [operation, UnitSource("file", ("a.c",))])
-    [package] = found["operation"].packages
-    assert any(window.start_line <= 23 and 32 <= window.end_line for window in package)   # the site's function
-    assert sum(window.end_line - window.start_line + 1 for window in package) > 30        # filled up
-    shown = _shown(found)
-    assert set(shown.values()) == {1} and len([line for line in files["a.c"] if line]) <= len(shown)
-    assert found["file"].lines_elsewhere == sum(window.end_line - window.start_line + 1 for window in package)
+def test_a_unit_about_files_shows_every_function_even_when_operations_cover_them_all() -> None:
+    """The area's mission is about these functions; its package started without a line of them."""
+    files = {"a.c": _source([10, 10, 10])}
+    sites = {f"operation-{line}": UnitSource(f"operation-{line}", ("a.c",), {"a.c": (line,)}) for line in (3, 15, 26)}
+    found = _assigned(files, [*sites.values(), UnitSource("area", ("a.c",))])
+    for (first, last, _name), operation in zip(function_extents(files["a.c"], "a.c"), sites, strict=True):
+        [[window]] = found[operation].packages            # the function around the site, and nothing else
+        assert (window.start_line, window.end_line) == (first, last)
+    [package] = found["area"].packages
+    assert {line for window in package for line in range(window.start_line, window.end_line + 1)} \
+        >= {number for number, line in enumerate(files["a.c"], 1) if line}
 
 
 def test_a_file_that_cannot_be_read_is_named_and_a_long_line_says_what_it_leaves_out() -> None:

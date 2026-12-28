@@ -7,13 +7,14 @@ A prompt has a size, so a unit larger than one package becomes several. Every as
   never parted;
 * only a function longer than a whole package is cut, and the next package continues it at the following line.
 
-A unit about one operation is assigned the functions around the operation's sites. What is left of its package is
-filled with further code of the same files, so the units that cover whole files need fewer packages of their own.
+A unit about one operation is assigned the functions around the operation's sites, and nothing else. A unit about files
+is assigned all of its files, those functions included: its mission is about every function of the files, so no package
+of it may start without their source because another package, with another question, shows it too.
 """
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 import json
 from pathlib import PurePosixPath
@@ -181,14 +182,9 @@ class SourceText:
                          (max(1, line - SITE_CONTEXT_LINES), min(self.count, line + SITE_CONTEXT_LINES)))
         return merge_ranges(found)
 
-    def without(self, shown: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
-        """The file's ranges outside ``shown``; a range of blank lines only is left out."""
-        ranges, position = [], 1
-        for first, last in (*merge_ranges(shown), (self.count + 1, self.count + 1)):
-            if position < first and not all(self.blank[position - 1:first - 1]):
-                ranges.append((position, first - 1))
-            position = max(position, last + 1)
-        return ranges
+    def whole(self) -> list[tuple[int, int]]:
+        """The whole file; nothing for a file of blank lines."""
+        return [] if all(self.blank) else [(1, self.count)]
 
 
 def merge_ranges(ranges: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -281,54 +277,22 @@ class UnitWindows:
     """The windows of each of a unit's packages, and what of its files they do not hold."""
 
     packages: tuple[tuple[SourceWindow, ...], ...]
-    lines_elsewhere: int = 0            # shown in packages of other hunted units
     without_source: tuple[str, ...] = ()  # files whose source could not be read
 
 
 def assign(units: Sequence[UnitSource], text_of: Callable[[str], SourceText | None], budget: SourceBudget
            ) -> dict[str, UnitWindows]:
-    """Every program source line of the units' files in some package, for units in the order they are hunted."""
-    packed: dict[str, list[_Package]] = {}
-    shown: dict[str, list[tuple[int, int]]] = {}
+    """The windows of every unit: the functions around its sites, or every program source line of its files."""
     texts = {path: text_of(path) for path in dict.fromkeys(path for unit in units for path in unit.files)}
 
-    def note(packages: Iterable[_Package]) -> None:
-        for package in packages:
-            for window in package.windows:
-                shown.setdefault(window.path, []).append((window.start_line, window.end_line))
+    def ranges(unit: UnitSource) -> Iterator[Range]:
+        for path in unit.files:
+            if (text := texts[path]) is not None:
+                yield from ((text, first, last) for first, last in (
+                    text.whole() if unit.sites is None else text.around(unit.sites.get(path, ()))))
 
-    operations = [unit for unit in units if unit.sites is not None]
-    for unit in operations:
-        packed[unit.key] = _pack(((text, first, last) for path in unit.files if (text := texts[path]) is not None
-                                  for first, last in text.around((unit.sites or {}).get(path, ()))), budget)
-        note(packed[unit.key])
-    for unit in operations:
-        if not packed[unit.key]:
-            continue
-        package = packed[unit.key][-1]
-        for path in dict.fromkeys(window.path for window in tuple(package.windows)):
-            text, near = texts[path], [item for item in package.windows if item.path == path]
-            assert text is not None
-            rest = sorted(text.without(shown[path]), key=lambda item: min(
-                max(item[0] - window.end_line, window.start_line - item[1]) for window in near))
-            for first, last in rest:
-                end = package.end_of(text, first, last, whole=False)
-                if end is not None:
-                    package.add(text, first, end)
-                    shown[path].append((first, end))
-    for unit in units:
-        if unit.sites is None:
-            packed[unit.key] = _pack(((text, first, last) for path in unit.files if (text := texts[path]) is not None
-                                      for first, last in text.without(shown.get(path, ()))), budget)
-            note(packed[unit.key])
-    found = {}
-    for unit in units:
-        packages = tuple(_joined(package.windows) for package in packed[unit.key])
-        own = sum(window.end_line - window.start_line + 1 for windows in packages for window in windows)
-        elsewhere = 0 if unit.sites is not None else sum(
-            last - first + 1 for path in unit.files for first, last in merge_ranges(shown.get(path, ()))) - own
-        found[unit.key] = UnitWindows(packages, elsewhere, tuple(path for path in unit.files if texts[path] is None))
-    return found
+    return {unit.key: UnitWindows(tuple(pack(ranges(unit), budget)),
+                                  tuple(path for path in unit.files if texts[path] is None)) for unit in units}
 
 
 def windows_of(scope: Mapping[str, Any]) -> tuple[SourceWindow, ...] | None:

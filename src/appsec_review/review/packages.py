@@ -4576,11 +4576,11 @@ class _Assembler:
         return UnitContext(unit.key, document, encoded)
 
     def assign_source(self, hunted: Sequence[RankedUnit]) -> None:
-        """Give every program source line of the hunted units' files to one of their packages.
+        """Give every program source line of the hunted units' files to a package.
 
-        A unit about operations shows the functions around their sites; a unit about files shows all the rest of its
-        files, those with the most severe leads first. Only units that are hunted count, so what a unit below the
-        ceiling would have shown stays with the unit that covers its file.
+        A unit about operations shows the functions around their sites; a unit about files shows all of its files,
+        those with the most severe leads first. A package that starts without source could only guess or read every
+        function with lookups of its own.
         """
         if not isinstance(self.slice_sources, AcceptedSliceSources) or not hunted:
             return
@@ -4653,9 +4653,6 @@ class _Assembler:
                 f"{len({item.path for item in shown})} files, every one of them to be reviewed here")
         if unit.operation is not None:
             text += "; the rest of the file is not part of this unit"
-        elif windows.lines_elsewhere:
-            text += (f"; {windows.lines_elsewhere} further lines of the unit's files are shown in the packages about "
-                     "single operations")
         return ScopeGap("lane_b_hunt", unit.key, "partial", text)
 
     def hunts(self, ranked: RankedUnit, campaign: Mapping[str, Any] | None = None, *,
