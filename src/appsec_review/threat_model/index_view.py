@@ -83,6 +83,7 @@ BASE_DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_language_build", "build_actions"),
     ("job_cpp_compiled_analysis", "cpp_build_graph"),
     ("job_code_graph_index", "code_graph_facts"),
+    ("job_code_graph_index", "alternate_cpg_index"),
     ("job_tree_sitter_ast", "tree_sitter_ast"),
     ("job_review_prioritization", "priority_items"),
     ("job_cpp_symbol_index", "clangd_symbols"),
@@ -658,15 +659,26 @@ class IndexEvidenceView:
                     f"{_RELATIONS} WHERE kind = ? ORDER BY relation_id LIMIT ?", (kind, bound + 1)))
         return self._page(records, bound)
 
-    def entity_batches(self, producer: str, output_kind: str, kind: str, *,
-                       batch: int) -> Iterator[tuple[EvidenceRecord, ...]]:
-        """What ``entities`` would list with no limit, in shard order and at most ``batch`` at a time."""
+    def entity_batches(self, producer: str, output_kind: str, kind: str, *, batch: int,
+                       containing: str | None = None) -> Iterator[tuple[EvidenceRecord, ...]]:
+        """What ``entities`` would list with no limit, in shard order and at most ``batch`` at a time.
+
+        ``containing`` keeps only the entities whose payload has this text somewhere.
+        """
         self._declared(producer, output_kind)
         size = self._limit(batch)
         found = self._producer(producer)
         for shard in () if found is None or not kind else found.owned.get(output_kind, ()):
             publication = self._publication(producer, output_kind, shard)
             with closing(self._open(found, shard)) as database:
+                if containing is not None:
+                    after = ""
+                    while rows := database.execute(
+                            f"{_ENTITIES} WHERE e.kind = ? AND e.identity > ? AND instr(e.payload_json, ?) > 0 "
+                            "ORDER BY e.identity LIMIT ?", (kind, after, containing, size)).fetchall():
+                        after = str(rows[-1]["identity"])
+                        yield tuple(self._entity(row, publication) for row in rows)
+                    continue
                 for query, key, build in (
                         (f"{_ENTITIES} WHERE e.kind = ? AND e.identity > ? ORDER BY e.identity LIMIT ?",
                          "identity", self._entity),

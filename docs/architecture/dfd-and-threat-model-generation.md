@@ -39,7 +39,7 @@ What the evidence supports today, by DFD element:
 | Element | Evidence on `main` today | Kind | Not available |
 | --- | --- | --- | --- |
 | Processes | Declared executable and library build points (`job_target_catalog` `build_units`); built executables and libraries (`job_artifact_indexing` `artifact_catalog`, `job_language_build` `build_actions`); link composition (`artifact_relationships` `LINKS_INTO`, `job_cpp_compiled_analysis` `cpp_build_graph`); what a build compiled (the source archive of its accepted CodeQL database) | deterministic | Runtime role (daemon, command-line tool, test helper) |
-| Entry points | Code graph `entry_point` facts with `source_class` remote, local_user, argv, environment, file, ipc, database (`job_code_graph_index`); tree-sitter call sites by written callee name (`job_tree_sitter_ast`, no build needed); prioritization `ingress` signals (`job_review_prioritization`) | deterministic | Graph facts exist only where CodeQL built a database and, by default, only near seeded finding locations. `accept`, `listen`, `bind`, `connect` and script loading are in no catalog. No job emits `surface:entry:*` tags (T-086) |
+| Entry points | Code graph `entry_point` facts with `source_class` remote, local_user, argv, environment, file, ipc, database (`job_code_graph_index`); functions that the operator listed as receiving outside data (`alternate_cpg_index`); tree-sitter call sites by written callee name (`job_tree_sitter_ast`, no build needed); prioritization `ingress` signals (`job_review_prioritization`) | deterministic | Graph facts exist only where CodeQL built a database and, by default, only near seeded finding locations. `accept`, `listen`, `bind`, `connect` and script loading are in no catalog. No job emits `surface:entry:*` tags (T-086) |
 | Declared interfaces | OpenAPI, AsyncAPI, protobuf and GraphQL operations with method, route and security state (`target_documents`, authority `declared`) | deterministic | Only when the target ships such a specification |
 | Data stores | Graph sink facts (`sql_query`, `path_access`), database source facts, dependency names (`job_dependency_intelligence` `dependency_context`) | deterministic | No functional category for a dependency (database, TLS, compression, scripting); no persistent-file inventory |
 | External entities | Only what an entry point or an outbound call implies | derived | Who the peer is |
@@ -247,7 +247,7 @@ Maps evidence to a closed interaction vocabulary:
 | Interaction | Examples of what maps to it |
 | --- | --- |
 | `network_listen` | callee names `listen`, `accept`, `bind`; a `public_api` route signal; deployment listener |
-| `network_receive` | graph `entry_point` with `source_class` remote; callee names `recv`, `recvfrom`, `recvmsg`; declared operation |
+| `network_receive` | graph `entry_point` with `source_class` remote; a function the operator listed as receiving remote data; callee names `recv`, `recvfrom`, `recvmsg`; declared operation |
 | `network_connect` | callee names `connect`, `getaddrinfo`, HTTP client calls; deployment relationship |
 | `file_read` / `file_write` | graph `file` sources, `path_access` sinks; prioritization `state.fs_write` |
 | `datastore_query` | graph `sql_query` sinks and `database` sources; prioritization `state.db_write` |
@@ -267,6 +267,12 @@ are ordinary words that other code uses too, for example to connect a button to 
 a dialog. Such a call counts as network use only when it is written without a class or object in front
 of it, has as many arguments as the socket function takes, and passes no `&Class::member`,
 `SIGNAL`/`SLOT` or lambda. The calls left out are counted in a gap.
+
+A function that the operator listed as an entry point (`declared_entry_points` in the host settings) is read
+from the code graph with its sender. Every remote sender, and `unknown`, becomes `network_receive` and
+crosses the network boundary; `local_user` becomes `argument_read`, which is local. The sender is shown as
+the source class. An entry listed as uncertain is marked `(possible)` and counted in a gap. When the
+code graph names no such function, a gap says so.
 
 A program that signs in to somebody else's service (`InitializeSecurityContext`, an LDAP bind, a game
 platform login) counts as `network_connect`, not `auth_verify`: it proves its own identity and

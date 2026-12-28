@@ -19,6 +19,12 @@ whose class or category then maps to no interaction yields no fact):
   ``result.sink_class`` (``normalize.py:581``, vocabulary ``contract.SinkClass``),
   ``result.api.display`` (``normalize.py:582``), ``result.enclosing_function`` (``normalize.py:585``).
 
+``job_code_graph_index`` / ``alternate_cpg_index``, entity kinds ``entry_point`` and ``symbol``: the
+payload holds the graph node as ``cpg_node`` or as JSON text in ``cpg_node_json``. A node of a function
+that the operator listed as a receiver of outside data has ``declared_entry_points``, built by
+``declared_record`` (``jobs/job_code_graph_index/declared_entries.py``): ``path``, ``line``, ``sender``
+and ``source``.
+
 ``job_tree_sitter_ast`` / ``tree_sitter_ast``, entity payload built in
 ``src/appsec_review/jobs/job_tree_sitter_ast/normalize.py:120-129``, ``syntax`` block built by
 ``project`` (``projection.py:122-128``): ``syntax.category`` (``"call_expression"``),
@@ -44,8 +50,10 @@ name inside a signal's ``function_id`` (else the whole ``function_id``).
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import json
 from typing import Any, Iterable, Iterator, Mapping, Protocol
 
+from appsec_review.config.declared_entry_points import SENDERS
 from appsec_review.graph.bounds import BOUNDS_RULE, guard_bounds_destination
 from appsec_review.graph.contract import Producer, ineligibility_reasons
 from appsec_review.interchange import GapCode, producer_gap
@@ -59,6 +67,7 @@ from appsec_review.threat_model.reference import language_matches
 from appsec_review.threat_model.view import CallArgument, EvidenceView
 
 GRAPH_INPUT = ("job_code_graph_index", "code_graph_facts")
+DECLARED_ENTRY_INPUT = ("job_code_graph_index", "alternate_cpg_index")
 SYNTAX_INPUT = ("job_tree_sitter_ast", "tree_sitter_ast")
 SIGNAL_INPUT = ("job_review_prioritization", "priority_items")
 CLANGD_SYMBOLS_INPUT = ("job_cpp_symbol_index", "clangd_symbols")
@@ -71,6 +80,7 @@ INTERACTION_INPUTS = (
     CLANGD_SYMBOLS_INPUT,
     SVF_ALIAS_INPUT,
     BINARY_FUNCTIONS_INPUT,
+    DECLARED_ENTRY_INPUT,
 )
 SEMANTIC_SIGNAL_BASIS = "verified_semantic_path"
 LANE = "interactions"
@@ -88,6 +98,10 @@ SOCKET_CALL_ARGUMENTS: Mapping[str, int] = {
 _C_FAMILY = ("c", "cpp")
 _C_FAMILY_SIGNAL_RULE = "sink.outbound.c-family"
 _CALLBACK_MACROS = frozenset({"SIGNAL", "SLOT", "Q_SIGNAL", "Q_SLOT", "QMetaMethod::fromSignal"})
+_DECLARED_ENTRIES = "declared_entry_points"
+# ``source`` of a declared entry. The last one means that the operator is not sure that outside data arrives there.
+_DECLARED_POSSIBLE = "declared_possible_entry_point"
+_DECLARED_SOURCES = ("declared_entry_point", "declared_local_entry_point", _DECLARED_POSSIBLE)
 _EXTRA_GRAPH_KINDS = ("dataflow_path", "taint_flow", "flow_summary", "guard_fact", "guard", "sanitizer", "validator")
 _NON_FIRST_PARTY_DISPOSITIONS = frozenset({
     "vendored", "third_party", "sdk", "generated", "test", "tests", "fixture", "fixtures", "benchmark",
@@ -147,6 +161,37 @@ def _text(value: Any) -> str | None:
 def _mapping(value: Any, key: str) -> Mapping[str, Any]:
     found = value.get(key) if isinstance(value, Mapping) else None
     return found if isinstance(found, Mapping) else {}
+
+
+def _declared_entries(record: EvidenceRecord) -> list[Mapping[str, Any]]:
+    """What the operator's list says about the function of a code graph node."""
+    node: Any = record.payload.get("cpg_node")
+    if node is None:
+        try:
+            node = json.loads(str(record.payload.get("cpg_node_json")))
+        except ValueError:
+            return []
+    listed = node.get(_DECLARED_ENTRIES) if isinstance(node, Mapping) else None
+    return [item for item in (listed if isinstance(listed, (list, tuple)) else ())
+            if isinstance(item, Mapping) and item.get("source") in _DECLARED_SOURCES and item.get("sender") in SENDERS
+            and _text(item.get("path")) and isinstance(item.get("line"), int)]
+
+
+def _declared_candidates(record: EvidenceRecord, listed: list[Mapping[str, Any]],
+                         rules: InteractionRules) -> Iterator[_Candidate]:
+    """One reading per kind of input: a sure entry counts before a possible one, then the most exposed sender."""
+    best: dict[Interaction, Mapping[str, Any]] = {}
+    for item in sorted(listed, key=lambda item: (item["source"] == _DECLARED_POSSIBLE, SENDERS.index(item["sender"]))):
+        interaction = rules.interaction_for_source_class(
+            "local_user" if item["sender"] == "local_user" else "remote")
+        if interaction is not None:
+            best.setdefault(interaction, item)
+    qualified = _text(record.payload.get("qualified_name")) or _text(record.name)
+    for interaction, item in best.items():
+        possible = item["source"] == _DECLARED_POSSIBLE
+        found = _candidate(record, interaction, Basis.DECLARED, item["source"], enclosing_symbol=qualified,
+                           source_class=f"{item['sender']} (possible)" if possible else item["sender"])
+        yield replace(found, identity={**found.identity, "observation": [_DECLARED_ENTRIES, item["path"], item["line"]]})
 
 
 def _candidate(record: EvidenceRecord, interaction: Interaction, basis: Basis, rule: str, *,
@@ -1036,6 +1081,41 @@ def interactions(
                     candidates.append(found)
             unlocated_gap(f"binary.{bin_kind}", unlocated)
     close_input(opened.row, read)
+
+    opened = views.open_input(view, *DECLARED_ENTRY_INPUT, unit_id=unit_id)
+    gaps.extend(opened.gaps)
+    read = 0
+    if opened.readable:
+        read_any = True
+        definitions: dict[tuple[str, int], tuple[EvidenceRecord, list[Mapping[str, Any]]]] = {}
+        for kind in ("entry_point", "symbol"):  # one function can have several nodes
+            for batch in view.entity_batches(*DECLARED_ENTRY_INPUT, kind, batch=limits.max_query_rows,
+                                             containing=_DECLARED_ENTRIES):
+                for record in batch:
+                    listed = _declared_entries(record)
+                    if listed:
+                        read += 1
+                        key = (listed[0]["path"], listed[0]["line"])
+                        if key not in definitions or (definitions[key][0].span is None and record.span is not None):
+                            definitions[key] = record, listed
+        declared = [found for record, listed in definitions.values() if record.span is not None
+                    for found in _declared_candidates(record, listed, rules)]
+        candidates.extend(declared)
+        unlocated_gap("graph.declared_entry", sum(record.span is None for record, _ in definitions.values()))
+        possible = sum(found.reference.rule == _DECLARED_POSSIBLE for found in declared)
+        if possible:
+            gaps.append(producer_gap(
+                GapCode.PRODUCER_REPORTED_GAP,
+                f"{possible} input functions named by the operator are marked as possible only; "
+                "it is not certain that outside data arrives there",
+                unit_id=unit_id, scope_id="graph.declared_entry.possible"))
+    ledger.append(views.with_count(opened.row, read))
+    if opened.readable and not read:
+        gaps.append(producer_gap(
+            GapCode.EMPTY_RESULT,
+            "no function in the code graph is named by the operator as receiving outside data; "
+            "handlers called only from a framework or generated code can be missing",
+            unit_id=unit_id, scope_id="graph.declared_entry"))
 
     candidates = _join_same_call(candidates)
     for candidate in candidates:

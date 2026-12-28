@@ -23,6 +23,7 @@ from typing import Any, Iterator, Mapping, Sequence
 from appsec_review.config.loader import ThreatModelSettings, parse_threat_model_settings
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.artifacts import (
+    ALTERNATE_CPG_INDEX,
     ARTIFACT_CATALOG,
     ARTIFACT_RELATIONSHIPS,
     ARTIFACT_SECURITY_OBSERVATIONS,
@@ -138,6 +139,7 @@ CONSUMES = (
     CPP_BUILD_GRAPH,
     INFER_OBSERVATIONS,
     CODE_GRAPH_FACTS,
+    ALTERNATE_CPG_INDEX,
     TREE_SITTER_AST,
     PRIORITY_ITEMS,
     CLANGD_SYMBOLS,

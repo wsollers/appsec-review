@@ -60,9 +60,12 @@ class EvidenceView(Protocol):
     def entities(self, producer: str, output_kind: str, kind: str, *, limit: int) -> Page:
         """Entities of one kind published by one producer output, in entity-id order."""
 
-    def entity_batches(self, producer: str, output_kind: str, kind: str, *,
-                       batch: int) -> Iterator[tuple[EvidenceRecord, ...]]:
-        """Every entity of one kind, at most ``batch`` at a time; nothing is left out."""
+    def entity_batches(self, producer: str, output_kind: str, kind: str, *, batch: int,
+                       containing: str | None = None) -> Iterator[tuple[EvidenceRecord, ...]]:
+        """Every entity of one kind, at most ``batch`` at a time; nothing is left out.
+
+        ``containing`` keeps only the entities whose payload has this text somewhere.
+        """
 
     def search_calls(self, name: str, *, limit: int, languages: tuple[str, ...] | None = None) -> Page:
         """Exact written-name calls, optionally language-bounded; unknown languages remain diagnostic."""

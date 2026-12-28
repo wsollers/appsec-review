@@ -610,8 +610,31 @@ def test_the_real_lanes_run_over_the_view(tmp_path: Path) -> None:
     assert states[GRAPH] == (InputState.ABSENT, 0)
 
 
+@pytest.mark.parametrize("as_text", [False, True], ids=["whole", "text"])
+def test_handlers_named_by_the_operator_are_found_in_the_published_code_graph(tmp_path: Path, as_text: bool) -> None:
+    def node(key: str, line: int, **extra: Any) -> EntityRecord:
+        found = {"node_kind": "function", "node_id": key, **extra}
+        return entity(EntityKind.SYMBOL, key, {"cpg_node_json": json.dumps(found)} if as_text else {"cpg_node": found},
+                      line=line)
+
+    entries = [{"position": 0, "path": "src/net.c", "line": 7, "sender": "unauthenticated_remote", "certain": True,
+                "source": "declared_entry_point"}]
+    run = Run(tmp_path)
+    run.accept(GRAPH[0], [run.shard(GRAPH[0], "analysis", "graph-c", [
+        node("plain", 3), node("handler", 7, declared_entry_points=entries)])])
+    with admitted(run):
+        view = run.view()
+        found = [item for batch in view.entity_batches(GRAPH[0], "alternate_cpg_index", "symbol", batch=1,
+                                                       containing="declared_entry_points") for item in batch]
+        (fact,) = interactions(view, load_reference(ROOT), Limits()).facts
+        assert all(view.resolves(item) for item in fact.evidence)
+    assert [item.name for item in found] == ["handler"]
+    assert (fact.attributes["interaction"], fact.attributes["source_class"], fact.attributes["path"]) == (
+        "network_receive", "unauthenticated_remote", "src/net.c")
+
+
 def test_declared_inputs_preserve_base_order_and_append_declaration_inputs() -> None:
-    assert len(BASE_DECLARED_INPUTS) == 17
+    assert len(BASE_DECLARED_INPUTS) == 18
     assert len(DECLARATION_INPUTS) == 13
     assert DECLARED_INPUTS == BASE_DECLARED_INPUTS + DECLARATION_INPUTS
     assert DECLARATION_INPUTS == (

@@ -136,9 +136,11 @@ class FakeEvidenceView:
     def captured_builds(self) -> tuple[CapturedBuild, ...]:
         return self._builds
 
-    def entity_batches(self, producer: str, output_kind: str, kind: str, *,
-                       batch: int) -> Iterator[tuple[EvidenceRecord, ...]]:
+    def entity_batches(self, producer: str, output_kind: str, kind: str, *, batch: int,
+                       containing: str | None = None) -> Iterator[tuple[EvidenceRecord, ...]]:
         found = self.entities(producer, output_kind, kind, limit=10**9).records
+        if containing is not None:
+            found = tuple(item for item in found if containing in repr(item.payload))
         for start in range(0, len(found), batch):
             yield found[start:start + batch]
 

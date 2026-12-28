@@ -1,6 +1,7 @@
 """The interaction lane (T-107): graph facts, call sites and signals become interaction facts."""
 from __future__ import annotations
 
+import json
 import random
 from dataclasses import replace
 from typing import Any
@@ -21,7 +22,8 @@ SIGNALS = ("job_review_prioritization", "priority_items")
 CLANGD = ("job_cpp_symbol_index", "clangd_symbols")
 SVF = ("job_svf_alias_analysis", "svf_alias_sets")
 BINARY = ("job_binary_evidence_indexing", "binary_functions")
-EXTRA_CPP = (CLANGD, SVF, BINARY)
+DECLARED = ("job_code_graph_index", "alternate_cpg_index")
+EXTRA_CPP = (CLANGD, SVF, BINARY, DECLARED)
 UNIT = "facts.interactions"
 
 
@@ -214,7 +216,7 @@ def test_without_graph_facts_the_lane_reports_the_gap_and_uses_syntax() -> None:
         *((GapCode.INPUT_UNAVAILABLE.value, p) for p, _ in EXTRA_CPP),
     ]
     assert all(gap["schema"] == GAP_SCHEMA and gap["unit_id"] == UNIT for gap in result.gaps)
-    assert [gap["retryable"] for gap in result.gaps] == [False] * 5
+    assert [gap["retryable"] for gap in result.gaps] == [False] * 6
     assert [(row.producer, row.output_kind, row.state, row.records_read) for row in result.ledger] == [
         (*GRAPH, InputState.ABSENT, 0), (*SYNTAX, InputState.READ, 1), (*SIGNALS, InputState.DISABLED, 0),
         *((*pair, InputState.ABSENT, 0) for pair in EXTRA_CPP),
@@ -237,7 +239,7 @@ def test_query_bound_reached_is_a_truncated_gap_naming_the_query() -> None:
     ]
     assert "bound of 2" in result.gaps[0]["reason"]
     assert "1 records without a source span" in result.gaps[1]["reason"]
-    assert [row.records_read for row in result.ledger] == [4, 4, 3, 0, 0, 0], "the tree-sitter row totals every name query"
+    assert [row.records_read for row in result.ledger] == [4, 4, 3, 0, 0, 0, 0], "the tree-sitter row totals every name query"
     assert len(result.facts) == 3 + 1 + 2 + 1 + 3
 
 
@@ -267,6 +269,49 @@ def test_a_callee_name_outside_the_catalog_yields_nothing() -> None:
         "accept", "::accept", "connect", "::connect", "recv", "::recv"]
     assert result.ledger[1].records_read == 2
     assert codes(result)[-1] == (GapCode.EMPTY_RESULT.value, "interactions")
+
+
+def cpg_node(entity_id: str, line: int, *declared: tuple[str, str], kind: str = "symbol", located: bool = True,
+             as_text: bool = False) -> EvidenceRecord:
+    path = "src/handlers.cpp"
+    node = {"node_kind": "function", "node_id": entity_id, "declared_entry_points": [
+        {"position": 0, "path": path, "line": line, "sender": sender, "source": source,
+         "certain": source != "declared_possible_entry_point"} for sender, source in declared]}
+    payload = {"cpg_node_json": json.dumps(node)} if as_text else {"cpg_node": node}
+    return record(*DECLARED, kind, entity_id, payload, at=span(path, line) if located else None, name=f"handler{line}")
+
+
+def test_a_handler_named_by_the_operator_is_an_input_with_its_sender() -> None:
+    sure, local, possible = ("declared_entry_point", "declared_local_entry_point", "declared_possible_entry_point")
+    rules = FakeRules()
+    rules.sources = {"remote": Interaction.NETWORK_RECEIVE, "local_user": Interaction.ARGUMENT_READ}
+    view = FakeEvidenceView().add(
+        cpg_node("node:player", 10, ("logged_in_user", sure), ("unauthenticated_remote", possible), as_text=True),
+        cpg_node("node:shell", 20, ("local_user", local)),
+        cpg_node("node:maybe", 30, ("other_user_through_server", possible)),
+        cpg_node("node:twice", 40, ("server_only", sure), kind="entry_point", located=False),
+        cpg_node("node:twice-function", 40, ("server_only", sure)),
+        cpg_node("node:lost", 50, ("unknown", sure), located=False),
+        record(*DECLARED, "symbol", "node:plain", {"cpg_node": {"node_kind": "function"}}, at=span("src/a.cpp", 1)))
+    result = interactions(view, rules, Limits())
+    found = {fact.evidence[0].entity_id: (fact.attributes["interaction"], fact.attributes["source_class"],
+                                          fact.evidence[0].rule) for fact in result.facts}
+    assert found == {
+        "node:player": ("network_receive", "logged_in_user", sure),
+        "node:shell": ("argument_read", "local_user", local),
+        "node:maybe": ("network_receive", "other_user_through_server (possible)", possible),
+        "node:twice-function": ("network_receive", "server_only", sure)}
+    assert {fact.basis for fact in result.facts} == {Basis.DECLARED}
+    assert {gap["scope_id"]: gap["reason"].split()[0] for gap in result.gaps
+            if str(gap["scope_id"]).startswith("graph.")} == {
+        "graph.declared_entry": "graph.declared_entry", "graph.declared_entry.possible": "1"}
+    assert result.ledger[-1].output_kind == DECLARED[1] and result.ledger[-1].records_read == 6
+
+
+def test_no_handler_named_by_the_operator_is_said_plainly() -> None:
+    view = FakeEvidenceView().add(record(*DECLARED, "symbol", "node:plain", {"cpg_node": {}}, at=span("src/a.cpp", 1)))
+    (gap,) = [gap for gap in run(view).gaps if gap["scope_id"] == "graph.declared_entry"]
+    assert gap["reason"].startswith("no function in the code graph is named by the operator")
 
 
 def _hookup(entity_id: str, line: int, *arguments: CallArgument) -> tuple[EvidenceRecord, tuple[CallArgument, ...]]:
@@ -367,10 +412,11 @@ def test_nothing_established_is_an_empty_result_gap() -> None:
                              *((GapCode.INPUT_UNAVAILABLE.value, p) for p, _ in EXTRA_CPP),
                              (GapCode.EMPTY_RESULT.value, "interactions")]
     assert [row.state for row in result.ledger] == [InputState.READ, InputState.PARTIAL, InputState.ABSENT,
-                                                    InputState.ABSENT, InputState.ABSENT, InputState.ABSENT]
+                                                    InputState.ABSENT, InputState.ABSENT, InputState.ABSENT,
+                                                    InputState.ABSENT]
     assert "0 records were read from it for " in result.gaps[1]["reason"]
     nothing_read = run(FakeEvidenceView())
-    assert nothing_read.facts == () and [code for code, _ in codes(nothing_read)] == [GapCode.INPUT_UNAVAILABLE.value] * 6
+    assert nothing_read.facts == () and [code for code, _ in codes(nothing_read)] == [GapCode.INPUT_UNAVAILABLE.value] * 7
 
 
 def test_cpp_clangd_svf_and_binary_inputs_yield_verified_and_heuristic_interactions() -> None:
