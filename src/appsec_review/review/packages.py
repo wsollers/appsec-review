@@ -4,11 +4,11 @@ Lane A: every accepted lead of every family whose normalized reported severity i
 list (default critical, high, unknown), and every KEV-listed advisory lead when
 ``admit_kev`` is set, gets exactly one ``finding_lead`` package, including suppressed and
 duplicate leads; each lead records its ``admission_reasons``. Lane B: ranked review units above
-the cutoff get ``hunt`` packages whose lead menus list every lead in the unit, partitioned and never
-truncated. Lane A leads carry the bounded ``advisory_context``; hunt-menu leads carry the compact
-``advisory_summary``; every lead with a CWE carries ``weaknesses`` blocks (CWE id, name,
-abstraction) from the run-pinned MITRE catalog or, failing that, the accepted
-``reference_intelligence`` facts.
+the cutoff get one ``hunt`` package per share of their source, and every lead of the unit is listed with
+the share it points at, in the package's lead menu or, when that is full, in the unit context. Lane A
+leads carry the bounded ``advisory_context``; hunt-menu leads carry the compact ``advisory_summary``;
+every lead with a CWE carries ``weaknesses`` blocks (CWE id, name, abstraction) from the run-pinned
+MITRE catalog or, failing that, the accepted ``reference_intelligence`` facts.
 
 Schema v4 adds accepted code-graph context (docs/architecture/code-graph-precomputation.md section
 7.5): ``context`` roles ``entry_point``, ``sink``, ``path``, ``guard`` and ``range``;
@@ -40,7 +40,8 @@ once as a *unit context document* (``package-unit-context/1``, canonical JSON un
 A hunt body carries only its partition (``lead_menu``, partition record, per-lead evidence) plus a
 ``unit_context`` reference ``{schema, path, sha256, size_bytes, counts}``; its ``context`` is empty,
 its ``scope`` has no ``source_ids`` and its ``retrieval.entity_ids`` hold only the partition's own
-identities. Consumers read the stored body through :func:`resolve_package_document`, which verifies
+identities. The document also lists the sinks, entry points, campaign rows and leads of the unit in full, also
+those a body has no room for. Consumers read the stored body through :func:`resolve_package_document`, which verifies
 the referenced document and merges it back, so the citable identities are those of schema v6.
 A ``finding_lead`` body keeps its own context entries. When it had to leave something out, the complete list
 of its context entries, coverage gaps and retrieval identities is published the same way and referenced by the
@@ -54,7 +55,7 @@ named gap; a membership or integrity failure raises :class:`IntegrityError`.
 """
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from contextlib import closing
 import copy
@@ -66,6 +67,7 @@ from itertools import zip_longest
 import json
 from pathlib import Path, PurePosixPath
 import re
+import sys
 from typing import Callable, Any
 
 from appsec_review.config.limits import CountLimit, parse_count_limit
@@ -241,11 +243,6 @@ OBLIGATIONS: Mapping[str, tuple[Predicate, ...]] = {
 ADMISSION_BASES = ("reported", "assessed", "either")
 
 
-class _DefaultHuntPartitionSize(int):
-    """Sentinel int(25) distinguishing omitted hunt_menu_partition_size from an explicit caller value."""
-
-
-_DEFAULT_HUNT_MENU_PARTITION_SIZE = _DefaultHuntPartitionSize(25)
 DEFAULT_MAX_LEADS_PER_PACKAGE = 16
 DEFAULT_MAX_OPERATIONS_PER_HUNT_PACKAGE = 10
 
@@ -260,7 +257,6 @@ class PackageSettings:
     hunt_max_units: CountLimit = 8
     hunt_scanner_blind: bool = False
     hunt_unit_keys: tuple[str, ...] = ()
-    hunt_menu_partition_size: int = _DEFAULT_HUNT_MENU_PARTITION_SIZE
     unit_max_files: int = 200
     max_context_entries: int = 64
     max_package_bytes: int = 64 * 1024
@@ -286,7 +282,6 @@ class PackageSettings:
     max_behavior_artifact_bytes: CountLimit = 8 * 1024 * 1024
     max_leads_per_package: int = DEFAULT_MAX_LEADS_PER_PACKAGE
     max_operations_per_hunt_package: int = DEFAULT_MAX_OPERATIONS_PER_HUNT_PACKAGE
-    hunt_max_menu_partitions: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.rank_weights, RankWeights):
@@ -304,7 +299,7 @@ class PackageSettings:
             raise ValueError("exploration_enabled must be a Boolean")
         if type(self.exploration_reserve) is not int or self.exploration_reserve < 1:
             raise ValueError("exploration_reserve must be a positive integer")
-        for name in ("hunt_menu_partition_size", "unit_max_files", "max_context_entries", "max_package_bytes",
+        for name in ("unit_max_files", "max_context_entries", "max_package_bytes",
                      "max_memory_context_entries", "max_callers", "max_view_source_lines", "max_view_bytes"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -336,19 +331,8 @@ class PackageSettings:
                 or not isinstance(self.max_operations_per_hunt_package, int)
                 or not 1 <= self.max_operations_per_hunt_package <= 256):
             raise ValueError("max_operations_per_hunt_package must be between 1 and 256")
-        if self.hunt_max_menu_partitions is not None and (
-                isinstance(self.hunt_max_menu_partitions, bool)
-                or not isinstance(self.hunt_max_menu_partitions, int)
-                or not 0 <= self.hunt_max_menu_partitions <= 10_000):
-            raise ValueError("hunt_max_menu_partitions must be None or an integer between 0 and 10000")
         object.__setattr__(self, "slice_strategies", validate_slice_strategies(self.slice_strategies))
         SliceBudget(self.max_slice_lines, self.max_slice_lines_per_function)
-
-    @property
-    def effective_hunt_max_menu_partitions(self) -> int:
-        if self.hunt_max_menu_partitions is not None:
-            return self.hunt_max_menu_partitions
-        return 1 if type(self.hunt_menu_partition_size) is _DefaultHuntPartitionSize else 0
 
     @property
     def slice_budget(self) -> SliceBudget:
@@ -414,10 +398,8 @@ class PackageSettings:
                 "hunt_unit_keys",
                 "max_leads_per_package",
                 "max_operations_per_hunt_package",
-                "hunt_max_menu_partitions",
             }
         }
-        base["hunt_menu_partition_size"] = int(self.hunt_menu_partition_size)
         base["admit_severities"] = list(self.admit_severities)
         base["slice_strategies"] = list(self.slice_strategies)
         if self.hunt_scanner_blind:
@@ -428,8 +410,6 @@ class PackageSettings:
             base["max_leads_per_package"] = int(self.max_leads_per_package)
         if self.max_operations_per_hunt_package != DEFAULT_MAX_OPERATIONS_PER_HUNT_PACKAGE:
             base["max_operations_per_hunt_package"] = int(self.max_operations_per_hunt_package)
-        if self.hunt_max_menu_partitions not in (None, 1):
-            base["hunt_max_menu_partitions"] = int(self.hunt_max_menu_partitions)
         return base
 
 
@@ -529,9 +509,11 @@ def merge_unit_context(document: Mapping[str, Any], unit_document: Mapping[str, 
 
     ``context`` becomes the document's entries, ``scope.source_ids`` its source identities and
     ``retrieval.entity_ids`` the sorted union of the body's own identities and the document's. The coverage gaps
-    are the body's, which say what it leaves out, and then those only the document lists. The
-    ``unit_context`` reference stays, so a view can show the reference instead of the entries; the entries a
-    finding-lead body embeds itself are named in ``embedded_context``.
+    are the body's, which say what it leaves out, and then those only the document lists. ``campaign_listing``,
+    ``neighborhood_listing`` and ``lead_listing`` are the complete lists of which a hunt body may have room for
+    only a part; the leads are those at the partition's own source. The ``unit_context`` reference stays, so a
+    view can show the reference instead of the entries; the entries a finding-lead body embeds itself are named in
+    ``embedded_context``.
     """
     reference = document.get("unit_context")
     if not isinstance(reference, Mapping):
@@ -555,6 +537,12 @@ def merge_unit_context(document: Mapping[str, Any], unit_document: Mapping[str, 
         merged["embedded_context"] = [[item["role"], item["id"]] for item in document["context"]]
     if "campaign" in unit_document:
         merged["campaign_listing"] = unit_document["campaign"]
+    if document["kind"] == "hunt":
+        if "neighborhood" in unit_document:
+            merged["neighborhood_listing"] = unit_document["neighborhood"]
+        if "scanner_leads" in unit_document:
+            number = document["partition"]["number"]
+            merged["lead_listing"] = [lead for lead in unit_document["scanner_leads"] if lead["partition"] == number]
     return merged
 
 
@@ -1903,6 +1891,14 @@ def lead_record(lead: Lead, component_id: str, build_unit_id: str | None, *,
         "suppression_status": lead.suppression_status if lead.suppression_status in SUPPRESSION_STATES else "unknown",
         "duplicate_of": duplicate, "location_exact": lead.location_exact, "flow_ids": list(lead.flow_ids),
     }
+
+
+def _listed_lead(partition: int, lead: Lead) -> dict[str, Any]:
+    """One scanner lead of a hunted unit as its unit context lists it, with the partition that shows its source."""
+    record = {"partition": partition, "observation_id": lead.observation_id, "lead_family": lead.family,
+              "scanner": lead.scanner, "rule_id": lead.rule_id, "reported_severity": lead.reported_severity,
+              "message": lead.message, "rule_cwe": list(lead.rule_cwe), "path": lead.path, "line": lead.start_line}
+    return {name: value for name, value in record.items() if value is not None}
 
 
 def _evidence(lead: Lead) -> dict[str, Any]:
@@ -3704,6 +3700,25 @@ class _Assembler:
             return section
         return None
 
+    @classmethod
+    def _without_routing_rows(cls, neighborhood: Mapping[str, Any], campaign: Mapping[str, Any] | None, count: int
+                              ) -> tuple[Mapping[str, Any], Mapping[str, Any] | None, Counter, int]:
+        """Copies of a hunt package's neighborhood and campaign area without their ``count`` least valuable rows,
+        the area's first, with the rows dropped per neighborhood section and the number of routing entries dropped."""
+        if not count:
+            return neighborhood, campaign, Counter(), 0
+        left, area = count, dict(campaign) if campaign is not None else None
+        for name in ("entry_points", "functions") if area is not None else ():
+            kept = list(area.get(name) or ())
+            area[name] = kept[:max(0, len(kept) - left)]
+            left -= len(kept) - len(area[name])
+        routes = count - left
+        part, rows = copy.deepcopy(dict(neighborhood)), Counter()
+        while left and (section := cls.trim_neighborhood(part, [])) is not None:
+            rows[section] += 1
+            left -= 1
+        return part, area, rows, routes
+
     def neighborhood_floor(self, record: Mapping[str, Any], lead: Lead) -> frozenset[str]:
         """The rows the byte trim keeps while anything else can go: the sink rows on the anchor lead's line (else
         the nearest sink row), the guard and range rows of those sinks, every entry row and the chain's hops and
@@ -3751,7 +3766,8 @@ class _Assembler:
             gaps.append(ScopeGap("code_graph_neighborhood", subject, "truncated",
                                  f"{total} of {total + kept} neighborhood rows and slice lines omitted to respect max_package_bytes "
                                  f"after the context (by section: {breakdown(rows)})"
-                                 + section_routes(rows, int((neighborhood or {}).get("call_depth") or 1))))
+                                 + section_routes(rows, int((neighborhood or {}).get("call_depth") or 1))
+                                 + ("; omitted_rows.jsonl lists them" if family == "lane_b_hunt" else "")))
         if breached:
             gaps.append(ScopeGap("code_graph_neighborhood", subject, "truncated",
                                  "the anchor floor was cut to respect max_package_bytes: the package no longer carries "
@@ -4503,7 +4519,8 @@ class _Assembler:
 
     # Lane B ---------------------------------------------------------------------------------------
     def unit_context_document(self, unit: Any, context: Sequence[ContextEntry], *,
-                              rest: Sequence[ContextEntry] = (), unlisted_leads: Iterable[str] = (),
+                              rest: Sequence[ContextEntry] = (), leads: Sequence[tuple[int, Lead]] = (),
+                              neighborhood: Mapping[str, Any] | None = None,
                               gaps: Iterable[ScopeGap] = (), campaign: Mapping[str, Any] | None = None,
                               scanner_blind: bool = False) -> UnitContext:
         """The unit-wide material of one hunted unit, published once and referenced by every partition.
@@ -4511,10 +4528,10 @@ class _Assembler:
         ``entity_ids`` are the identities every partition of the unit grants: the unit's source files,
         its context entries and the resolved underlying evidence of context-level control assessments.
         ``context`` are the entries the packages embed too, ``rest`` those beyond ``max_context_entries``: the
-        document lists both, so nothing of the unit is missing from it. ``unlisted_leads`` are the scanner leads the
-        menu has no room for: their identities are granted, so retrieval returns them. ``gaps`` are the unit's
-        coverage gaps and ``campaign`` its area record: the document lists all gaps, functions and entry points and
-        grants the identities of the latter two, also where a partition has no room for them.
+        document lists both, so nothing of the unit is missing from it. ``leads`` are the unit's scanner leads, each
+        with the number of the partition that shows its source, ``gaps`` the unit's coverage gaps, ``campaign`` its
+        area record and ``neighborhood`` its sinks and entry points: the document lists them all and grants the
+        identities of the leads, functions and entry points, also where a partition has no room for them.
         """
         listing = {key: [{name: value for name, value in item.items() if value is not None}
                          for item in campaign.get(key, ())] for key in ("functions", "entry_points")} if campaign else None
@@ -4538,7 +4555,7 @@ class _Assembler:
             source_ids=unit_debug_sids,
             paths=unit_debug_paths,
         )
-        unit_ids = {*unit.source_ids, *op_anchors, *unit_debug_ids, *unlisted_leads,
+        unit_ids = {*unit.source_ids, *op_anchors, *unit_debug_ids, *(lead.observation_id for _, lead in leads),
                     *(item["identity"] for items in (listing or {}).values() for item in items if "identity" in item),
                     *(identity for row in facets["tags"] for identity in row["entity_ids"])}
 
@@ -4570,7 +4587,11 @@ class _Assembler:
                     "context": self.listed_context(everything, control_tier, scanner_blind=scanner_blind),
                     "coverage_gaps": [gap.record() for gap in sorted_gaps(gaps)
                                       if not (scanner_blind and gap.scope.startswith("asr:tool_observation:"))],
-                    **({"campaign": listing} if listing is not None else {})}
+                    **({"campaign": listing} if listing is not None else {}),
+                    **({"neighborhood": {section: list(neighborhood[section]) for section in ("sinks", "entries")}}
+                       if neighborhood is not None else {}),
+                    **({"scanner_leads": [_listed_lead(number, lead) for number, lead in leads]}
+                       if leads and not scanner_blind else {})}
         encoded = canonical_json(document)
         validate_schema(UNIT_CONTEXT_SCHEMA_FILE, document, "package unit context")
         return UnitContext(unit.key, document, encoded)
@@ -4669,8 +4690,6 @@ class _Assembler:
         if outside or outside_sources:
             raise IntegrityError(f"hunt unit {unit.key} reaches outside the first-party scope: leads={outside[:5]} "
                                  f"sources={outside_sources[:5]}")
-        max_menu_parts = self.settings.effective_hunt_max_menu_partitions
-        part_size = int(self.settings.hunt_menu_partition_size)
         # One share of the unit's source per package, and the leads next to the source they point at.
         unit_windows = self.unit_windows.get(unit.key)
         shares: list[tuple[SourceWindow, ...] | None] = [None]
@@ -4679,41 +4698,9 @@ class _Assembler:
         menus: list[list] = [[] for _ in shares]
         for item in [] if scanner_blind else all_leads:
             menus[_share_of(item[0], shares)].append(item)
-        omitted_menu_leads = [0] * len(shares)
-        unlisted_leads: list[str] = []
-        menu_cap_gaps: list[ScopeGap] = []
-        limit = part_size * max_menu_parts
-        for index, found in enumerate(menus):
-            if max_menu_parts <= 0 or len(found) <= limit:
-                continue
-            prioritized = sorted(
-                found,
-                key=lambda item: (
-                    item[0].observation_id in self.admitted_ids,
-                    item[0].duplicate_of is not None,
-                    SEVERITY_ORDER[item[0].reported_severity],
-                    item[0].observation_id,
-                ),
-            )
-            omitted_menu_leads[index] = len(found) - limit
-            unlisted_leads.extend(item[0].observation_id for item in prioritized[limit:])
-            menus[index] = sorted(
-                prioritized[:limit],
-                key=lambda item: (SEVERITY_ORDER[item[0].reported_severity], item[0].observation_id),
-            )
-        menu = [item for found in menus for item in found]
-        if unlisted_leads:
-            menu_cap_gaps.append(
-                ScopeGap(
-                    "lane_b_hunt",
-                    unit.key,
-                    "truncated",
-                    f"{len(menu)} of {len(all_leads)} scanner leads of this unit shown across its packages "
-                    f"(hunt_max_menu_partitions={max_menu_parts}, partition_size={part_size}), those without a lead "
-                    "package of their own first; find with kind tool_observation and locator {\"path\": <file>} "
-                    "lists all of them",
-                )
-            )
+        for found in menus:                      # what a package has no room for goes from the end
+            found.sort(key=lambda item: (item[0].observation_id in self.admitted_ids, item[0].duplicate_of is not None,
+                                         SEVERITY_ORDER[item[0].reported_severity], item[0].observation_id))
         unit_base_context: Sequence[ContextEntry] = unit.context
         if scanner_blind:
             promoted_ids = {
@@ -4731,7 +4718,7 @@ class _Assembler:
         budget = bound - len({(item.role, item.id) for item in unit_base_context})
         graph_context, graph_rest = ([], []) if unit.operation else self.graph.unit_context(unit.paths, budget)
         bounded_entries, bounded_gaps = (
-            ([], []) if scanner_blind else self.bounded_analysis.for_leads([item[0] for item in menu])
+            ([], []) if scanner_blind else self.bounded_analysis.for_leads([lead for lead, *_ in all_leads])
         )
         raw_candidates: tuple[ContextEntry, ...] = (
             *unit_base_context, *graph_context, *bounded_entries,
@@ -4750,7 +4737,6 @@ class _Assembler:
         beyond = context[len(embedded):]
         unit_gaps = [self._cap_gap("lane_b_hunt", unit.key, embedded, beyond,
                                    "unit_context.jsonl lists all of them")] if beyond else []
-        unit_gaps.extend(menu_cap_gaps)
         if unit_windows is not None:
             unit_gaps.extend(self._source_gaps(unit, unit_windows))
         else:
@@ -4802,125 +4788,115 @@ class _Assembler:
         if unit.operation is not None:
             scope_record["operation"] = dict(unit.operation)
         rank = ranked.rank_record()
-        # The unit-wide material is published once (T-5000); every partition references it by hash, so
-        # the byte cap below applies to the partition's own body and a menu of N leads yields
-        # ceil(N / hunt_menu_partition_size) packages unless one partition's own leads exceed the cap.
-        unit_context = self.unit_context_document(unit, embedded, rest=beyond, unlisted_leads=unlisted_leads,
-                                                  gaps=(*unit_gaps, *bounded_gaps, *graph_gaps, *missing),
-                                                  campaign=campaign, scanner_blind=scanner_blind)
+        # The unit-wide material is published once (T-5000); every partition references it by hash, so the byte cap
+        # below applies to the partition's own body. A unit has one package per share of its source: a second one
+        # would show, and bill, the same source again. The document lists what a body has no room for.
+        unit_context = self.unit_context_document(
+            unit, embedded, rest=beyond, neighborhood=neighborhood,
+            leads=[(share, lead) for share, found in enumerate(menus) for lead, *_ in found],
+            gaps=(*unit_gaps, *bounded_gaps, *graph_gaps, *missing), campaign=campaign, scanner_blind=scanner_blind)
         self.unit_contexts[unit.key] = unit_context
+        limit = self.settings.max_package_bytes
+        whole = len(canonical_json([neighborhood, campaign]))
+        _nb, _campaign, trimmed, routing = self._without_routing_rows(neighborhood, campaign, sys.maxsize)
+        all_rows = trimmed.total() + routing
 
-        def render(chunk: list, number: int, count: int, share: int, omitted: int
-                   ) -> tuple[str, bytes, list[ScopeGap]]:
-            key = f"{unit.key}#{number:05d}"
-            following = f"{unit.key}#{number + 1:05d}" if number + 1 < count else None
-            _, chunk_bounded_gaps = ([], []) if scanner_blind else self.bounded_analysis.for_leads(
-                [lead for lead, *_ in chunk]
-            )
-            base_gaps = [*unit_gaps, *chunk_bounded_gaps, *graph_gaps, *missing]
-            if unit_windows is not None:
-                base_gaps.insert(0, self._windows_gap(unit, unit_windows, share))
-            if scanner_blind:
-                base_gaps = [gap for gap in base_gaps if not gap.scope.startswith("asr:tool_observation:")]
-            part_scope = {
-                **scope_record, "partition_key": key,
-                "artifact_ids": [] if scanner_blind else sorted(
-                    {identity for lead, *_ in chunk for identity, role in lead.related if role == "artifact"}
-                ),
-            }
-            if (windows := shares[share]) is not None:
-                part_scope["source_windows"] = [item.record() for item in windows]
-            part_truncation = {"omitted_leads": omitted, "omitted_context": 0, "next_partition": following}
-            package_id, body = self._build(
-                kind="hunt", lead_family=None, scope_record=part_scope,
-                partition=(number, count), rank=rank, menu=chunk, context=context, obligations=OBLIGATIONS["hunt"],
-                gaps=base_gaps, truncation=part_truncation,
-                graph_families=families, graph_shards=graph_shards, graph_scopes=graph_scopes,
-                neighborhood=neighborhood, unit_context=unit_context, campaign=campaign,
-                scanner_blind=scanner_blind)
-            if len(chunk) > 1 or len(body) <= self.settings.max_package_bytes:
-                return package_id, body, []
-            part_nb = copy.deepcopy(dict(neighborhood)) if neighborhood is not None else None
-            part_campaign = copy.deepcopy(dict(campaign)) if campaign is not None else None
-            trimmed_rows: Counter[str] = Counter()
-            trimmed_campaign = 0
-            part_control_tier = 0
-            part_gap_tier = 0
-            has_chunk_control = any(item[0].control_assessment is not None for item in chunk)
-            trim_extra: list[ScopeGap] = []
-            oversize: list[ScopeGap] = []
-            while len(body) > self.settings.max_package_bytes and not oversize:
-                if (
-                    has_chunk_control
-                    and part_control_tier < MAX_CONTROL_ASSESSMENT_TIER
-                    and any(
-                        item[0].control_assessment is not None
-                        and len(canonical_json(compact_control_assessment(item[0].control_assessment, part_control_tier)))
-                        > self.settings.max_package_bytes // 2
-                        for item in chunk
-                    )
-                ):
-                    part_control_tier += 1
-                elif part_nb is not None and (section := self.trim_neighborhood(part_nb, [])) is not None:
-                    trimmed_rows[section] += 1
-                elif part_campaign is not None and (part_campaign["entry_points"] or part_campaign["functions"]):
-                    if part_campaign["entry_points"]:
-                        part_campaign["entry_points"].pop()
-                    else:
-                        part_campaign["functions"].pop()
-                    trimmed_campaign += 1
-                elif has_chunk_control and part_control_tier < MAX_CONTROL_ASSESSMENT_TIER:
-                    part_control_tier += 1
-                elif part_gap_tier < MAX_COVERAGE_GAPS_TIER:
-                    part_gap_tier += 1
-                else:
-                    oversize = [oversize_gap("lane_b_hunt", key, body, self.settings.max_package_bytes)]
-                trim_extra = self.trim_gaps(
-                    "lane_b_hunt", key, Counter(), trimmed_rows, Counter(), control_tier=part_control_tier,
-                    neighborhood=part_nb,
-                )
-                if trimmed_campaign:
-                    trim_extra.append(ScopeGap(
+        def saved(dropped: int) -> int:
+            return whole - len(canonical_json(list(self._without_routing_rows(neighborhood, campaign, dropped)[:2])))
+
+        def render(share: int) -> tuple[str, bytes, list[ScopeGap], list]:
+            found = menus[share]
+            key = f"{unit.key}#{share:05d}"
+            following = f"{unit.key}#{share + 1:05d}" if share + 1 < len(shares) else None
+            source_gaps = [] if unit_windows is None else [self._windows_gap(unit, unit_windows, share)]
+
+            def build(dropped: int = 0, shown: int = len(found), control_tier: int = 0, gap_tier: int = 0,
+                      oversize: Sequence[ScopeGap] = ()) -> tuple[str, bytes, list[ScopeGap], list]:
+                chunk = found[:shown]
+                part_scope = {**scope_record, "partition_key": key, "artifact_ids": sorted(
+                    {identity for lead, *_ in chunk for identity, role in lead.related if role == "artifact"})}
+                if (windows := shares[share]) is not None:
+                    part_scope["source_windows"] = [item.record() for item in windows]
+                part_nb, part_campaign, rows, routes = self._without_routing_rows(neighborhood, campaign, dropped)
+                extra = self.trim_gaps("lane_b_hunt", key, Counter(), rows, Counter(), control_tier=control_tier,
+                                       neighborhood=part_nb)
+                if routes:
+                    extra.append(ScopeGap(
                         "hunting_campaign", key, "truncated",
-                        f"{trimmed_campaign} campaign_area routing entr{'y' if trimmed_campaign == 1 else 'ies'} "
+                        f"{routes} campaign_area routing entr{'y' if routes == 1 else 'ies'} "
                         "omitted to respect max_package_bytes; omitted_rows.jsonl lists them"))
-                part_gaps = compact_coverage_gaps([*base_gaps, *trim_extra], key, part_gap_tier)
-                if part_gap_tier > 0:
-                    trim_extra = [gap for gap in part_gaps if gap.state == "truncated"]
-                part_gaps = [*part_gaps, *oversize]
-                trim_extra = [*trim_extra, *oversize]
+                if shown < len(found):
+                    extra.append(ScopeGap(
+                        "lane_b_hunt", key, "truncated",
+                        f"{shown} of {len(found)} leads of kind tool_observation at this source listed to respect "
+                        "max_package_bytes, those without a lead package of their own first, omitted_rows.jsonl "
+                        "lists the others"))
+                _, lead_gaps = ([], []) if scanner_blind else self.bounded_analysis.for_leads(
+                    [lead for lead, *_ in chunk])
+                gaps = [*unit_gaps, *lead_gaps, *graph_gaps, *missing]
+                if scanner_blind:
+                    gaps = [gap for gap in gaps if not gap.scope.startswith("asr:tool_observation:")]
+                if gap_tier:
+                    # Only what the unit's document has whole; what this package shows and leaves out stays named.
+                    gaps = compact_coverage_gaps(gaps, key, gap_tier)
+                    extra = [*(gap for gap in gaps if gap.state == "truncated"), *extra]
+                    gaps = [*source_gaps, *(gap for gap in gaps if gap.state != "truncated"), *extra]
+                else:
+                    gaps = [*source_gaps, *gaps, *extra]
                 package_id, body = self._build(
                     kind="hunt", lead_family=None, scope_record=part_scope,
-                    partition=(number, count), rank=rank, menu=chunk, context=context, obligations=OBLIGATIONS["hunt"],
-                    gaps=part_gaps, truncation=part_truncation,
+                    partition=(share, len(shares)), rank=rank, menu=chunk, context=context,
+                    obligations=OBLIGATIONS["hunt"], gaps=[*gaps, *oversize],
+                    truncation={"omitted_leads": len(found) - shown, "omitted_context": 0, "next_partition": following},
                     graph_families=families, graph_shards=graph_shards, graph_scopes=graph_scopes,
                     neighborhood=part_nb, unit_context=unit_context, campaign=part_campaign,
-                    scanner_blind=scanner_blind, control_tier=part_control_tier)
-            return package_id, body, trim_extra
+                    scanner_blind=scanner_blind, control_tier=control_tier)
+                return package_id, body, [*extra, *oversize], chunk
 
-        def split(chunk: list, share: int) -> list[list]:
-            # include the non-final continuation pointer
-            if len(chunk) <= 1:
-                return [chunk]
-            _identity, body, _trim_extra = render(chunk, 99_997, 99_999, share, omitted_menu_leads[share])
-            if len(body) <= self.settings.max_package_bytes:
-                return [chunk]
-            middle = len(chunk) // 2
-            return split(chunk[:middle], share) + split(chunk[middle:], share)
+            built = build()
+            if len(built[1]) <= limit:
+                return built
+            assessments = [lead.control_assessment for lead, *_ in found if lead.control_assessment is not None]
+            control_tier = 0
+            while (len(built[1]) > limit and control_tier < MAX_CONTROL_ASSESSMENT_TIER
+                   and any(len(canonical_json(compact_control_assessment(item, control_tier))) > limit // 2
+                           for item in assessments)):
+                control_tier += 1
+                built = build(control_tier=control_tier)
+            # Routing rows go before leads: the leads are about the source this package shows.
+            dropped = excess = 0
+            while (over := len(built[1]) - limit) > 0 and dropped < all_rows:
+                excess += over
+                dropped = bisect_left(range(all_rows), excess, key=saved)
+                built = build(dropped, control_tier=control_tier)
+            if len(built[1]) <= limit:
+                return built
+            shown = len(found)
+            if shown > 1:
+                shown = max(1, bisect_right(range(1, shown + 1), limit,
+                                            key=lambda count: len(build(all_rows, count, control_tier)[1])))
+                built = build(all_rows, shown, control_tier)
+                if len(built[1]) <= limit:
+                    return built
+            while assessments and control_tier < MAX_CONTROL_ASSESSMENT_TIER:
+                control_tier += 1
+                built = build(all_rows, shown, control_tier)
+                if len(built[1]) <= limit:
+                    return built
+            for gap_tier in range(1, MAX_COVERAGE_GAPS_TIER + 1):
+                built = build(all_rows, shown, control_tier, gap_tier)
+                if len(built[1]) <= limit:
+                    return built
+            return build(all_rows, shown, control_tier, MAX_COVERAGE_GAPS_TIER,
+                         [oversize_gap("lane_b_hunt", key, built[1], limit)])
 
-        chunks: list[tuple[list, int, int]] = []         # leads, source share, leads of the share left out
-        for share, found in enumerate(menus):
-            parts = [[]] if scanner_blind else [chunk for offset in range(0, max(1, len(found)), part_size)
-                                                for chunk in split(found[offset:offset + part_size], share)]
-            chunks.extend((chunk, share, 0) for chunk in parts[:-1])
-            chunks.append((parts[-1], share, omitted_menu_leads[share]))
         self.extra_gaps.extend((*unit_gaps, *bounded_gaps))
         packages = []
-        for number, (chunk, share, omitted) in enumerate(chunks):
-            package_id, body, trim_extra = render(chunk, number, len(chunks), share, omitted)
+        for share in range(len(shares)):
+            package_id, body, trim_extra, chunk = render(share)
             self.extra_gaps.extend(trim_extra)
-            packages.append(Package(package_id, "hunt", "hunt", None, f"{unit.key}#{number:05d}",
-                                    tuple(sorted(item[0].observation_id for item in chunk)), unit.key, body,
+            packages.append(Package(package_id, "hunt", "hunt", None, f"{unit.key}#{share:05d}",
+                                    tuple(sorted(lead.observation_id for lead, *_ in chunk)), unit.key, body,
                                     unit_context))
         work_finished()
         return packages
@@ -4991,7 +4967,7 @@ def audit_membership(collection: LeadCollection, packages: Iterable[Package],
 
 def audit_hunts(hunted: Iterable[RankedUnit], packages: Iterable[Package], *,
                 scanner_blind: bool = False) -> dict[str, Any]:
-    """Every lead of a hunted unit appears in exactly one of its menu partitions; none is invented."""
+    """Every lead of a hunted unit is in the menu of one partition or counted as omitted there; none is invented."""
     if scanner_blind:
         by_unit: dict[str, list[Package]] = defaultdict(list)
         for package in packages:

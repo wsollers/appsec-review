@@ -188,7 +188,6 @@ class PackageAssemblySettings:
     """Package assembly bounds (review-package contract gates 3-6); admission and the hunt cutoff
     come from ``lanes.lead_admission`` and ``lanes.hunt_max_units``."""
 
-    hunt_menu_partition_size: int
     unit_max_files: int
     max_context_entries: int
     max_package_bytes: int
@@ -214,7 +213,6 @@ class PackageAssemblySettings:
     lead_cluster_lines: int = 8
     max_leads_per_package: int = 16
     max_operations_per_hunt_package: int = 10
-    hunt_max_menu_partitions: int = 1
 
 
 #: Job totals that follow the queued work when they are ``"all"``; an integer is an explicit cost ceiling.
@@ -661,8 +659,6 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
         document["packages"].pop("max_leads_per_package", None)
     if settings.packages.max_operations_per_hunt_package == 10:
         document["packages"].pop("max_operations_per_hunt_package", None)
-    if settings.packages.hunt_max_menu_partitions == 1:
-        document["packages"].pop("hunt_max_menu_partitions", None)
     if "first_check" in document:
         for name in ("admit_not_real", "outage_fallback_model"):
             if not getattr(settings.first_check, name):
@@ -878,24 +874,25 @@ def _poc(value: object, enabled_providers: tuple[str, ...]) -> PocSettings:
     )
 
 
-_RETIRED_ATTACK_CHAIN_KEYS: dict[str, bool] = {
-    "max_challenge_cells": False,
-    "max_queries": True,
-    "max_turns": True,
+# Settings that only frozen snapshots still have, by table; the value says whether 0 is refused.
+_RETIRED_KEYS: dict[str, dict[str, bool]] = {
+    "attack_chains": {"max_challenge_cells": False, "max_queries": True, "max_turns": True},
+    "packages": {"hunt_max_menu_partitions": False, "hunt_menu_partition_size": True},
 }
 
 
 def parse_frozen_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecurityReviewSettings:
-    """Parse frozen run-snapshot inference settings, stripping valid retired pre-8a016cff operational keys."""
-    if isinstance(value, Mapping):
-        chains = value.get("attack_chains")
-        if isinstance(chains, Mapping) and (set(chains) & set(_RETIRED_ATTACK_CHAIN_KEYS)):
-            for key, strictly_positive in _RETIRED_ATTACK_CHAIN_KEYS.items():
-                if key in chains:
-                    item = chains[key]
-                    if type(item) is not int or (item <= 0 if strictly_positive else item < 0):
-                        raise ValueError(f"jobs.job_inference_security_review.settings.attack_chains.{key} is invalid")
-            value = {**value, "attack_chains": {k: v for k, v in chains.items() if k not in _RETIRED_ATTACK_CHAIN_KEYS}}
+    """Parse frozen run-snapshot inference settings, stripping valid retired operational keys."""
+    for name, retired in _RETIRED_KEYS.items() if isinstance(value, Mapping) else ():
+        table = value.get(name)
+        if not isinstance(table, Mapping) or retired.keys().isdisjoint(table):
+            continue
+        for key, strictly_positive in retired.items():
+            if key in table:
+                item = table[key]
+                if type(item) is not int or (item <= 0 if strictly_positive else item < 0):
+                    raise ValueError(f"jobs.job_inference_security_review.settings.{name}.{key} is invalid")
+        value = {**value, name: {key: item for key, item in table.items() if key not in retired}}
     return parse_inference_review_settings(value)
 
 
@@ -966,19 +963,17 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
 
     field = f"{_PREFIX}.packages"
     packages_value = _table(settings["packages"], field, {
-        "hunt_menu_partition_size", "unit_max_files", "max_context_entries", "max_package_bytes",
+        "unit_max_files", "max_context_entries", "max_package_bytes",
         "max_page_size", "max_pages", "max_depth", "max_memory_context_entries", "max_callers", "caller_depth",
         "max_view_bytes", "max_view_source_lines", "max_view_type_declarations",
         "slice_strategies", "max_slice_lines", "max_slice_lines_per_function"},
         {"max_operation_records", "max_behavior_artifact_bytes", "lead_cluster_lines",
-         "max_leads_per_package", "max_operations_per_hunt_package", "hunt_max_menu_partitions"})
+         "max_leads_per_package", "max_operations_per_hunt_package"})
     slice_strategies = packages_value["slice_strategies"]
     if not isinstance(slice_strategies, list):
         raise ValueError(f"{field}.slice_strategies must be an array of strategy names")
     max_slice_lines = _int(packages_value["max_slice_lines"], f"{field}.max_slice_lines", 1, 2000)
     packages = PackageAssemblySettings(
-        hunt_menu_partition_size=_int(packages_value["hunt_menu_partition_size"],
-                                      f"{field}.hunt_menu_partition_size", 1, 10_000),
         unit_max_files=_int(packages_value["unit_max_files"], f"{field}.unit_max_files", 1, 100_000),
         max_context_entries=_int(packages_value["max_context_entries"], f"{field}.max_context_entries", 1, 10_000),
         max_package_bytes=_int(packages_value["max_package_bytes"], f"{field}.max_package_bytes", 1, 16 * 1024 * 1024),
@@ -1006,13 +1001,7 @@ def parse_inference_review_settings(value: Mapping[str, Any]) -> InferenceSecuri
                                    f"{field}.max_leads_per_package", 1, LEAD_ACCOUNTING_CEILING),
         max_operations_per_hunt_package=_int(packages_value.get("max_operations_per_hunt_package", 10),
                                              f"{field}.max_operations_per_hunt_package", 1, 256),
-        hunt_max_menu_partitions=_int(packages_value.get("hunt_max_menu_partitions", 1),
-                                      f"{field}.hunt_max_menu_partitions", 0, 10_000),
     )
-    if packages.hunt_menu_partition_size > LEAD_ACCOUNTING_CEILING:
-        raise ValueError(f"{field}.hunt_menu_partition_size must not exceed {LEAD_ACCOUNTING_CEILING}: every lead "
-                         "of a package needs one red-discovery-result/1 lead accounting entry")
-
     field = f"{_PREFIX}.budgets"
     if isinstance(settings["budgets"], Mapping) and "max_cost_usd" in settings["budgets"]:
         raise ValueError(f"{field}.max_cost_usd is not supported: model results report tokens, not cost; "

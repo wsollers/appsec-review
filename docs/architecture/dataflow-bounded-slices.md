@@ -233,9 +233,10 @@ artifact identities and the resolved evidence of the leads' control assessments)
 `input_fingerprint` still covers the whole scope, every shard and the unit context hash, and the
 package id is still the hash of the body, so the reference is part of the package identity and of
 the cell reuse `basis`: a partition whose leads and unit context are unchanged keeps its basis.
-`split()` measures the partition body alone, so a menu of N leads yields
-ceil(N / `hunt_menu_partition_size`) packages unless a single partition's own leads exceed
-`max_package_bytes`. Lead-lane bodies that are shown whole keep `unit_context: null`: their context is local to the
+`max_package_bytes` bounds the partition body alone. A unit has one package per share of its source,
+however many leads point at it: a second package would show the same source again. The unit context
+document also holds the unit's whole neighborhood, campaign record and lead list; what a body has no
+room for is in the view's `omitted_rows.jsonl`. Lead-lane bodies that are shown whole keep `unit_context: null`: their context is local to the
 defect-site package, which can contain several leads. A lead-lane body that a bound cuts references a document of the
 same form with everything it had before the cut.
 

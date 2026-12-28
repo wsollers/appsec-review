@@ -858,6 +858,8 @@ RETIRED_OPERATIONAL_SETTINGS: tuple[OperationalSetting, ...] = (
     OperationalSetting('job_inference_security_review', ('settings', 'attack_chains', 'max_challenge_cells'), category='coverage', value_type='nonnegative_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'attack_chains', 'max_queries'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'attack_chains', 'max_turns'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'packages', 'hunt_max_menu_partitions'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'packages', 'hunt_menu_partition_size'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'triage', 'max_leads'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_language_build', ('settings', 'artifact_count_limit'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_language_build', ('settings', 'wasm', 'workspace_file_limit'), category='coverage', value_type='positive_integer'),

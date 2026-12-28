@@ -80,7 +80,8 @@ MAX_TYPE_LINES = 30
 SANITIZED_KEYS = frozenset({"package_id", "manifest_sha256", "input_fingerprint", "run_id"})
 DECLARATION_KINDS = frozenset({"CXXRecordDecl", "RecordDecl", "EnumDecl", "TypedefDecl", "TypeAliasDecl",
                                "ClassTemplateDecl", "ClassDecl", "StructDecl"})
-# Sections trimmed first when the view exceeds its byte budget; the lead, source and sinks are never trimmed.
+# Sections trimmed first when the view exceeds its byte budget. Source and sinks are never trimmed, nor is the lead of
+# a finding-lead package; the scanner leads of a hunt package go last of all.
 TRIM_ORDER = ("other", "tags", "model", "memory", "corroboration", "callees", "callers", "flows", "entries", "guards",
               "ranges")
 UNIT_CONTEXT_FILE = "unit_context.jsonl"
@@ -319,10 +320,8 @@ class _Builder:
                      "function": function.get("name") if number == 0 else None}
             if location.get("path"):
                 self.locator_paths.add(str(location["path"]))
-                if lead.get("lead_family") == "secret" and location.get("start_line"):
-                    start = int(location["start_line"])
-                    self.secret_lines.setdefault(str(location["path"]), []).append(
-                        (start, max(start, int(location.get("end_line") or start))))
+                if lead.get("lead_family") == "secret":
+                    self._hide_secret(location)
             row = {"ref": ref, "family": lead.get("lead_family"), "scanner": lead.get("scanner"),
                    "rule": lead.get("rule_id"), "severity": lead.get("reported_severity"),
                    "native_severity": lead.get("native_severity"), "message": lead.get("message"),
@@ -363,6 +362,30 @@ class _Builder:
             if lead.get("control_assessment"):
                 row["control_assessment"] = lead["control_assessment"]
             rows.append(row)
+        return rows
+
+    def _hide_secret(self, location: Mapping[str, Any]) -> None:
+        if location.get("path") and location.get("start_line"):
+            start = int(location["start_line"])
+            self.secret_lines.setdefault(str(location["path"]), []).append(
+                (start, max(start, int(location.get("end_line") or start))))
+
+    def paged_leads(self) -> list[dict[str, Any]]:
+        """The scanner leads at a hunt package's source that its menu has no room for."""
+        listed = {str(lead["observation_id"]) for lead in self.package.get("lead_menu", ())}
+        rows = []
+        for lead in self.package.get("lead_listing", ()):
+            if lead["observation_id"] in listed:
+                continue
+            path = lead.get("path")
+            if path:
+                self.locator_paths.add(str(path))
+            if lead["lead_family"] == "secret":
+                self._hide_secret(self.location(str(lead["observation_id"])) or {})
+            rows.append({"section": "leads", "ref": lead["observation_id"], "family": lead["lead_family"],
+                         "scanner": lead.get("scanner"), "rule": lead.get("rule_id"),
+                         "severity": lead.get("reported_severity"), "message": lead.get("message"),
+                         "cwe": list(lead.get("rule_cwe", ())), "where": {"path": path, "line": lead.get("line")}})
         return rows
 
     def source_rows(self, leads: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
@@ -1878,6 +1901,14 @@ def campaign_rows_left_out(package: Mapping[str, Any]) -> list[dict[str, Any]]:
     return left_out
 
 
+def neighborhood_rows_left_out(package: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The sinks and entry points of a hunted unit that the package's body has no room for."""
+    neighborhood = package.get("neighborhood") or {}
+    return [{"section": section, **row} for section, rows in (package.get("neighborhood_listing") or {}).items()
+            for shown in [{item["ref"] for item in neighborhood.get(section, ())}]
+            for row in rows if row["ref"] not in shown]
+
+
 _TOOL_OBS_PREFIX = "asr:tool_observation:"
 _SCANNER_CONTEXT_ROLES = frozenset(
     {"bounded_analysis", "for_leads", "corroborating_findings", "corroboration", "duplicate_of"}
@@ -1908,6 +1939,7 @@ def _without_scanner_route(gap: Mapping[str, Any]) -> dict[str, Any]:
 def _sanitize_package_for_blind_view(package: Mapping[str, Any]) -> dict[str, Any]:
     sanitized = dict(package)
     sanitized["lead_menu"] = []
+    sanitized.pop("lead_listing", None)
     sanitized["lead_family"] = None
     if "rule_predicates" in sanitized:
         sanitized["rule_predicates"] = []
@@ -1950,7 +1982,8 @@ def _sanitize_package_for_blind_view(package: Mapping[str, Any]) -> dict[str, An
         sanitized["embedded_context"] = [
             item for item in sanitized["embedded_context"] if not _has_tool_observation_ref(item)]
     if "coverage_gaps" in sanitized:
-        sanitized["coverage_gaps"] = [_without_scanner_route(gap) for gap in sanitized["coverage_gaps"]]
+        sanitized["coverage_gaps"] = [
+            gap for gap in map(_without_scanner_route, sanitized["coverage_gaps"]) if gap["reason"]]
     if isinstance(sanitized.get("neighborhood"), Mapping):
         nb = dict(sanitized["neighborhood"])
         nb["corroboration"] = []
@@ -2029,6 +2062,7 @@ def build_view(
     builder = _Builder(package, core, limits)
     nb = builder.neighborhood
     leads = builder.leads()
+    paged = builder.paged_leads()
     source, source_gaps = builder.source_rows(leads)
     scope = package.get("scope", {})
     partition_key = str(scope.get("partition_key", ""))
@@ -2087,7 +2121,7 @@ def build_view(
                           **({"control_assessment": entry["control_assessment"]}
                              if entry.get("control_assessment") is not None else {})})
 
-    own_lines = own_lines_of(package, source, leads)
+    own_lines = own_lines_of(package, source, [*leads, *paged])
     context_listing = list_context(unit_rows, own_lines)
     unit_rows = list(context_listing.rows)
     if scanner_blind and unit_reference is not None:
@@ -2214,7 +2248,7 @@ def build_view(
     if nb.get("build") is None and package.get("kind") == "finding_lead":
         pass                                      # a missing build summary is already a stored build_provenance gap
     omitted: dict[str, int] = {}
-    omitted_rows = campaign_rows_left_out(package)
+    omitted_rows = [*paged, *neighborhood_rows_left_out(package), *campaign_rows_left_out(package)]
 
     texts: dict[str, str] = {}
 
@@ -2395,9 +2429,11 @@ def build_view(
         while excess > 0:
             section = next((name for name in TRIM_ORDER
                             if rows[name] or (name == "memory" and build_debug_items)), None)
-            if section is None:
+            if section is None and package.get("kind") == "hunt" and leads:
+                section, item = "leads", leads.pop()
+            elif section is None:
                 break
-            if section == "memory" and build_debug_items:
+            elif section == "memory" and build_debug_items:
                 ref, fields = build_debug_items.pop()
                 section, item = "compiled_debug_layouts", {"ref": ref, **fields}
             else:
@@ -2473,7 +2509,7 @@ def _audit_document_leaks(value: Any, prefix: str, leaks: set[str], *, is_view: 
             field_path = _join_audit_path(prefix, key)
             if key.startswith(_TOOL_OBS_PREFIX):
                 leaks.add(field_path)
-            if key == "lead_menu" and item:
+            if key in {"lead_menu", "lead_listing", "scanner_leads"} and item:
                 leaks.add(field_path)
             elif is_view and prefix in {"view", ""} and key == "leads" and item:
                 leaks.add(field_path)

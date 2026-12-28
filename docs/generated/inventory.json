@@ -24629,7 +24629,6 @@
         },
         "packages": {
           "caller_depth": 2,
-          "hunt_menu_partition_size": 25,
           "lead_cluster_lines": 8,
           "max_behavior_artifact_bytes": "all",
           "max_callers": 16,

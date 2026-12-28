@@ -975,8 +975,11 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         )
         positions = {unit_row["unit_key"]: unit_row["position"] for unit_row in assembly.manifest["units"]}
         leads = [lead for package in assembly.packages for lead in package.document()["lead_menu"]]
-        fallback = {normalize_cwe(cwe) for lead in leads for cwe in lead.get("rule_cwe", ())}
-        if any(lead.get("lead_family") == "dependency_advisory" for lead in leads):
+        # The leads a hunt package lists without a menu entry can be cited as well.
+        citable = [*leads, *(lead for context in assembly.unit_contexts
+                             for lead in context.document.get("scanner_leads", ()))]
+        fallback = {normalize_cwe(cwe) for lead in citable for cwe in lead.get("rule_cwe", ())}
+        if any(lead.get("lead_family") == "dependency_advisory" for lead in citable):
             fallback.add("CWE-1395")
         _vocabulary, crosswalk = _taxonomy(repo(unit))
         fallback |= {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -56,7 +57,7 @@ from tests.config_support import toml_document
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = SchemaSet(REPO_ROOT / SCHEMA_DIRECTORY)
 EXPECTED_PRE_520A924_SEMANTIC_SHA256 = "46f8c5035a2837d307402d9319a884153a2157d8c534dda7e594a43e05378f7a"
-EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "93b7bbde721b3898a135de2bfde20c5d7dbca2b6869be27cb6bc59fa7a07eac0"
+EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "898918d174f216e0074b1a257c7fee9c173798e3e22e028d549f56d49ccf2e03"
 
 
 def _raw_inference_settings() -> dict:
@@ -242,7 +243,11 @@ def test_default_policy_and_semantic_hashes_unchanged_and_conflict_stays_r3() ->
     pre_520_raw["triage"]["max_leads"] = 5000
     pre_520_raw["routing"]["persona_rule"] = "persona-routing/1"
     pre_520_raw["poc_candidates"] = {"accept_partly": False, "risk_ratings": ["medium", "high", "critical"]}
-    assert semantic_settings_sha256(parse_inference_review_settings(pre_520_raw)) == EXPECTED_PRE_520A924_SEMANTIC_SHA256
+    pre_520_view = semantic_settings_view(parse_inference_review_settings(pre_520_raw))
+    # A hunt package then had a fixed number of leads.
+    pre_520_view["settings"]["packages"]["hunt_menu_partition_size"] = 25
+    encoded = json.dumps(pre_520_view, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    assert hashlib.sha256(encoded).hexdigest() == EXPECTED_PRE_520A924_SEMANTIC_SHA256
 
     claim = _make_claim("default-off")
     red_id, blue_id, ver_id, judge_id = (_cell_id(f"default-{n}") for n in ("red", "blue", "ver", "judge"))

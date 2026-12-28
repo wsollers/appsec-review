@@ -69,7 +69,7 @@ Missing optional build context adds a named gap and no artifact grant.
 |---|---|
 | `run_id`, `manifest_sha256`, `target_snapshot` | `resolve_accepted_manifest` and `load_verified_manifest` in `retrieval/core.py` and `retrieval/index.py`; verify each shard and the source snapshot before assembly. |
 | `scope`, `source_ids`, `artifact_ids` | Catalog component, source, build-unit and artifact entities; `find`, `query_artifacts`. No synthetic trust boundary: use `null` until an accepted producer provides it. On a hunt package (v7) `scope` has no `source_ids`: the unit's source identities are in the referenced unit context document. |
-| `unit_context` (v7) | `{schema, path, sha256, size_bytes, counts}`: the hash-pinned reference to the unit's context document (`package-unit-context/2`, `unit-context/<sha256>.json` beside the packages), published once per hunted unit and listed in the manifest under `unit_contexts`. It holds the unit's `context` entries, `scope.source_ids`, unit-wide `entity_ids` and, from `/2`, the unit's collation `facets` ([collation-pass.md](collation-pass.md)); the body's `context` is empty and its `retrieval.entity_ids` are the partition's own. The document also lists every coverage gap of the unit and every function and entry point of its campaign area. A finding-lead package has such a document as soon as `max_context_entries` or `max_package_bytes` cuts anything from it: written before the first cut, it lists every context entry (tags by name), evidence gap and granted identity. `null` on a finding-lead package that is shown whole. Consumers read the body through `resolve_package_document`, which verifies and merges the document back ([dataflow-bounded-slices.md](dataflow-bounded-slices.md), "Package, view and manifest"). |
+| `unit_context` (v7) | `{schema, path, sha256, size_bytes, counts}`: the hash-pinned reference to the unit's context document (`package-unit-context/2`, `unit-context/<sha256>.json` beside the packages), published once per hunted unit and listed in the manifest under `unit_contexts`. It holds the unit's `context` entries, `scope.source_ids`, unit-wide `entity_ids` and, from `/2`, the unit's collation `facets` ([collation-pass.md](collation-pass.md)); the body's `context` is empty and its `retrieval.entity_ids` are the partition's own. The document also lists every coverage gap of the unit, every neighborhood row, every scanner lead with the partition that shows its source, and every function and entry point of its campaign area. A finding-lead package has such a document as soon as `max_context_entries` or `max_package_bytes` cuts anything from it: written before the first cut, it lists every context entry (tags by name), evidence gap and granted identity. `null` on a finding-lead package that is shown whole. Consumers read the body through `resolve_package_document`, which verifies and merges the document back ([dataflow-bounded-slices.md](dataflow-bounded-slices.md), "Package, view and manifest"). |
 | `lead_menu` | `review/lead_families.py`: one versioned rule per lead family (see gate 3). Source-SAST and CodeQL reuse `normalize_reported_severity` and the accepted `scanner_correlation` lead facts of `indexing/sast.py` for suppression, duplicate and flow identities. Each lead keeps its accepted identity, scanner, rule, bounded `message`, `rule_cwe` (from the scanner's CWE fields or its SARIF rule and result tags, else from the CERT rule; `retrieval/rule_tags.py`, `review/cert_weaknesses.py`), native severity, reported severity, `severity_rule` and `severity_basis`. `severity_record` preserves the original values, any audited assessment and reason, the effective value, and any unresolved triage gap. |
 | `lead_menu[].advisory_context` (lane A only) | `review/advisories.py` over the accepted `dependency_advisories` facts that cite the lead's observation: up to three advisories, each with the OSV summary, fixed versions and aliases; CVE ids; NVD records (status, dates, bounded description, CWEs, up to six CVSS metrics with family, version, vector, base score and severity); KEV entries (listed, date added, due date, ransomware use, name); EPSS entries (score, percentile, score date); per-join status; the snapshot id and staleness of each feed; and the fact's gaps. `null` when no accepted fact cites the lead. Reference context only (R3: indirect for every predicate). |
 | `lead_menu[].advisory_summary` | The compact form on every lead (the only advisory form on hunt menus): CVE ids, KEV flag (`null` when unknown), highest EPSS percentile and max CVSS base score; `null` without an advisory fact. |
@@ -441,12 +441,16 @@ The three view bounds live next to the package bounds:
    missing signal is `unknown` with reason `producer_unavailable`, `no_record` or
    `feed_unavailable`, never zero; a unit without advisory leads scores a true zero for both
    advisory signals. With `hunt_max_units = "all"` every unit receives hunt packages in this
-   order; under an integer every unit beyond it is a `skipped` gap with reason `below_hunt_cutoff`. A hunt menu
-   lists every lead of its unit by reported severity then identity, and embeds no source or raw
-   scanner output. Menus split into numbered partitions by `hunt_menu_partition_size` and then
-   by `max_package_bytes`; `next_partition` names the following partition key. Context beyond
+   order; under an integer every unit beyond it is a `skipped` gap with reason `below_hunt_cutoff`. A unit
+   has one hunt package per share of its source (`max_view_source_lines`), and `next_partition` names
+   the following one. Its menu lists the leads at that source, those without a finding-lead package of
+   their own first, then by reported severity and identity, and embeds no source or raw scanner
+   output. There is no fixed number of leads per package. When a body exceeds `max_package_bytes`,
+   neighborhood and campaign routing rows go first and only as many as needed, then leads from the
+   end of the menu; the unit context document keeps all of them, the view lists what is left out in
+   `omitted_rows.jsonl`, and a `truncated` gap of the package names each cut with its count. Context beyond
    `max_context_entries`, or beyond the byte bound of a single-lead package, is omitted with a
-   `truncated` gap and `omitted_context`. Leads are never truncated or dropped, and one lead never
+   `truncated` gap and `omitted_context`. Leads are never dropped, and one lead never
    fails the step: a package that still exceeds the bound with a single lead and nothing left to
    omit is written at its size. A `partial` gap (`package_size` for a finding lead, `lane_b_hunt`
    for a hunt partition) names its largest part, the lane step counts such packages in
@@ -463,8 +467,8 @@ The three view bounds live next to the package bounds:
 5. Form the expected set `E` of all admitted leads (by severity or KEV listing), including
    suppressed and duplicate IDs, and `F` from finding-lead packages. Require `E ⊆ F` per family and
    severity, exactly one package
-   per ID, and no invented ID. Each hunted unit's partitions list every lead of the unit exactly
-   once; the leads of a unit below the cutoff are accounted for by its `below_hunt_cutoff` gap.
+   per ID, and no invented ID. Each hunted unit's context document lists every lead of the unit exactly
+   once, with the partition that shows its source; the leads of a unit below the cutoff are accounted for by its `below_hunt_cutoff` gap.
    Any violation raises `IntegrityError`.
 6. Publish a run-owned manifest (`appsec-review/review-package-manifest/1`) listing every
    package id, kind, lane, family, partition, SHA-256 and size; the accepted input shard hashes;

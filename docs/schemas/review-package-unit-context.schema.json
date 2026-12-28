@@ -112,8 +112,39 @@
         "entry_points": {"type": "array", "items": {"$ref": "#/$defs/campaign_row"}}
       }
     },
+    "neighborhood": {
+      "description": "Every sink and entry point of the hunted unit's neighborhood (since assemble-review-packages/18); a partition's neighborhood may have room for only some of them.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sinks", "entries"],
+      "properties": {
+        "sinks": {"type": "array", "items": {"$ref": "#/$defs/neighborhood_row"}},
+        "entries": {"type": "array", "items": {"$ref": "#/$defs/neighborhood_row"}}
+      }
+    },
+    "scanner_leads": {
+      "description": "Every scanner lead of the hunted unit (since assemble-review-packages/18) with the number of the partition that shows its source, in that partition's order: those without a lead package of their own first. A partition's lead_menu may have room for only the first of them. Absent without leads and in a scanner-blind hunt.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["partition", "observation_id", "lead_family", "rule_cwe"],
+        "properties": {
+          "partition": {"type": "integer", "minimum": 0},
+          "observation_id": {"$ref": "#/$defs/identity"},
+          "lead_family": {"type": "string", "minLength": 1},
+          "scanner": {"type": "string"},
+          "rule_id": {"type": "string"},
+          "reported_severity": {"type": "string"},
+          "message": {"type": "string"},
+          "rule_cwe": {"type": "array", "items": {"type": "string"}},
+          "path": {"type": "string"},
+          "line": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
     "entity_ids": {
-      "description": "The unit-wide retrieval grant: the unit's source files, its context entries and the resolved underlying evidence of context-level control assessments. A package's retrieval.entity_ids is the sorted union of its own identities and these.",
+      "description": "The unit-wide retrieval grant: the unit's source files, its context entries, its scanner leads and the resolved underlying evidence of context-level control assessments. A package's retrieval.entity_ids is the sorted union of its own identities and these.",
       "$ref": "#/$defs/identities"
     }
   },
@@ -121,6 +152,16 @@
     "sha": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "identity": {"type": "string", "pattern": "^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$"},
     "identities": {"type": "array", "items": {"$ref": "#/$defs/identity"}, "uniqueItems": true},
+    "neighborhood_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ref", "line", "summary"],
+      "properties": {
+        "ref": {"$ref": "#/$defs/identity"},
+        "line": {"type": ["integer", "null"]},
+        "summary": {"type": "string"}
+      }
+    },
     "campaign_row": {
       "type": "object",
       "additionalProperties": false,

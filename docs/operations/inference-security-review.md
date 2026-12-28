@@ -1046,13 +1046,14 @@ When the run has accepted `graph` shards (`job_code_graph_index`):
   unit's sink and entry-point facts. `retrieval.graph_families` lists the accepted families and
   `retrieval.graph_scopes` the CodeQL scope ids they belong to.
 - **Hunt unit context (T-5000).** A hunted unit's material that every partition shares (its bounded
-  `context` entries, including the graph facts above, its source identities and the unit-wide
-  retrieval grant) is written once per unit to `assembly/unit-context/<sha256>.json`
+  `context` entries, including the graph facts above, its neighborhood and campaign rows, its scanner
+  leads, its source identities and the unit-wide retrieval grant) is written once per unit to `assembly/unit-context/<sha256>.json`
   (`package-unit-context/2`) and listed in the package manifest under `unit_contexts`. Each hunt
   package body holds only its own partition and a `unit_context` reference (`path`, `sha256`,
-  `size_bytes`, `counts` of entries, files and entities), so `packages.hunt_menu_partition_size`
-  decides the package count: a unit of N leads yields ceil(N / size) packages, and
-  `packages.max_package_bytes` bounds the partition body alone. A package of one lead that stays
+  `size_bytes`, `counts` of entries, files and entities), so `packages.max_package_bytes` bounds the
+  partition body alone. The source decides the package count: a unit has one package per share of it
+  (`packages.max_view_source_lines`), and leads that do not fit beside that source are listed in the
+  view's `omitted_rows.jsonl`. A package of one lead that stays
   above it after every cut is published at its size: it carries a `package_size` gap, the lane step
   counts it in `packages_above_max_bytes`, and an `INFERENCE_REVIEW_PACKAGE_ABOVE_MAX_BYTES` event
   names its largest part. A lead package that is cut gets such a
@@ -1063,7 +1064,9 @@ When the run has accepted `graph` shards (`job_code_graph_index`):
   grant and the citable identities are those of the resolved package, so `find`, `search` and
   citations behave as before. Smoke-cpp run `2026-11-14-0003` is the measured case: one 1,077-lead
   unit at partition size 25 produced 505 near-cap packages of 1 to 3 leads because each body
-  carried about 59 KB of identical unit context; with the reference it produces 44.
+  carried about 59 KB of identical unit context; with the reference it produced 44. DDNet run
+  `2026-12-26-0002` is the case for one package per share: a unit whose campaign rows left room for a
+  single lead made 215 packages with the same 9,446 lines.
 - **Strategies.** A hunt unit with an accepted `sink_site` family launches `sink_up`; one with an
   `entry_point` family launches `entry_down`. Without them the slot falls back to `persona_sweep`
   with a `required_source_unavailable` gap.

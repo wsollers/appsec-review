@@ -3543,7 +3543,6 @@ facet_trust = 50                     # T-5008: a file of the unit is trust:user-
 
 # Package assembly bounds; admission and the hunt cutoff are lanes.lead_admission and lanes.hunt_max_units.
 [jobs.job_inference_security_review.settings.packages]
-hunt_menu_partition_size = 25
 unit_max_files = 2000
 # "all", or an integer; records and generated-model documents beyond an integer are counted in a gap.
 max_operation_records = "all"

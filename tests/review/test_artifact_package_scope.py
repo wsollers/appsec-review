@@ -230,31 +230,22 @@ def test_a_gap_that_holds_for_many_build_records_is_one_gap_with_their_number(ar
     assert len(reasons) == 6          # these four, the omitted records and the missing link use
 
 
-def test_hunt_size_probe_includes_continuation_and_partition_local_artifacts(artifact_run, monkeypatch):
-    from appsec_review.review.packages import _Assembler
+def test_a_hunt_package_names_only_the_artifacts_of_the_leads_it_shows(artifact_run):
     _, scope, ids, _ = artifact_run
-    build = _Assembler._build
-    probes = []
-
-    def checked(self, **kwargs):
-        if kwargs["kind"] == "hunt" and kwargs["partition"][1] == 99_999:
-            probes.append(kwargs["truncation"]["next_partition"])
-        return build(self, **kwargs)
-
-    monkeypatch.setattr(_Assembler, "_build", checked)
-    assemble_packages(scope, PackageSettings(hunt_menu_partition_size=2))
-    assert probes and all(probes)
-    assembly = assemble_packages(scope, PackageSettings(hunt_menu_partition_size=1))
-    for package in assembly.packages:
-        if package.kind != "hunt":
-            continue
-        doc = package.document()
-        if ids["blint"] not in package.lead_ids:
-            assert ids["dll"] not in doc["scope"]["artifact_ids"]
-            assert ids["dll"] not in doc["retrieval"]["entity_ids"]
-        else:
-            artifact = doc["lead_menu"][0]["artifacts"][0]
-            assert artifact["provenance"] == [] and artifact["provenance_omitted"] == 2
+    shown = []
+    for limit in (65_536, 600):          # at 600 bytes one lead is listed and the others are paged
+        for package in assemble_packages(scope, PackageSettings(max_package_bytes=limit)).packages:
+            if package.kind != "hunt":
+                continue
+            document = package.document()
+            rows = {row["observation_id"]: row for row in document["lead_menu"]}
+            assert (ids["dll"] in document["scope"]["artifact_ids"]) == (ids["blint"] in rows)
+            assert (ids["dll"] in document["retrieval"]["entity_ids"]) == (ids["blint"] in rows)
+            if ids["blint"] in rows:
+                shown.append((limit, len(rows)))
+                [artifact] = rows[ids["blint"]]["artifacts"]
+                assert artifact["provenance"] == [] and artifact["provenance_omitted"] == 2
+    assert [limit for limit, _ in shown] == [65_536]
 
 
 def test_own_scan_gap_and_provenance_truncation_remain_explicit(artifact_run):

@@ -15,7 +15,7 @@ from appsec_review.review.neighborhood import function_extent, type_names
 from appsec_review.review.package_view import ViewLimits, build_view, file_bytes, is_material_gap
 from appsec_review.review.packages import PackageSettings, assemble_packages
 from appsec_review.review.scope import accept_manifest
-from tests.fixtures.inference_review.builder import build_accepted_index_set
+from tests.fixtures.inference_review.builder import FIXTURE_SECRET, SECRET_FILE, build_accepted_index_set
 from tests.review.test_packages_graph_context import attach_graph
 
 ALONE = PackageSettings(lead_cluster_lines=0)   # per-lead context: leads of one site do not share a package here
@@ -289,6 +289,62 @@ def test_hunt_view_labels_the_unit_leads_sinks_and_entries(graph) -> None:
         text = (fixture.target / path).read_text(encoding="utf-8").splitlines()
         assert {line for name, line in shown if name == path} >= {
             number for number, line in enumerate(text, 1) if line.strip()}
+
+
+def test_a_hunt_view_lists_every_row_and_lead_its_package_has_no_room_for(graph) -> None:
+    fixture, _ids, _assembly, core = graph
+    scope = accept_manifest(fixture.run_root)
+
+    def package(**settings) -> dict:
+        [found] = [item.resolved() for item in assemble_packages(scope, PackageSettings(**settings)).packages
+                   if item.unit_key == "unit:component:0002:-:native-main:r0000"]
+        return found
+
+    def rows(view) -> dict[str, set[str]]:
+        shown = {name: {row["ref"] for row in view.document["neighborhood"][name]} for name in ("sinks", "entries")}
+        return {**shown, "leads": set(view.lead_refs)}
+
+    whole = rows(build_view(package(), core, LIMITS))
+    assert all(whole.values())
+    cut = package(max_package_bytes=600)
+    view = build_view(cut, core, LIMITS)
+    listed = {name: {row["ref"] for row in view.files["omitted_rows.jsonl"] if row["section"] == name} for name in whole}
+    assert all(listed.values()) and view.document["files"]["omitted_rows.jsonl"]["count"] == sum(map(len, listed.values()))
+    for name, shown in rows(view).items():
+        assert shown | listed[name] == whole[name] and not shown & listed[name], name
+    reasons = [gap["reason"] for gap in cut["coverage_gaps"] if "omitted_rows.jsonl lists" in gap["reason"]]
+    assert any(f"entries={len(listed['entries'])}, sinks={len(listed['sinks'])}" in reason for reason in reasons)
+    assert any(reason.startswith(f"{len(view.lead_refs)} of {len(whole['leads'])} leads") for reason in reasons)
+    # The hunter that works without the scanners gets the rows, but neither the leads nor a gap about them.
+    blind = build_view(cut, core, LIMITS, scanner_blind=True)
+    assert {row["section"] for row in blind.files["omitted_rows.jsonl"]} == {"sinks", "entries"}
+    texts = [gap["text"] for gap in blind.document["material_gaps"]] + [
+        row["reason"] for row in blind.files.get("gaps.jsonl", ())]
+    assert all(text.rpartition(": ")[2].strip() for text in texts) and not any("leads of kind" in text for text in texts)
+
+
+def test_the_view_budget_takes_a_hunt_packages_leads_last_and_lists_them(graph) -> None:
+    fixture, _ids, assembly, core = graph
+    [hunt] = [item.resolved() for item in assembly.packages if item.unit_key == "unit:component:0002:-:native-main:r0000"]
+    whole = build_view(hunt, core, LIMITS)
+    size = len(json.dumps(whole.document, sort_keys=True))
+    some = build_view(hunt, core, ViewLimits(size - 1, 160, 6))
+    assert some.lead_refs == whole.lead_refs and some.document["omitted"]
+    none = build_view(hunt, core, ViewLimits(1_000, 160, 6))
+    assert none.lead_refs == () and none.document["omitted"]["leads"] == len(whole.lead_refs)
+    assert {row["ref"] for row in none.files["omitted_rows.jsonl"] if row["section"] == "leads"} == set(whole.lead_refs)
+
+
+def test_the_secret_of_a_lead_that_is_only_listed_stays_hidden(tmp_path) -> None:
+    fixture = build_accepted_index_set(tmp_path, secrets=True)
+    secret = fixture.ids["secret_key"]
+    hunts = [item.resolved() for item in assemble_packages(accept_manifest(fixture.run_root)).packages if item.kind == "hunt"]
+    [hunt] = [item for item in hunts if secret in {lead["observation_id"] for lead in item["lead_menu"]}]
+    assert SECRET_FILE in {window["path"] for window in hunt["scope"]["source_windows"]}
+    view = build_view({**hunt, "lead_menu": []}, RetrievalCore(fixture.runs_dir, fixture.run_id), LIMITS)
+    assert secret in {row["ref"] for row in view.files["omitted_rows.jsonl"]}
+    assert any(row["path"] == SECRET_FILE for row in view.document["source"])
+    assert FIXTURE_SECRET not in json.dumps([view.document, view.files])
 
 
 def test_the_part_of_the_leads_function_a_view_has_no_room_for_is_in_its_function_source_file(graph) -> None:

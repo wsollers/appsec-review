@@ -332,9 +332,10 @@ projections.
   contradicting relations, proof obligations (`obligation-rules/2`, including `access_control`,
   `concurrency`, `resource_consumption`, and `disclosure` families alongside taint, guard, secret,
   configuration, and dependency rules), coverage, and allowed retrieval scope.
-- A **hunt package** consolidates sibling operations (`max_operations_per_hunt_package = 10`,
-  optional `hunt_max_menu_partitions`) across unclamped multi-wave `hunt_plan` areas by
-  component/trust boundary and includes bounded lead summaries as a menu rather than a search limit.
+- A **hunt package** consolidates sibling operations (`max_operations_per_hunt_package = 10`)
+  across unclamped multi-wave `hunt_plan` areas by component/trust boundary, one package per share of
+  the unit's source, and includes the leads at that source as a menu rather than a search limit; leads
+  beyond the byte limit are listed in `omitted_rows.jsonl`.
   It contains identities, not a source dump.
 - A **document hunt package** grants one accepted route or trust-boundary context fact and bounded
   source-record identities, with no scanner lead. It nominates a question, not a finding.
@@ -1425,8 +1426,7 @@ max_gaps = 32
 max_text_chars = 2000
 
 [jobs.job_inference_security_review.settings.packages]
-hunt_menu_partition_size = 25    # package assembly bounds; admission and cutoff come from lanes
-unit_max_files = 200
+unit_max_files = 200             # package assembly bounds; admission and cutoff come from lanes
 max_context_entries = 64
 max_package_bytes = 65536
 max_page_size = 20
@@ -3046,7 +3046,6 @@ Execution changes affect only new attempts. Coverage changes preserve accepted r
 | `settings.ranking.advisory_epss` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.ranking.facet_exposure` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.ranking.facet_trust` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
-| `settings.packages.hunt_menu_partition_size` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.packages.lead_cluster_lines` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.models.default.provider` | Model/provider/reasoning or minimum thinking contract changes the reasoning method, not its execution ceiling. |
 | `settings.models.default.model` | Model/provider/reasoning or minimum thinking contract changes the reasoning method, not its execution ceiling. |

@@ -103,7 +103,7 @@ def test_registered_job_is_resolved_with_the_registry_set_and_package_bounds() -
     from appsec_review.review.packages import PackageSettings
     packages = PackageSettings.from_review_settings(_settings(config))
     assert packages.admit_severities == ("critical", "high")
-    assert (packages.hunt_max_units, packages.hunt_menu_partition_size, packages.max_package_bytes) == ("all", 25, 65536)
+    assert (packages.hunt_max_units, packages.max_package_bytes) == ("all", 65536)
 
 
 def test_all_package_budget_is_typed_serialized_and_semantic(tmp_path: Path) -> None:

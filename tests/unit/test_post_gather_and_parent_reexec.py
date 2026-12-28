@@ -586,7 +586,6 @@ def test_oversized_owasp_control_lead_assembles_and_views_within_byte_caps(tmp_p
         exploration_enabled=True,
         exploration_reserve=20,
         hunt_max_units=20,
-        hunt_menu_partition_size=1,
     )
     assembly = assemble_packages(scope, settings=settings, collection=augmented)
 
@@ -752,7 +751,6 @@ def test_owasp_lead_scope_gaps_and_package_gap_compaction_stay_within_budget(tmp
         exploration_enabled=True,
         exploration_reserve=20,
         hunt_max_units=20,
-        hunt_menu_partition_size=1,
     )
     assembly = assemble_packages(scope, settings=settings, collection=augmented)
     lead_pkgs = [p for p in assembly.packages if p.kind == "finding_lead" and owasp_obs_id in p.lead_ids]

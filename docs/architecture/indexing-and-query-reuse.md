@@ -456,7 +456,7 @@ the bounded input planned for the `hypothesis_hunter` and `red_team_analyst` rol
 [`inference-security-review.md`](inference-security-review.md). It is distinct from the
 post-adjudication `appsec-review/finding-package/2` used for final findings. The assembler reads
 accepted scanner-correlation facts, fingerprints packages from accepted identities, and emits
-one `finding_lead` package per source-SAST lead and one `hunt` package per accepted menu partition.
+one `finding_lead` package per source-SAST lead and one `hunt` package per share of a unit's source.
 Stable partition keys and bounds prevent silent lead loss.
 
 | Field | Required content |

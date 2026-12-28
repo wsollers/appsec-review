@@ -426,6 +426,27 @@ def test_a_run_frozen_with_the_first_routing_rule_continues_with_the_second():
         operational_changes(before, after)
 
 
+def test_a_run_frozen_with_a_fixed_number_of_leads_per_hunt_package_continues_without_it():
+    from pathlib import Path
+
+    from appsec_review.config.inference_review import (
+        parse_frozen_inference_review_settings, parse_inference_review_settings)
+
+    after = json.loads(load_config(Path(__file__).resolve().parents[1] / "appsec-review.toml").resolved_json)
+    before = deepcopy(after)
+    settings = before["jobs"]["job_inference_security_review"]["settings"]
+    settings["packages"].update(hunt_menu_partition_size=25, hunt_max_menu_partitions=0)
+    assert {(item["path"][-1], item["before"], item["after"]) for item in operational_changes(before, after)} == {
+        ("hunt_menu_partition_size", 25, None), ("hunt_max_menu_partitions", 0, None)}
+    current = after["jobs"]["job_inference_security_review"]["settings"]
+    assert parse_frozen_inference_review_settings(settings) == parse_inference_review_settings(current)
+    with pytest.raises(ValueError, match="known settings"):
+        parse_inference_review_settings(settings)
+    settings["packages"]["hunt_menu_partition_size"] = 0
+    with pytest.raises(ValueError, match="hunt_menu_partition_size"):
+        parse_frozen_inference_review_settings(settings)
+
+
 def test_all_other_new_job_tunables_load_and_validate_ranges():
     from pathlib import Path
     from appsec_review.config.cbmc import CbmcSettings

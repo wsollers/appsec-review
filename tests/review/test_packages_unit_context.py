@@ -75,16 +75,18 @@ def _unit_context(assembly, unit_key: str = NATIVE_UNIT):
 # (a) ---------------------------------------------------------------------------------------------- partitions
 
 
-def test_sixty_five_leads_with_partition_size_25_yield_exactly_three_hunt_packages(fixture, tmp_path: Path) -> None:
+def test_the_packages_of_a_unit_share_one_unit_context_that_lists_all_its_leads(fixture, tmp_path: Path) -> None:
     scope = accept_manifest(fixture.run_root)
     collection = _with_synthetic_leads(collect_leads(scope), fixture.ids["sast_critical"], 60)
-    settings = PackageSettings(hunt_menu_partition_size=25)
+    settings = PackageSettings(max_view_source_lines=5)
     assembly = assemble_packages(scope, settings, collection=collection)
     hunts = _native_hunts(assembly)
-    assert len(hunts) == 3 == -(-65 // 25)
-    assert [item.document()["partition"] for item in hunts] == [{"number": number, "count": 3} for number in range(3)]
-    assert sum(len(item.lead_ids) for item in hunts) == 65 and all(len(item.body) <= CAP for item in hunts)
-    assert [len(item.lead_ids) for item in hunts] == [25, 25, 15]
+    # One package per share of the source, however many leads point at it.
+    assert [item.document()["partition"] for item in hunts] == [{"number": number, "count": 2} for number in range(2)]
+    assert all(len(item.body) <= CAP for item in hunts)
+    shown = [len(item.lead_ids) for item in hunts]
+    omitted = [item.document()["truncation"]["omitted_leads"] for item in hunts]
+    assert shown[0] > 25 and [a + b for a, b in zip(shown, omitted)] == [63, 2] and omitted[0] and not omitted[1]
     assert assembly.manifest["audit"]["lane_b"]["status"] == "passed"
     # Lane A never saw the synthetic medium leads: they are hunted, not admitted.
     assert not any(set(item.lead_ids) - {fixture.ids[key] for key in fixture.ids}
@@ -110,8 +112,10 @@ def test_sixty_five_leads_with_partition_size_25_yield_exactly_three_hunt_packag
         jsonschema.validate(body, PACKAGE_SCHEMA)
         assert body["context"] == [] and "source_ids" not in body["scope"]
         assert not set(body["retrieval"]["entity_ids"]) & unit_entities, "the body holds only partition identities"
-        assert set(package.lead_ids) <= set(body["retrieval"]["entity_ids"])
         resolved = package.resolved()
+        listing = {row["observation_id"] for row in resolved["lead_listing"]}
+        assert set(package.lead_ids) <= listing <= unit_entities
+        assert len(listing) == len(package.lead_ids) + body["truncation"]["omitted_leads"]
         assert resolved["scope"]["source_ids"] == unit_context.document["scope"]["source_ids"]
         assert resolved["context"] == unit_context.document["context"]
         assert resolved["retrieval"]["entity_ids"] == sorted({*body["retrieval"]["entity_ids"], *unit_entities})
@@ -132,13 +136,13 @@ def test_sixty_five_leads_with_partition_size_25_yield_exactly_three_hunt_packag
                for item in manifest["packages"] if item["unit_key"] == NATIVE_UNIT)
     assert all(item["unit_context_sha256"] is None for item in manifest["packages"] if item["kind"] == "finding_lead")
 
-    # The cap now applies to the partition's own body: a cap the inline form could not have met still
-    # yields three partitions, and the published tree verifies.
+    # The cap applies to the partition's own body: a cap the inline form could not have met still
+    # yields the same partitions, and the published tree verifies.
     largest = max(len(item.body) for item in assembly.packages)
     cap = largest + 256
     assert cap < max(len(item.body) for item in hunts) + len(unit_context.body), "premise: inline form exceeds the cap"
     capped = assemble_packages(scope, replace(settings, max_package_bytes=cap), collection=collection)
-    assert [len(item.lead_ids) for item in _native_hunts(capped)] == [25, 25, 15]
+    assert [len(item.lead_ids) for item in _native_hunts(capped)] == shown
     assert _unit_context(capped).sha256 == unit_context.sha256, "the unit context does not depend on the cap"
 
     manifest_path = publish_packages(assembly, tmp_path / "assembly")
@@ -202,9 +206,9 @@ def test_verify_reads_a_unit_context_once_and_still_holds_every_package_to_its_o
         fixture, tmp_path: Path, monkeypatch) -> None:
     scope = accept_manifest(fixture.run_root)
     collection = _with_synthetic_leads(collect_leads(scope), fixture.ids["sast_critical"], 60)
-    assembly = assemble_packages(scope, PackageSettings(hunt_menu_partition_size=25), collection=collection)
+    assembly = assemble_packages(scope, PackageSettings(max_view_source_lines=5), collection=collection)
     manifest_path = publish_packages(assembly, tmp_path / "assembly")
-    assert len(_native_hunts(assembly)) == 3, "premise: several packages share one unit context"
+    assert len(_native_hunts(assembly)) == 2, "premise: several packages share one unit context"
     read: list[str] = []
     load = packages.load_unit_context
     monkeypatch.setattr(packages, "load_unit_context",
