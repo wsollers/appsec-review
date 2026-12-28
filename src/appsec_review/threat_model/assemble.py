@@ -47,9 +47,10 @@ Rules, in the order they are applied:
   kept and marked as more likely that server, and an unknown says why.
 - An actor is offered per external entity with the attacker positions the crosswalk lists for the
   templates of its flows. They are candidates for a reader; nothing here asserts a position.
-- An asset is held by what the evidence ties it to (``_resolve_holder_elements``), or by nothing. An
-  assumption that is about nothing known has no subject. Both are counted in a gap; neither is
-  given to an element picked by its id.
+- An asset is held by what the evidence ties it to (``_resolve_holder_elements``), or by nothing. The
+  builds' records decide for the places it cites as they do for interactions, so each program whose
+  build has one of them holds it. An assumption that is about nothing known has no subject. Both are
+  counted in a gap; neither is given to an element picked by its id.
 - At a limit the most important records stay (assets: what a program holds and secrets before
   application data; flows and entry points: those outsiders reach first), and the gap counts the
   kinds left out.
@@ -101,6 +102,10 @@ UNDECIDED = "undecided"  # several programs could contain the site and nothing s
 UNSETTLED = "unsettled"  # the records of the builds that read the file do not say whether they have the lines
 NOT_COMPILED = "not_compiled"  # every captured build left the lines out
 WITHOUT_OWNER = frozenset({UNDECIDED, UNSETTLED, NOT_COMPILED})
+_WHY_UNPLACED = (
+    (NOT_COMPILED, "For {count} of them no captured build compiled the places they cite."),
+    (UNSETTLED, "For {count} of them the builds' records do not say which program has the places they cite."),
+)
 
 LOGGED_IN_USER = "logged_in_user"
 FROM_A_SERVER = frozenset({"server_only", "other_user_through_server"})
@@ -712,7 +717,27 @@ class _Owners:
         for path, candidates in self._by_path.items():
             self._by_module.setdefault(_module_stem(path), set()).update(candidates)
 
-    def holding(self, paths: Iterable[str], components: Iterable[str]) -> frozenset[bytes]:
+    def holding(self, paths: Iterable[str], components: Iterable[str],
+                presence: Sequence[Mapping[str, Any]] = ()) -> tuple[frozenset[bytes], str | None]:
+        """The processes shown to contain the places something was seen at, and why there is none.
+
+        What the captured builds recorded about the places decides; each program whose build has one
+        of them counts. The files decide for places no build recorded.
+        """
+        found = {str(item["path"]): [] for item in presence}
+        for item in presence:
+            path = str(item["path"])
+            if (decided := self._of_presence(path, item, lambda path=path: self._of_path(path))) is not None:
+                found[path].append(decided)
+        decided = [item for items in found.values() for item in items]
+        if not decided:
+            return self._holding_files(paths, components), None
+        rest = [path for path in paths if not found.get(path)]
+        keys = self._holding_files(rest, ()).union(*(owned for owned, _ in decided))
+        reasons = {ownership for _, ownership in decided}
+        return keys, None if keys else UNSETTLED if reasons - {NOT_COMPILED} else NOT_COMPILED
+
+    def _holding_files(self, paths: Iterable[str], components: Iterable[str]) -> frozenset[bytes]:
         """The processes shown to contain these source files, else the only one they can belong to.
 
         A program that lists the file, or the other half of its module (``a/b.h`` of ``a/b.cpp``),
@@ -819,34 +844,38 @@ class _Owners:
         kind = "" if _is_third_party_module(path) else _classify_subsystem_module(path)
         return frozenset((parts.get(kind, self._primary[program]),))
 
-    def _of_presence(self, site: _Site) -> tuple[frozenset[bytes], str] | None:
-        """The owners by what the captured builds recorded about the site's lines; ``None`` without such records."""
-        if site.presence is None or site.path is None:
-            return None
+    def _of_presence(self, path: str, presence: Mapping[str, Any],
+                     by_files: Callable[[], tuple[frozenset[bytes], str]]) -> tuple[frozenset[bytes], str] | None:
+        """The owners by what the captured builds recorded about some lines; ``None`` when that names no program.
+
+        ``by_files`` gives the owners the file alone suggests, for lines whose conditions stay open.
+        """
         contained, excluded, open_ = (
-            [self._of_scope(scope, site.path) for scope in site.presence[name]]
+            [self._of_scope(scope, path) for scope in presence[name]]
             for name in ("contained", "excluded", "unknown"))
         if not any(programs is None or programs for programs in (*contained, *excluded, *open_)):
             return None
         if None in contained:
             return frozenset(), UNDECIDED
         # A program without a captured build can only be known by the files it lists.
-        listing = self.programs(self._processes(self._by_path.get(site.path, ()))) - self._captured
+        listing = self.programs(self._processes(self._by_path.get(path, ()))) - self._captured
         if programs := listing.union(*contained):
-            return (frozenset().union(*(self._within(program, site.path) for program in programs)),
+            return (frozenset().union(*(self._within(program, path) for program in programs)),
                     SOURCE_PATH if listing else BUILD_PRESENCE)
         if contained:
             return frozenset(), BUILD_PRESENCE
         if not open_:
             return frozenset(), NOT_COMPILED
-        owned, rule = self._of_files(site)
+        owned, rule = by_files()
         if owned and not excluded and None not in open_ and frozenset().union(*open_) <= self.programs(owned):
             return owned, rule
         return frozenset(), UNSETTLED
 
     def of(self, site: _Site) -> tuple[frozenset[bytes], str]:
         """The owning process keys and the rule that found them (an ``OWNERSHIP`` or ``WITHOUT_OWNER`` value)."""
-        return self._of_presence(site) or self._of_files(site)
+        decided = (None if site.presence is None or site.path is None
+                   else self._of_presence(site.path, site.presence, lambda: self._of_files(site)))
+        return decided or self._of_files(site)
 
     def _of_files(self, site: _Site) -> tuple[frozenset[bytes], str]:
         listing = self._by_path.get(site.path, set()) if site.path is not None else set()
@@ -1409,8 +1438,8 @@ def _collect_supplied_documents(facts: Sequence[Fact]) -> tuple[str, ...]:
 def _resolve_holder_elements(
     group: Sequence[Fact], elements_by_id: Mapping[str, Element], owners: _Owners,
     process_ids: Mapping[bytes, str],
-) -> tuple[str, ...]:
-    """The programs and stores the evidence shows to hold this asset; none when it shows none."""
+) -> tuple[tuple[str, ...], str | None]:
+    """The programs and stores the evidence shows to hold this asset; none, and why where builds say so."""
     possible = {eid: elem for eid, elem in elements_by_id.items()
                 if elem.kind in {ElementKind.PROCESS, ElementKind.DATA_STORE}}
     hints = {
@@ -1422,21 +1451,22 @@ def _resolve_holder_elements(
     }
     named = {eid for eid, elem in possible.items() if eid in hints or elem.name.lower() in hints}
     if named:
-        return tuple(sorted(named))
+        return tuple(sorted(named)), None
     comps = frozenset(_fact_components(group))
     paths = {
         path for fact in group
         for path in (fact.attributes.get("path"), *(_evidence_path(ev) for ev in fact.evidence))
         if isinstance(path, str) and path.strip()
     }
-    keys = owners.holding(paths, comps)
+    presence = [item for fact in group for item in fact.attributes.get("build_presence", ())]
+    keys, reason = owners.holding(paths, comps, presence)
     if keys:
-        return tuple(sorted(process_ids[key] for key in keys if key in process_ids))
+        return tuple(sorted(process_ids[key] for key in keys if key in process_ids)), None
     in_component = [elem for elem in possible.values() if comps & frozenset(elem.component_ids)]
     # A store of a component that has a program only inherited that component from the program.
     if len(in_component) == 1 and in_component[0].kind is ElementKind.DATA_STORE:
-        return (in_component[0].id,)
-    return ()
+        return (in_component[0].id,), None
+    return (), reason
 
 
 def _asset_label(asset: Asset) -> str:
@@ -1479,9 +1509,10 @@ def _build_assets(
         return ()
     limit = limits.max_evidence_refs_per_element
     candidates: dict[str, Asset] = {}
+    reasons: dict[str, str | None] = {}
 
     for group in _grouped(facts, FactKind.ASSET_HINT).values():
-        holders = _resolve_holder_elements(group, elements_by_id, owners, process_ids)
+        holders, reason = _resolve_holder_elements(group, elements_by_id, owners, process_ids)
         names = [str(raw).strip() for fact in group
                  for raw in (fact.attributes.get("name"), fact.name)
                  if isinstance(raw, str) and raw.strip()]
@@ -1501,6 +1532,7 @@ def _build_assets(
         basis = _basis_preserving_declared(group)
         aid = element_id("asset", {"hint": lead.native_identity})
         files[aid] = evidence_files(ev for fact in group for ev in fact.evidence)
+        reasons[aid] = reason
         candidates[aid] = Asset(
             aid, name, holders, basis,
             bounded_evidence((ev for fact in group for ev in fact.evidence), limit),
@@ -1511,10 +1543,12 @@ def _build_assets(
     unplaced = [asset for asset in candidates.values() if not asset.held_by]
     if unplaced:
         sensitive = sum(asset.sensitivity in _SENSITIVE for asset in unplaced)
+        why = Counter(reasons[asset.id] for asset in unplaced)
+        by_build = "".join(f" {text.format(count=why[reason])}" for reason, text in _WHY_UNPLACED if why[reason])
         gaps.append(producer_gap(
             GapCode.LOCATION_UNRESOLVED,
             f"{len(unplaced)} of {len(hinted)} assets ({sensitive} sensitive) could not be tied to one program or data "
-            "store. They are listed without a holder and raise no threat's priority.",
+            f"store. They are listed without a holder and raise no threat's priority.{by_build}",
             unit_id=unit_id, scope_id=UNPLACED_ASSETS_SCOPE))
 
     flows_by_elem: dict[str, list[Flow]] = {}

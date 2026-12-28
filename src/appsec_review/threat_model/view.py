@@ -95,6 +95,11 @@ class BuildPresence:
     unknown: Mapping[str, str] = field(default_factory=dict)
     proven: tuple[str, ...] = ()
 
+    def attributes(self) -> dict[str, Any]:
+        """The form a fact carries it in."""
+        return {"contained": self.contained, "excluded": self.excluded, "unknown": dict(self.unknown),
+                "proven": self.proven}
+
 
 LineRange = tuple[str, int, int]  # target path, first line, last line
 

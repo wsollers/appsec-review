@@ -764,6 +764,29 @@ def test_an_asset_is_held_by_the_program_its_file_or_component_shows() -> None:
     assert holders["document"] == ()
 
 
+def test_an_asset_in_a_shared_file_is_held_by_each_program_whose_build_has_a_place_it_cites() -> None:
+    def asset(name: str, *places: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]) -> Fact:
+        return hint_fact(FactKind.ASSET_HINT, name, path=SHARED, build_presence=tuple(
+            {"path": SHARED, "contained": contained, "excluded": excluded,
+             "unknown": {scope: UNREADABLE for scope in unknown}, "proven": ()}
+            for contained, excluded, unknown in places))
+
+    assembly = built(*_two_builds(), *_split_sites(),
+                     asset("server's", (("scope-s",), ("scope-c",), ())),
+                     asset("either's", (("scope-s",), ("scope-c",), ()), (("scope-c",), ("scope-s",), ())),
+                     asset("nobody's", ((), ("scope-c", "scope-s"), ())),
+                     asset("open", ((), ("scope-c",), ("scope-s",))))
+    names = {item.id: item.name for item in assembly.elements}
+    holders = {name: sorted(names[key] for key in held) for name, held in _asset_holders(assembly).items()}
+    (server,) = holders["server's"]
+    assert "server" in server and "Network Ingress" in server
+    assert holders["either's"] == ["client", server]
+    assert holders["nobody's"] == holders["open"] == []
+    (reason,) = [gap["reason"] for gap in assembly.gaps if gap["scope_id"] == "assembly.assets_without_holder"]
+    assert reason.startswith("2 of 4 assets")
+    assert "For 1 of them no captured build compiled" in reason and "For 1 of them the builds' records" in reason
+
+
 def test_the_asset_limit_leaves_out_generic_application_data_first_and_says_so() -> None:
     api = process("api", paths=("api/main.cpp",))
     generic = [hint_fact(FactKind.ASSET_HINT, f"class-{number}", asset_kind="application_data",

@@ -518,8 +518,9 @@ How elements are established:
   exists, the store behind a data-store element. Sensitivity is never assigned; it is an
   `unknown` of kind `asset_sensitivity_unknown`.
   `held_by` names only the programs and stores that evidence ties to the asset: a name the evidence
-  gives, a program that lists the asset's file or the other half of its module, or the only program
-  its build, source root or component can mean. Otherwise it is empty, the asset raises no threat's
+  gives, every program whose captured build compiled a place the asset cites (as for interaction
+  sites, section 6.2), and for places no build recorded a program that lists the asset's file or the
+  other half of its module, or the only program its build, source root or component can mean. Otherwise it is empty, the asset raises no threat's
   priority, and a `location_unresolved` gap (`assembly.assets_without_holder`) counts such assets.
   A `generic-api-key` hit is an asset only when its value is literal: a hit whose own retained scanner
   result shows a name without quotes in program source (an identifier, enum constant or macro) is not.

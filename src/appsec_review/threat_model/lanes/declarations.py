@@ -17,7 +17,7 @@ carries ``supplied_document`` in ``attributes``, and never emits ``MITIGATION_HI
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from typing import Any, Callable, Mapping, Sequence
 
@@ -46,6 +46,7 @@ from appsec_review.threat_model.contract import (
     SecurityProperty,
     Stride,
     TrustLevel,
+    canonical,
     canonical_sha256,
     cite,
     cite_artifact,
@@ -53,7 +54,7 @@ from appsec_review.threat_model.contract import (
     strongest,
 )
 from appsec_review.threat_model.reference import Reference
-from appsec_review.threat_model.view import EvidenceView
+from appsec_review.threat_model.view import EvidenceView, LineRange
 
 SYMBOLS_INPUT = ("job_target_catalog", "declaration_symbols")
 DOCUMENTS_INPUT = ("job_target_catalog", "target_documents")
@@ -69,6 +70,7 @@ INFER_OBS_INPUT = ("job_cpp_compiled_analysis", "infer_observations")
 OWASP_WORKBENCH_INPUT = ("job_owasp_control_assessment", "owasp_workbench")
 OWASP_GAPS_INPUT = ("job_owasp_control_assessment", "owasp_control_gaps")
 
+_LOCATOR = re.compile(r"([^:]+):(\d+)-(\d+)(?=[#@])")  # ``SourceSpan.locator``
 DECLARATION_BOUND = "declarations.max_declaration_records"
 OWASP_FAMILIES = ("control-result", "finding-package", "component-classification")
 
@@ -511,6 +513,24 @@ def _merge_pending(items: Sequence[_PendingFact], limits: Limits) -> list[Fact]:
                 for key in ("ecosystems", "manifests") if key in lead.attributes}},
         ))
     return merged
+
+
+def _with_build_presence(view: EvidenceView, facts: list[Fact]) -> list[Fact]:
+    """The facts, each asset with what the captured builds' own records say about the places it cites."""
+    places: dict[int, set[LineRange]] = {}
+    for number, fact in enumerate(facts):
+        if fact.kind is FactKind.ASSET_HINT:
+            places[number] = {(found[1], int(found[2]), int(found[3])) for ref in fact.evidence
+                              if ref.kind == "index_entity" and (found := _LOCATOR.match(ref.locator or ""))}
+    known = view.build_presence(tuple(sorted(set().union(*places.values()))))
+    found_facts = list(facts)
+    for number, cited in places.items():
+        said = {canonical(entry): entry for at in cited if at in known
+                for entry in ({"path": at[0], **known[at].attributes()},)}
+        if said:
+            found_facts[number] = replace(facts[number], attributes={
+                **facts[number].attributes, "build_presence": tuple(said[key] for key in sorted(said))})
+    return found_facts
 
 
 def _ecosystem(purl: str | None, declared: str | None = None) -> str | None:
@@ -1684,4 +1704,4 @@ def extract_declarations(
                                         dropped=len(facts) - limits.max_declaration_records))
         facts = facts[:limits.max_declaration_records]
     facts.sort(key=lambda fact: (fact.kind.value, canonical_sha256(fact.native_identity)))
-    return LaneResult(tuple(facts), tuple(gaps), tuple(ledger))
+    return LaneResult(tuple(_with_build_presence(view, facts)), tuple(gaps), tuple(ledger))

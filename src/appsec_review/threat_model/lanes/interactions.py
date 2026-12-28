@@ -812,9 +812,7 @@ def _with_build_presence(view: EvidenceView, facts: list[Fact]) -> list[Fact]:
     lines = [(at["path"], at["start_line"], at["end_line"]) for at in (fact.native_identity for fact in facts)]
     known = view.build_presence(tuple(sorted(set(lines))))
     return [fact if (found := known.get(at)) is None else replace(fact, attributes={
-        **fact.attributes, "build_presence": {
-            "contained": found.contained, "excluded": found.excluded, "unknown": dict(found.unknown),
-            "proven": found.proven}}) for fact, at in zip(facts, lines, strict=True)]
+        **fact.attributes, "build_presence": found.attributes()}) for fact, at in zip(facts, lines, strict=True)]
 
 
 def interactions(

@@ -24,6 +24,7 @@ from appsec_review.threat_model.contract import (
 )
 from appsec_review.threat_model.lanes import extract_declarations
 from appsec_review.threat_model.reference import load_reference
+from appsec_review.threat_model.view import BuildPresence
 from tests.test_generic_key_hits import observed
 from tests.test_threat_model_index_view import CATALOG, Run, admitted, entity
 from tests.threat_model_support import FakeEvidenceView, record, span
@@ -523,6 +524,21 @@ def test_symbols_beyond_one_batch_give_the_facts_of_a_single_read() -> None:
     assert once.facts and batched.facts == once.facts
     assert not [gap for gap in batched.gaps if gap["code"] == "truncated"]
     assert {row.records_read for row in batched.ledger if row.output_kind == "declaration_symbols"} == {40}
+
+
+def test_an_asset_carries_what_the_builds_recorded_about_the_places_it_cites() -> None:
+    view = FakeEvidenceView().add(*(
+        record("job_target_catalog", "declaration_symbols", "symbol", f"sym:{line}", {"symbol": "UserPiiRepository"},
+               at=span("shared/login.cpp", line)) for line in (3, 9)))
+    presence = BuildPresence(contained=("scope-s",), excluded=("scope-c",))
+    for line in (3, 9):
+        view.add_build_presence(("shared/login.cpp", line, line), presence)
+
+    facts = extract_declarations(view, REF, Limits()).facts
+    (asset,) = [fact for fact in facts if fact.kind is FactKind.ASSET_HINT]
+    assert len(asset.evidence) == 2
+    assert [dict(item) for item in asset.attributes["build_presence"]] == [
+        {"path": "shared/login.cpp", "contained": ("scope-s",), "excluded": ("scope-c",), "unknown": {}, "proven": ()}]
 
 
 def test_an_available_input_without_records_is_a_named_gap() -> None:

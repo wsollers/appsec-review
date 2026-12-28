@@ -426,6 +426,8 @@ class Fact:
       compiled the file: the CodeQL scope ids of the builds whose code has these lines
       (``contained``), does not have them (``excluded``) or may have them (``unknown``, scope id to
       reason). ``proven`` is the part of ``contained`` a CodeQL fact shows.
+    - asset hint: ``build_presence`` is a tuple of the same records, one per distinct answer for the
+      cited places, each with its ``path``.
     """
     kind: FactKind
     native_identity: Any
