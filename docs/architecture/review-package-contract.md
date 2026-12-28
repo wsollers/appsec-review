@@ -308,7 +308,8 @@ verifier cells. The view:
 - shows inline only the coverage gaps that bear on the package (its partition or unit, or naming its paths,
   function, build unit, a lead or a sink: `package-gap-view/1`). Every other gap stays in the stored package and is
   written once to a hash-referenced `gaps.jsonl` listed under `files` with its count and SHA-256, reachable with
-  `expand`; inline plus file always equals the stored gap count;
+  `expand`; inline plus file always equals the stored gap count. Gaps that name what the package itself cut come first
+  inline, and gaps with the same text share one row with their number, each one listed in `gaps.jsonl`;
 - has a byte budget (`max_view_bytes`) and drops the least valuable rows first, counted in `omitted`, named by a
   material gap and written whole to `omitted_rows.jsonl`, reachable with `expand`;
 - omits `retrieval.entity_ids` and every raw identity that is not a labelled row;

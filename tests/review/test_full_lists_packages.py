@@ -242,6 +242,33 @@ def test_a_hunter_may_name_and_page_through_every_file_of_its_campaign_area(acce
     beside = {row["name"]: row["ref"] for row in view.files[OMITTED_ROWS_FILE] if row["section"] == "campaign_functions"}
     assert not shown & set(beside) and shown | set(beside) == {row["name"] for row in functions}
     assert beside["handler_449"] == functions[449]["identity"]
+    # Two functions of one name on one line are two rows, and a view without room for them lists them as well.
+    twins = {"functions": [*functions[:5], {**functions[4], "identity": f"asr:symbol:{999:064x}"}], "entry_points": []}
+    for limits in (LIMITS, ViewLimits(1_000, 160, 6)):
+        view = build_view({**hunt, "campaign_area": area, "campaign_listing": twins}, core, limits)
+        inline = view.document["campaign_area"]["functions"]
+        listed = [row["ref"] for row in view.files[OMITTED_ROWS_FILE] if row["section"] == "campaign_functions"]
+        assert sorted(listed) == sorted(row["identity"] for row in twins["functions"][len(inline):])
+    assert not inline and view.document["omitted"]["campaign_functions"] == 5
+
+
+def test_a_view_states_first_what_its_package_cut_and_equal_gaps_once(accepted) -> None:
+    core = RetrievalCore(accepted.runs_dir, accepted.run_id)
+    assembly = assemble_packages(accept_manifest(accepted.run_root), PackageSettings())
+    hunt = next(package.resolved() for package in assembly.packages if package.kind == "hunt")
+    key = hunt["scope"]["partition_key"]
+    gap = {"producer": "esbmc", "state": "unavailable", "scope": key}
+    seeds = [{**gap, "gap_id": f"gap:{n}", "scope": f"{key}#seed-{n}", "reason": "No result for this seed."} for n in range(30)]
+    others = [{**gap, "gap_id": f"gap:other-{n}", "reason": f"No result for file {n}."} for n in range(20)]
+    cut = {**gap, "gap_id": "gap:zz", "producer": "lane_b_hunt", "state": "truncated",
+           "reason": "3 rows omitted; omitted_rows.jsonl lists them"}
+    view = build_view({**hunt, "coverage_gaps": [*seeds, *others, cut]}, core, LIMITS)
+    texts = [row["text"] for row in view.document["material_gaps"]]
+    assert texts[0] == f"lane_b_hunt: truncated: {cut['reason']}"
+    assert texts[1] == "esbmc: unavailable: No result for this seed. (x30, scopes in gaps.jsonl)"
+    counts = view.document["gap_counts"]
+    assert counts["stored"] == 51 == counts["inline"] + counts["file"] and counts["inline"] == 1 + 30 + 10
+    assert {row["gap_id"] for row in view.files["gaps.jsonl"]} == {row["gap_id"] for row in (*seeds, *others[10:])}
 
 
 # -- lookups -----------------------------------------------------------------------------------------------------

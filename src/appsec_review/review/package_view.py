@@ -18,7 +18,8 @@ application assigns in a fixed order, so one package always yields the same labe
   ``unit`` row each. Together a unit's packages show every line of its program source.
 * Coverage gaps that do not bear on the lead stay in the stored package and are written once to a
   hash-referenced ``gaps.jsonl`` (counted under ``files``); only gaps whose scope is the package, its function,
-  build unit, file or sink are shown inline as ``X`` labels. Every stored gap is accounted: inline plus file.
+  build unit, file or sink are shown inline as ``X`` labels, what the package itself cut first and equal texts as
+  one row with their number. Every stored gap is accounted: inline plus file.
 * The view has a byte budget. Rows are dropped from the least valuable section first, counted in ``omitted`` and
   named by a ``truncated`` ``X`` label. Every dropped row goes to ``omitted_rows.jsonl`` with its identity, as do
   the campaign functions and entry points a hunt partition has no room for; ``expand`` pages through the file.
@@ -1893,11 +1894,13 @@ def campaign_rows_left_out(package: Mapping[str, Any]) -> list[dict[str, Any]]:
     left_out: list[dict[str, Any]] = []
     for section, name in (("functions", "name"), ("entry_points", "display")):
         items = listing.get(section, ())
-        inline = {(row["path"], row["line"], row[name]) for row in shown[section]}
+        inline = {(item.get("identity"), row["path"], row["line"], row[name])
+                  for item, row in zip(area.get(section, ()), shown[section])}
         whole = campaign_view({**area, section: items}, complete=True) or {}
         left_out.extend(
             {"section": f"campaign_{section}", **({"ref": item["identity"]} if item.get("identity") else {}), **row}
-            for item, row in zip(items, whole[section]) if (row["path"], row["line"], row[name]) not in inline)
+            for item, row in zip(items, whole[section])
+            if (item.get("identity"), row["path"], row["line"], row[name]) not in inline)
     return left_out
 
 
@@ -2241,14 +2244,23 @@ def build_view(
     for gap in package.get("coverage_gaps", ()):
         (material if is_material_gap(gap, partition_key=partition_key, unit_key=unit_key, terms=terms)
          else file_gaps).append(gap)
-    inline_gaps = [_inline_gap_text(gap)[0] for gap in material[:MAX_INLINE_GAPS]]
-    file_gaps.extend(material[MAX_INLINE_GAPS:])
-    clipped_gaps = [gap for gap in material[:MAX_INLINE_GAPS] if not _inline_gap_text(gap)[1]]
+    # What the package itself cut comes first; gaps that say the same about different scopes share one row.
+    alike: dict[str, list[Mapping[str, Any]]] = {}
+    for gap in sorted(material, key=lambda gap: gap.get("state") != "truncated"):
+        alike.setdefault(_gap_text(gap), []).append(gap)
+    stated = list(alike.values())
+    inline_gaps = [_inline_gap_text(gaps[0])[0] + (f" (x{len(gaps)}, scopes in gaps.jsonl)" if len(gaps) > 1 else "")
+                   for gaps in stated[:MAX_INLINE_GAPS]]
+    inline_count = sum(map(len, stated[:MAX_INLINE_GAPS]))
+    file_gaps.extend(gap for gaps in stated[MAX_INLINE_GAPS:] for gap in gaps)
+    clipped_gaps = [gap for gaps in stated[:MAX_INLINE_GAPS] if len(gaps) > 1 or not _inline_gap_text(gaps[0])[1]
+                    for gap in gaps]
     local_gaps = list(source_gaps)
     if nb.get("build") is None and package.get("kind") == "finding_lead":
         pass                                      # a missing build summary is already a stored build_provenance gap
     omitted: dict[str, int] = {}
     omitted_rows = [*paged, *neighborhood_rows_left_out(package), *campaign_rows_left_out(package)]
+    campaign = campaign_view(package.get("campaign_area"))
 
     texts: dict[str, str] = {}
 
@@ -2390,7 +2402,7 @@ def build_view(
             "leads": view_leads, "source": view_source, "neighborhood": neighborhood, "build": build,
             "corroboration": corroboration, "tags": tags, "other_context": other_rows,
             "material_gaps": material_rows, "gap_counts": {
-                "stored": len(package.get("coverage_gaps", ())), "inline": len(inline_gaps), "file": len(file_gaps)},
+                "stored": len(package.get("coverage_gaps", ())), "inline": inline_count, "file": len(file_gaps)},
             "files": file_index, "omitted": dropped,
             "proof_obligations": list(package.get("proof_obligations", ())),
             "graph_families": list((package.get("retrieval") or {}).get("graph_families", ())),
@@ -2408,7 +2420,7 @@ def build_view(
             # The hunting campaign plan's area record of a hunt package (hunting-campaign/1, review/hunt_plan.py):
             # the mission and weakness classes the planner set and the functions and entry points of this unit it
             # assigned. Routing context, never evidence; null on a finding-lead view or a rank-selected unit.
-            "campaign_area": campaign_view(package.get("campaign_area")),
+            "campaign_area": campaign,
         }
         operation = scope.get("operation")
         if operation is not None:
@@ -2429,7 +2441,12 @@ def build_view(
         while excess > 0:
             section = next((name for name in TRIM_ORDER
                             if rows[name] or (name == "memory" and build_debug_items)), None)
-            if section is None and package.get("kind") == "hunt" and leads:
+            routed = next((name for name in ("functions", "entry_points") if campaign and campaign[name]), None)
+            if section is None and routed:
+                section, item = f"campaign_{routed}", campaign[routed].pop()
+                identity = package["campaign_area"][routed][len(campaign[routed])].get("identity")
+                item = {**({"ref": identity} if identity else {}), **item}
+            elif section is None and package.get("kind") == "hunt" and leads:
                 section, item = "leads", leads.pop()
             elif section is None:
                 break
