@@ -458,6 +458,23 @@ source text that more than 4 functions could be meant by, links a call through a
 does not follow every pointer or macro. The same causes are counted in the job's gaps. The question is still asked.
 Packages of all other controls are unchanged by this step.
 
+### The same question in several components
+
+A file can belong to several components, so the same function can meet the same control several times.
+`owasp_workbench/repeats.py` asks such a question once and records the answer with every component. Two questions
+are the same only when all of these are equal: the control and its profile, the component roles, the obligation
+(function, procedure, scope), the source records it is sent with, and its callers. Only identifiers that name the
+component itself are left out of the comparison. Routing and graph context, which the request labels as not
+evidence, and the package's limitations are not compared.
+
+- The component with the most readable sources asks. The other obligations carry `not_asked` with the row they
+  repeat, and leave the requests together with source that only they needed.
+- At the join each copy gets the assessor's and the reviewer's answer. Its citations are read again for its own
+  component and pass the same acceptance checks. One that this component cannot read is rejected, so the copy is
+  `cannot_verify`.
+- A row decided only by such answers has `execution_completion: reused` and no attempts of its own.
+- When the question got no answer, the copies stay unresolved and name the row that was asked.
+
 An authentic but unrelated reference fails binding. Semantic predicate
 entailment remains **analyst-assessed**, not an extractor-proven fact. Documents, declarations and
 tags are context, not proof; downstream/self publications cannot serve as original upstream proof.

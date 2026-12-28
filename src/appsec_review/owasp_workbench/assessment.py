@@ -2441,18 +2441,27 @@ def _lost_to_budget(package: Mapping[str, Any], role: str, status: str,
     return f" ({_scope_name(package)}): {len(lost)} of {len(wanted)} {what}: {_named_obligations(lost)}"
 
 
+def asked_package(package: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The package without the questions that are deliberately not asked, and without their source."""
+    items = package["proof_obligations"]
+    kept = [item for item in items if not item.get("not_asked")]
+    return package if len(kept) == len(items) else _slice_package_obligations(package, kept)
+
+
 def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any],
               packages: Sequence[Mapping[str, Any]], settings: OwaspSettings,
               worker_profile: Mapping[str, Any], reviewer_profile: Mapping[str, Any],
               resolver: EvidenceResolver | None, infer: Infer, independent: bool = True,
               worker_result: Mapping[str, Any] | None = None,
+              review_result: tuple[Mapping[str, Any], Mapping[str, set[str]]] | None = None,
               validation_retrieval: Mapping[str, int] | None = None,
               fallback_profile: Mapping[str, Any] | None = None,
               part_pool: PublicationThreadPoolExecutor | None = None,
               max_part_workers: int | None = None,
               attempt_id: str = "-", unit_id: str = "validation.assessment",
               response_remediation_attempts: int | None = None) -> dict[str, Any]:
-    ready = [package for package in packages if any(item.get("supported") for item in package["proof_obligations"])]
+    ready = [asked_package(package) for package in packages
+             if any(item.get("supported") for item in package["proof_obligations"])]
     if ready and resolver is None:
         raise ValueError("dispatchable obligations require an accepted evidence resolver")
     retrieval_metrics = (resolver.metrics if resolver is not None else
@@ -2473,11 +2482,14 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         response_remediation_attempts=response_remediation_attempts) if ready else empty
     # A new request context with the original evidence, no worker answer or transcript.
     reviewer = empty
-    left_out: dict[str, set[str]] = {}
-    to_review: list[Mapping[str, Any]] = []
-    if ready and independent and worker.get("proposal") is not None:
+    left_out: Mapping[str, set[str]] = {}
+    to_review: Sequence[Mapping[str, Any]] = []
+    if review_result is not None:
+        reviewer, left_out = review_result
+        to_review = ready if reviewer["status"] != "not_dispatched" else []
+    elif ready and independent and worker.get("proposal") is not None:
         to_review, left_out = _selected_for_review(ready, worker, settings.cannot_verify_review_share)
-    if to_review:
+    if to_review and review_result is None:
         reviews = []
         for profile, items in _review_plan(to_review, worker, worker_profile, reviewer_profile):
             written = worker.get("answered_by", {})

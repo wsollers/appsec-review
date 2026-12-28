@@ -244,6 +244,10 @@ results.
 
 ## Outputs and interpretation
 
+`coverage.repeated_questions` counts the questions that were not sent because another component holds the same
+function with the same evidence; its answer is recorded with both. `repeated_questions_without_an_answer` counts
+those whose answer never came: they are unresolved, not clean.
+
 Inspect these run-owned paths after a run:
 
 - `data/configuration/resolved.json` and configuration manifest: frozen global settings identity;

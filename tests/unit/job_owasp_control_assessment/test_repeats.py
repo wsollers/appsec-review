@@ -1,0 +1,198 @@
+"""The same question about the same source is asked for one component and answered for all that hold it."""
+from __future__ import annotations
+
+from dataclasses import replace
+
+import json
+
+import pytest
+
+from appsec_review.owasp_workbench import assessment
+from appsec_review.owasp_workbench.evidence import component_evidence
+from appsec_review.owasp_workbench.repeats import ask_once, record_repeats
+from appsec_review.review.scope import Component
+from tests.unit.job_owasp_control_assessment.support import ScriptedAssessment, accepted_fixture, execute
+from tests.unit.job_owasp_control_assessment.test_audit_assessment import (
+    BATCH, PROFILE, REVIEWER, ROOT, assessment_package,
+)
+from tests.unit.job_owasp_control_assessment.test_disputed_leads import judged
+from tests.unit.job_owasp_control_assessment.test_linked_classes import SERVER, STORE
+from tests.unit.job_owasp_control_assessment.test_reviewer_independence import SOURCE
+from tests.unit.job_owasp_control_assessment.test_subject_acceptance import PROCEDURES, instantiate, package_for
+
+ASSESSOR = {"control_assessor": ["not_satisfied", "satisfied", "cannot_verify", "satisfied"],
+            "independent_reviewer": ["not_satisfied", "not_satisfied", "cannot_verify", "satisfied"]}
+
+
+@pytest.fixture
+def shared(accepted, settings):
+    """Two components built from one folder, one batch each; `api` may read more files."""
+    boundary = accepted({"app.py": SOURCE, "other.py": "x = 1\n"})
+    boundary.scope.components += (Component("tool", ".", "component"),)
+    rule = PROCEDURES[0]
+
+    def package(component):
+        items, _ = component_evidence(boundary.resolver, component, boundary.files[:1], settings)
+        row = {"row_id": f"row-{component}", "control_identity": f"{rule.family}:{rule.version}:{rule.control}",
+               "component_id": component, "run_id": "unit-run", "target_id": items[0]["reference"]["target_snapshot"],
+               "evidence_mode": "static_source"}
+        base = assessment_package(items[0], row_id=row["row_id"])
+        return {**base, "component": {"component_id": component, "roles": ["server"]}, "evidence_references": items,
+                "proof_obligations": instantiate(package_for(items[0])["control"], row, items, max_subjects=8)}
+
+    packages = {"one": [package("tool")], "two": [package("api")]}
+    packages["two"][0]["expansion_identities"] += [boundary.files[1].identity]
+    return boundary, packages, settings
+
+
+def assess(shared, tmp_path, infer):
+    """Every batch as the job runs it, then the shared answers; returns the rows by component."""
+    boundary, packages, settings = shared
+    common = {"repository_root": ROOT, "run_root": tmp_path, "settings": settings, "worker_profile": PROFILE,
+              "reviewer_profile": REVIEWER, "resolver": boundary.resolver}
+    batches = [assessment.run_batch(**common, batch={**BATCH, "batch_id": name}, packages=items, infer=infer)
+               for name, items in packages.items()]
+    rows = [row for batch in batches for row in batch["results"]]
+    return {row["row_id"][4:]: row for row in record_repeats(packages, batches, rows, **common)}
+
+
+def supported(package):
+    return [item for item in package["proof_obligations"] if item["supported"]]
+
+
+def test_an_answer_is_recorded_for_every_component_with_its_own_citations(shared, tmp_path):
+    _, packages, _ = shared
+    assert ask_once(packages) == 4
+    assert not supported(packages["one"][0]) and len(supported(packages["two"][0])) == 4
+    asked = []
+    script = judged((None, packages["two"][0], None), ASSESSOR)
+
+    def infer(request, **options):
+        asked.extend(row["row_id"] for row in request.task_input["packages"])
+        return script(request, **options)
+
+    rows = assess(shared, tmp_path, infer)
+    assert set(asked) == {"row-api"}
+    api, tool = rows["api"], rows["tool"]
+    for key in ("status", "verification_status", "coverage_completeness", "lead_eligible"):
+        assert tool[key] == api[key]
+    assert [(item["outcome"], item["disposition"], item["final_outcome"]) for item in tool["obligations"]] == [
+        (item["outcome"], item["disposition"], item["final_outcome"]) for item in api["obligations"]]
+    assert {item["component_id"] for item in tool["evidence_used"]} == {"tool"}
+    assert {item["component_id"] for item in api["evidence_used"]} == {"api"}
+    assert (tool["worker_attempt_count"], tool["execution_completion"]) == (0, "reused")
+    assert any("4 answer(s) are those given for another component" in item for item in tool["limitations"])
+    assert [gap for gap in tool["gaps"] if "not selected" in gap] == [
+        gap for gap in api["gaps"] if "not selected" in gap] != []
+
+
+@pytest.mark.parametrize("difference", ["roles", "caller", "evidence"])
+def test_a_component_whose_own_context_differs_is_asked_separately(shared, difference):
+    _, packages, _ = shared
+    package = packages["one"][0]
+    if difference == "roles":
+        package["component"]["roles"] = ["client"]
+        expected = 0
+    else:
+        first = supported(package)[0]["evidence_ids"][0]
+        if difference == "caller":
+            package["call_context"] = {"rule": "linked", "links": [], "unknown": [
+                {"primary_evidence_ids": [first], "reason": "no call in the graph"}]}
+        else:
+            package["evidence_references"] = [
+                {**item, "excerpt": item["excerpt"] + "#"} if item["evidence_id"] == first else item
+                for item in package["evidence_references"]]
+        expected = 3
+    assert ask_once(packages) == expected
+
+
+def test_without_an_answer_the_copy_names_the_component_that_was_asked(shared, tmp_path):
+    _, packages, _ = shared
+    ask_once(packages)
+
+    def infer(request, **_):
+        raise TimeoutError("model unavailable")
+
+    row = assess(shared, tmp_path, infer)["tool"]
+    assert row["status"] == "cannot_verify" and not row["lead_eligible"]
+    assert [item["obligation"]["not_asked"]["component_id"] for item in row["obligations"]
+            if "not_asked" in item["obligation"]] == ["api"] * 4
+    assert any("asked once, for component api" in gap for gap in row["gaps"])
+
+
+def test_a_row_keeps_its_own_answers_beside_the_shared_ones(shared, tmp_path):
+    _, packages, _ = shared
+    first = supported(packages["one"][0])[0]["evidence_ids"][0]
+    packages["one"][0]["evidence_references"] = [
+        {**item, "limitations": ["own"]} if item["evidence_id"] == first else item
+        for item in packages["one"][0]["evidence_references"]]
+    assert ask_once(packages) == 3
+    own = supported(packages["one"][0])[0]["obligation_id"]
+    scripts = {"row-api": judged((None, packages["two"][0], None), ASSESSOR),
+               "row-tool": judged((None, packages["one"][0], None), {
+                   "control_assessor": ["satisfied"], "independent_reviewer": ["satisfied"]})}
+    sent = []
+
+    def infer(request, **options):
+        [package] = request.task_input["packages"]
+        sent.append((package["row_id"], len(request.task_input["evidence"])))
+        return scripts[package["row_id"]](request, **options)
+
+    row = assess(shared, tmp_path, infer)["tool"]
+    # The own question travels with its own source only.
+    assert {count for name, count in sent if name == "row-tool"} == {1}
+    outcomes = {item["obligation"]["obligation_id"]: item["final_outcome"] for item in row["obligations"]
+                if item["obligation"]["supported"]}
+    assert outcomes.pop(own) == "satisfied"
+    assert sorted(outcomes.values()) == ["cannot_verify", "cannot_verify", "satisfied"]
+    assert row["execution_completion"] == "succeeded" and row["worker_attempt_count"] > 0
+
+
+def test_a_source_the_other_component_cannot_read_is_not_taken_over(shared, tmp_path, monkeypatch):
+    boundary, packages, _ = shared
+    ask_once(packages)
+    script = judged((None, packages["two"][0], None), {role: ["satisfied"] * 4 for role in ASSESSOR})
+    real = boundary.resolver.materialize
+
+    def materialize(identity, *, component_id, **options):
+        if component_id == "tool":
+            raise ValueError("source belongs to another component")
+        return real(identity, component_id=component_id, **options)
+
+    monkeypatch.setattr(boundary.resolver, "materialize", materialize)
+    rows = assess(shared, tmp_path, script)
+    outcomes = {name: {item["final_outcome"] for item in row["obligations"] if item["obligation"]["supported"]}
+                for name, row in rows.items()}
+    assert outcomes == {"api": {"satisfied"}, "tool": {"cannot_verify"}}
+    assert not rows["tool"]["evidence_used"]
+
+
+def test_one_component_alone_changes_nothing(shared):
+    _, packages, settings = shared
+    before = packages["two"][0]["proof_obligations"]
+    assert ask_once({"two": packages["two"]}) == 0
+    assert packages["two"][0]["proof_obligations"] is before
+    assert assessment.asked_package(packages["two"][0]) is packages["two"][0]
+
+
+def test_the_job_asks_shared_source_once_and_publishes_the_count(tmp_path):
+    fixture = accepted_fixture(tmp_path, facets="native-network-service", extra_files={
+        "native/CMakeLists.txt": ("CMake", "add_executable(server src/main.cpp)\n"
+                                           "target_link_libraries(server store)\n"),
+        "native/src/main.cpp": ("C++", SERVER), "store/store.cpp": ("C++", STORE),
+        "store/CMakeLists.txt": ("CMake", "add_library(store store.cpp)\n")}, extra_components={
+            "component:0003": ("store", "store/CMakeLists.txt"), "component:0004": ("store", "store/CMakeLists.txt")})
+    transport = ScriptedAssessment()
+    outputs = execute(fixture, transport)
+    published = json.loads((fixture.run_root / outputs["publication.publish_handoff"]["artifact"]["path"]).read_text(
+        encoding="utf-8"))
+    assert published["coverage"]["repeated_questions"] == 1
+    assert published["coverage"]["repeated_questions_without_an_answer"] == 0
+    rows = {row["component_id"]: row for row in outputs["join.deterministic_join"]["joined"]["results"]
+            if row["control_identity"] == "ASVS:5.0.0:V1.2.4"}
+    first, second = rows["component:0003"], rows["component:0004"]
+    assert (first["worker_attempt_count"], second["worker_attempt_count"]) == (1, 0)
+    assert first["control_status"] == second["control_status"] == "not_satisfied"
+    assert first["lead_eligible"] and second["lead_eligible"]
+    assert not any(package["component"]["component_id"] == "component:0004"
+                   for call in transport.calls for package in call.task_input["packages"])
