@@ -110,7 +110,7 @@ from appsec_review.review.ledger import LedgerWriter, project
 from appsec_review.review.models import CellStatus, ChainStatus, IntegrityError, Lane, Predicate
 from appsec_review.review.packages import (
     ASSEMBLY_RULE, Assembly, Package, PackageSettings, UnitContext as PackageUnitContext,
-    assemble_packages, publish_packages, resolve_package_document, resolve_sca_review_lens,
+    assemble_packages, largest_part, publish_packages, resolve_package_document, resolve_sca_review_lens,
     verify_package_manifest,
 )
 from appsec_review.review.packages import (
@@ -1121,6 +1121,14 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             records = []
             per_pkg_gaps: list[str] = []
             malformed: dict[str, str] = {}
+            max_bytes = settings.packages.max_package_bytes
+            too_big = [package for package in mine if len(package.body) > max_bytes]
+            for package in too_big:
+                part, part_bytes = largest_part(package.body)
+                unit.job.events.write("INFERENCE_REVIEW_PACKAGE_ABOVE_MAX_BYTES", lane=lane.value,
+                                      package_id=package.package_id, partition_key=package.partition_key,
+                                      bytes=len(package.body), max_package_bytes=max_bytes,
+                                      largest_part=part, largest_part_bytes=part_bytes)
             for package in mine:
                 try:
                     document = package.document()
@@ -1199,10 +1207,12 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             }
             gaps = [*(text for text in map(unfinished_gap, accounting.values()) if text),
                     *_lane_assembly_gaps(lane, assembly.gaps, shared.reference, len(shared.cwe_ids)), *per_pkg_gaps]
-            unit.job.events.write("INFERENCE_REVIEW_PACKAGES_ASSEMBLED", lane=lane.value, package_count=len(records))
+            unit.job.events.write("INFERENCE_REVIEW_PACKAGES_ASSEMBLED", lane=lane.value, package_count=len(records),
+                                  packages_above_max_bytes=len(too_big))
             result = {"artifact": _write(unit, f"{lane.value}-packages.json", document,
                                          artifact=INFERENCE_REVIEW_PACKAGES),
-                      "package_count": len(records), "gaps": bounded_gap_messages(gaps, 200), "terminal_status": _status(gaps)}
+                      "package_count": len(records), "packages_above_max_bytes": len(too_big),
+                      "gaps": bounded_gap_messages(gaps, 200), "terminal_status": _status(gaps)}
             if lane is Lane.LEAD:
                 # Every lead lane A leaves out, with its reason, in one readable artifact (T-5029).
                 from appsec_review.review.excluded_leads import excluded_leads_document

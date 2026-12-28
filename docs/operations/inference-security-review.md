@@ -1015,7 +1015,10 @@ When the run has accepted `graph` shards (`job_code_graph_index`):
   package body holds only its own partition and a `unit_context` reference (`path`, `sha256`,
   `size_bytes`, `counts` of entries, files and entities), so `packages.hunt_menu_partition_size`
   decides the package count: a unit of N leads yields ceil(N / size) packages, and
-  `packages.max_package_bytes` bounds the partition body alone. The worker's view shows the
+  `packages.max_package_bytes` bounds the partition body alone. A package of one lead that stays
+  above it after every cut is published at its size: it carries a `package_size` gap, the lane step
+  counts it in `packages_above_max_bytes`, and an `INFERENCE_REVIEW_PACKAGE_ABOVE_MAX_BYTES` event
+  names its largest part. The worker's view shows the
   reference and the counts and reaches the entries with `expand` on `unit_context.jsonl`; the
   grant and the citable identities are those of the resolved package, so `find`, `search` and
   citations behave as before. Smoke-cpp run `2026-11-14-0003` is the measured case: one 1,077-lead

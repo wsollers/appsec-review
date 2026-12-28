@@ -265,8 +265,10 @@ states the guard state, polarity, condition text, operator and operand texts, an
 bounds the destination of a write. Every row is also a `context` entry (new roles `function`, `callee`,
 `corroboration`, `build`), so a cell may cite it. The bounds are the code-graph settings
 (`max_call_depth`, `max_neighbors_per_function`, `max_paths_per_sink`, `max_guards_per_sink`, frozen into the run) plus
-`max_package_bytes`. The byte trim of a finding-lead package (`_Assembler.finding_leads`) removes capped
-`context` entries first, tags and precomputed signals before derived graph context and the component last
+`max_package_bytes`. The byte trim of a finding-lead package (`_Assembler.finding_leads`) first halves the build
+commands and then the build and link rows of its artifacts (`provenance_omitted` and an `artifact_provenance` gap;
+one build action can list the commands of a whole build). It then removes capped
+`context` entries, tags and precomputed signals before derived graph context and the component last
 (`CONTEXT_TRIM_ORDER`), then neighborhood rows and slice lines least valuable first (`NEIGHBORHOOD_TRIM_ORDER`:
 corroboration, callees, callers, non-anchor slice lines, flows, ranges, guards, entries, sinks), and never cuts the
 anchor floor (the sink rows on the anchor lead's line, their guards and ranges, every entry row and the chain)
@@ -423,8 +425,12 @@ The three view bounds live next to the package bounds:
    scanner output. Menus split into numbered partitions by `hunt_menu_partition_size` and then
    by `max_package_bytes`; `next_partition` names the following partition key. Context beyond
    `max_context_entries`, or beyond the byte bound of a single-lead package, is omitted with a
-   `truncated` gap and `omitted_context`. Leads are never truncated: a package that cannot fit
-   one lead without context blocks the membership gate with an integrity failure. Units, menus and
+   `truncated` gap and `omitted_context`. Leads are never truncated or dropped, and one lead never
+   fails the step: a package that still exceeds the bound with a single lead and nothing left to
+   omit is written at its size. A `partial` gap (`package_size` for a finding lead, `lane_b_hunt`
+   for a hunt partition) names its largest part, the lane step counts such packages in
+   `packages_above_max_bytes` and logs each as `INFERENCE_REVIEW_PACKAGE_ABOVE_MAX_BYTES`. What a
+   model reads stays bounded by `max_view_bytes` and by its own input limit. Units, menus and
    `scope.source_ids` hold first-party source files only (`SourceFile.disposition`,
    `settings.source_dispositions`, T-165); a lead located in a vendored, SDK, generated or test file,
    or matching a stylistic rule class (`settings.lead_filters`, T-167), is listed in the manifest's

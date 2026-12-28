@@ -582,3 +582,24 @@ def test_first_call_exception_propagates_cleanly_without_poisoned_state_or_hang(
     assert state["calls"] == calls_before_retry + 1
     assert lead_out["package_count"] >= 1
     assert hunt_out["package_count"] >= 1
+
+
+def test_packages_above_the_byte_limit_are_counted_and_logged_by_both_lanes(
+    _pre_assembly_template, tmp_path: Path
+) -> None:
+    job, job_ctx, settings, outputs = _clone_case(_pre_assembly_template, tmp_path, attempt_id="attempt_0007")
+    settings = replace(settings, packages=replace(settings.packages, max_package_bytes=600))
+    job_ctx = replace(job_ctx, config=replace(job_ctx.config, typed_settings=settings))
+    lanes = {lane: _run_unit(job, job_ctx, f"packages.assemble_{lane}_packages", dict(outputs))
+             for lane in ("lead", "hunt")}
+    events = [json.loads(line) for line in (job_ctx.attempt_root / "events.jsonl").read_text("utf-8").splitlines()]
+    for lane, result in lanes.items():
+        rows = _read(job_ctx.run_root, result["artifact"])["packages"]
+        assert result["packages_above_max_bytes"] == result["package_count"] == len(rows) >= 1
+        logged = [event for event in events
+                  if event["event"] == "INFERENCE_REVIEW_PACKAGE_ABOVE_MAX_BYTES" and event["lane"] == lane]
+        assert {(row["package_id"], (job_ctx.run_root / row["path"]).stat().st_size) for row in rows} == {
+            (event["package_id"], event["bytes"]) for event in logged}
+        assert all(event["largest_part"] and 0 < event["largest_part_bytes"] < event["bytes"] for event in logged)
+        producer = {"lead": "package_size", "hunt": "lane_b_hunt"}[lane]
+        assert {f"{producer}:{event['partition_key']}: partial" for event in logged} <= set(result["gaps"])

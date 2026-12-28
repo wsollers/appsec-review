@@ -12,6 +12,7 @@ from appsec_review.retrieval import (
     write_manifest,
 )
 from appsec_review.retrieval.core import RetrievalCore
+from appsec_review.review.artifact_context import ArtifactContext
 from appsec_review.review.lead_families import collect_leads
 from appsec_review.review.package_view import ViewLimits, build_view
 from appsec_review.review.packages import PackageSettings, assemble_packages, publish_packages
@@ -138,6 +139,32 @@ def test_scanner_gap_is_artifact_local_and_global_coverage_is_preserved(artifact
     publish_packages(assembly, fixture.run_root / "package-test-output")
 
 
+def test_an_artifact_of_a_large_build_fits_its_package(artifact_run, monkeypatch):
+    """The one action of a whole build lists many long commands; they are cut and named, and the lead is kept."""
+    _fixture, scope, ids, _unrelated = artifact_run
+    load = ArtifactContext.__init__
+
+    def large_build(self, accepted):
+        load(self, accepted)
+        fact, = self.commands[ids["compile"]]
+        self.commands[ids["compile"]] = [{**fact, "payload": {**fact["payload"], "result": {
+            **fact["payload"]["result"], "command_facts": [
+                {"ordered_tokens": [{"safe_value": f"command-{number}-" + "x" * 1100}]} for number in range(64)]}}}]
+
+    monkeypatch.setattr(ArtifactContext, "__init__", large_build)
+    settings = replace(PackageSettings(), max_package_bytes=65536)
+    assembly = assemble_packages(scope, settings=settings, collection=collect_leads(scope))
+    package = next(p for p in assembly.packages if p.lead_ids == (ids["blint"],))
+    doc = package.document()
+    artifact, = doc["lead_menu"][0]["artifacts"]
+    commands = [len(row["commands"]) for row in artifact["provenance"]]
+    assert len(package.body) <= 65536
+    assert [row["relation"] for row in artifact["provenance"]] == ["GENERATED_FROM", "LINKS_INTO"]
+    assert commands == [32, 0] and artifact["provenance"][0]["commands"][0]["text"].startswith("command-0-")
+    assert any(gap["producer"] == "artifact_provenance" and gap["state"] == "truncated"
+               and "32 commands" in gap["reason"] for gap in doc["coverage_gaps"])
+
+
 def test_dll_identity_safe_commands_and_ambiguous_mapping_reach_view(artifact_run):
     _, scope, ids, _ = artifact_run
     assembly = assemble_packages(scope)
@@ -186,8 +213,9 @@ def test_hunt_size_probe_includes_continuation_and_partition_local_artifacts(art
         return build(self, **kwargs)
 
     monkeypatch.setattr(_Assembler, "_build", checked)
-    assembly = assemble_packages(scope, PackageSettings(hunt_menu_partition_size=1))
+    assemble_packages(scope, PackageSettings(hunt_menu_partition_size=2))
     assert probes and all(probes)
+    assembly = assemble_packages(scope, PackageSettings(hunt_menu_partition_size=1))
     for package in assembly.packages:
         if package.kind != "hunt":
             continue

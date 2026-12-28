@@ -12,7 +12,7 @@ import pytest
 from appsec_review.review.lead_families import FAMILIES, Lead, collect_leads
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.packages import (
-    PackageSettings, assemble_packages, audit_membership, publish_packages, verify_package_manifest,
+    PackageSettings, assemble_packages, audit_membership, largest_part, publish_packages, verify_package_manifest,
 )
 from appsec_review.review.scope import accept_manifest
 from tests.fixtures.inference_review.builder import build_accepted_index_set
@@ -252,8 +252,38 @@ def test_context_and_byte_bounds_create_truncation_gaps_or_split_partitions(scop
     assert all(len(item.body) < largest for item in split.packages)
     assert split.manifest["counts"]["packages"]["hunt"] > 4
     assert split.manifest["audit"]["lane_b"]["status"] == "passed"
-    with pytest.raises(IntegrityError, match="cannot be partitioned"):
-        assemble_packages(scope, PackageSettings(max_package_bytes=600))
+
+
+def test_a_lead_whose_package_cannot_be_cut_to_the_limit_gets_it_at_its_size_with_a_mark(fixture, scope) -> None:
+    collection, cluster = collect_leads(scope), {fixture.ids[key] for key in CLUSTER}
+    tiny = assemble_packages(scope, PackageSettings(max_package_bytes=600), collection=replace(
+        collection, leads=tuple(lead for lead in collection.leads if lead.observation_id in cluster)))
+    assert tiny.manifest["audit"]["lane_a"]["status"] == tiny.manifest["audit"]["lane_b"]["status"] == "passed"
+    for kind, producer in (("finding_lead", "package_size"), ("hunt", "lane_b_hunt")):
+        packages = [item for item in tiny.packages if item.kind == kind]
+        assert sorted(item.lead_ids for item in packages if item.lead_ids) == sorted((lead,) for lead in cluster)
+        for item in packages:
+            document = item.document()
+            jsonschema.validate(document, SCHEMA)
+            [mark] = [gap for gap in document["coverage_gaps"] if "above max_package_bytes (600)" in gap["reason"]]
+            assert (mark["producer"], mark["scope"], mark["state"]) == (producer, item.partition_key, "partial")
+            assert mark in tiny.manifest["gaps"]
+            part, size = largest_part(item.body)
+            assert part.split(".")[0].split("[")[0] in document and 0 < size < len(item.body)
+
+
+def test_only_the_lead_that_is_too_big_stays_above_the_limit(fixture, scope) -> None:
+    collection = collect_leads(scope)
+    big = fixture.ids["sast_critical"]
+    leads = tuple(replace(lead, message="m" * 20_000) if lead.observation_id == big else lead for lead in collection.leads)
+    built = assemble_packages(scope, PackageSettings(max_package_bytes=16_000),
+                              collection=replace(collection, leads=leads))
+    above = [item for item in built.packages if len(item.body) > 16_000]
+    assert {item.lane for item in above} == {"lead", "hunt"} and all(item.lead_ids == (big,) for item in above)
+    for item in above:
+        assert largest_part(item.body) == ("lead_menu[0].message", 20_002)
+        [mark] = [gap for gap in item.document()["coverage_gaps"] if "above max_package_bytes" in gap["reason"]]
+        assert mark["reason"].endswith("Largest part: lead_menu[0].message, 20002 bytes")
 
 
 def test_missing_scanner_correlation_recomputes_duplicates_and_marks_suppression_unknown(tmp_path: Path) -> None:

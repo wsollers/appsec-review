@@ -623,6 +623,30 @@ def admitted_leads(collection: LeadCollection, settings: PackageSettings) -> lis
 MAX_COVERAGE_GAPS_TIER = 2
 
 
+def largest_part(body: bytes) -> tuple[str, int]:
+    """The path and size in bytes of the deepest part of a package that still holds more than half of it (at the
+    top level: the largest part)."""
+    path, node, size = "", json.loads(body), len(body)
+    while isinstance(node, (dict, list)) and node:
+        parts = node.items() if isinstance(node, dict) else enumerate(node)
+        # Without the line end that ``canonical_json`` adds.
+        key, child, child_size = max(((key, value, len(canonical_json(value)) - 1) for key, value in parts),
+                                     key=lambda part: part[2])
+        if path and child_size * 2 <= len(body):
+            break
+        path += f"[{key}]" if isinstance(node, list) else f".{key}" if path else str(key)
+        node, size = child, child_size
+    return path, size
+
+
+def oversize_gap(producer: str, subject: str, body: bytes, limit: int) -> ScopeGap:
+    """The mark of a one-lead package that stays above ``max_package_bytes`` with nothing left to leave out."""
+    part, size = largest_part(body)
+    return ScopeGap(producer, subject, "partial",
+                    f"the package stays above max_package_bytes ({limit}) after everything that can be left out was "
+                    f"left out; it is written at its size. Largest part: {part}, {size} bytes")
+
+
 def compact_coverage_gaps(gaps: Sequence[ScopeGap], subject: str, tier: int = 0) -> list[ScopeGap]:
     """Deterministically bound package coverage_gaps when gap entries alone threaten max_package_bytes."""
     items = list(gaps)
@@ -673,6 +697,18 @@ OVERSIZED_CONTROL_ASSESSMENT_BYTES = 16_384
 _SCHEMA_ARTIFACT_KEYS = (
     "identity", "name", "path", "workspace_path", "sha256", "build_unit_id", "provenance", "provenance_omitted",
 )
+
+
+def _bounded_provenance(record: Mapping[str, Any], rows: int, commands: int) -> dict[str, Any]:
+    """An artifact record with its first ``rows`` build and link rows and the first ``commands`` of each."""
+    provenance = record["provenance"]
+    return {
+        **{key: record[key] for key in _SCHEMA_ARTIFACT_KEYS if key in record},
+        "provenance": [{**row, "commands": row["commands"][:commands]} for row in provenance[:rows]],
+        "provenance_omitted": record["provenance_omitted"] + len(provenance[rows:]),
+    }
+
+
 _OBLIGATION_SPEC_KEYS = (
     "obligation_id", "rule_version", "control_identity", "component_id", "subject_id", "subject_scope",
     "scope", "invariant", "supported", "material", "evidence_mode", "required_categories",
@@ -3719,7 +3755,9 @@ class _Assembler:
                unit_context: UnitContext | None = None,
                campaign: Mapping[str, Any] | None = None,
                scanner_blind: bool = False,
-               control_tier: int = 0) -> tuple[str, bytes]:
+               control_tier: int = 0,
+               provenance_rows: int = 0,
+               provenance_commands: int = 0) -> tuple[str, bytes]:
         """Render one package body. With ``unit_context`` (hunt lane) the unit-wide material is referenced,
         not embedded: the body's ``context`` is empty, its ``scope`` omits ``source_ids`` and its
         ``retrieval.entity_ids`` exclude the identities the unit context document lists. The fingerprint
@@ -3728,11 +3766,7 @@ class _Assembler:
         lead_ids = sorted(item[0].observation_id for item in leads)
         artifact_records = {
             lead.observation_id: [
-                {k: record[k] for k in _SCHEMA_ARTIFACT_KEYS if k in record}
-                if kind == "finding_lead" else {
-                    **{k: record[k] for k in _SCHEMA_ARTIFACT_KEYS if k in record},
-                    "provenance": [],
-                    "provenance_omitted": record["provenance_omitted"] + len(record["provenance"])}
+                _bounded_provenance(record, provenance_rows, provenance_commands)
                 for record in self.artifact_context.get(lead.observation_id, ([],))[0]]
             for lead, *_ in leads}
         artifact_refs = set()
@@ -4042,22 +4076,31 @@ class _Assembler:
         breached: Counter[str] = Counter()
         control_tier = 0
         gap_tier = 0
+        provenance_rows = max((len(record["provenance"]) for record in artifact_records), default=0)
+        provenance_commands = max((len(row["commands"]) for record in artifact_records
+                                   for row in record["provenance"]), default=0)
+        provenance_cut = False
+        oversize: list[ScopeGap] = []
         has_control = any(member.control_assessment is not None for member in leads) or any(
             item.control_assessment is not None for item in capped
         )
         while True:
             merged = {(item.role, item.id): item for item in (*capped, *nb_entries)}
-            visible = compact_coverage_gaps(
+            visible = [*compact_coverage_gaps(
                 [
                     *gaps,
                     *self.trim_gaps(
                         lead.family, partition_key, trimmed_context, trimmed_rows, breached, control_tier=control_tier,
                         kept_context=len(capped), neighborhood=neighborhood,
                     ),
+                    *([ScopeGap("artifact_provenance", partition_key, "truncated",
+                                f"at most {provenance_rows} build and link records of an artifact shown, with at most "
+                                f"{provenance_commands} commands each, to respect max_package_bytes")]
+                      if provenance_cut else []),
                 ],
                 partition_key,
                 gap_tier,
-            )
+            ), *oversize]
             package_id, body = self._build(
                 kind="finding_lead", lead_family=lead.family, scope_record=scope_record, partition=(0, 1), rank=None,
                 menu=[(member, *self._locate(member)[:2]) for member in leads],
@@ -4066,10 +4109,19 @@ class _Assembler:
                                           "next_partition": None},
                 graph_families=families, graph_shards=graph_shards,
                 graph_scopes=self.graph.scopes(unit_id, paths) if not binary_only else (),
-                neighborhood=neighborhood, control_tier=control_tier)
-            if len(body) <= self.settings.max_package_bytes:
+                neighborhood=neighborhood, control_tier=control_tier, provenance_rows=provenance_rows,
+                provenance_commands=provenance_commands)
+            if oversize or len(body) <= self.settings.max_package_bytes:
                 gaps = visible
                 break
+            # One build action can list the commands of a whole build, so commands go before build and link rows.
+            if provenance_commands > 1 or provenance_rows > 1:
+                provenance_cut = True
+                if provenance_commands > 1:
+                    provenance_commands //= 2
+                else:
+                    provenance_rows //= 2
+                continue
             if has_control and control_tier < MAX_CONTROL_ASSESSMENT_TIER:
                 control_tier += 1
                 continue
@@ -4087,11 +4139,14 @@ class _Assembler:
                     if gap_tier < MAX_COVERAGE_GAPS_TIER:
                         gap_tier += 1
                         continue
-                    raise IntegrityError(f"finding-lead package for {partition_key} exceeds max_package_bytes and "
-                                         "cannot be partitioned; the membership gate is blocked")
+                    if len(leads) > 1:
+                        raise IntegrityError(f"finding-lead package for {partition_key} exceeds max_package_bytes; "
+                                             "its leads need packages of their own")
+                    oversize = [oversize_gap("package_size", partition_key, body, self.settings.max_package_bytes)]
+                    continue
                 breached[section] += 1
             trimmed_rows[section] += 1
-        self.extra_gaps.extend(gap for gap in gaps if gap.state == "truncated")
+        self.extra_gaps.extend((*(gap for gap in gaps if gap.state == "truncated"), *oversize))
         return Package(package_id, "finding_lead", "lead", lead.family, partition_key, tuple(sorted(members)),
                        None, body)
 
@@ -4202,7 +4257,8 @@ class _Assembler:
     def finding_leads_packages(
         self, groups: Sequence[tuple[Lead, ...]]
     ) -> tuple[list[tuple[Lead, ...]], list[Package]]:
-        """Build lane A packages, splitting oversized multi-lead groups cleanly within ``max_package_bytes``."""
+        """Build lane A packages, splitting oversized multi-lead groups cleanly within ``max_package_bytes``. A single
+        lead whose package stays too big gets it at its size, with a ``package_size`` gap."""
         final_groups: list[tuple[Lead, ...]] = []
         built_packages: list[Package] = []
 
@@ -4564,7 +4620,9 @@ class _Assembler:
             part_control_tier = 0
             part_gap_tier = 0
             has_chunk_control = any(item[0].control_assessment is not None for item in chunk)
-            while len(body) > self.settings.max_package_bytes:
+            trim_extra: list[ScopeGap] = []
+            oversize: list[ScopeGap] = []
+            while len(body) > self.settings.max_package_bytes and not oversize:
                 if (
                     has_chunk_control
                     and part_control_tier < MAX_CONTROL_ASSESSMENT_TIER
@@ -4589,7 +4647,7 @@ class _Assembler:
                 elif part_gap_tier < MAX_COVERAGE_GAPS_TIER:
                     part_gap_tier += 1
                 else:
-                    break
+                    oversize = [oversize_gap("lane_b_hunt", key, body, self.settings.max_package_bytes)]
                 trim_extra = self.trim_gaps(
                     "lane_b_hunt", key, Counter(), trimmed_rows, Counter(), control_tier=part_control_tier,
                     neighborhood=part_nb,
@@ -4602,6 +4660,8 @@ class _Assembler:
                 part_gaps = compact_coverage_gaps([*base_gaps, *trim_extra], key, part_gap_tier)
                 if part_gap_tier > 0:
                     trim_extra = [gap for gap in part_gaps if gap.state == "truncated"]
+                part_gaps = [*part_gaps, *oversize]
+                trim_extra = [*trim_extra, *oversize]
                 package_id, body = self._build(
                     kind="hunt", lead_family=None, scope_record=part_scope,
                     partition=(number, count), rank=rank, menu=chunk, context=context, obligations=OBLIGATIONS["hunt"],
@@ -4609,18 +4669,15 @@ class _Assembler:
                     graph_families=families, graph_shards=graph_shards, graph_scopes=graph_scopes,
                     neighborhood=part_nb, unit_context=unit_context, campaign=part_campaign,
                     scanner_blind=scanner_blind, control_tier=part_control_tier)
-            else:
-                return package_id, body, trim_extra
-            return package_id, body, []
+            return package_id, body, trim_extra
 
         def split(chunk: list, share: int) -> list[list]:
             # include the non-final continuation pointer
+            if len(chunk) <= 1:
+                return [chunk]
             _identity, body, _trim_extra = render(chunk, 99_997, 99_999, share, omitted_menu_leads[share])
             if len(body) <= self.settings.max_package_bytes:
                 return [chunk]
-            if len(chunk) <= 1:
-                raise IntegrityError(f"hunt partition of {unit.key} exceeds max_package_bytes with a single lead; "
-                                     "the membership gate is blocked")
             middle = len(chunk) // 2
             return split(chunk[:middle], share) + split(chunk[middle:], share)
 
@@ -4634,8 +4691,6 @@ class _Assembler:
         packages = []
         for number, (chunk, share, omitted) in enumerate(chunks):
             package_id, body, trim_extra = render(chunk, number, len(chunks), share, omitted)
-            if len(body) > self.settings.max_package_bytes:
-                raise IntegrityError(f"hunt partition of {unit.key} exceeds max_package_bytes after numbering")
             self.extra_gaps.extend(trim_extra)
             packages.append(Package(package_id, "hunt", "hunt", None, f"{unit.key}#{number:05d}",
                                     tuple(sorted(item[0].observation_id for item in chunk)), unit.key, body,
