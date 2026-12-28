@@ -651,6 +651,10 @@ def render_markdown(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], res
     )
 
     lines += ["## Entry points", ""]
+    shared = sum((item.get("attributes") or {}).get("shared_entry_point_count", 0) for item in _records(dfd, "elements"))
+    if shared:
+        lines += [f"{shared} of these are code that several programs contain; such code is listed once for each program.",
+                  ""]
     lines += _table(("Id", "Process", "Interaction", "Source class", "Enclosing symbol", "Basis", "First locator"),
                     ([item.get("id"), item.get("process"), item.get("interaction"), item.get("source_class"),
                       item.get("enclosing_symbol"), item.get("basis"), _locator(item)]

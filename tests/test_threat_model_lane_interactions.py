@@ -224,6 +224,19 @@ def test_without_graph_facts_the_lane_reports_the_gap_and_uses_syntax() -> None:
     assert not [query for query in view.queries if query[0] == "entities"], "an unreadable input is never queried"
 
 
+def test_a_reason_that_repeats_is_one_gap_that_counts_its_sites_and_names_their_files() -> None:
+    weak = [replace(item, payload={**item.payload, "exact": False}) for item in (
+        entry_point("ent:1", "remote", "src/b.c", 4), entry_point("ent:2", "remote", "src/b.c", 9),
+        entry_point("ent:3", "remote", "src/a.c", 2))]
+    other = entry_point("ent:4", "remote", "src/c.c", 2)
+    other = replace(other, payload={**other.payload, "coverage_status": "partial"})
+    result = interactions(FakeEvidenceView().add(*weak, other), FakeRules(), Limits())
+    repeated, single = sorted((item for item in result.gaps if "was not established" in item["reason"]),
+                              key=lambda item: "sites: 1," in item["reason"])
+    assert repeated["reason"].endswith("; sites: 3, files: 2: src/a.c (1), src/b.c (2)")
+    assert single["reason"].endswith("; sites: 1, files: 1: src/c.c (1)") and single["scope_id"] == "ent:4"
+
+
 def test_query_bound_reached_is_a_truncated_gap_naming_the_query() -> None:
     view = FakeEvidenceView().add(
         *(entry_point(f"entry:{index}", "remote", "src/a.c", 10 + index) for index in range(3)),

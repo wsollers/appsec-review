@@ -82,6 +82,23 @@ class CapturedText:
     unread: int = 0
 
 
+@dataclass(frozen=True, slots=True)
+class BuildPresence:
+    """What each captured build's own records say about one range of source lines, by CodeQL scope id.
+
+    ``unknown`` says per scope why its records do not settle it. ``proven`` is the part of
+    ``contained`` a published CodeQL fact shows; the rest follows from the preprocessor conditions
+    around the lines and that build's settings.
+    """
+    contained: tuple[str, ...] = ()
+    excluded: tuple[str, ...] = ()
+    unknown: Mapping[str, str] = field(default_factory=dict)
+    proven: tuple[str, ...] = ()
+
+
+LineRange = tuple[str, int, int]  # target path, first line, last line
+
+
 class EvidenceView(Protocol):
     def input_status(self, producer: str, output_kind: str) -> InputStatus:
         """State of a declared input; never raises for an absent optional producer."""
@@ -131,6 +148,9 @@ class EvidenceView(Protocol):
 
         A file whose bytes are not the ones the accepted CodeQL plan recorded is left out.
         """
+
+    def build_presence(self, ranges: tuple[LineRange, ...]) -> Mapping[LineRange, BuildPresence]:
+        """Which captured builds compiled these lines; a range of a file none of them read is left out."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -12,15 +12,22 @@ Rules, in the order they are applied:
   they link into, transitively; a library that reaches no process is not an element but a
   ``runtime_role_unknown``. A link's ``output`` identity names every process or library of that
   identity other than the linking library itself (a process and a library may share an identity).
-- An interaction fact is owned through the first of four rules that matches any process or library:
+- Where the captured builds' own records say which of them compiled the lines of an interaction
+  (``build_presence``), that decides: every program of a build that has the lines owns the site, in
+  the subsystem that lists the file or its kind of module, and a program whose build left the lines
+  out never does. Lines every build left out have no program. A condition the records do not settle
+  gives the site away only when a single program is possible and no build is known to leave it out.
+  Each of these groups is counted in a gap of its own, and ``shared_entry_point_count`` says how many
+  entry points of a process are the same code in another program.
+- Any other interaction fact is owned through the first of four rules that matches any process or library:
   equal ``build_unit_id``, equal CodeQL scope (the capture of the program's own build), its ``path``
   among the ``source_paths`` or, for a program whose build only recorded its files as a whole, the
   ``unit_source_paths``, the longest ``source_roots`` prefix of its ``path``. Every process or
   library matching at that rule owns it, and a library stands for the processes it folds into. A
   build unit often holds several artifacts, so a build-unit or scope match is narrowed to the
   matched candidates that list the ``path`` among their ``source_paths`` when any does. Each flow
-  records the weakest rule among its sites in ``attributes["ownership"]`` (``source_path``, then
-  ``build_unit``, then ``source_root``), so a reader sees when a flow rests on unit-wide
+  records the weakest rule among its sites in ``attributes["ownership"]`` (``build_presence``, then
+  ``source_path``, ``build_unit`` and ``source_root``), so a reader sees when a flow rests on unit-wide
   attribution. Unit, scope, ``unit_source_paths`` and root only say where a file may be, so they give
   a site away only when every match leads to the same programs. When several programs could be
   meant the site is undecided: it belongs to none of them, has no flow, and is counted once in a gap
@@ -32,7 +39,12 @@ Rules, in the order they are applied:
   boundary is built only from the flows that cross it, after the flow bound was applied, so it never
   exists without one. An interaction without a boundary rule yields a data store, a flow without a
   crossing and a ``datastore_unidentified`` unknown.
-- Entry points are the owned inbound interaction sites, one per site and owning process.
+- A named peer that comes from a package stands only for code in the language of its ecosystem, below
+  the directory of a manifest that lists it. Everything else gets the generic peer of the interaction.
+- Entry points are the owned inbound interaction sites, one per site and owning process. A handler
+  declared for a logged-in user is described from the server's side. In a program that alone contains
+  handlers fed by a server, while another alone contains handlers for users, the declared sender is
+  kept and marked as more likely that server, and an unknown says why.
 - An actor is offered per external entity with the attacker positions the crosswalk lists for the
   templates of its flows. They are candidates for a reader; nothing here asserts a position.
 - An asset is held by what the evidence ties it to (``_resolve_holder_elements``), or by nothing. An
@@ -72,20 +84,33 @@ ROLE_BOUND = "assembly.max_roles"
 ASSUMPTION_BOUND = "assembly.max_assumptions"
 UNOWNED_SCOPE = "assembly.unowned_interactions"
 SHARED_BUILD_SCOPE = "assembly.build_wide_interactions"
+UNSETTLED_SCOPE = "assembly.interactions_with_unsettled_build"
+PARTLY_SETTLED_SCOPE = "assembly.interactions_with_partly_settled_build"
+NOT_COMPILED_SCOPE = "assembly.interactions_no_build_compiled"
+MAX_GAP_FILES = 50  # files one of these gaps names
 SOURCE_FILES_BOUND = "assembly.source_files"
 FILES_WITHOUT_PROGRAM_SCOPE = "assembly.files_without_program"
 SOURCE_FILES_SHARE = 4  # the programs' file lists take at most this part of ``max_core_bundle_kb``
 INBOUND, OUTBOUND = "inbound", "outbound"
 # How an interaction site was attributed to its processes, strongest first. A flow records the
 # weakest rule among its sites in ``attributes["ownership"]``.
-SOURCE_PATH, BUILD_UNIT, SOURCE_ROOT = "source_path", "build_unit", "source_root"
-OWNERSHIP = (SOURCE_PATH, BUILD_UNIT, SOURCE_ROOT)
-UNDECIDED = "undecided"  # several programs could contain the site and nothing says which: it has no owner
+BUILD_PRESENCE, SOURCE_PATH, BUILD_UNIT, SOURCE_ROOT = "build_presence", "source_path", "build_unit", "source_root"
+OWNERSHIP = (BUILD_PRESENCE, SOURCE_PATH, BUILD_UNIT, SOURCE_ROOT)
+# Why a site has no owner although programs could contain it.
+UNDECIDED = "undecided"  # several programs could contain the site and nothing says which
+UNSETTLED = "unsettled"  # the records of the builds that read the file do not say whether they have the lines
+NOT_COMPILED = "not_compiled"  # every captured build left the lines out
+WITHOUT_OWNER = frozenset({UNDECIDED, UNSETTLED, NOT_COMPILED})
+
+LOGGED_IN_USER = "logged_in_user"
+FROM_A_SERVER = frozenset({"server_only", "other_user_through_server"})
+LIKELY_SERVER = "{declared} (declared); in this program more likely the server it connects to"
 
 RESOLVE_LINKS = ("job_artifact_indexing/artifact_relationships", "job_cpp_compiled_analysis/cpp_build_graph")
 RESOLVE_FIRST_ELEMENT = ("job_target_catalog/build_units", "job_artifact_indexing/artifact_catalog")
 RESOLVE_OWNER = ("job_target_catalog/build_units", "job_artifact_indexing/artifact_catalog",
                  "job_cpp_compiled_analysis/cpp_build_graph", "job_codeql_analysis/codeql_database")
+RESOLVE_SENDER = ("job_code_graph_index/code_graph_facts", "job_deployment_inventory/deployment_inventory")
 RESOLVE_STORE = ("job_dependency_intelligence/dependency_context", "job_deployment_inventory/deployment_inventory")
 RESOLVE_DEPLOYMENT = ("job_deployment_inventory/deployment_inventory",)
 RESOLVE_INTERACTIONS = ("job_code_graph_index/code_graph_facts", "job_tree_sitter_ast/tree_sitter_ast")
@@ -384,6 +409,7 @@ class _Site:
     basis: Basis
     evidence: tuple[EvidenceRef, ...]
     scope_id: str | None = None
+    presence: Mapping[str, Any] | None = None  # which captured builds have the lines; None: no build read the file
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,6 +419,8 @@ class _NamedPeer:
     subtype: str
     build_unit_id: str | None
     path: str | None
+    runtimes: frozenset[str] | None = None  # languages of a package's ecosystems; None: not from a package
+    manifest_dirs: frozenset[str] = frozenset()  # directories, ending in "/", whose manifests list the package
 
 
 @dataclass(slots=True)
@@ -529,7 +557,7 @@ def _sites(facts: Sequence[Fact], limit: int) -> list[_Site]:
                            comp, read("source_class"), read("enclosing_symbol"),
                            strongest(*(fact.basis for fact in group)),
                            bounded_evidence((item for fact in group for item in fact.evidence), limit),
-                           scope if isinstance(scope, str) else None))
+                           scope if isinstance(scope, str) else None, read("build_presence")))
     return sites
 
 
@@ -605,6 +633,25 @@ def _runtime_family(path: str | None) -> str | None:
     return _RUNTIME_FAMILY_BY_EXT.get(ext)
 
 
+# Package ecosystem (package URL type or registry name) to the language of the code that uses it.
+_ECOSYSTEM_RUNTIMES: Mapping[str, str] = {
+    "pypi": "python", "pip": "python", "conda": "python",
+    "npm": "javascript", "yarn": "javascript",
+    "maven": "jvm", "gradle": "jvm",
+    "nuget": "dotnet",
+    "golang": "go", "go": "go",
+    "gem": "ruby", "rubygems": "ruby",
+    "composer": "php", "packagist": "php",
+    "cargo": "native", "crates.io": "native", "conan": "native", "vcpkg": "native",
+}
+
+
+def _program_of(key: bytes, thing: _Thing) -> bytes:
+    """A subsystem of a split program stands for that program when programs are told apart."""
+    split = isinstance(thing.identity, Mapping) and {"parent", "subsystem"} <= thing.identity.keys()
+    return canonical(thing.identity["parent"]) if split else key
+
+
 def _module_stem(path: str) -> str:
     head, dot, _ = path.rpartition(".")
     return head if dot and "/" not in path[len(head):] else path
@@ -632,11 +679,15 @@ class _Owners:
         self._families: dict[tuple[str, bytes], frozenset[str]] = {}
         self._top_dirs: dict[tuple[str, bytes], frozenset[str] | None] = {}
         self._non_primary = frozenset((FactKind.PROCESS.value, k) for k in non_primary_subsystems)
-        # A subsystem of a split program stands for that program when programs are told apart.
-        self._program = {
-            key: canonical(thing.identity["parent"])
-            if isinstance(thing.identity, Mapping) and {"parent", "subsystem"} <= thing.identity.keys() else key
-            for key, thing in processes.items()}
+        self._program = {key: _program_of(key, thing) for key, thing in processes.items()}
+        self._captured = frozenset(self._program[key] for key, thing in processes.items() if thing.scopes)
+        self._parts: dict[bytes, dict[str, bytes]] = {}  # split program -> its subsystems
+        self._primary: dict[bytes, bytes] = {}
+        for key, thing in processes.items():
+            if self._program[key] != key:
+                self._parts.setdefault(self._program[key], {})[thing.identity["subsystem"]] = key
+                if key not in non_primary_subsystems:
+                    self._primary[self._program[key]] = key
         for things in (processes, libraries):
             for key, thing in things.items():
                 candidate = (thing.kind.value, key)
@@ -744,8 +795,60 @@ class _Owners:
                     return procs, SOURCE_ROOT
         return frozenset(), SOURCE_ROOT
 
+    def programs(self, keys: Iterable[bytes]) -> frozenset[bytes]:
+        """The programs these processes are, or are subsystems of."""
+        return frozenset(self._program[key] for key in keys)
+
+    def _of_scope(self, scope: str, path: str) -> frozenset[bytes] | None:
+        """The programs of one captured build that can have the file; ``None`` when nothing tells them apart."""
+        programs = self.programs(self._processes(self._by_scope.get(scope, ())))
+        if len(programs) < 2:
+            return programs
+        return programs & self.programs(self._processes(self._by_path.get(path, ()))) or None
+
+    def _within(self, program: bytes, path: str) -> frozenset[bytes]:
+        """The process of the program that has the file: the program itself, or the right subsystem of it."""
+        parts = self._parts.get(program)
+        if parts is None:
+            return frozenset((program,))
+        listing = self._by_path.get(path, set())
+        direct = {item for item in listing if item[0] == FactKind.PROCESS.value}
+        for candidates in (direct, listing, self._by_module.get(_module_stem(path), ())):
+            if found := self._processes(candidates) & frozenset(parts.values()):
+                return found
+        kind = "" if _is_third_party_module(path) else _classify_subsystem_module(path)
+        return frozenset((parts.get(kind, self._primary[program]),))
+
+    def _of_presence(self, site: _Site) -> tuple[frozenset[bytes], str] | None:
+        """The owners by what the captured builds recorded about the site's lines; ``None`` without such records."""
+        if site.presence is None or site.path is None:
+            return None
+        contained, excluded, open_ = (
+            [self._of_scope(scope, site.path) for scope in site.presence[name]]
+            for name in ("contained", "excluded", "unknown"))
+        if not any(programs is None or programs for programs in (*contained, *excluded, *open_)):
+            return None
+        if None in contained:
+            return frozenset(), UNDECIDED
+        # A program without a captured build can only be known by the files it lists.
+        listing = self.programs(self._processes(self._by_path.get(site.path, ()))) - self._captured
+        if programs := listing.union(*contained):
+            return (frozenset().union(*(self._within(program, site.path) for program in programs)),
+                    SOURCE_PATH if listing else BUILD_PRESENCE)
+        if contained:
+            return frozenset(), BUILD_PRESENCE
+        if not open_:
+            return frozenset(), NOT_COMPILED
+        owned, rule = self._of_files(site)
+        if owned and not excluded and None not in open_ and frozenset().union(*open_) <= self.programs(owned):
+            return owned, rule
+        return frozenset(), UNSETTLED
+
     def of(self, site: _Site) -> tuple[frozenset[bytes], str]:
-        """The owning process keys and the rule that found them (an ``OWNERSHIP`` value or ``UNDECIDED``)."""
+        """The owning process keys and the rule that found them (an ``OWNERSHIP`` or ``WITHOUT_OWNER`` value)."""
+        return self._of_presence(site) or self._of_files(site)
+
+    def _of_files(self, site: _Site) -> tuple[frozenset[bytes], str]:
         listing = self._by_path.get(site.path, set()) if site.path is not None else set()
         undecided = False
         for index, value in ((self._by_unit, site.build_unit_id), (self._by_scope, site.scope_id)):
@@ -793,7 +896,7 @@ def _synthesize_scoped_runtime_processes(
         if site.path is None or initial_owners.is_listed_path(site.path):
             continue
         owned, ownership = initial_owners.of(site)
-        if owned or ownership == UNDECIDED:
+        if owned or ownership in WITHOUT_OWNER:
             continue
         family = _runtime_family(site.path)
         if family not in _SYNTHETIC_RUNTIME_LABELS:
@@ -954,6 +1057,7 @@ def _decompose_multi_module_processes(
                 frozenset(bpaths),
                 thing.roots if bkey == primary_bucket else frozenset(),
                 thing.scopes,
+                thing.unit_paths,
             )
             bucket_to_sub_key[bkey] = sub_key
             sub_keys.append(sub_key)
@@ -1009,13 +1113,15 @@ def _source_files(processes: Mapping[bytes, _Thing], libraries: Mapping[bytes, _
     for key, library in libraries.items():
         for process in folds[key]:
             members[process] |= _code(library.paths)
+    program = {key: _program_of(key, thing) for key, thing in processes.items()}
     of_unit: dict[str, set[bytes]] = {}
     for things in (processes, libraries):
         for key, thing in things.items():
             for unit in () if _without_sources(thing) else thing.units:
-                of_unit.setdefault(unit, set()).update({key} if thing.kind is FactKind.PROCESS else folds[key] or {b""})
+                of_unit.setdefault(unit, set()).update(
+                    {program[key]} if thing.kind is FactKind.PROCESS else {program[item] for item in folds[key]} or {b""})
     for key, thing in processes.items():
-        if thing.unit_paths and all(of_unit[unit] == {key} for unit in thing.units):
+        if thing.unit_paths and all(of_unit[unit] == {program[key]} for unit in thing.units):
             members[key] |= _code(thing.unit_paths)
     known = frozenset().union(*members.values())
     unlinked = frozenset().union(*(_code(thing.paths) for key, thing in libraries.items() if not folds[key])) - known
@@ -1126,8 +1232,24 @@ def _named_peers(facts: Sequence[Fact], fact_kind: FactKind, elem_kind: ElementK
             attrs,
             _fact_components(group),
         )
-        peers.append(_NamedPeer(elem, subtype, units[0] if units else None, paths[0] if paths else None))
+        runtimes = None if "package" not in attrs else frozenset(filter(None, (
+            *(_ECOSYSTEM_RUNTIMES.get(name) for fact in group for name in _texts(fact.attributes.get("ecosystems"))),
+            *map(_runtime_family, paths))))  # code that uses the package shows its language too
+        manifests = {path for fact in group for path in _texts(fact.attributes.get("manifests"))}
+        # A manifest in the top directory covers everything.
+        covered = frozenset() if any("/" not in path for path in manifests) else frozenset(
+            path.rpartition("/")[0] + "/" for path in manifests)
+        peers.append(_NamedPeer(elem, subtype, units[0] if units else None, paths[0] if paths else None,
+                                runtimes, covered))
     return peers
+
+
+def _speaks_for(peer: _NamedPeer, path: str | None) -> bool:
+    """Whether code in this file can use the peer; only a peer that comes from a package is tied to a language."""
+    if peer.runtimes is None:
+        return True
+    return path is not None and _runtime_family(path) in peer.runtimes and (
+        not peer.manifest_dirs or any(path.startswith(item) for item in peer.manifest_dirs))
 
 
 def _peer_matches_process(peer: _NamedPeer, proc: Element, thing: _Thing, all_proc_comps: frozenset[str]) -> bool:
@@ -1172,6 +1294,51 @@ def _ext_matches_interaction(peer: _NamedPeer, interaction: Interaction) -> bool
     if interaction in {Interaction.CODE_LOAD, Interaction.PROCESS_SPAWN, Interaction.FILE_READ}:
         return et in {"ci_runner", "supply_chain"}
     return False
+
+
+def _sender(site: _Site) -> str:
+    """The declared sender without its "(possible)" mark."""
+    return (site.source_class or "").removesuffix(" (possible)")
+
+
+def _fed_by_a_server(owned: Sequence[tuple[_Site, frozenset[bytes], str]], owners: _Owners) -> dict[bytes, bool]:
+    """The programs that alone contain handlers fed by a server.
+
+    ``True`` when another program alone contains handlers for logged-in users and none of the former:
+    then the two are the ends of one connection as far as the declarations tell.
+    """
+    alone: dict[bytes, set[str]] = {}
+    for site, keys, ownership in owned:
+        programs = owners.programs(keys)
+        settled = site.presence is None or not site.presence["unknown"]
+        if len(programs) == 1 and settled and ownership in {BUILD_PRESENCE, SOURCE_PATH}:
+            alone.setdefault(next(iter(programs)), set()).add(site.source_class or "")
+    fed = {program for program, senders in alone.items() if FROM_A_SERVER & senders}
+    serving = any(LOGGED_IN_USER in senders for program, senders in alone.items() if program not in fed)
+    return {program: serving for program in fed}
+
+
+def _unsettled_senders(found: Mapping[bytes, Sequence[EntryPoint]], from_server: Mapping[bytes, bool],
+                       processes: Mapping[bytes, _Thing]) -> Iterable[Unknown]:
+    """Says for which entry points the declared sender does not fit the program, and what speaks for another."""
+    names = {_program_of(key, thing): thing.name if _program_of(key, thing) == key
+             else str(thing.facts[0].attributes["parent_process"]) for key, thing in processes.items()}
+    for program, entries in sorted(found.items()):
+        why = ("another program alone contains handlers for logged-in users, so the server is the more likely sender "
+               "here" if from_server[program] else
+               "no other program is shown to be that server, so the declared sender is kept")
+        yield unknown(
+            UnknownKind.PEER_UNIDENTIFIED,
+            f"who sends to {len(entries)} entry points of {names[program]} that are declared for a logged-in user is "
+            f"not settled: {names[program]} alone contains handlers declared to receive from a server, and {why}",
+            subject_ids=tuple(sorted({item.process for item in entries})), would_resolve=RESOLVE_SENDER)
+
+
+def _files_of(sites: Sequence[_Site]) -> str:
+    files = sorted(Counter(site.path for site in sites if site.path).items())
+    listed = ", ".join(f"{path} ({count})" for path, count in files[:MAX_GAP_FILES])
+    more = f", and {len(files) - MAX_GAP_FILES} other files" if len(files) > MAX_GAP_FILES else ""
+    return f"; files: {listed}{more}" if files else ""
 
 
 def _boundary_id(process: str, kind: BoundaryKind) -> str:
@@ -1980,12 +2147,38 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
     unowned: dict[tuple[str, str], int] = {}
     unowned_kinds: dict[tuple[str, str], int] = {}
     build_wide = 0
-    for site in sites:
-        keys, ownership = owners.of(site)
+    unsettled: list[_Site] = []
+    maybe_elsewhere: list[_Site] = []
+    not_compiled: list[_Site] = []
+    shared_entry_points: set[str] = set()
+    owned_sites = [(site, *owners.of(site)) for site in sites]
+    from_server = _fed_by_a_server(owned_sites, owners)
+    other_sender: dict[bytes, list[EntryPoint]] = {}
+    program_of = {elem.id: _program_of(key, processes[key]) for key, elem in elements.items()}
+
+    def entry_point(site: _Site, process: str, keys: frozenset[bytes]) -> EntryPoint:
+        found = EntryPoint(
+            element_id("ep", {"process": process, "fact": site.identity}), process, site.interaction,
+            site.source_class, site.enclosing_symbol, site.basis, site.evidence)
+        if len(owners.programs(keys)) > 1:
+            shared_entry_points.add(found.id)
+        program = program_of[process]
+        if program in from_server and _sender(site) == LOGGED_IN_USER:
+            if from_server[program]:
+                found = replace(found, source_class=LIKELY_SERVER.format(declared=site.source_class))
+            other_sender.setdefault(program, []).append(found)
+        return found
+
+    for site, keys, ownership in owned_sites:
         owning = sorted(elements[key].id for key in keys if key in elements)
         if ownership == UNDECIDED:
             build_wide += 1
             continue
+        if ownership in WITHOUT_OWNER:
+            (unsettled if ownership == UNSETTLED else not_compiled).append(site)
+            continue
+        if keys and site.presence is not None and site.presence["unknown"]:
+            maybe_elsewhere.append(site)
         if not owning:
             if not keys:
                 segment = site.path.split("/", 1)[0] if site.path else "an unstated path"
@@ -2005,15 +2198,12 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             )
             matched_stores = sorted(
                 (p for p in named_stores.values()
-                 if _store_matches_interaction(p, site.interaction)
+                 if _store_matches_interaction(p, site.interaction) and _speaks_for(p, site.path)
                  and _peer_matches_process(p, proc_elem, proc_thing, all_proc_comps)),
                 key=lambda p: p.element.id,
             )
             if site.interaction is Interaction.SECRET_READ:
-                entry_points.append(EntryPoint(
-                    element_id("ep", {"process": process, "fact": site.identity}), process, site.interaction,
-                    site.source_class, site.enclosing_symbol, site.basis, site.evidence,
-                ))
+                entry_points.append(entry_point(site, process, keys))
                 if matched_stores:
                     for target_store in matched_stores:
                         sid = target_store.element.id
@@ -2069,13 +2259,10 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
                 continue
 
             if rule.direction == INBOUND:
-                entry_points.append(EntryPoint(
-                    element_id("ep", {"process": process, "fact": site.identity}), process, site.interaction,
-                    site.source_class, site.enclosing_symbol, site.basis, site.evidence,
-                ))
+                entry_points.append(entry_point(site, process, keys))
             matched_exts = sorted(
                 (p for p in named_exts.values()
-                 if _ext_matches_interaction(p, site.interaction)
+                 if _ext_matches_interaction(p, site.interaction) and _speaks_for(p, site.path)
                  and _peer_matches_process(p, proc_elem, proc_thing, all_proc_comps)),
                 key=lambda p: p.element.id,
             )
@@ -2127,6 +2314,28 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             f"{build_wide} of {len(sites)} interaction sites are known only by the build that compiled them; which "
             "of its programs contain the code is not known, so they are given to no program and have no flow",
             unit_id=unit_id, scope_id=SHARED_BUILD_SCOPE))
+    if unsettled:
+        reasons = Counter(reason for site in unsettled for reason in {*site.presence["unknown"].values()})
+        gaps.append(producer_gap(
+            GapCode.LOCATION_UNRESOLVED,
+            f"for {len(unsettled)} of {len(sites)} interaction sites the build records do not settle which build "
+            "compiled the code, so they are given to no program and have no flow; "
+            + "; ".join(f"{count}: {reason}" for reason, count in sorted(reasons.items())) + _files_of(unsettled),
+            unit_id=unit_id, scope_id=UNSETTLED_SCOPE))
+    if maybe_elsewhere:
+        gaps.append(producer_gap(
+            GapCode.LOCATION_UNRESOLVED,
+            f"{len(maybe_elsewhere)} of {len(sites)} interaction sites have a program, but the records of a build do "
+            f"not settle whether it compiled the code{_files_of(maybe_elsewhere)}",
+            unit_id=unit_id, scope_id=PARTLY_SETTLED_SCOPE))
+    if not_compiled:
+        gaps.append(producer_gap(
+            GapCode.LOCATION_UNRESOLVED,
+            f"{len(not_compiled)} of {len(sites)} interaction sites are in code that every captured build left out, so "
+            f"they belong to no program and have no flow; a build with other settings may have them"
+            f"{_files_of(not_compiled)}",
+            unit_id=unit_id, scope_id=NOT_COMPILED_SCOPE))
+    unknowns.extend(_unsettled_senders(other_sender, from_server, processes))
 
     by_flow = {(flow := _flow(crossing, limits)).id: (flow, crossing) for crossing in crossings.values()}
     flows = _bounded([flow for flow, _ in by_flow.values()], limits.max_flows, FLOW_BOUND, unit_id, gaps,
@@ -2135,6 +2344,11 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
         list(_by_id(entry_points)), limits.max_entry_points, ENTRY_POINT_BOUND, unit_id, gaps,
         importance=lambda item: (_boundary_order(reference, item.interaction),),
         label=lambda item: item.interaction.value)
+
+    shared_count = Counter(item.process for item in entry_points if item.id in shared_entry_points)
+    elements = {key: elem if elem.id not in shared_count else replace(
+        elem, attributes={**elem.attributes, "shared_entry_point_count": shared_count[elem.id]})
+        for key, elem in elements.items()}
 
     peers_raw: dict[str, list[Flow]] = {}
     for flow in flows:
@@ -2332,6 +2546,8 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
         for f in flows
     ]
 
+    named_network_peers = {crossing.process for flow in flows if (crossing := by_flow[flow.id][1]).named_peer
+                           and crossing.boundary_kind is BoundaryKind.NETWORK}
     for process in sorted(elements.values(), key=lambda item: item.id):
         subject, name = (process.id,), process.name
         unknowns.append(unknown(
@@ -2346,8 +2562,10 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
                                     f"no evidenced flow of {name} crosses a trust boundary",
                                     subject_ids=subject, would_resolve=RESOLVE_INTERACTIONS))
         if BoundaryKind.NETWORK in kinds.get(process.id, ()):
-            if not any(_peer_matches_process(p, process, thing_by_proc_id[process.id], all_proc_comps)
-                       for p in named_exts.values()):
+            if process.id not in named_network_peers and not any(
+                p.runtimes is None and _peer_matches_process(p, process, thing_by_proc_id[process.id], all_proc_comps)
+                for p in named_exts.values()
+            ):
                 unknowns.append(unknown(UnknownKind.PEER_UNIDENTIFIED,
                                         f"who the network peers of {name} are is not established",
                                         subject_ids=subject, would_resolve=RESOLVE_DEPLOYMENT))

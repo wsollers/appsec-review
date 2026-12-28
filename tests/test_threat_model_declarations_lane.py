@@ -103,7 +103,10 @@ def test_dependencies_and_native_spdx_emit_datastores_external_entities_boundari
             {
                 "spdxVersion": "SPDX-2.3",
                 "packages": [
-                    {"SPDXID": "SPDXRef-stripe", "name": "stripe", "component_id": "comp-billing"},
+                    {"SPDXID": "SPDXRef-stripe", "name": "stripe", "component_id": "comp-billing",
+                     "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:pypi/stripe@5.0"}],
+                     "sourceInfo": "acquired package info from installed python package manifest file: "
+                                   "/billing/requirements.txt, /jobs/requirements.txt"},
                     {"SPDXID": "SPDXRef-kafka", "name": "confluent-kafka", "component_id": "comp-events"},
                 ],
             },
@@ -119,6 +122,10 @@ def test_dependencies_and_native_spdx_emit_datastores_external_entities_boundari
     assert stores["confluent-kafka"].attributes["store_type"] == "queue"
 
     externals = {f.attributes["name"]: f for f in res.facts if f.kind is FactKind.EXTERNAL_ENTITY}
+    (stripe,) = [item.attributes for name, item in externals.items() if "stripe" in name]
+    assert (stripe["ecosystems"], stripe["manifests"]) == (
+        ("pypi",), ("billing/requirements.txt", "jobs/requirements.txt"))
+    assert externals["auth0-python"].attributes["ecosystems"] == ()
     assert externals["auth0-python"].attributes["entity_type"] == "idp"
     assert externals["stripe"].attributes["entity_type"] == "third_party_api"
     # SPDX citations must be run_artifact citations carrying the package SPDXID locator

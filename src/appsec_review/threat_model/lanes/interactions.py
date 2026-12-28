@@ -49,9 +49,10 @@ name inside a signal's ``function_id`` (else the whole ``function_id``).
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, replace
 import json
-from typing import Any, Iterable, Iterator, Mapping, Protocol
+from typing import Any, Iterable, Iterator, Mapping, Protocol, Sequence
 
 from appsec_review.config.declared_entry_points import SENDERS
 from appsec_review.graph.bounds import BOUNDS_RULE, guard_bounds_destination
@@ -61,7 +62,7 @@ from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.threat_model import view as views
 from appsec_review.threat_model.contract import (
     BASIS_PRECEDENCE, Basis, EvidenceRecord, EvidenceRef, Fact, FactKind, InputLedgerRow, Interaction, LaneResult,
-    Limits, MitigationState, Stride, canonical, cite, merge_evidence, strongest,
+    Limits, MitigationState, Stride, canonical, canonical_sha256, cite, merge_evidence, strongest,
 )
 from appsec_review.threat_model.reference import language_matches
 from appsec_review.threat_model.view import CallArgument, EvidenceView
@@ -72,6 +73,7 @@ SYNTAX_INPUT = ("job_tree_sitter_ast", "tree_sitter_ast")
 SIGNAL_INPUT = ("job_review_prioritization", "priority_items")
 CLANGD_SYMBOLS_INPUT = ("job_cpp_symbol_index", "clangd_symbols")
 SVF_ALIAS_INPUT = ("job_svf_alias_analysis", "svf_alias_sets")
+MAX_GAP_FILES = 200  # files one repeated gap names
 BINARY_FUNCTIONS_INPUT = ("job_binary_evidence_indexing", "binary_functions")
 INTERACTION_INPUTS = (
     GRAPH_INPUT,
@@ -791,6 +793,30 @@ def _fact(group: list[_Candidate], limits: Limits) -> Fact:
                 strongest(*(item.reference.basis for item in group)), evidence, lead.attributes)
 
 
+def _repeated_gaps(found: Mapping[tuple[str, str], Sequence[tuple[str, str]]], *,
+                   unit_id: str) -> Iterator[Mapping[str, Any]]:
+    """One gap per reason that says how many sites it holds for and in which files; a single site is its scope."""
+    for (scope, reason), sites in sorted(found.items()):
+        files = sorted(Counter(path for path, _ in sites).items())
+        listed = ", ".join(f"{path} ({count})" for path, count in files[:MAX_GAP_FILES])
+        rest = files[MAX_GAP_FILES:]
+        more = f", and {sum(count for _, count in rest)} more in {len(rest)} other files" if rest else ""
+        yield producer_gap(
+            GapCode.PRODUCER_REPORTED_GAP,
+            f"{reason}; sites: {len(sites)}, files: {len(files)}: {listed}{more}", unit_id=unit_id,
+            scope_id=sites[0][1] if len(sites) == 1 else f"{scope}.{canonical_sha256(reason)[:8]}")
+
+
+def _with_build_presence(view: EvidenceView, facts: list[Fact]) -> list[Fact]:
+    """The facts with what each captured build's own records say about their lines, where one read the file."""
+    lines = [(at["path"], at["start_line"], at["end_line"]) for at in (fact.native_identity for fact in facts)]
+    known = view.build_presence(tuple(sorted(set(lines))))
+    return [fact if (found := known.get(at)) is None else replace(fact, attributes={
+        **fact.attributes, "build_presence": {
+            "contained": found.contained, "excluded": found.excluded, "unknown": dict(found.unknown),
+            "proven": found.proven}}) for fact, at in zip(facts, lines, strict=True)]
+
+
 def interactions(
     view: EvidenceView,
     rules: InteractionRules,
@@ -809,6 +835,7 @@ def interactions(
     unproven_sockets = unproven_signals = 0
     bounded_guards: dict[tuple[str, str, str], tuple[EvidenceRef, str]] = {}
     gaps: list[Mapping[str, Any]] = []
+    not_established: dict[tuple[str, str], list[tuple[str, str]]] = {}  # scope and reason -> (path, record)
     ledger: list[InputLedgerRow] = []
     read_any = False
 
@@ -857,11 +884,9 @@ def interactions(
             if reasons:
                 if candidate is not None:
                     producer = _mapping(payload, "producer").get("name")
-                    gaps.append(producer_gap(
-                        GapCode.PRODUCER_REPORTED_GAP,
-                        f"graph interaction from {producer or 'unknown producer'} was not established: "
-                        f"{', '.join(reasons)}",
-                        unit_id=unit_id, scope_id=record.entity_id))
+                    not_established.setdefault(
+                        ("graph.not_established", f"graph interaction from {producer or 'unknown producer'} was "
+                         f"not established: {', '.join(reasons)}"), []).append((candidate.path, record.entity_id))
                 return None
             if (kind == "dataflow_path" and candidate is not None
                     and candidate.interaction is Interaction.NETWORK_RECEIVE):
@@ -904,9 +929,9 @@ def interactions(
             return None
         language = _text(record.payload.get("language"))
         if language is None:
-            gaps.append(producer_gap(
-                GapCode.PRODUCER_REPORTED_GAP, "call language is missing; catalog interaction was not established",
-                unit_id=unit_id, scope_id=record.entity_id))
+            not_established.setdefault(
+                ("syntax.call_language", "call language is missing; catalog interaction was not established"),
+                []).append((_record_path(record) or "a file that is not recorded", record.entity_id))
             return None
         if not language_matches(language, rules.languages_for_callee(name)):
             return None
@@ -1117,6 +1142,7 @@ def interactions(
             "handlers called only from a framework or generated code can be missing",
             unit_id=unit_id, scope_id="graph.declared_entry"))
 
+    gaps.extend(_repeated_gaps(not_established, unit_id=unit_id))
     candidates = _join_same_call(candidates)
     for candidate in candidates:
         if candidate.interaction is Interaction.AUTH_VERIFY:
@@ -1131,6 +1157,7 @@ def interactions(
         gaps.append(views.truncated_gap(ENTRY_POINT_BOUND, limits.max_entry_points, unit_id=unit_id,
                                         dropped=len(interaction_facts) - limits.max_entry_points))
         interaction_facts = interaction_facts[:limits.max_entry_points]
+    interaction_facts = _with_build_presence(view, interaction_facts)
 
     mit_groups: dict[bytes, list[_MitigationCandidate]] = {}
     for item in mitigation_candidates:

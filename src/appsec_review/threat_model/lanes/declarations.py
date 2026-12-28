@@ -506,13 +506,30 @@ def _merge_pending(items: Sequence[_PendingFact], limits: Limits) -> list[Fact]:
             name=lead.name,
             basis=strongest(*(cand.basis for cand in group)),
             evidence=evidence,
-            attributes=lead.attributes,
+            attributes={**lead.attributes, **{
+                key: tuple(sorted({value for cand in group for value in cand.attributes.get(key, ())}))
+                for key in ("ecosystems", "manifests") if key in lead.attributes}},
         ))
     return merged
 
 
+def _ecosystem(purl: str | None, declared: str | None = None) -> str | None:
+    """The package ecosystem: the type of the package URL, else the declared one."""
+    if purl is not None and purl.startswith("pkg:"):
+        return purl[4:].split("/", 1)[0].lower() or None
+    return declared.lower() if declared is not None else None
+
+
+def _manifest_paths(source_info: str | None) -> tuple[str, ...]:
+    """The manifests an SPDX ``sourceInfo`` names after its introduction, relative to the target."""
+    listed = (source_info or "").partition(": ")[2].split(", ")
+    return tuple(sorted({path.strip().lstrip("/") for path in listed if path.strip().startswith("/")}))
+
+
 def _extract_package_facts(pkg_name: str, component_id: str | None, ref: EvidenceRef,
-                           risk_text: str | None, out: list[_PendingFact]) -> None:
+                           risk_text: str | None, out: list[_PendingFact], *, ecosystem: str | None = None,
+                           manifests: tuple[str, ...] = ()) -> None:
+    origin = {"ecosystems": () if ecosystem is None else (ecosystem,), "manifests": manifests}
     store_type = _classify_datastore_pkg(pkg_name)
     if store_type is not None:
         norm = _normalize_pkg(pkg_name)
@@ -527,6 +544,7 @@ def _extract_package_facts(pkg_name: str, component_id: str | None, ref: Evidenc
                 "store_type": store_type,
                 "package": pkg_name,
                 "component_id": component_id,
+                **origin,
             },
         ))
         out.append(_PendingFact(
@@ -556,6 +574,7 @@ def _extract_package_facts(pkg_name: str, component_id: str | None, ref: Evidenc
                 "entity_type": ext_type,
                 "package": pkg_name,
                 "component_id": component_id,
+                **origin,
             },
         ))
         out.append(_PendingFact(
@@ -635,7 +654,9 @@ def _extract_dependency_records(records: Sequence[EvidenceRecord], out: list[_Pe
         score = scorecard.get("score")
         if isinstance(score, (int, float)) and score < 4.0:
             risk_parts.append(f"Low OpenSSF Scorecard score ({score}) for {pkg_name}")
-        _extract_package_facts(pkg_name, component_id, ref, "; ".join(risk_parts) if risk_parts else None, out)
+        _extract_package_facts(pkg_name, component_id, ref, "; ".join(risk_parts) if risk_parts else None, out,
+                               ecosystem=_ecosystem(_text(payload.get("purl")) or pkg_name,
+                                                    _text(payload.get("ecosystem"))))
 
 
 def _extract_spdx_artifacts(records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
@@ -650,7 +671,8 @@ def _extract_spdx_artifacts(records: Sequence[EvidenceRecord], out: list[_Pendin
             purl = next((_text(er.get("referenceLocator")) for er in external_refs
                          if _text(er.get("referenceType")) == "purl"), None)
             ref = cite_artifact(rec, Basis.DECLARED, "declarations.native_spdx.package", locator=pkg_id)
-            _extract_package_facts(purl or pkg_name, _text(pkg.get("component_id")), ref, None, out)
+            _extract_package_facts(purl or pkg_name, _text(pkg.get("component_id")), ref, None, out,
+                                   ecosystem=_ecosystem(purl), manifests=_manifest_paths(_text(pkg.get("sourceInfo"))))
 
 
 def _extract_target_documents(records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:

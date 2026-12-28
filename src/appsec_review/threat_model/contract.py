@@ -422,7 +422,10 @@ class Fact:
       ``import_table``, or the weaker ``named_at_run_time``.
     - interaction: ``interaction`` (an ``Interaction`` value), ``path``, ``source_class``,
       ``sink_class``, ``callee``, ``enclosing_symbol``, ``build_unit_id``, ``component_id`` (each
-      ``None`` when the evidence does not say).
+      ``None`` when the evidence does not say). ``build_presence`` is present when a captured build
+      compiled the file: the CodeQL scope ids of the builds whose code has these lines
+      (``contained``), does not have them (``excluded``) or may have them (``unknown``, scope id to
+      reason). ``proven`` is the part of ``contained`` a CodeQL fact shows.
     """
     kind: FactKind
     native_identity: Any

@@ -12,10 +12,12 @@ import random
 from typing import Any
 
 from appsec_review.interchange import GapCode
-from appsec_review.threat_model.assemble import Assembly, assemble
+from appsec_review.threat_model.assemble import (
+    NOT_COMPILED_SCOPE, PARTLY_SETTLED_SCOPE, UNSETTLED_SCOPE, Assembly, assemble,
+)
 from appsec_review.threat_model.contract import (
-    AssetKind, AssetSensitivity, AssumptionCategory, AssumptionState, Basis, BoundaryKind, ElementKind, Fact, FactKind,
-    Interaction, LaneResult, Limits, NameBasis, RoleKind, SecurityProperty, TrustLevel, UnknownKind, canonical, cite,
+    AssetKind, AssetSensitivity, AssumptionCategory, AssumptionState, Basis, BoundaryKind, ElementKind, EntryPoint, Fact,
+    FactKind, Interaction, LaneResult, Limits, NameBasis, RoleKind, SecurityProperty, TrustLevel, UnknownKind, canonical, cite,
     element_id,
 )
 from appsec_review.threat_model.reference import Reference, load_reference
@@ -344,6 +346,131 @@ def test_multi_module_binary_decomposes_into_high_level_subsystems_under_enclosi
     ]
     assert len(peer_ext) == 1, "decomposed subsystems share one network peer instead of duplicating actors"
 
+
+
+SHARED = "net/messages.cpp"  # a file both builds compile
+UNREADABLE = "the build's records do not settle a preprocessor condition around the code"
+
+
+def _two_builds() -> tuple[Fact, Fact]:
+    """A client, and a server that splits into subsystems, whose captured builds both compiled ``SHARED``."""
+    def program(name: str, scope: str, paths: tuple[str, ...]) -> Fact:
+        fact = process(name, unit=f"u-{name}", paths=paths, roots=())
+        return replace(fact, attributes={**fact.attributes, "codeql_scope_ids": (scope,),
+                                         "unit_source_paths": (*paths, SHARED, "other/shared.cpp")})
+    return program("client", "scope-c", ("client/main.cpp",)), program("server", "scope-s", (
+        "server/listener.cpp", "server/authenticate.cpp", "server/receiver.cpp", "server/generator.cpp"))
+
+
+def _split_sites() -> tuple[Fact, ...]:
+    return (site(Interaction.NETWORK_LISTEN, "server/listener.cpp", 1),
+            site(Interaction.AUTH_VERIFY, "server/authenticate.cpp", 2))
+
+
+def _handler(line: int, *, contained: tuple[str, ...] = (), excluded: tuple[str, ...] = (),
+             unknown: tuple[str, ...] = (), sender: str = "logged_in_user", path: str = SHARED) -> Fact:
+    fact = site(Interaction.NETWORK_RECEIVE, path, line, source_class=sender)
+    return replace(fact, attributes={**fact.attributes, "build_presence": {
+        "contained": contained, "excluded": excluded, "unknown": {scope: UNREADABLE for scope in unknown},
+        "proven": ()}})
+
+
+def _line(entry: EntryPoint) -> int:
+    return int(entry.evidence[0].entity_id.rsplit(":", 1)[1])
+
+
+def _names_with(assembly: Assembly, line: int, interaction: Interaction = Interaction.NETWORK_RECEIVE) -> list[str]:
+    names = {item.id: item.name for item in assembly.elements}
+    return sorted(names[item.process] for item in assembly.entry_points
+                  if item.interaction is interaction and _line(item) == line)
+
+
+def test_a_split_program_keeps_the_files_its_build_compiled() -> None:
+    # Without presence facts nothing says which of the two programs has a file both builds compiled.
+    assembly = built(*_two_builds(), *_split_sites(), site(Interaction.NETWORK_RECEIVE, "other/shared.cpp", 7))
+    assert sum("server" in item.name for item in assembly.elements if item.kind is ElementKind.PROCESS) == 2
+    assert _names_with(assembly, 7) == []
+
+
+def test_a_handler_in_a_shared_file_goes_to_each_program_whose_build_has_its_lines() -> None:
+    assembly = built(*_two_builds(), *_split_sites(),
+                     _handler(10, contained=("scope-s",), excluded=("scope-c",)),
+                     _handler(20, contained=("scope-c",), excluded=("scope-s",)),
+                     _handler(30, contained=("scope-c", "scope-s")),
+                     _handler(40, excluded=("scope-c", "scope-s")),
+                     _handler(50, excluded=("scope-c",), unknown=("scope-s",)),
+                     _handler(60, contained=("scope-c",), unknown=("scope-s",)))
+    (on_server,) = _names_with(assembly, 10)
+    assert "server" in on_server and "Network Ingress" in on_server, "the part its kind of module belongs to"
+    assert _names_with(assembly, 20) == ["client"]
+    assert _names_with(assembly, 30) == ["client", on_server]
+    assert _names_with(assembly, 40) == _names_with(assembly, 50) == []
+    assert _names_with(assembly, 60) == ["client"]
+
+    assert len({item.id for item in assembly.entry_points}) == len(assembly.entry_points)
+    counts = {item.name: item.attributes.get("shared_entry_point_count") for item in assembly.elements
+              if item.kind is ElementKind.PROCESS}
+    assert counts["client"] == counts[on_server] == 1 and sum(filter(None, counts.values())) == 2
+    flows = {(item.target, item.attributes["ownership"]): item.attributes["site_count"] for item in assembly.flows
+             if item.interaction is Interaction.NETWORK_RECEIVE}
+    assert sorted(flows.values()) == [2, 3] and {rule for _, rule in flows} == {"build_presence"}
+
+    gaps = {item["scope_id"]: item["reason"] for item in assembly.gaps}
+    assert gaps[NOT_COMPILED_SCOPE].startswith("1 of 8 interaction sites") and f"{SHARED} (1)" in gaps[NOT_COMPILED_SCOPE]
+    assert gaps[UNSETTLED_SCOPE].startswith("for 1 of 8 interaction sites") and f"1: {UNREADABLE}" in gaps[UNSETTLED_SCOPE]
+    assert gaps[PARTLY_SETTLED_SCOPE].startswith("1 of 8 interaction sites")
+
+
+def test_unusable_records_do_not_take_a_site_from_the_only_program_that_can_have_it() -> None:
+    client, _server = _two_builds()
+    assembly = built(client, _handler(5, unknown=("scope-c",)))
+    assert _names_with(assembly, 5) == ["client"]
+    assert PARTLY_SETTLED_SCOPE in {item["scope_id"] for item in assembly.gaps}
+
+
+def test_the_declared_sender_is_qualified_only_in_the_program_a_server_feeds() -> None:
+    client, server = _two_builds()
+    user, only_client, only_server, both = "logged_in_user", _handler(20, contained=("scope-c",)), _handler(
+        10, contained=("scope-s",)), _handler(30, contained=("scope-c", "scope-s"))
+    fed = _handler(70, contained=("scope-c",), sender="server_only")
+
+    def senders(assembly: Assembly) -> dict[tuple[str, int], str | None]:
+        names = {item.id: item.name.split(" ")[0] for item in assembly.elements}
+        return {(names[item.process], _line(item)): item.source_class
+                for item in assembly.entry_points}
+
+    assembly = built(client, server, only_client, only_server, both, fed)
+    found = senders(assembly)
+    qualified = "logged_in_user (declared); in this program more likely the server it connects to"
+    assert found == {("client", 20): qualified, ("client", 30): qualified, ("client", 70): "server_only",
+                     ("server", 10): user, ("server", 30): user}
+    (said,) = [item for item in assembly.unknowns if "declared for a logged-in user" in item.statement]
+    assert "2 entry points of client" in said.statement and said.subject_ids == (pid(client),)
+
+    # Without a program that is shown to be the server, the declared value stays and only the doubt is stated.
+    alone = built(client, server, only_client, both, fed)
+    assert senders(alone)["client", 20] == user
+    assert any("the declared sender is kept" in item.statement for item in alone.unknowns)
+    # Nothing shows that a server feeds the client: nothing is changed or doubted.
+    silent = built(client, server, only_client, only_server, both)
+    assert set(senders(silent).values()) == {user}
+    assert not any("declared for a logged-in user" in item.statement for item in silent.unknowns)
+
+
+def test_a_package_peer_stands_only_for_code_of_its_own_language_and_manifest() -> None:
+    server, tool = process("server", roots=("server/",)), process("tool", unit="u-tool", roots=("tools/",))
+    other = process("other", unit="u-other", roots=("elsewhere/",))
+    package = replace(hint_fact(FactKind.EXTERNAL_ENTITY, "http-library", entity_type="http_peer",
+                                package="pkg:pypi/http-library@1"), attributes={
+        "name": "http-library", "entity_type": "http_peer", "package": "pkg:pypi/http-library@1",
+        "ecosystems": ("pypi",), "manifests": ("tools/upload/requirements.txt",)})
+    assembly = built(server, tool, other, package,
+                     site(Interaction.NETWORK_RECEIVE, "server/net.cpp", 1),
+                     site(Interaction.NETWORK_CONNECT, "tools/upload/send.py", 2),
+                     site(Interaction.NETWORK_CONNECT, "elsewhere/fetch.py", 3))
+    names = {item.id: item.name for item in assembly.elements}
+    peers = {(names[item.source], names[item.target]) for item in assembly.flows}
+    assert peers == {("Remote network peer", "server"), ("tool", "http-library"), ("other", "Unidentified remote service")}
 
 
 def _rich_facts() -> list[Fact]:
