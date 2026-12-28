@@ -211,7 +211,7 @@ MISJUDGED_BUILD = "g++ -std=c++17 -c main.cpp -o /tmp/main.o && g++ -c other.cpp
 OWNERS_BUILD = "g++ -std=c++17 -c main.cpp -o /tmp/main.o && g++ -std=c++17 -c second.cpp -o /tmp/second.o"
 OWNERS_BUILD += " && (g++ -c broken.cpp -o /tmp/broken.o || true)"
 OWNERS_BUILD += " && g++ -std=c++20 -c never.cpp -o /tmp/never.o && gcc -c never.c -o /tmp/never_c.o"
-QUERIES = {"functions": ["functions", "same_function"], "calls": ["calls", "compile_time"], "roots": ["roots"], "gaps": ["gaps", "files", "compile_time"],
+QUERIES = {"functions": ["functions", "same_function"], "calls": ["calls", "compile_time"], "roots": ["roots"], "gaps": ["gaps", "files", "compile_time", "faulty_classes"],
            "inputs": ["inputs"], "input_returned": ["input_returned"]}
 
 
@@ -346,6 +346,35 @@ def test_live_a_virtual_call_runs_what_the_type_of_its_object_allows(tmp_path: P
         while more := set().union(*(below.get(signature, set()) for signature in found_below)) - found_below:
             found_below |= more
         assert end in found_below
+
+
+BROKEN_CLASS = {
+    "shape.h": """\
+struct Shape : Base { void draw(); };
+struct Round : Shape { void draw(); };
+""",
+    "shape.cpp": """\
+struct Base { virtual void draw() {} virtual ~Base() {} };
+#include "shape.h"
+struct Plain { void draw(); };
+void Shape::draw() {}
+void Round::draw() {}
+void Plain::draw() {}
+""",
+    "broken.cpp": "#include \"shape.h\"\nint other() { return 1; }\n",
+}
+
+
+@pytest.mark.time_budget(900, reason="builds a CodeQL database and compiles two queries of the pack")
+def test_live_members_of_a_class_in_a_file_with_errors_are_named(tmp_path: Path) -> None:
+    results = Results(tmp_path, BROKEN_CLASS, "g++ -c shape.cpp -o /tmp/shape.o && (g++ -c broken.cpp -o /tmp/broken.o || true)",
+                      {name: QUERIES[name] for name in ("functions", "gaps")}, 850)
+    errors = {row["path"] for row in results.rows("gaps") if row["kind"] == "compile_error"}
+    assert "shape.h" in errors and "shape.cpp" not in errors
+    name = {row["function_key"]: row["name"] for row in results.rows("functions") if row["has_body"] == "true"}
+    found = {(name[row["function_key"]], row["path"]) for row in results.rows("gaps", "faulty_classes") if row["function_key"] in name}
+    assert {("Shape::draw", "shape.h"), ("Round::draw", "shape.h")} <= found
+    assert not {function for function, _ in found} & {"Plain::draw", "Base::draw"}
 
 
 @pytest.mark.time_budget(1500, reason="builds a CodeQL database and compiles six queries of the pack")

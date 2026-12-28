@@ -339,6 +339,12 @@ the complete mangled names differ, nothing is joined. Then the calls stay with t
 a declaration with callers (`functions_with_a_declaration_not_joined` in the manifest). A virtual call of one of the two may run what overrides the other. `left_out.declarations_of_functions_with_a_body` counts the pairs. Results of a query pack without this table still convert,
 but the export isn't `complete`, so nothing is ruled out.
 
+**Classes with compile errors.** An error in a header can cost a class its base, and then the database doesn't show that a function of the
+class overrides another, also if the function's own file has no error. `gaps.faulty_classes` names the members of every class that a
+file with errors defines, and of every class derived from one. Each gets `callers_not_recorded` (`functions_of_classes_with_errors` in the
+manifest). If a compilation failed and no error has a place, every file that it includes counts as one with errors. Results without this
+table still convert, but the export isn't `complete`.
+
 **What a virtual call can run.** The rows of a virtual call are the function that it names, unless that is pure virtual, and every
 function that overrides it, with three limits that follow from C++:
 

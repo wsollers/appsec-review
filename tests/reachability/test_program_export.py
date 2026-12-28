@@ -26,6 +26,7 @@ HEADERS = {
     "roots.roots": "function_key,kind,path,line",
     "gaps.gaps": "kind,path,line,detail",
     "gaps.files": "path,compiled,in_source",
+    "gaps.faulty_classes": "function_key,path",
     "inputs.inputs": "function_key,kind,api,output,path,line",
     "input_returned.input_returned": "function_key,output,kind,certain,path,line",
     "input_parameters.input_parameters": "function_key,parameter,kind,path,line",
@@ -174,6 +175,17 @@ def test_a_body_may_be_the_one_of_a_declaration_with_callers_that_was_not_joined
     assert case.export()["source_files"]["functions_with_a_declaration_not_joined"] == 5
     assert case.gaps() == {("callers_not_recorded", "", name) for name in (
         "Box<int>::put(int)", "Box<Mode>::put(Mode)", "Item::operator<<(int)", "Item::operator()<int>(int)", "handler(int)")}
+
+
+def test_a_member_of_a_class_that_errors_may_have_cut_from_its_base_can_override_something(tmp_path):
+    draw, size = "k2|src/shape.cpp:4:6:Shape::draw()", "k2|src/shape.cpp:14:6:Plain::size()"
+    case = Case(tmp_path, functions__functions=[function(MAIN), function(draw), function(size)], gaps__faulty_classes=[[draw, "src/shape.h"]])
+    assert case.states("src/shape.cpp:4", "src/shape.cpp:14") == {
+        "src/shape.cpp:4": ("unknown", "callers_not_recorded"), "src/shape.cpp:14": ("not_reachable",)}
+    (case.results / "gaps.faulty_classes.csv").unlink()
+    case.output.rename(tmp_path / "first")
+    manifest = case.export()
+    assert not manifest["complete"] and any("faulty_classes is missing" in text for text in manifest["warnings"])
 
 
 def test_nothing_is_ruled_out_if_the_results_do_not_say_which_functions_the_database_has_twice(tmp_path):

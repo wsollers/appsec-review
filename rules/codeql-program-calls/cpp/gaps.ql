@@ -71,33 +71,17 @@ private predicate sizeNotRecorded(Expr e) {
   )
 }
 
-/** The file with this error. The compiler also reports one without a place: that is about the file it compiled. */
-private string failed(Diagnostic d) {
-  result = Program::path(d.getFile()) and result != ""
-  or
-  not Program::path(d.getFile()) != "" and
-  (
-    result = Program::path(d.getCompilation().getAFileCompiled())
-    or
-    not exists(d.getCompilation().getAFileCompiled()) and result = ""
-  )
-}
-
 query predicate gaps(string kind, string path, int line, string detail) {
   exists(Compilation c, File f | f = c.getAFileCompiled() and not c.normalTermination() |
     kind = "compilation_failed" and path = Program::path(f) and line = 0 and detail = ""
   )
   or
   exists(Diagnostic d |
-    (
-      d instanceof CompilerDiscretionaryError or
-      d instanceof CompilerError or
-      d instanceof CompilerCatastrophe
-    ) and
+    Program::isError(d) and
     kind = "compile_error" and
     line = d.getLocation().getStartLine() and
     detail = d.getMessage() and
-    path = failed(d)
+    path = Program::failed(d)
   )
   or
   exists(Expr e |
@@ -144,6 +128,14 @@ query predicate files(string path, string compiled, string in_source) {
     path = Program::path(f) and
     (if exists(Compilation c | c.getAFileCompiled() = f) then compiled = "true" else compiled = "false") and
     (if Program::inSource(f) then in_source = "true" else in_source = "false")
+  )
+}
+
+/** The members of a class that is declared in a file with errors, or that has a base there: `path` is the first such file. */
+query predicate faulty_classes(string function_key, string path) {
+  exists(MemberFunction f |
+    function_key = Program::key(f) and
+    path = min(string each | Program::inFaultyClass(f, each))
   )
 }
 

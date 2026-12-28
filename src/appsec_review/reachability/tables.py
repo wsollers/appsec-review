@@ -57,6 +57,8 @@ WARNINGS = {
 }
 _NOT_JOINED = "functions.same_function is missing: a function that the database has twice may have lost its callers, so nothing " \
     "can be ruled out. Run functions.ql of the current query pack again"
+_CLASSES_NOT_CHECKED = "gaps.faulty_classes is missing: a class with compile errors may have lost its base, and then nothing " \
+    "shows what overrides a function of it, so nothing can be ruled out. Run gaps.ql of the current query pack again"
 _FINISHED = {"pointer_calls": "pointer_targets"}
 _CALLS = {"lambda": "direct", "library_callback": "callback"}
 # Code that several functions may own has a node of its own. Only one of them has it, so what it calls is no certain call.
@@ -221,12 +223,14 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
             files, compile_list = _gaps(tables, root, reviewed, lists, has_shapes, windows_paths, archive)
         manifest = {
             "schema": SCHEMA, "key_version": KEY_VERSION, "database_sha256": database_sha256,
-            "complete": all(records[query]["finished"] for query in COMPLETE) and joined and not tables.without_row,
+            "complete": all(records[query]["finished"] for query in COMPLETE) and joined
+            and _names_faulty_classes(tables) and not tables.without_row,
             "finished": [_FINISHED.get(query, query) for query, record in records.items()
                          if query not in REQUIRED and record["finished"]],
             "warnings": [f"{query} is {'partial' if records[query]['present'] else 'missing'}: {text}"
                          for query, text in WARNINGS.items() if not records[query]["finished"]]
-            + ([] if joined else [_NOT_JOINED]) + _function_warnings(tables) + _list_warnings(compile_list),
+            + ([] if joined else [_NOT_JOINED])
+            + ([] if _names_faulty_classes(tables) else [_CLASSES_NOT_CHECKED]) + _function_warnings(tables) + _list_warnings(compile_list),
             "queries": records, "rows": dict(sorted(tables.written.items())), "left_out": dict(sorted(tables.left_out.items())),
             "compile_time": _compile_time(tables), "source_files": files, "compile_list": compile_list and compile_list._asdict()}
         (partial / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -296,6 +300,18 @@ def _same_functions(tables: _Tables) -> bool:
     if tables.same:
         tables.left_out["declarations_of_functions_with_a_body"] = len(tables.same)
     return True
+
+
+def _faulty_classes(tables: _Tables) -> dict[str, str]:
+    """The member functions of classes that a file with compile errors declares, also a base of them, and that file."""
+    if not _names_faulty_classes(tables):
+        return {}
+    rows = ((tables.key(row["function_key"]), row["path"]) for row in tables.rows("gaps", "faulty_classes"))
+    return {key: path for key, path in rows if key is not None}
+
+
+def _names_faulty_classes(tables: _Tables) -> bool:
+    return (tables.results / "gaps.faulty_classes.csv").is_file()
 
 
 def _known_functions(tables: _Tables) -> None:
@@ -655,6 +671,10 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
         for key, name in sorted(not_joined.items()):
             gap("callers_not_recorded", "", f"the database also has a declaration of {name} with callers and as many parameters, "
                 "and doesn't say that it is another function", function=key)
+        faulty_classes = _faulty_classes(tables)
+        for key, path in sorted(faulty_classes.items()):
+            gap("callers_not_recorded", path, "its class or a base of it is declared in this file, which has compile errors, so "
+                "the function may override one that nothing shows", function=key)
         for key, path, line in called:
             gap("callers_not_recorded", path, "code calls it, and nobody knows which function has that code",
                 function=key, line=line)
@@ -670,7 +690,7 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
                 f"is known; declared at {place}", function=key)
     counts.update(functions_named_in_them=len(mentioned), functions_with_c_linkage=len(c_functions),
                   special_members_that_call_nothing=len(trivial), special_members_that_call_only_such=calling_others,
-                  functions_with_a_declaration_not_joined=len(not_joined),
+                  functions_with_a_declaration_not_joined=len(not_joined), functions_of_classes_with_errors=len(faulty_classes),
                   functions_called_by_code_without_function=len({key for key, _, _ in called}),
                   functions_without_a_row=len(tables.without_row), places_of_lost_code=len(tables.lost))
     return dict(counts), compile_list

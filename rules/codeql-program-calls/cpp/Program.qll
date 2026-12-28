@@ -689,6 +689,64 @@ module Program {
     exists(Class c | derived = className(c) and base = className(c.getABaseClass()))
   }
 
+  predicate isError(Diagnostic d) {
+    d instanceof CompilerDiscretionaryError or
+    d instanceof CompilerError or
+    d instanceof CompilerCatastrophe
+  }
+
+  /** The file with this error. The compiler also reports one without a place: that is about the file it compiled. */
+  string failed(Diagnostic d) {
+    result = path(d.getFile()) and result != ""
+    or
+    not path(d.getFile()) != "" and
+    (
+      result = path(d.getCompilation().getAFileCompiled())
+      or
+      not exists(d.getCompilation().getAFileCompiled()) and result = ""
+    )
+  }
+
+  /** A compilation that failed, and no error says in which file. */
+  private predicate failedAnywhere(Compilation c) {
+    (not c.normalTermination() or exists(Diagnostic d | isError(d) and d.getCompilation() = c)) and
+    not exists(Diagnostic d | isError(d) and d.getCompilation() = c and path(d.getFile()) != "")
+  }
+
+  private predicate hasErrors(string path) {
+    exists(Diagnostic d | isError(d) and path = failed(d))
+    or
+    exists(Compilation c, File f |
+      failedAnywhere(c) and f = c.getAFileCompiled().getAnIncludedFile*() and path = path(f)
+    )
+  }
+
+  /** `path` is a file with a definition of the class `c` or, if there is none, with a declaration of it. */
+  private predicate classIn(string c, string path) {
+    exists(Class each, Location l |
+      c = className(each) and
+      path = path(l.getFile()) and
+      if exists(each.getDefinitionLocation())
+      then l = each.getDefinitionLocation()
+      else l = each.getADeclarationLocation()
+    )
+  }
+
+  /**
+   * The class `c` or one of its bases is in `path`, a file with errors. Then the database can miss a base of it, and
+   * doesn't show what the functions of `c` override.
+   */
+  private predicate faultyClass(string c, string path) {
+    classIn(c, path) and hasErrors(path)
+    or
+    exists(string base | inherits(c, base) and faultyClass(base, path))
+  }
+
+  /** `f` is a member of a class of which `path`, a file with errors, declares a part. */
+  predicate inFaultyClass(MemberFunction f, string path) {
+    inProgram(f) and faultyClass(className(f.getDeclaringType()), path)
+  }
+
   private predicate isOrInherits(string derived, string base) {
     derived = className(_) and base = derived or inherits+(derived, base)
   }
