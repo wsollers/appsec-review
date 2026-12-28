@@ -1232,6 +1232,7 @@ def _index_completed_job_instances(
     from appsec_review.indexing.store import _synthetic_handoff_from_instances
     from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB
     from appsec_review.runtime.artifacts import completed_instances
+    from appsec_review.runtime.unit_results import unit_result_of, unit_result_path
 
     instances = completed_instances(run_root, job_id)
     if not instances:
@@ -1271,6 +1272,13 @@ def _index_completed_job_instances(
 
     synthetic = _synthetic_handoff_from_instances(run_root, job_id)
     if synthetic is not None:
+        # The handoff was built only after each of these files matched the digest in its reference.
+        for output in synthetic.handoff["outputs"].values():
+            if (reference := unit_result_of(output)) is not None:
+                rec = _record_run_file(run_root, files, unit_result_path(run_root, reference),
+                                       known_sha256=str(reference["sha256"]))
+                if rec is not None:
+                    bound_files.append((rec.path, rec.sha256))
         handoffs[job_id] = PrevalidatedHandoffRecord(
             job_id=job_id,
             sha256=synthetic.sha256,

@@ -52,6 +52,7 @@ from appsec_review.runtime.resume import (
     current_instance_attempts,
     job_config_sha256,
 )
+from appsec_review.runtime.unit_results import reference_internal_outputs, unit_result_reference
 from appsec_review.runtime.units import UnitContext, UnitExecutor
 from appsec_review.storage import FileLock, LockUnavailable, RunStore, atomic_bytes, atomic_json, file_sha256
 from appsec_review.storage.shard_receipts import may_have_receipt
@@ -1638,6 +1639,8 @@ class JobRunner:
                         context.record_gap(gap, unit_id="job.handler")
                 for validator in job.output_validators:
                     validator(context, result)
+                result = reference_internal_outputs(
+                    context.run_root, context.attempt_root, job.internal_units, result)
                 atomic_json(context.attempt_root / "result.json", result)
                 return self._seal_and_publish_attempt(job, context, claim, result)
         except BaseException as exc:
@@ -1836,13 +1839,17 @@ class JobRunner:
                 receipt = json.loads(status_path.read_text(encoding="utf-8"))
                 expected_sha = receipt.get("result_sha256")
                 raw = result_path.read_bytes()
+                raw_sha, raw_size = hashlib.sha256(raw).hexdigest(), len(raw)
                 if receipt.get("status") != "SUCCEEDED" or (
-                    isinstance(expected_sha, str)
-                    and hashlib.sha256(raw).hexdigest() != expected_sha
+                    isinstance(expected_sha, str) and raw_sha != expected_sha
                 ):
                     raise ValueError(f"unit result integrity failed: {unit.unit_id}")
                 decoded_out = json.loads(raw.decode("utf-8"))
+                del raw
                 receipts[unit.unit_id] = receipt
+                if unit.unit_id in job.internal_units:
+                    decoded_out = unit_result_reference(
+                        context.run_root, result_path, decoded_out, sha256=raw_sha, size_bytes=raw_size)
                 outputs[unit.unit_id] = decoded_out
                 if (
                     receipt.get("degraded_after_retry_fault") is True

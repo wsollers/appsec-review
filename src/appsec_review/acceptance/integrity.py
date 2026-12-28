@@ -6,9 +6,10 @@ side is that every such value is present and correct where it is used:
 
 - the claim, status and handoff name this run, job and attempt, and agree with each other;
 - the job's latest pointer names this handoff and its actual hash;
-- every artifact the handoff lists, and every path-and-hash reference in the result, resolves to
-  bytes with the recorded hash (and size, where recorded): run-owned references inside the run,
-  target-relative ones inside the target checkout;
+- every artifact the handoff lists, and every path-and-hash reference in the result (including the
+  rows an internal unit keeps in its own result file), resolves to bytes with the recorded hash (and
+  size, where recorded): run-owned references inside the run, target-relative ones inside the target
+  checkout;
 - every upstream handoff hash the attempt bound is the one that job accepted in this run, so the
   chain of hashes is consistent from job to job.
 """
@@ -26,6 +27,7 @@ from appsec_review.runtime.artifacts import (
     iter_instance_gaps,
     resolve_current_attempt,
 )
+from appsec_review.runtime.unit_results import unit_output
 
 from .diff import Difference
 
@@ -194,31 +196,54 @@ def attempt_integrity(job_id: str, run_root: Path, run_id: str, attempt: Path | 
             pointer = _read(run_root / "data" / "jobs" / upstream / "latest.json")
             if pointer is None or pointer.get("handoff_sha256") != digest:
                 problem(f"upstream.{upstream}", digest, (pointer or {}).get("handoff_sha256", "<absent>"))
-    references = list(_references(handoff.get("artifacts", []), "handoff.artifacts"))
-    references += list(_references(_read(attempt / "result.json") or {}, "result"))
     target_base = Path(target_root).resolve() if target_root is not None else None
-    for where, reference in references:
+    digests: dict[Path, str] = {}
+
+    def check(where: str, reference: Mapping[str, Any]) -> None:
         relative = str(reference["path"])
         if relative.startswith("/") or relative.startswith("<"):
-            continue
+            return
         base, label = (
             (run_root, "the run")
             if relative.split("/", 1)[0] in _RUN_PREFIXES
             else (target_base, "the target")
         )
         if base is None:
-            continue
+            return
         target = (base / relative).resolve()
         if label == "the target" and not target.is_file():
             # Not a target file: a path relative to the build workspace (build/..., out/...), which
             # the catalog hashes where the build ran and not in the checkout.
-            continue
+            return
         if base not in target.parents or not target.is_file():
             problem(f"{where}.path", f"a file inside {label}", relative)
-            continue
-        if _sha256(target) != reference["sha256"]:
-            problem(f"{where}.sha256", reference["sha256"], _sha256(target))
+            return
+        if target not in digests:
+            digests[target] = _sha256(target)
+        if digests[target] != reference["sha256"]:
+            problem(f"{where}.sha256", reference["sha256"], digests[target])
         size = reference.get("size_bytes")
         if isinstance(size, int) and size != target.stat().st_size:
             problem(f"{where}.size_bytes", size, target.stat().st_size)
+
+    def check_unit_rows(unit_id: str, output: Mapping[str, Any]) -> None:
+        """Check the rows an internal unit left in its own file; they are released on return."""
+        try:
+            rows = unit_output(run_root, output)
+        except (OSError, ValueError) as exc:
+            problem(f"result.outputs.{unit_id}.unit_result", "the unit's recorded rows", exc)
+            return
+        if rows is not output:
+            for where, reference in _references(rows, f"result.outputs.{unit_id}"):
+                check(where, reference)
+
+    for where, reference in _references(handoff.get("artifacts", []), "handoff.artifacts"):
+        check(where, reference)
+    result = _read(attempt / "result.json") or {}
+    for where, reference in _references(result, "result"):
+        check(where, reference)
+    outputs = result.get("outputs")
+    if isinstance(outputs, Mapping):
+        for unit_id, output in outputs.items():
+            check_unit_rows(unit_id, output)
     return problems

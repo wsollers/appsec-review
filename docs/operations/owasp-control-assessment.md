@@ -281,7 +281,12 @@ correlation fields and the newline. `metric_fields_omitted_count` counts unrepor
 metric fields; `retrieval.omitted_field_count` counts unreported fields within a retained retrieval
 map. Preview omission counts refer to whole entries; displayed evidence IDs are limited to 160
 characters. For full metrics, attempts and evidence references, read the same attempt's
-`steps/validation/tasks/<cell_id>/result.json`.
+`<cell_id>/validation/result.json`.
+
+The attempt's own `result.json` does not repeat the rows of the characterization, applicability,
+batching, validation, verification and join units. It names each unit's `result.json` with its
+SHA-256; read that file for the rows, and keep it with the attempt: a missing or changed one makes
+the accepted attempt unreadable.
 
 Reconcile catalog inventory, profile selection, applicability, dispatched rows, independently
 reviewed rows, unresolved rows and eligible leads as **different denominators**. Per-row dispatch

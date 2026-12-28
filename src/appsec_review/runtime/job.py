@@ -401,9 +401,15 @@ class Job:
     input_identity: Callable[[Path | None], str] | None = None
     run_input_identity: Callable[[Path | None, Path], str] | None = None
     external_input_identity: Callable[[Path | None, Path, Path], str] | None = None
+    # Units whose rows stay in their own result.json; the attempt result holds a reference to it.
+    internal_units: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         validate_job_artifacts(self)
+        if unknown := set(self.internal_units) - {unit.unit_id for unit in self.units}:
+            raise ValueError(f"internal_units names undeclared units: {self.job_id}: {sorted(unknown)}")
+        if self.internal_units and (self.result_transform is not None or self.output_validators):
+            raise ValueError(f"internal_units cannot be combined with a reader of the whole result: {self.job_id}")
         if sum(
             item is not None
             for item in (self.input_identity, self.run_input_identity, self.external_input_identity)
