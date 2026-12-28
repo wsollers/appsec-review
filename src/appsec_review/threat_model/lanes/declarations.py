@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, replace
 import re
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from appsec_review.generic_key_hits import GENERIC_KEY_RULE, ORDINARY_CODE_REASON, KeyHit, key_hit
 from appsec_review.interchange import GapCode, producer_gap
@@ -471,21 +471,43 @@ def _open_optional_input(view: EvidenceView, producer: str, output_kind: str, *,
     return True, row, ()
 
 
-def _compact(items: Sequence[_PendingFact], limits: Limits) -> list[_PendingFact]:
+class _AssetPlaces:
+    """Every place each asset was seen at, however few of them its evidence cites."""
+
+    def __init__(self) -> None:
+        self._lines: dict[str, set[LineRange]] = {}  # identity digest of the asset -> lines
+        self._files: dict[str, set[str]] = {}
+
+    def add(self, identity: str, items: Iterable[_PendingFact]) -> None:
+        for item in items:
+            locator = item.reference.locator
+            if item.kind is not FactKind.ASSET_HINT or item.reference.kind != "index_entity" or not locator:
+                continue
+            self._files.setdefault(identity, set()).add(locator.split(":", 1)[0])
+            if (found := _LOCATOR.match(locator)) is not None:
+                self._lines.setdefault(identity, set()).add((found[1], int(found[2]), int(found[3])))
+
+    def of(self, fact: Fact) -> tuple[frozenset[LineRange], frozenset[str]]:
+        identity = canonical_sha256(fact.native_identity)
+        return frozenset(self._lines.get(identity, ())), frozenset(self._files.get(identity, ()))
+
+
+def _compact(items: Sequence[_PendingFact], limits: Limits, places: _AssetPlaces) -> list[_PendingFact]:
     """The subset of ``items`` that ``_merge_pending`` turns into the same facts.
 
     Symbols and tags roll up to a few facts per module, each citing at most
     ``max_evidence_refs_per_element`` records. Dropping what the merge would drop keeps memory
-    bounded by the modules, not by the number of symbols read.
+    bounded by the modules, not by the number of symbols read; of an asset, ``places`` keeps the
+    lines of what is dropped.
     """
     grouped: dict[tuple[str, str], list[_PendingFact]] = {}
     for item in items:
         grouped.setdefault((item.kind.value, canonical_sha256(item.native_identity)), []).append(item)
     kept: list[_PendingFact] = []
-    for group in grouped.values():
-        # One more than the merge cites, so that it still sees that there were more.
+    for (_, identity), group in grouped.items():
+        places.add(identity, group)
         cited = {ref.ref for ref in merge_evidence(tuple(item.reference for item in group),
-                                                   limit=limits.max_evidence_refs_per_element + 1)}
+                                                   limit=limits.max_evidence_refs_per_element)}
         first: dict[str, _PendingFact] = {}
         for item in sorted(group, key=lambda cand: cand.rank):
             if not first or item.reference.ref in cited:
@@ -494,45 +516,46 @@ def _compact(items: Sequence[_PendingFact], limits: Limits) -> list[_PendingFact
     return kept
 
 
-def _merge_pending(items: Sequence[_PendingFact], limits: Limits) -> list[Fact]:
+def _merge_pending(items: Sequence[_PendingFact], limits: Limits, places: _AssetPlaces) -> list[Fact]:
     grouped: dict[tuple[str, str], list[_PendingFact]] = {}
     for item in items:
         key = (item.kind.value, canonical_sha256(item.native_identity))
         grouped.setdefault(key, []).append(item)
     merged: list[Fact] = []
-    for group in grouped.values():
+    for (_, identity), group in grouped.items():
+        places.add(identity, group)
         lead = min(group, key=lambda cand: cand.rank)
-        limit = limits.max_evidence_refs_per_element
-        found = merge_evidence(tuple(cand.reference for cand in group), limit=limit + 1)
-        more = {"more_places": True} if lead.kind is FactKind.ASSET_HINT and len(found) > limit else {}
+        evidence = merge_evidence(tuple(cand.reference for cand in group), limit=limits.max_evidence_refs_per_element)
         merged.append(Fact(
             kind=lead.kind,
             native_identity=lead.native_identity,
             name=lead.name,
             basis=strongest(*(cand.basis for cand in group)),
-            evidence=found[:limit],
-            attributes={**lead.attributes, **more, **{
+            evidence=evidence,
+            attributes={**lead.attributes, **{
                 key: tuple(sorted({value for cand in group for value in cand.attributes.get(key, ())}))
                 for key in ("ecosystems", "manifests") if key in lead.attributes}},
         ))
     return merged
 
 
-def _with_build_presence(view: EvidenceView, facts: list[Fact]) -> list[Fact]:
-    """The facts, each asset with what the captured builds' own records say about the places it cites."""
-    places: dict[int, set[LineRange]] = {}
-    for number, fact in enumerate(facts):
-        if fact.kind is FactKind.ASSET_HINT:
-            places[number] = {(found[1], int(found[2]), int(found[3])) for ref in fact.evidence
-                              if ref.kind == "index_entity" and (found := _LOCATOR.match(ref.locator or ""))}
-    known = view.build_presence(tuple(sorted(set().union(*places.values()))))
+def _with_places(view: EvidenceView, facts: list[Fact], places: _AssetPlaces) -> list[Fact]:
+    """The facts, each asset with all its files and what the captured builds' own records say of its places."""
+    seen = {number: places.of(fact) for number, fact in enumerate(facts) if fact.kind is FactKind.ASSET_HINT}
+    known = view.build_presence(tuple(sorted(set().union(*(lines for lines, _ in seen.values())))))
     found_facts = list(facts)
-    for number, cited in places.items():
-        said = {canonical(entry): entry for at in cited if at in known
+    for number, (lines, files) in seen.items():
+        said = {canonical(entry): entry for at in lines if at in known
                 for entry in ({"path": at[0], **known[at].attributes()},)}
+        cited = {ref.locator.split(":", 1)[0] for ref in facts[number].evidence
+                 if ref.kind == "index_entity" and ref.locator}
+        more: dict[str, Any] = {}
         if said:
-            found_facts[number] = replace(facts[number], attributes={
-                **facts[number].attributes, "build_presence": tuple(said[key] for key in sorted(said))})
+            more["build_presence"] = tuple(said[key] for key in sorted(said))
+        if files - cited:
+            more["uncited_paths"] = tuple(sorted(files - cited))
+        if more:
+            found_facts[number] = replace(facts[number], attributes={**facts[number].attributes, **more})
     return found_facts
 
 
@@ -1578,6 +1601,7 @@ def extract_declarations(
     """Extract deterministic declaration, dependency, tagging, CI, static-tool and OWASP facts."""
     _ = reference  # Reserved for deterministic catalog lookups without changing caller signature.
     pending: list[_PendingFact] = []
+    places = _AssetPlaces()
     gaps: list[Mapping[str, Any]] = []
     ledger: list[InputLedgerRow] = []
 
@@ -1603,7 +1627,7 @@ def extract_declarations(
                 seen_ids.update(item.entity_id for item in fresh)
                 extract(fresh, found)
                 if rolled_up:
-                    found = _compact(found, limits)
+                    found = _compact(found, limits, places)
         pending.extend(found)
         ledger.append(views.with_count(row, len(seen_ids)))
         gaps.extend(views.no_records_gap(ledger[-1], unit_id=unit_id))
@@ -1696,7 +1720,7 @@ def extract_declarations(
         owasp_gap_artifacts = query_artifacts(*OWASP_GAPS_INPUT)
         _extract_owasp_gap_artifacts(owasp_gap_artifacts, pending)
 
-    facts = _merge_pending(pending, limits)
+    facts = _merge_pending(pending, limits, places)
     facts.sort(key=lambda fact: (
         BASIS_PRECEDENCE.index(fact.basis),
         fact.kind.value,
@@ -1707,4 +1731,4 @@ def extract_declarations(
                                         dropped=len(facts) - limits.max_declaration_records))
         facts = facts[:limits.max_declaration_records]
     facts.sort(key=lambda fact: (fact.kind.value, canonical_sha256(fact.native_identity)))
-    return LaneResult(tuple(_with_build_presence(view, facts)), tuple(gaps), tuple(ledger))
+    return LaneResult(tuple(_with_places(view, facts, places)), tuple(gaps), tuple(ledger))

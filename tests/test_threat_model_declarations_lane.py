@@ -544,17 +544,19 @@ def test_an_asset_carries_what_the_builds_recorded_about_the_places_it_cites() -
 
 
 @pytest.mark.parametrize("batch", (1, 100))
-def test_an_asset_seen_at_more_places_than_it_cites_says_so(batch: int) -> None:
-    def seen(places: int) -> bool:
-        view = FakeEvidenceView().add(*(
-            record("job_target_catalog", "declaration_symbols", "symbol", f"sym:{line}", {"symbol": "UserPiiRepository"},
-                   at=span("shared/login.cpp", line)) for line in range(1, places + 1)))
-        facts = extract_declarations(view, REF, Limits(max_evidence_refs_per_element=2, max_query_rows=batch)).facts
-        (asset,) = [fact for fact in facts if fact.kind is FactKind.ASSET_HINT]
-        assert len(asset.evidence) == 2
-        return "more_places" in asset.attributes
+def test_an_asset_keeps_the_files_and_build_records_of_places_it_has_no_room_to_cite(batch: int) -> None:
+    paths = [f"shared/part{number}.cpp" for number in range(5)]
+    view = FakeEvidenceView().add(*(
+        record("job_target_catalog", "declaration_symbols", "symbol", f"sym:{path}",
+               {"symbol": "UserPiiRepository", "component_id": "component:shared"}, at=span(path, 7)) for path in paths))
+    for path in paths:
+        view.add_build_presence((path, 7, 7), BuildPresence(contained=("scope-s",)))
 
-    assert (seen(2), seen(3), seen(5)) == (False, True, True)
+    facts = extract_declarations(view, REF, Limits(max_evidence_refs_per_element=2, max_query_rows=batch)).facts
+    (asset,) = [fact for fact in facts if fact.kind is FactKind.ASSET_HINT]
+    cited = {str(ref.locator).split(":")[0] for ref in asset.evidence}
+    assert len(cited) == 2 and asset.attributes["uncited_paths"] == tuple(sorted(set(paths) - cited))
+    assert [item["path"] for item in asset.attributes["build_presence"]] == paths
 
 
 def test_an_available_input_without_records_is_a_named_gap() -> None:

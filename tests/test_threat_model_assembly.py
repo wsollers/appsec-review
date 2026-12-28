@@ -11,10 +11,12 @@ from pathlib import Path
 import random
 from typing import Any
 
+import pytest
+
 from appsec_review.interchange import GapCode
 from appsec_review.threat_model.assemble import (
     NOT_COMPILED_SCOPE, PARTLY_HELD_SCOPE, PARTLY_SETTLED_SCOPE, SHARED_BUILD_SCOPE, UNOWNED_SCOPE, UNSETTLED_SCOPE, Assembly,
-    assemble,
+    assemble, evidence_files,
 )
 from appsec_review.threat_model.contract import (
     AssetKind, AssetSensitivity, AssumptionCategory, AssumptionState, Basis, BoundaryKind, ElementKind, EntryPoint, Fact,
@@ -22,9 +24,10 @@ from appsec_review.threat_model.contract import (
     element_id,
 )
 from appsec_review.threat_model.reference import Reference, load_reference
+from appsec_review.threat_model.lanes.declarations import extract_declarations
 from appsec_review.threat_model.lanes.interactions import interactions
 from appsec_review.threat_model.lanes.structure import structure
-from appsec_review.threat_model.view import CapturedBuild
+from appsec_review.threat_model.view import BuildPresence, CapturedBuild
 from tests.threat_model_support import FakeEvidenceView, record, span
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -846,18 +849,43 @@ def test_an_asset_that_another_build_may_hold_too_keeps_its_holder_and_is_counte
     assert "no captured build compiled" not in gaps["assembly.assets_without_holder"]
 
 
-def test_a_build_without_the_cited_places_may_have_those_the_evidence_limit_left_out() -> None:
-    def asset(name: str, contained: tuple[str, ...], excluded: tuple[str, ...]) -> Fact:
-        return hint_fact(FactKind.ASSET_HINT, name, path=SHARED, more_places=True, build_presence=(
-            {"path": SHARED, "contained": contained, "excluded": excluded, "unknown": {}, "proven": ()},))
+@pytest.mark.parametrize("odd_recorded, others_recorded", ((True, True), (True, False), (False, False)))
+def test_a_program_with_a_place_beyond_the_evidence_limit_holds_the_asset_too(
+        odd_recorded: bool, others_recorded: bool) -> None:
+    """One build made both tools. Which places are left out depends on their ids, so the odd one is tried in turn."""
+    left_out = 0
+    for odd in range(8):
+        view = FakeEvidenceView()
+        for number in range(8):
+            path = "tool-b/main.cpp" if number == odd else "tool-a/main.cpp"
+            view.add(record("job_target_catalog", "declaration_symbols", "symbol", f"sym:{number}",
+                            {"symbol": "UserPiiRepository", "component_id": "component:tools"}, at=span(path, number + 1)))
+            if odd_recorded if number == odd else others_recorded:
+                view.add_build_presence((path, number + 1, number + 1), BuildPresence(contained=("scope-t",)))
+        lane = extract_declarations(view, reference(), Limits(max_evidence_refs_per_element=5))
+        assembly = assemble((LaneResult(_tools_of_one_build("tool-a", "tool-b")), lane), reference(), LIMITS)
+        names = {item.id: item.name for item in assembly.elements}
+        ((asset, held),) = _asset_holders(assembly).items()
+        assert sorted(names[key] for key in held) == ["tool-a", "tool-b"], (odd, asset)
+        assert PARTLY_HELD_SCOPE not in {item["scope_id"] for item in assembly.gaps}
+        left_out += len(evidence_files(next(item for item in assembly.assets if item.name == asset).evidence)) == 1
+    assert left_out, "no case had its odd place left out of the evidence"
 
-    assembly = built(*_two_builds(), asset("one", ("scope-c",), ("scope-s",)),
-                     asset("both", ("scope-c", "scope-s"), ()), asset("none", (), ("scope-c", "scope-s")))
-    held = {name: len(holders) for name, holders in _asset_holders(assembly).items()}
-    assert held == {"one": 1, "both": 2, "none": 0}
+
+def test_an_open_place_beyond_the_evidence_limit_is_counted_with_its_file() -> None:
+    def asset(name: str, *uncited: str) -> Fact:
+        return replace(hint_fact(FactKind.ASSET_HINT, name, path=SHARED, uncited_paths=uncited, build_presence=(
+            {"path": SHARED, "contained": ("scope-c",) if name == "held" else (), "excluded": ("scope-s",),
+             "unknown": {}, "proven": ()},
+            *({"path": path, "contained": (), "excluded": ("scope-c",), "unknown": {"scope-s": UNREADABLE}, "proven": ()}
+              for path in uncited))), name=name.split()[0])
+
+    assembly = built(*_two_builds(), asset("held", "other/open.cpp"),
+                     asset("key 1", "other/one.cpp"), asset("key 2", "other/two.cpp"))
     gaps = {item["scope_id"]: item["reason"] for item in assembly.gaps}
-    assert gaps[PARTLY_HELD_SCOPE].startswith("1 of 3 assets")
-    assert "For 1 of them the builds' records" in gaps["assembly.assets_without_holder"]
+    assert gaps[PARTLY_HELD_SCOPE].startswith("1 of 3 assets") and "other/open.cpp (1)" in gaps[PARTLY_HELD_SCOPE]
+    # Same name and same cited file, but not the same files: two assets.
+    assert sum(item.name == "key" for item in assembly.assets) == 2
 
 
 def test_merged_assets_keep_the_doubt_of_each_of_them() -> None:
