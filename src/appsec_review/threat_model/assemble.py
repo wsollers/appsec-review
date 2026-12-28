@@ -80,6 +80,7 @@ BOUNDARY_BOUND = "assembly.max_boundaries"
 ENTRY_POINT_BOUND = "assembly.max_entry_points"
 ASSET_BOUND = "assembly.max_assets"
 UNPLACED_ASSETS_SCOPE = "assembly.assets_without_holder"
+PARTLY_HELD_SCOPE = "assembly.assets_with_partly_settled_holders"
 UNTIED_ASSUMPTIONS_SCOPE = "assembly.assumptions_without_subject"
 ROLE_BOUND = "assembly.max_roles"
 ASSUMPTION_BOUND = "assembly.max_assumptions"
@@ -730,10 +731,11 @@ class _Owners:
 
     def holding(self, paths: Iterable[str], components: Iterable[str],
                 presence: Sequence[Mapping[str, Any]] = ()) -> tuple[frozenset[bytes], str | None]:
-        """The processes shown to contain the places something was seen at, and why there is none.
+        """The processes shown to contain the places something was seen at, and what stays open.
 
         What the captured builds recorded about the places decides; each program whose build has one
-        of them counts. The files decide for places no build recorded.
+        of them counts. The files decide for places no build recorded. ``UNSETTLED`` with processes
+        means that others may have one of the places too; without any it is why there is none.
         """
         found = {str(item["path"]): [] for item in presence}
         for item in presence:
@@ -741,12 +743,18 @@ class _Owners:
             if (decided := self._of_presence(path, item, lambda path=path: self._of_path(path))) is not None:
                 found[path].append(decided)
         decided = [item for items in found.values() for item in items]
-        if not decided:
-            return self._holding_files(paths, components), None
         rest = [path for path in paths if not found.get(path)]
-        keys = self._holding_files(rest, ()).union(*(owned for owned, _ in decided))
+        keys = self._holding_files(rest, () if decided else components).union(*(owned for owned, _ in decided))
+        if keys:
+            open_ = (any(self.unsettled(str(item["path"]), item) for item in presence)
+                     or any(self._of_path(path)[1] == UNDECIDED for path in rest if _runtime_family(path) is not None))
+            return keys, UNSETTLED if open_ else None
         reasons = {ownership for _, ownership in decided}
-        return keys, None if keys else UNSETTLED if reasons - {NOT_COMPILED} else NOT_COMPILED
+        if reasons - {NOT_COMPILED}:
+            return keys, UNSETTLED
+        # A cited source file without a build's record may still be in a program.
+        elsewhere = any(_runtime_family(path) is not None for path in rest)
+        return keys, NOT_COMPILED if reasons and not elsewhere else None
 
     def _holding_files(self, paths: Iterable[str], components: Iterable[str]) -> frozenset[bytes]:
         """The processes shown to contain these source files, else the only one they can belong to.
@@ -842,6 +850,11 @@ class _Owners:
             return programs
         return programs & self.programs(self._processes(self._by_path.get(path, ()))) or None
 
+    def unsettled(self, path: str | None, presence: Mapping[str, Any] | None) -> bool:
+        """Whether the lines may be in more programs than the builds' records show."""
+        return presence is not None and (bool(presence["unknown"]) or path is not None and any(
+            self._of_scope(scope, path) is None for scope in presence["contained"]))
+
     def _within(self, program: bytes, path: str) -> frozenset[bytes]:
         """The process of the program that has the file: the program itself, or the right subsystem of it."""
         parts = self._parts.get(program)
@@ -866,15 +879,15 @@ class _Owners:
             for name in ("contained", "excluded", "unknown"))
         if not any(programs is None or programs for programs in (*contained, *excluded, *open_)):
             return None
-        if None in contained:
-            return frozenset(), UNDECIDED
         # A program without a captured build can only be known by the files it lists.
         listing = self.programs(self._processes(self._by_path.get(path, ()))) - self._captured
-        if programs := listing.union(*contained):
+        if programs := listing.union(*(known for known in contained if known is not None)):
             return (frozenset().union(*(self._within(program, path) for program in programs)),
                     SOURCE_PATH if listing else BUILD_PRESENCE)
+        if None in contained:
+            return frozenset(), UNDECIDED
         if contained:
-            return frozenset(), BUILD_PRESENCE
+            return frozenset(), UNSETTLED if any(known is None or known for known in open_) else BUILD_PRESENCE
         if not open_:
             return frozenset(), NOT_COMPILED
         owned, rule = by_files()
@@ -1356,8 +1369,8 @@ def _fed_by_a_server(owned: Sequence[tuple[_Site, frozenset[bytes], str]], owner
     alone: dict[bytes, set[str]] = {}
     for site, keys, ownership in owned:
         programs = owners.programs(keys)
-        settled = site.presence is None or not site.presence["unknown"]
-        if len(programs) == 1 and settled and ownership in {BUILD_PRESENCE, SOURCE_PATH}:
+        if (len(programs) == 1 and ownership in {BUILD_PRESENCE, SOURCE_PATH}
+                and not owners.unsettled(site.path, site.presence)):
             alone.setdefault(next(iter(programs)), set()).add(site.source_class or "")
     fed = {program for program, senders in alone.items() if FROM_A_SERVER & senders}
     serving = any(LOGGED_IN_USER in senders for program, senders in alone.items() if program not in fed)
@@ -1380,8 +1393,12 @@ def _unsettled_senders(found: Mapping[bytes, Sequence[EntryPoint]], from_server:
             subject_ids=tuple(sorted({item.process for item in entries})), would_resolve=RESOLVE_SENDER)
 
 
-def _files_of(sites: Sequence[_Site]) -> str:
-    files = sorted(Counter(site.path for site in sites if site.path).items())
+def _files_of(sites: Iterable[_Site]) -> str:
+    return _listed_files(site.path for site in sites if site.path)
+
+
+def _listed_files(paths: Iterable[str]) -> str:
+    files = sorted(Counter(paths).items())
     listed = ", ".join(f"{path} ({count})" for path, count in files[:MAX_GAP_FILES])
     more = f", and {len(files) - MAX_GAP_FILES} other files" if len(files) > MAX_GAP_FILES else ""
     return f"; files: {listed}{more}" if files else ""
@@ -1461,7 +1478,7 @@ def _resolve_holder_elements(
     group: Sequence[Fact], elements_by_id: Mapping[str, Element], owners: _Owners,
     process_ids: Mapping[bytes, str],
 ) -> tuple[tuple[str, ...], str | None]:
-    """The programs and stores the evidence shows to hold this asset; none, and why where builds say so."""
+    """The programs and stores the evidence shows to hold this asset, and what stays open (see ``holding``)."""
     possible = {eid: elem for eid, elem in elements_by_id.items()
                 if elem.kind in {ElementKind.PROCESS, ElementKind.DATA_STORE}}
     hints = {
@@ -1482,12 +1499,17 @@ def _resolve_holder_elements(
     }
     presence = [item for fact in group for item in fact.attributes.get("build_presence", ())]
     keys, reason = owners.holding(paths, comps, presence)
+    if any(fact.attributes.get("more_places") for fact in group):
+        # A build without any of the cited places may have one of those the evidence limit left out.
+        without = {scope for item in presence for scope in item["excluded"]}
+        if without.difference(*(item["contained"] for item in presence)):
+            reason = UNSETTLED
     if keys:
-        return tuple(sorted(process_ids[key] for key in keys if key in process_ids)), None
+        return tuple(sorted(process_ids[key] for key in keys if key in process_ids)), reason
     in_component = [elem for elem in possible.values() if comps & frozenset(elem.component_ids)]
     # A store of a component that has a program only inherited that component from the program.
     if len(in_component) == 1 and in_component[0].kind is ElementKind.DATA_STORE:
-        return (in_component[0].id,), None
+        return (in_component[0].id,), UNSETTLED if reason == UNSETTLED else None
     return (), reason
 
 
@@ -1495,8 +1517,12 @@ def _asset_label(asset: Asset) -> str:
     return f"{asset.asset_kind.value} ({asset.sensitivity.value})"
 
 
-def _merged_assets(assets: Iterable[Asset], limit: int, files: dict[str, frozenset[str]]) -> dict[str, Asset]:
-    """One asset per name, kind and holders; assets without a holder must also come from the same files."""
+def _merged_assets(assets: Iterable[Asset], limit: int, files: dict[str, frozenset[str]],
+                   reasons: dict[str, str | None]) -> dict[str, Asset]:
+    """One asset per name, kind and holders; assets without a holder must also come from the same files.
+
+    ``files`` and ``reasons`` then speak for all assets merged into one.
+    """
     groups: dict[tuple[Any, ...], list[Asset]] = {}
     for asset in sorted(assets, key=lambda item: item.id):
         apart = () if asset.held_by else tuple(sorted({str(_evidence_path(ref)) for ref in asset.evidence}))
@@ -1504,6 +1530,8 @@ def _merged_assets(assets: Iterable[Asset], limit: int, files: dict[str, frozens
     merged: dict[str, Asset] = {}
     for same in groups.values():
         files[same[0].id] = frozenset().union(*(files[asset.id] for asset in same))
+        why = {reasons[asset.id] for asset in same}
+        reasons[same[0].id] = UNSETTLED if UNSETTLED in why else NOT_COMPILED if why == {NOT_COMPILED} else None
         merged[same[0].id] = same[0] if len(same) == 1 else replace(
             same[0],
             evidence=bounded_evidence((ref for asset in same for ref in asset.evidence), limit),
@@ -1560,7 +1588,7 @@ def _build_assets(
             bounded_evidence((ev for fact in group for ev in fact.evidence), limit),
             asset_kind, sensitivity, cia,
         )
-    candidates = _merged_assets(candidates.values(), limit, files)
+    candidates = _merged_assets(candidates.values(), limit, files, reasons)
     hinted = frozenset(candidates)
     unplaced = [asset for asset in candidates.values() if not asset.held_by]
     if unplaced:
@@ -1572,6 +1600,13 @@ def _build_assets(
             f"{len(unplaced)} of {len(hinted)} assets ({sensitive} sensitive) could not be tied to one program or data "
             f"store. They are listed without a holder and raise no threat's priority.{by_build}",
             unit_id=unit_id, scope_id=UNPLACED_ASSETS_SCOPE))
+    partly = [asset.id for asset in candidates.values() if asset.held_by and reasons[asset.id] == UNSETTLED]
+    if partly:
+        gaps.append(producer_gap(
+            GapCode.LOCATION_UNRESOLVED,
+            f"{len(partly)} of {len(hinted)} assets have a holder, but whether another program has one of their "
+            f"places too is not settled{_listed_files(path for aid in partly for path in files[aid])}",
+            unit_id=unit_id, scope_id=PARTLY_HELD_SCOPE))
 
     flows_by_elem: dict[str, list[Flow]] = {}
     for flow in flows:
@@ -2234,7 +2269,7 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
         if ownership in WITHOUT_OWNER:
             (unsettled if ownership == UNSETTLED else not_compiled).append(site)
             continue
-        if keys and site.presence is not None and site.presence["unknown"]:
+        if keys and owners.unsettled(site.path, site.presence):
             maybe_elsewhere.append(site)
         if not owning:
             if not keys:
@@ -2384,7 +2419,7 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
         gaps.append(producer_gap(
             GapCode.LOCATION_UNRESOLVED,
             f"{len(maybe_elsewhere)} of {len(sites)} interaction sites have a program, but the records of a build do "
-            f"not settle whether it compiled the code{_files_of(maybe_elsewhere)}",
+            f"not settle whether it compiled the code, or which of its programs has it{_files_of(maybe_elsewhere)}",
             unit_id=unit_id, scope_id=PARTLY_SETTLED_SCOPE))
     if not_compiled:
         gaps.append(producer_gap(

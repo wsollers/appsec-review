@@ -459,14 +459,17 @@ How elements are established:
      the lines. The graph is not complete, so a missing fact proves nothing.
   2. Otherwise the `#if` conditions around the lines are evaluated with the settings recorded in that
      build's compiler logs, for each compilation that read the file. The logs count only when all of
-     the accepted number are there, and a file's text only when it has the digest of the plan.
+     the accepted number are there, and a file's text only when it has the digest of the plan. A macro
+     that a command-line value names is followed to its definitions. A build lacks a whole file only
+     when no compiler run read it, from any folder.
 
   Code that several builds kept belongs to each of their programs. It is then one entry point per
   program, with its own id, and `shared_entry_point_count` on the process says how many of its
   entry points other programs have too. Code that no build kept belongs to none
   (`assembly.interactions_no_build_compiled`). When the records don't settle it, the site has no
   program (`assembly.interactions_with_unsettled_build`), or only the programs that are settled
-  (`assembly.interactions_with_partly_settled_build`). These gaps count the reasons and name the
+  (`assembly.interactions_with_partly_settled_build`). A build that kept the code but has several
+  possible programs leaves only its own answer open. These gaps count the reasons and name the
   files. Limits: the CodeQL database has no published digest of its own, and code that is kept is
   not shown to be called. This uses inputs that the job already has. When they are missing, the
   file lists decide as before.
@@ -532,6 +535,9 @@ How elements are established:
   sites, section 6.2), and for places no build recorded a program that lists the asset's file or the
   other half of its module, or the only program its build, source root or component can mean. Otherwise it is empty, the asset raises no threat's
   priority, and a `location_unresolved` gap (`assembly.assets_without_holder`) counts such assets.
+  When another program may have one of the places too, the asset keeps its known holders and
+  `assembly.assets_with_partly_settled_holders` counts it. That includes an asset seen at more places
+  than `max_evidence_refs_per_element` lets it cite when a captured build has none of the cited ones.
   A `generic-api-key` hit is an asset only when its value is literal: a hit whose own retained scanner
   result shows a name without quotes in program source (an identifier, enum constant or macro) is not.
   Values in configuration, shell and unknown files stay, quoted or not. The scanner finding is kept and

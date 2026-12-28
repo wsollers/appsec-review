@@ -17,6 +17,7 @@ from appsec_review.threat_model.view import BuildPresence
 
 IN, OUT = "in", "out"  # the build compiled the range; the build did not
 NO_RECORDS = "the build's compiler records cannot be used"
+RECORDS_DISAGREE = "the build's records do not agree on whether it read the file"
 NOT_ACCEPTED_TEXT = "the source text the build kept is not the reviewed one"
 LINE_ENDINGS = "the file mixes line endings, so its line numbers are not certain"
 BROKEN_NESTING = "the file's preprocessor conditions do not nest"
@@ -29,10 +30,10 @@ Arm = tuple[tuple[int, int], str]  # the lines of one branch, and ``IN``, ``OUT`
 
 
 def arms(build: Build, path: str, text: str) -> tuple[Arm, ...] | str:
-    """Each conditional branch of the file and whether the build keeps it, or why that is not known."""
+    """Each conditional branch of a file the build read and whether it keeps it, or why that is not known."""
     number = build._read.get(build._key(path))
     if number is None:
-        return OUT  # complete records, and no compiler run read the file
+        return RECORDS_DISAGREE
     text = text.replace("\r\n", "\n")
     if "\r" in text:
         return LINE_ENDINGS
