@@ -644,6 +644,10 @@ class _Core:
     def query_code_graph(self, *, mode: str, subject: str, limit: int, cursor: str | None):
         rows = [{"identity": f"{path}#{line}-{callee}", "location": {"path": path, "start_line": line},
                  "payload": {"result": {"callee": {"display": callee}, "caller": {"display": "caller"}}}}
+                if not callee.startswith("Class::") else
+                {"identity": f"{path}#{line}-{callee}", "location": {"path": path, "start_line": line},
+                 "payload": {"result": {"callee": {"display": callee, "dispatch": "secondary_only"},
+                                        "caller": {"display": "Class"}, "secondary": {"producer": "clangd"}}}}
                 for callee, path, line in self.calls[mode]]
         return self._answer(mode, rows if subject.startswith("src/a.c#") else [], limit, cursor)
 
@@ -676,6 +680,15 @@ def test_second_look_shows_related_code_and_counts_what_it_leaves_out() -> None:
 
     narrow = _second_look(core, max_function_lines=1, max_excerpt_lines=1, max_context_lines=11)
     assert "called functions: 8 over the line limit; 1 without an accepted definition (memcpy)" in narrow.not_shown
+
+
+def test_second_look_does_not_show_a_declaration_as_a_caller() -> None:
+    files = {"src/a.c": ["void Class::copy(int n) {", "    int m = n;", "    use(m);", "}"],
+             "src/a.h": ["class Class {", "    void copy(int n);", "};"]}
+    look = _second_look(_Core(files, [("copy", "src/a.c", 1)],
+                              callers=[("Class::copy", "src/a.c", 1), ("Class::copy", "src/a.h", 2)]))
+    assert not [block for block in look.blocks if block.kind == "caller"]
+    assert "call sites of the enclosing function: none in the accepted code graph" in look.not_shown
 
 
 @pytest.fixture

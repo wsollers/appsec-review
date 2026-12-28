@@ -187,7 +187,10 @@ in [`svf-alias-producer.md`](svf-alias-producer.md) section 7.
   facts on that line. Role `caller` lists the accepted `call_site` facts reaching that function,
   breadth-first to `caller_depth` levels and at most `max_callers` entries, in (depth, identity)
   order. A call matches by callee symbol when both sides have one, otherwise by unqualified name;
-  `secondary_only` facts from SVF and clangd have no callee symbol. Gaps use producer
+  `secondary_only` facts from SVF and clangd have no callee symbol. When a package has leads in
+  several functions, their direct callers take turns, so that one function does not use up
+  `max_callers`. A clangd row whose caller is the class or namespace of the callee is the callee's
+  own declaration or definition, not a call, and is left out. Gaps use producer
   `code_graph_callers`:
   - `ambiguous` when any match was by name;
   - `truncated` beyond `max_callers`;

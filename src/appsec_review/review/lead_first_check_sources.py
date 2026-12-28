@@ -27,6 +27,7 @@ import sys
 import threading
 from typing import Any
 
+from appsec_review.review.fact_summary import is_own_declaration
 from appsec_review.review.lead_evidence_record import evidence_record
 from appsec_review.review.lead_families import Lead
 from appsec_review.review.lead_triage import (
@@ -541,7 +542,8 @@ class AcceptedLookSources:
         rows: dict[str, Mapping[str, Any]] = {}
         for subject in subjects:
             found, reason = self._rows(self.core.query_code_graph, pages=pages, mode=mode, subject=subject)
-            rows.update((row["identity"], row) for row in found if (row.get("location") or {}).get("start_line"))
+            rows.update((row["identity"], row) for row in found if (row.get("location") or {}).get("start_line")
+                        and not is_own_declaration(row.get("payload")))
             cut = cut or reason
             if any(row.get("closure_role") != CANDIDATE for row in rows.values()):
                 break

@@ -14,7 +14,8 @@ from appsec_review.retrieval import (
     index_fingerprint, write_manifest,
 )
 from appsec_review.review.memory_context import SVF_PRODUCER, is_c_family
-from appsec_review.review.packages import PACKAGE_SCHEMA, PackageSettings, assemble_packages
+from appsec_review.review.fact_summary import is_own_declaration
+from appsec_review.review.packages import PACKAGE_SCHEMA, GraphContext, PackageSettings, assemble_packages
 from appsec_review.review.scope import accept_manifest
 from appsec_review.storage import atomic_json, file_sha256
 from tests.fixtures.inference_review.builder import SNAPSHOT, FixtureRun, build_accepted_index_set, point_latest_handoff
@@ -110,23 +111,35 @@ def svf_shard(fixture: FixtureRun, *, open_world: bool = False):
         "dst": destination.identity.value, "src": source.identity.value, "obj": buffer.identity.value}
 
 
-def call_shard(fixture: FixtureRun):
-    """call_site facts: r() calls p() (depth 1) and q() calls r() (depth 2); both callees lack symbols."""
-    def call(caller: str, callee: str, path: str, needle: str) -> EntityRecord:
-        location = _location(fixture, path, needle)
-        return graph_entity(Family.CALL_SITE, {"caller_symbol": f"fixture:{caller}", "path": path,
-                                               "start_byte": location.start_byte,
-                                               "end_byte": location.end_byte, "callee_name": callee},
-                            {"caller": {"symbol": None, "display": caller},
-                             "callee": {"symbol": None, "display": callee, "dispatch": "direct",
-                                        "candidate_count": 1}, "argument_count": 0, "in_loop": False},
-                            location, snapshot=SNAPSHOT)
-    depth_one = call("r", "p", IO, "return 0;")
-    depth_two = call("q", "r", PARSE, "n * 4")
-    unrelated = call("q", "strlen", PARSE, "return n")
+def _call(fixture: FixtureRun, caller: str, callee: str, path: str, needle: str, **secondary: str) -> EntityRecord:
+    location = _location(fixture, path, needle)
+    return graph_entity(Family.CALL_SITE, {"caller_symbol": f"fixture:{caller}", "path": path,
+                                           "start_byte": location.start_byte,
+                                           "end_byte": location.end_byte, "callee_name": callee},
+                        {"caller": {"symbol": None, "display": caller},
+                         "callee": {"symbol": None, "display": callee,
+                                    "dispatch": "secondary_only" if secondary else "direct",
+                                    "candidate_count": 1}, "argument_count": 0, "in_loop": False,
+                         **({"secondary": secondary} if secondary else {})},
+                        location, snapshot=SNAPSHOT)
+
+
+def _call_index(calls: list[EntityRecord]):
     return ("graph", "cpp-native-call_site", {"job": "job_code_graph_index", "family": "call_site",
                                               "build_unit_id": "native-main"},
-            [depth_one, depth_two, unrelated], [], ("graph:native:call_site", "complete", None)), {
+            calls, [], ("graph:native:call_site", "complete", None))
+
+
+def call_shard(fixture: FixtureRun):
+    """call_site facts: r() calls p() (depth 1) and q() calls r() (depth 2); both callees lack symbols.
+
+    clangd adds the definition of q() as a call from the namespace around it.
+    """
+    depth_one = _call(fixture, "r", "p", IO, "return 0;")
+    depth_two = _call(fixture, "q", "r", PARSE, "n * 4")
+    unrelated = _call(fixture, "q", "strlen", PARSE, "return n")
+    definition = _call(fixture, "ns", "ns::q", PARSE, "int q", producer="clangd")
+    return _call_index([depth_one, depth_two, unrelated, definition]), {
         "depth_one": depth_one.identity.value, "depth_two": depth_two.identity.value,
         "unrelated": unrelated.identity.value}
 
@@ -195,6 +208,31 @@ def test_a_function_no_call_site_reaches_is_a_named_gap(memory_fixture) -> None:
     assert gap["reason"].startswith("no accepted call site reaches q;")
     called = _lead(assembly, fixture, "sast_critical")       # parse.c:3 is in p(), which r() calls
     assert not [item for item in _gaps(called, "code_graph_callers") if item["state"] == "unavailable"]
+
+
+@pytest.mark.parametrize("caller, callee, producer, declaration", [
+    ("ns::Buffer", "ns::Buffer::copy", "clangd", True),
+    ("ns::Buffer::copy", "ns::Buffer::grow", "clangd", False),
+    ("Game", "Buffer::Buffer", "clangd", False),                 # a field that constructs another class
+    ("ns::Buffer", "ns::Buffer::copy", "llvm-ir", False),
+])
+def test_only_the_declaration_form_of_a_clangd_row_is_not_a_call(caller, callee, producer, declaration) -> None:
+    row = {"result": {"caller": {"display": caller}, "callee": {"display": callee, "dispatch": "secondary_only"},
+                      "secondary": {"producer": producer}}}
+    assert is_own_declaration(row) is declaration
+
+
+@pytest.mark.parametrize("often, once", [("p", "q"), ("q", "p")])
+def test_the_functions_of_a_package_share_the_caller_limit(tmp_path, often: str, once: str) -> None:
+    fixture = build_accepted_index_set(tmp_path)
+    attach_graph(fixture)
+    frequent = [_call(fixture, f"user{number}", often, IO, "return 0;") for number in range(4)]
+    single = _call(fixture, "only", once, IO, "return 0;")
+    _publish(fixture, [_call_index([*frequent, single])])
+    graph = GraphContext(accept_manifest(fixture.run_root))
+    callers, omitted, _by_name = graph.callers({(None, "p"), (None, "q")}, depth=1, limit=2)
+    assert single.identity.value in {entry.id for entry in callers}
+    assert (len(callers), omitted) == (2, 3)
 
 
 def test_a_line_without_pointer_sites_and_non_c_leads_are_handled_honestly(memory_fixture) -> None:

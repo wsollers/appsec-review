@@ -81,7 +81,7 @@ from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.retrieval.observations import REPORTED_SEVERITIES, SEVERITY_ORDER
 from appsec_review.review import advisories as advisory_reference
 from appsec_review.review.dispositions import DISPOSITION_RULE, FIRST_PARTY
-from appsec_review.review.fact_summary import SUMMARY_RULE, summarize_fact
+from appsec_review.review.fact_summary import SUMMARY_RULE, is_own_declaration, summarize_fact
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_families import (
     FAMILIES, FAMILY_RULES, FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, SET_ASIDE_BY_GATE, Lead, LeadCollection,
@@ -1992,7 +1992,7 @@ class GraphContext:
                         "result": dict(result), "gaps": [str(gap) for gap in payload.get("gaps") or ()]}
                 elif kind in {"guard_fact", "range_fact"} and row.get("location"):
                     self.locations[str(row["identity"])] = dict(row["location"])
-                if kind == "call_site":
+                if kind == "call_site" and not is_own_declaration(payload):
                     caller, callee = result.get("caller") or {}, result.get("callee") or {}
                     call = _Call(str(row["identity"]), _identity_or_none(caller.get("symbol")),
                                  function_tail(caller.get("display")), _identity_or_none(callee.get("symbol")),
@@ -2239,10 +2239,17 @@ class GraphContext:
         """``call_site`` facts reaching ``functions``, breadth-first to ``depth``, at most ``limit``.
 
         The callers from functions an attacker drives directly come first within a level (:meth:`_matching_calls`).
+        The direct callers of several ``functions`` take turns, so that ``limit`` is not used up by one of them.
         Returns the entries, the number of matches beyond ``limit``, and whether any match was by name, which a
         caller of this method reports as an ambiguity gap.
         """
-        found = list(self._reach(functions, callers=True, depth=depth))
+        taken: Counter[str] = Counter()
+        turns: list[tuple[int, int, tuple[int, _Call, bool]]] = []
+        for item in self._reach(functions, callers=True, depth=depth):
+            level, call, _named = item
+            taken[call.callee_name] += level == 1
+            turns.append((level, taken[call.callee_name] if level == 1 else 0, item))
+        found = [item for _level, _turn, item in sorted(turns, key=lambda row: row[:2])]
         return ([context_entry(call.identity, CALLER_ROLE, call.shard_sha256) for _level, call, _named in found[:limit]],
                 max(0, len(found) - limit), any(named for _level, _call, named in found))
 
