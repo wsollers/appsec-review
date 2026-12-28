@@ -530,6 +530,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5311 | [Record the compiler's own options in a Windows project build](#t-5311-record-the-compilers-own-options-in-a-windows-project-build) | windows | open |
 | T-5312 | [Assess session controls in C# and Python code](#t-5312-assess-session-controls-in-c-and-python-code) | review | open |
 | T-5313 | [Ask the remaining controls of network services that are not HTTP](#t-5313-ask-the-remaining-controls-of-network-services-that-are-not-http) | review | open |
+| T-5314 | [Leave out control questions about functions the linker dropped](#t-5314-leave-out-control-questions-about-functions-the-linker-dropped) | evidence | open |
 
 ## Active entries
 
@@ -7026,6 +7027,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Add recognisers and reviewed procedures for the remaining controls that a native service can break: the content of self-contained tokens, key management, the protocol version and encryption of a connection, uploads, secrets in configuration. A key written into the source is hidden by the redaction and needs a deterministic check instead of a question. Also recognise a handler that gets its sender from a member or a global instead of a parameter.
 - **Done when:** each added control gives a native service questions with their own source, a component without such code gets none and says why, and the questions of other controls stay the same.
 - **Refs:** T-5013, T-5312, `src/appsec_review/owasp_workbench/request_code.py`, `src/appsec_review/owasp_workbench/c_procedures.py`, `src/appsec_review/owasp_workbench/engine.py`, `docs/architecture/owasp-control-workbench.md`
+
+### T-5314 — Leave out control questions about functions the linker dropped
+
+- **State:** open
+- **Area:** evidence
+- **Why:** Control questions leave out files and lines that no reviewed build compiled. A function that was compiled but dropped by the linker, or that nothing calls, still gets questions. No evidence in a run proves that: link maps are kept but not decoded, a missing symbol can mean an inlined function, and the call graph leaves out calls through pointers and macros.
+- **Scope:** Decode the link maps of the supported linkers into the functions each program discarded, and give them to the control assessment. Record questions about a function that every program of the reviewed builds discarded as not asked, with that reason. No lists of names.
+- **Done when:** a fixture with a decoded link map gets no question about a discarded function and a counted gap instead, an inlined function keeps its questions, and a run without link maps asks as before.
+- **Refs:** `src/appsec_review/jobs/job_post_build_security_assessment/assessment.py`, `src/appsec_review/owasp_workbench/build_files.py`, `docs/architecture/owasp-control-workbench.md`
 
 ## Legacy backlog
 
