@@ -386,7 +386,7 @@ admissibility, job topology and implementation plan.
 | `build_provenance` | capture, plans, compiled and artifact indices | source/build action/compiler flags class/artifact chain | missing capture, non-replayable build, redacted exact argv |
 | `artifact_inventory` | build and artifact indices, SBOM | package/member/binary inventory by build unit | unrecognized format or truncated extraction |
 | `dependency_advisories` | SBOM, scanner output, pinned OSV, NVD, KEV and EPSS snapshots (`dependency-advisories/4`) | package/version→advisory matches with evidence and fix range; CVE ids from the advisory id or OSV aliases joined to NVD (CVSS, CWEs, description, status, dates), KEV (listed, date added, due date, ransomware use) and EPSS (score, percentile, date), each with its feed reference | per feed and per join: feed unavailable, identity mismatch, stale feed, rejected CVE, no CVE identity; uncertain package identity, missing version. Joins are bounded (4 CVEs per advisory); a failed join publishes `partial`, never a complete empty fact |
-| `scanner_correlation` | SAST, artifact scanners, CodeQL, suppression and tags | deduplicated leads with independent supporting observations | conflicting locations or rules, unavailable scanners |
+| `scanner_correlation` | SAST, artifact scanners, CodeQL, suppression and tags | deduplicated leads with independent supporting observations, each filed under its file's component owner | first-party leads without an owner (counted), unusable owner lists, conflicting locations or rules, unavailable scanners |
 | `ci_trust` | CI graph, build artifacts, deployment metadata | untrusted trigger→permission/secret/build/deploy paths | dynamic expression or external workflow |
 | `redacted_secret_exposure` | secret scanners and safe build/CI facts | location, sink and redacted fingerprint only | scanner unavailable; never return secret bytes |
 | `history_context` | Git, review/deployment data, SII and change context | bounded change/owner/fix/test context per file or symbol | missing VCS/review metadata or attribution |
@@ -526,6 +526,17 @@ only orders attention; it does not become adjudicated technical severity or proo
 The package audit compares accepted observations with package membership and fails on an
 unaccounted High/Critical lead. Disabled or failed scanners produce coverage gaps rather than
 an empty clean menu.
+
+**Component owner of a lead:** a first-party lead belongs to the component that `job_security_tagging`
+decided for its file from the project source lists, or to the component whose folder holds the file when
+tagging names none. `jobs/file_owners.py` holds that one rule for `scanner_correlation`, the document
+subjects of these packages and the inference review, so a menu and a review unit name the same component.
+A file that several projects list keeps all of them in `component_ids`; `component_id` is the primary one,
+the most exposed owner first. `component_basis` says who named it (`security_tagging`, `folder`, `producer`
+or `unassigned`) and the audit counts leads by basis. When the lists cannot be used, for example because they
+belong to another snapshot, the lead keeps the component of its producer or of the prioritization facts and
+the product carries a `component ownership` gap. First-party leads that stay unassigned are counted in one
+`unassigned component` gap.
 
 Packages carry the exact history and complexity features that support ranking: added/deleted
 lines, relative churn, revision count, author count/entropy, fix-on-fix cadence, SII and tier;

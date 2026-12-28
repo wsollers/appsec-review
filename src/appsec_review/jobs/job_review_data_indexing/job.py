@@ -23,6 +23,7 @@ from typing import Any
 
 from appsec_review import osv_matching
 from appsec_review.indexing import fts_worker, input_matrix, matrix, products
+from appsec_review.indexing.component_owners import accepted_component_owners
 from appsec_review.indexing.behavior import PROJECTION_RULE as BEHAVIOR_PROJECTION_RULE
 from appsec_review.indexing.build_facts import build_command_facts, capture_events
 from appsec_review.indexing.derive import Derived, fact, publish_derived
@@ -1489,13 +1490,17 @@ def build_job(*, providers: Providers = registry_providers,
                 dispositions = list((scanner or {}).get("dispositions") or [])
                 scanner_gaps = tuple(scanner.get("gaps") or ()) if scanner is not None else (
                     "accepted scanner domain handoff unavailable; scanner dispositions are unknown",)
+                owners = accepted_component_owners(view)
+                if owners.problem:
+                    scanner_gaps += (f"component ownership: {owners.problem}; scanner leads keep the older "
+                                     "folder-root component",)
                 inputs.update(sast_shards=ShardSet.identities([*view.select("observations"), *view.select("priority")]),
                               syntax_sha256=(syntax_reference or {}).get("sha256"), dispositions=digest(dispositions),
-                              scanner_gaps=scanner_gaps,
+                              scanner_gaps=scanner_gaps, component_owners=owners.identity,
                               menu_partition_size=int(settings["menu_partition_size"]))
                 build = lambda: to_derived(build_scanner_correlation(
                     view, syntax, dispositions, settings, version, scanner_gaps=scanner_gaps,
-                    source_dispositions=source_dispositions), snapshot, max_facts)
+                    source_dispositions=source_dispositions, component_owners=owners.lookup), snapshot, max_facts)
             elif query_set == "history_context":
                 inputs["metric_shards"] = ShardSet.identities([*view.select("history"), *view.select("priority")])
                 inputs["composition_rule"] = "final-fact-budget/1"

@@ -17,14 +17,12 @@ import re
 import sqlite3
 from typing import Any
 
-from appsec_review.jobs.cataloging import (
-    MANIFEST_ECOSYSTEMS, MANIFEST_SUFFIX_ECOSYSTEMS, SOURCE_ECOSYSTEMS, manifest_ecosystem,
-)
-from appsec_review.jobs.component_ownership import Ownership, resolve_ownership
+from appsec_review.jobs.cataloging import manifest_ecosystem
+from appsec_review.jobs.component_ownership import Ownership
+from appsec_review.jobs.file_owners import decide_ownership, ownership_rules
 from appsec_review.graph.analyzers import NO_ARGUMENT
 from appsec_review.jobs.project_sources import (
-    LISTED_BASIS, PROJECT_SUFFIXES, SOLUTION_ECOSYSTEM, SOLUTION_ONLY_BASIS, ProjectListing, ProjectUnreadable,
-    project_listing, settle_ownership,
+    LISTED_BASIS, PROJECT_SUFFIXES, SOLUTION_ONLY_BASIS, ProjectListing, ProjectUnreadable, project_listing,
 )
 from appsec_review.graph.catalog import LANGUAGE_ALIASES
 from appsec_review.graph.contract import fact_identity, validate_payload
@@ -197,16 +195,7 @@ class AcceptedIndexes:
                     for row in database.execute("SELECT area, status, gap FROM coverage ORDER BY area, status")]
 
 
-OWNERSHIP_RULES_VERSION = "appsec-review/component-ownership/3"
 OWNERSHIP_STATUSES = ("owned", "shared", "ambiguous", "unowned", "not_applicable")
-
-
-def ownership_rules() -> dict[str, Any]:
-    """Versioned identity of the component-ownership rules, including the central ecosystem tables."""
-    tables = {"manifest_names": MANIFEST_ECOSYSTEMS, "manifest_suffixes": MANIFEST_SUFFIX_ECOSYSTEMS,
-              "source_suffixes": SOURCE_ECOSYSTEMS}
-    return {"version": OWNERSHIP_RULES_VERSION,
-            "tables_sha256": hashlib.sha256(canonical_json(tables)).hexdigest()}
 
 
 def component_topology_sha256(components: Iterable[Mapping[str, Any]], rules: Mapping[str, Any],
@@ -233,15 +222,7 @@ class Scope:
     def _decide(self, path: str | None) -> tuple[Ownership, Ownership]:
         found = self._decisions.get(path)
         if found is None:
-            folder = resolve_ownership(path, self.components)
-            near = [item for item in self.components if item["component_id"] in folder.candidates]
-            projects = [item for item in near if item.get("ecosystem") != SOLUTION_ECOSYSTEM]
-            candidates = folder
-            if folder.status == "ambiguous" and projects and len(projects) < len(near):
-                candidates = resolve_ownership(path, projects)
-            found = self._decisions[path] = (folder, settle_ownership(
-                candidates, self.listing.owners.get(path, ()) if path else (), explicit=self.listing.explicit,
-                solutions=[item["component_id"] for item in near if item not in projects]))
+            found = self._decisions[path] = decide_ownership(path, self.components, self.listing)
         return found
 
     def ownership(self, path: str | None) -> Ownership:

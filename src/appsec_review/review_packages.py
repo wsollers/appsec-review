@@ -17,6 +17,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from appsec_review.application_paths import application_asset
+from appsec_review.indexing.component_owners import OwnerLookup, accepted_component_owners
 from appsec_review.indexing.products_base import AcceptedShards, Row
 from appsec_review.indexing.store import shard_key
 from appsec_review.jobs.component_ownership import resolve_root_ownership
@@ -719,6 +720,7 @@ def _build_document_subject_resolver(
     core: RetrievalCore,
     view: AcceptedShards,
     priority_by_path: Mapping[str, list[Any]],
+    component_owners: OwnerLookup | None = None,
 ):
     component_roots = [
         (str(row.payload.get("root") or "."), str(row.payload["component_id"]))
@@ -733,7 +735,7 @@ def _build_document_subject_resolver(
                 priority_comp[rel_path] = cid
                 break
 
-    def resolve_component(rel_path: str) -> str:
+    def folder_component(rel_path: str) -> str:
         if component_roots:
             owned = resolve_root_ownership(rel_path, component_roots)
             if owned is not None:
@@ -743,6 +745,13 @@ def _build_document_subject_resolver(
         if len(component_roots) == 1:
             return component_roots[0][1]
         return "unassigned"
+
+    def tagged_components(rel_path: str) -> tuple[str, ...]:
+        return component_owners(rel_path)[0] if component_owners is not None else ()
+
+    def resolve_component(rel_path: str) -> str:
+        owners = tagged_components(rel_path)
+        return owners[0] if owners else folder_component(rel_path)
 
     source_shards = view.select("source", job="job_target_catalog") or view.select("source")
     impl_source_by_path: dict[str, Any] = {}
@@ -837,6 +846,7 @@ def _build_document_subject_resolver(
             impl_rows_by_id: dict[str, Any] = {}
             comp_ids: set[str] = set()
             for tb_res in tb_entries:
+                same_file: set[str] = set()
                 local_impl = [
                     impl_source_by_path[p]
                     for p in tb_res.get("source_paths", ())
@@ -844,10 +854,13 @@ def _build_document_subject_resolver(
                 ]
                 for src_row in local_impl:
                     impl_rows_by_id[src_row.identity] = src_row
-                    comp_ids.add(resolve_component(str(src_row.location["path"])))
+                    path = str(src_row.location["path"])
+                    comp_ids.add(resolve_component(path))
+                    # The boundary names the same file's folder or co-owners; that is not a second component.
+                    same_file.update((folder_component(path), *tagged_components(path)))
                 if local_impl or tb_res.get("origin") != "target_document":
                     for cid in tb_res.get("component_ids", ()):
-                        if isinstance(cid, str) and cid and cid != "document-corpus":
+                        if isinstance(cid, str) and cid and cid != "document-corpus" and cid not in same_file:
                             comp_ids.add(cid)
             if len(comp_ids) > 1:
                 comp_ids.discard("unassigned")
@@ -882,6 +895,7 @@ def _lead(value: Mapping[str, Any]) -> dict[str, Any]:
             "native_severity": value["native_severity"],
             "reported_severity": value["normalized_reported_severity"],
             "severity_rule": value["severity_rule"], "component_id": value["component_id"],
+            **({"component_ids": list(value["component_ids"])} if value.get("component_ids") else {}),
             "suppression_status": value["suppression_status"], "duplicate_of": value["duplicate_of"],
             "location_exact": bool(location["exact"]),
             "location": {key: location[key] for key in ("mapping_method", "source_path", "file_sha256",
@@ -1807,7 +1821,7 @@ def assemble_review_packages(
                                  context_ids=sorted({*(row.identity for _, row in chunk), *refs}),
                                  tag_context=tags, compiled_context=compiled, inputs=inputs, omitted_context=omitted))
     resolve_doc_subject = (
-        _build_document_subject_resolver(core, view, priority_by_path)
+        _build_document_subject_resolver(core, view, priority_by_path, accepted_component_owners(view).lookup)
         if document_facts
         else None
     )
