@@ -503,7 +503,9 @@ Source: [handler graph](../../src/appsec_review/jobs/job_code_graph_index/job.py
 
 `query_cpg_slice` and `query_call_paths` read the published Alternate CPG shard through the
 authenticated database boundary. They retain producer gaps, deadlines, bounded depth/hops and
-cursor identity. Failure to find a path within a bound does not prove nonreachability; neither a
+cursor identity. Failure to find a path within a bound does not prove nonreachability, and the
+[answer says](code-graph-index.md#alternate-graph-lookups-by-path) whether there is no way, only a longer
+one, or the search was cut; neither a
 slice nor a syntactic fallback supplies an independent semantic security verdict.
 
 A large graph can't be read within one lookup's deadline. The review club and the inference review

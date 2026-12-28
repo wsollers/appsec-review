@@ -241,8 +241,9 @@ primary graph's admissibility rules (T-5098/T-5099).
   group, it is split evenly by sender, language and folder. Each start chooses from the 64 sinks it finds first and
   takes the one whose function, then file, has the fewest paths so far, so a helper that everything uses, such as a
   log or an allocation, does not fill the list. The gaps `path_limit`, `start_path_limit`,
-  `work_limit`, `hop_limit` and `alternate_cpg_paths_not_followed` count what was left out. Interactive
-  `query_call_paths` lookups keep location order and their own limits.
+  `work_limit`, `hop_limit` and `alternate_cpg_paths_not_followed` count what was left out.
+  `query_call_paths` lookups keep location order and their own limits, see
+  [the lookup's rules](#alternate-graph-lookups-by-path).
 - Every class of sinks, which is a language with a `sink_class`, gets a stored path before the classes that have
   one get more, if any start reaches it within the hop limit (14 calls, setting `alternate_cpg.max_hops`). The job finds the nearest start of each sink in one
   search from all starts, without a work limit, so common sinks can't hide a rare class. Paths of known steps come
@@ -302,6 +303,30 @@ Python traversal, and forward cut gaps and truncation even when no path was foun
 pagination cannot enlarge the traversal beyond 1,024 nodes. Legacy shards without saved limits
 remain readable using the pre-existing query bounds; missing evidence qualifiers are never treated
 as exactness.
+
+### Alternate graph lookups by path
+
+`query_call_paths` first searches all paths in location order, with one budget for each language. Common sinks and
+helpers can use that up before a rare sink comes. If this search stopped early, or found nothing, a second search
+asks for one kind of sink at a time: each language with a `sink_class` that the lookup allows, or the sinks that it
+names. It grows an outline of calls from the sinks and from the starts until every way within `max_hops` must be in
+it, then follows real edges with the path-direction rules above. It needs no field that older graphs lack.
+
+- The first path to each kind of sink comes first, the languages in turn and short paths before long ones. The other
+  paths follow in the order of the first search. An answer whose first search was complete and fits one page keeps
+  that order.
+- A path without a weak step (a call linked by name only, a return, or a flow of unknown direction) is preferred, also
+  if it is longer. If there is only one with such a step, the answer has it with its low tier. If it is not known
+  whether a better one exists, a gap says so.
+- A gap for each of these reasons, before all other gaps, names the kinds of sinks without a path:
+  `this graph has no way from these starts to these sinks`; `there is none of at most N calls`, with the length of the
+  shortest way if it was found; `the search stopped at its limit, so it is not known if there is one`. Only the first
+  two are results. None of them covers calls that the graph lacks. If other paths were found and no class was asked
+  for, kinds without any way are not listed.
+- The second search reads at most 32,768 functions and edges for its outline, the edges of 1,024 functions, and the
+  records of 4,096 calls. It gives each kind of sink a share, the rare ones first. Of a class with more sinks than
+  its share it looks at some from all parts of the program, and then only a path that it finds counts, not its
+  absence. It also stops when a quarter of the lookup's time is left, so that the paths found so far are not lost.
 
 ### How a call gets its target
 

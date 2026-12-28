@@ -278,8 +278,13 @@ of sinks that an entry function reaches within the call limit also gets a path. 
 from all entry functions at once that has no budget, so a common kind of sink can't hide a rare one. Unexamined
 branches stay listed as `alternate_cpg_*_limit` gaps, `alternate_cpg_paths_not_followed` names a language where no
 entry function has an outgoing call or flow edge, and `alternate_cpg_sink_class_without_path` names the classes
-of sinks without a stored path and why. The interactive path tool keeps the single budget. See
+of sinks without a stored path and why. See
 [the operating contract](../operations/code-graph-index.md#alternate-graph-context) for the order.
+
+The interactive path tool `query_call_paths` keeps a single budget for its search over all paths. If that search
+stops early, a second bounded search goes straight to each kind of sink that it has not reached, or only by a weak
+step. An answer without a path says if the graph has no way, if the shortest one is over the call limit, or if the
+search was cut.
 
 ## Dataflow
 
