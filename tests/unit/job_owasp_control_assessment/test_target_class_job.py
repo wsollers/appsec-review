@@ -214,6 +214,9 @@ def test_cpp_network_service_is_assessed_through_the_worker_pool(tmp_path) -> No
     assert all(row["worker_attempt_count"] >= 1 for row in joined if row["component_id"] == "component:0002"
                and any(item["obligation"].get("supported") for item in row["obligations"]))
     assert outputs["join.deterministic_join"]["joined"]["accounting"]["exactly_once"]
+    # Callers the graph cannot name are a counted gap of the job, not a silent omission.
+    callers = [gap for gap in outputs["join.deterministic_join"]["gaps"] if gap["reason"].startswith("caller context: ")]
+    assert callers and "asked function(s)" in callers[0]["reason"], callers
 
 
 def test_failed_cell_leaves_cpp_rows_cannot_verify_with_a_gap(tmp_path) -> None:

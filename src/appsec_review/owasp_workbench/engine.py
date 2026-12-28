@@ -14,6 +14,7 @@ from typing import Any
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
+from .call_context import CallContext
 from .guidance import assign, load_registry
 from .standards import StandardCatalog, control_records, digest
 
@@ -569,7 +570,8 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
                            retrieval_manifest: Mapping[str, Any],
                            assessment_mode: str = "qualification",
                            max_subjects: int = 8, max_evidence: int = 200,
-                           max_evidence_bytes: int | None = None) -> tuple[dict[str, Any], ...]:
+                           max_evidence_bytes: int | None = None,
+                           call_context: CallContext | None = None) -> tuple[dict[str, Any], ...]:
     if max_evidence_bytes is not None and (type(max_evidence_bytes) is not int or max_evidence_bytes < 1):
         raise ValueError("package evidence byte budget must be a positive integer")
     evidence_cap = 200 if max_evidence_bytes is None else 1000
@@ -672,6 +674,8 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
                 package.setdefault("limitations", []).append(
                     f"package evidence bounded to {max_evidence_bytes} bytes per request; {dropped} accepted "
                     "records are reachable only through expansion by identity")
+        if call_context is not None:
+            call_context.attach(package)
         package["package_id"] = f"package-{_hash(package)[:24]}"
         packages.append(package)
     return tuple(packages)

@@ -23,6 +23,8 @@ from typing import Any, Callable, Mapping, Sequence
 from appsec_review.inference.request import ReviewModelRequest, review_prompt
 from appsec_review.storage import canonical_json
 
+from .call_context import keep_links
+
 REQUEST_RULE = "appsec-review/owasp-request-assembly/2"
 # Package fields that hold batch-shared material and leave the row view.
 _HOISTED = frozenset({"routing_context", "graph_context", "limitations", "retrieval_manifest", "guidance",
@@ -175,6 +177,7 @@ def _apply(view: dict[str, Any], tier: str) -> dict[str, Any] | None:
             del view["evidence"][identity]
         for row in view["packages"]:
             row["evidence_ids"] = [identity for identity in row["evidence_ids"] if identity in cited]
+        view["packages"] = [keep_links(row, primaries=cited, records=cited) for row in view["packages"]]
         return {"uncited_evidence_records_omitted": len(omitted)}
     raise ValueError(f"unknown trim tier: {tier}")
 
@@ -235,13 +238,16 @@ def _slice_package_obligations(package: Mapping[str, Any],
                     break
                 except (ValueError, KeyError, TypeError):
                     continue
-    refs = [*primary_refs, *prereq_refs]
+    sliced = keep_links(package, primaries=cited, records={record.get("evidence_id") for record in all_refs})
+    chosen = {record.get("evidence_id") for record in (*primary_refs, *prereq_refs)}
+    linked = {link["evidence_id"] for link in sliced.get("call_context", {}).get("links", ())} - chosen
+    refs = [*primary_refs, *prereq_refs, *(record for record in all_refs if record.get("evidence_id") in linked)]
     expansion = sorted(
         set(package.get("expansion_identities", ()))
         | {record["reference"]["source_identity"] for record in all_refs
            if isinstance(record.get("reference"), Mapping) and record["reference"].get("source_identity")}
     )
-    sliced = {**package, "proof_obligations": list(obligations), "evidence_references": refs}
+    sliced.update(proof_obligations=list(obligations), evidence_references=refs)
     if expansion:
         sliced["expansion_identities"] = expansion
     return sliced
