@@ -532,7 +532,9 @@ class AcceptedLookSources:
         inside = sorted((int(row["location"]["start_line"]), row["identity"]) for row in rows
                         if str((row.get("payload") or {}).get("kind")).lower() in FUNCTION_KINDS and row.get("location")
                         and extent.begins <= int(row["location"]["start_line"]) <= extent.last
-                        and (not extent.name or _tail(row.get("name")) == _tail(extent.name)))
+                        and (not extent.name or _tail(row.get("name")) == _tail(extent.name)
+                             # ``MACRO(Name)``: the graph names what the macro expands to, on the header's line.
+                             or (extent.name.endswith(")") and int(row["location"]["start_line"]) == extent.begins)))
         return tuple(dict.fromkeys(identity for line, identity in inside if line == inside[0][0])), cut
 
     def _calls(self, mode: str, subjects: Sequence[str], pages: int, cut: str | None

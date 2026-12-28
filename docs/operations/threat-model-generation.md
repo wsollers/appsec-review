@@ -208,7 +208,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 
 | Exact path relative to this job (unless global) | Base default | Category | Bounds |
 | --- | --- | --- | --- |
-| `settings.max_assets` | `1000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.max_assets` | `5000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_assumptions` | `600` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_boundaries` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_callee_queries` | `1024` | coverage | positive integer; exact parser/cross-field bounds† |

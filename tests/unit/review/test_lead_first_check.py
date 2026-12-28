@@ -625,6 +625,16 @@ def _second_look(core: _Core, **bounds: int) -> Look:
         _lead("src/a.c#lead", path="src/a.c", line=3))
 
 
+def test_callers_of_a_macro_style_function_are_found_under_the_name_the_graph_gives_it() -> None:
+    core = _Core({"src/a.c": ["COMMAND( show, 0 )", "{", "    use(1);", "}"], "src/b.c": ["int main(void) {", "    show_command();", "}"]},
+                 [("show_command", "src/a.c", 1)], callers=[("show_command", "src/b.c", 2)])
+
+    look = _second_look(core)
+
+    assert (look.blocks[0].kind, look.blocks[0].name) == ("enclosing_function", "COMMAND(show)")
+    assert [(block.kind, block.path) for block in look.blocks[1:]] == [("caller", "src/b.c")]
+
+
 def test_second_look_shows_related_code_and_counts_what_it_leaves_out() -> None:
     names = [f"step{number}" for number in range(8)]
     body = ["void copy(struct Known *k, struct Lost *l) {", *(f"    {name}(k);" for name in names),

@@ -10,15 +10,19 @@ in order, most precise first, and the first one that answers wins. The winning l
 1. ``tree_sitter``: the accepted ``ast_node`` rows of the file whose ``file_sha256`` equals the anchor's.
    The innermost row of a callable node type (:data:`CALLABLES`, or a function literal bound to a name)
    whose lines contain the anchor gives the extent. When the parse has no errors and the rows cover the
-   anchor line, finding no callable is definitive and produces a gap. The text layers never override that
-   answer. If the parse has errors near the anchor, a row near it could not be read, or the rows do not cover
-   the line (the parser's node bound cut the file), resolution falls back to the next layers and records a
+   anchor line, finding no callable is definitive and produces a gap, with one exception: tree-sitter does not
+   expand macros, so in C and C++ a line inside ``MACRO( Name, ... ) { ... }`` lies outside every function it
+   knows. The strict rule of ``review.slicing.macro_functions`` is then tried; its answer has the basis ``text``,
+   the name ``MACRO(Name)`` and a ``slice_function_fallback`` gap. No other text rule overrides tree-sitter.
+   If the parse has errors near the anchor, a row near it could not be read, or the rows do not cover the line
+   (the parser's node bound cut the file), resolution falls back to the next layers and records a
    ``slice_function_fallback`` gap.
 2. ``graph_symbol``: the function-name lines of accepted graph symbols for the file (same hash). The
    anchor's step symbol is tried first, then the nearest preceding header. The extent comes from the
    language's text rule.
-3. ``text``: the language's header patterns (:data:`LANGUAGES`, keyed by suffix), scanning upward from the
-   anchor. The innermost header whose extent contains the anchor wins.
+3. ``text``: for C and C++ the macro-style definitions first, then the language's header patterns
+   (:data:`LANGUAGES`, keyed by suffix), scanning upward from the anchor. The innermost header whose extent
+   contains the anchor wins. A C preprocessor line is never a header.
 4. Otherwise ``None`` with a reason that names the language and the layers tried. The caller records it as
    a ``slice_function_unresolved`` gap and never invents a window.
 
@@ -44,6 +48,7 @@ from pathlib import PurePosixPath
 import re
 from typing import Any
 
+from appsec_review.review.slicing.macro_functions import macro_definition
 from appsec_review.review.slicing.syntax_table import FileNodes, SyntaxTable
 
 SPAN_TREE_SITTER = "tree_sitter"
@@ -331,6 +336,8 @@ def text_extent(lines: Sequence[str], start_line: int, path: str, *, max_lines: 
 
 
 def _header_name(language: _Language, text: str) -> tuple[bool, str | None]:
+    if language.lexis is _C_LEXIS and text.lstrip().startswith("#"):
+        return False, None              # a macro's definition or condition is not a function
     for pattern in language.headers:
         found = pattern.match(text)
         if found:
@@ -363,8 +370,6 @@ class _WholeFile:
     def headers(self) -> tuple[tuple[int, ...], tuple[str | None, ...]]:
         numbers, names = [], []
         for number, text in enumerate(self._lines[:-1], 1):
-            if self._language.lexis is _C_LEXIS and text.lstrip().startswith("#"):
-                continue                # a macro's definition is not a function
             matched, name = _header_name(self._language, text)
             if matched:
                 numbers.append(number)
@@ -388,6 +393,16 @@ def _whole_file(lines: tuple[str, ...], suffix: str) -> _WholeFile:
 def _cut_around(start: int, last: int, line: int, max_lines: int, basis: str, name: str | None) -> Extent:
     first = max(start, line - max_lines // 2)
     return Extent(first, min(last, first + max_lines - 1), True, basis, name, start if first > start else None)
+
+
+def macro_extent(lines: Sequence[str], line: int, path: str, *, max_lines: int = MAX_FUNCTION_LINES) -> Extent | None:
+    """The C or C++ function around ``line`` whose header is a macro call (``review.slicing.macro_functions``)."""
+    found = macro_definition(lines, line) if language_of(path) is _C_FAMILY else None
+    if found is None:
+        return None
+    if found.last - found.first + 1 > max_lines:
+        return _cut_around(found.first, found.last, line, max_lines, SPAN_TEXT, found.name)
+    return Extent(found.first, found.last, False, SPAN_TEXT, found.name)
 
 
 def _text(lines: Sequence[str], line: int, language: _Language, max_lines: int) -> Extent | None:
@@ -584,7 +599,12 @@ def resolve(lines: Sequence[str], line: int, path: str, file_sha256: str, *,
         if state == "found" and isinstance(value, Extent):
             return Resolution(value)
         if state == "none":
-            return Resolution(None, str(value))
+            macro = macro_extent(lines, line, path, max_lines=max_lines)
+            if macro is None:
+                return Resolution(None, str(value))
+            return Resolution(macro, None, (
+                f"{GAP_FUNCTION_FALLBACK}: tree_sitter places line {line} outside every named function; the text rule "
+                f"for macro-style definitions resolves it to {macro.name}, which is less certain",))
         if value:
             notes.append(str(value))
     language = language_of(path)
@@ -598,7 +618,7 @@ def resolve(lines: Sequence[str], line: int, path: str, file_sha256: str, *,
         if found:
             return Resolution(found, None, tuple(notes))
     tried.append(SPAN_TEXT)
-    found = _text(lines, line, language, max_lines)
+    found = macro_extent(lines, line, path, max_lines=max_lines) or _text(lines, line, language, max_lines)
     if found is None and line > max_lines:
         found = ((_far_graph(lines, line, path, headers, function, max_lines) if headers else None)
                  or _far_text(lines, line, path, max_lines))
@@ -615,4 +635,4 @@ def basis_rank(basis: str) -> int:
 
 __all__ = ["BINDINGS", "BOUND_LITERALS", "CALLABLES", "Extent", "GAP_FUNCTION_FALLBACK", "GRAMMARS", "Header",
            "LANGUAGES", "MAX_FUNCTION_LINES", "Resolution", "SPAN_BASES", "SPAN_GRAPH_SYMBOL", "SPAN_TEXT",
-           "SPAN_TREE_SITTER", "UNKNOWN_WINDOW", "basis_rank", "language_of", "resolve", "text_extent"]
+           "SPAN_TREE_SITTER", "UNKNOWN_WINDOW", "basis_rank", "language_of", "macro_extent", "resolve", "text_extent"]

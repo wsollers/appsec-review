@@ -279,3 +279,81 @@ def test_a_syntax_row_that_cannot_be_read_costs_its_own_function_only() -> None:
     assert found["helper"].extent.basis == spans.SPAN_TEXT and "could not be read" in found["helper"].notes[0]
     assert (found["helper"].extent.first, found["helper"].extent.last) == marked["helper"]
     assert damaged(lambda row: row["native_id"] == "root") == whole
+
+
+# --- C and C++ functions written through a macro ---------------------------------------------------------
+
+def _outside(lines: list[str], line: int, sha: str = "a" * 64) -> list[dict]:
+    """A clean parse whose only node on ``line`` is a plain block: tree-sitter's "outside every named function"."""
+    def row(ordinal: str, kind: str, first: int, last: int) -> dict:
+        return {"identity": f"asr:ast:{ordinal}", "kind": "ast_node", "native_id": ordinal, "name": kind, "text": kind,
+                "payload": {"grammar_native_type": kind, "field": None, "language": "C++", "named": True, "error": False,
+                            "missing": False, "extra": False, "has_error": False},
+                "location": {"path": "src/a.cpp", "file_sha256": sha, "start_byte": first, "end_byte": last + 1,
+                             "start_line": first, "end_line": last, "start_column": 1, "end_column": 2}}
+    return [row("root", "translation_unit", 1, len(lines)), row("0", "compound_statement", line, line)]
+
+
+def _resolve_outside(source: str) -> tuple[spans.Resolution, list[str]]:
+    lines = source.strip("\n").splitlines()
+    [line] = [number for number, text in enumerate(lines, 1) if "HERE" in text]
+    return resolve(lines, line, "src/a.cpp", "a" * 64, rows=_outside(lines, line)), lines
+
+
+@pytest.mark.parametrize(("source", "name"), [
+    ('int limit = 4;\nCOMMAND( ShowItem, "shows (one) item {", 0 )\n{\n  if (n > limit) { return; }\n  use(n); // HERE\n}',
+     "COMMAND(ShowItem)"),
+    ('BEGIN_HANDLER("name", Open) {\n  use(1); // HERE\n}', "BEGIN_HANDLER(Open)"),
+    ('namespace a {\nclass Suite : public Base {};\nTEST_F(Suite, Case) {\n  auto f = [&](int x) { return x; };\n'
+     '  use(f(1)); // HERE\n}\n}', "TEST_F(Suite)"),
+    ('extern "C" {\nCOMMAND(\n  Reload, // the name\n  "text",\n  FLAG | 2\n)\n/* one { line */\n// another\n{\n'
+     '  use(1); // HERE\n}\n}', "COMMAND(Reload)"),
+    ('COMMAND( Split, 0 ) {\n#if defined(A) && \\\n    defined(B)\n  if (a) {\n#else\n  if (b) {\n#endif\n    use(1); // HERE\n  }\n'
+     '#if 0\n}\n#endif\n  done();\n}', "COMMAND(Split)"),
+    ('DECLARE_THING(Other)\nCOMMAND( Next, 0 )\n{\n  FOREACH(item, list) {\n    use(item); // HERE\n  }\n}', "COMMAND(Next)"),
+], ids=["description", "begin", "namespace", "multiline-extern-c", "preprocessor", "after-macro-call"])
+def test_a_macro_style_function_outside_every_parsed_function_is_found_by_text(source, name):
+    resolution, lines = _resolve_outside(source)
+    first = next(number for number, text in enumerate(lines, 1) if text.startswith(name.split("(")[0]))
+    last = len(lines) - (lines[0].startswith(("namespace", "extern")))
+    assert resolution.extent is not None, resolution.reason
+    assert (resolution.extent.first, resolution.extent.last) == (first, last)
+    assert (resolution.extent.name, resolution.extent.basis) == (name, spans.SPAN_TEXT)
+    [note] = resolution.notes
+    assert note.startswith(spans.GAP_FUNCTION_FALLBACK) and "less certain" in note
+
+
+@pytest.mark.parametrize("source", [
+    'Item table[] = {\n#if defined(A)\n{\n  1, // HERE\n},\n#endif\n};\nvoid f(void) { use(1); }',
+    '#if defined(A)\n{\n  use(1); // HERE\n}\n#endif',
+    '#define COMMAND(a) void a(void)\nstatic int table[] = {\n  1, // HERE\n};',
+    'namespace COMMAND(a) {\n  int b; // HERE\n}',
+    'extern "C" {\n  int b; // HERE\n}',
+    'if (a) {\n  use(1); // HERE\n}',
+    'while (a) {\n  use(1); // HERE\n}',
+    'static Item item = MAKE(a) {\n  use(1); // HERE\n};',
+    'auto handler = [](int a) {\n  return use(a); // HERE\n};',
+    'REGISTER(name, [](int a) {\n  return use(a); // HERE\n});',
+    'enum Kind {\n  A = SIZE(1), // HERE\n};',
+    'ENUM_OF(Kind) {\n  A = SIZE(1), // HERE\n};',
+    'STRUCT_OF(Item) {\n  int a; // HERE\n};',
+    'BEGIN_SPACE(a) {\nint f(int b) {\n  return b;\n}\nint c; // HERE\n}',
+    'COMMAND( Done, 0 ) { use(1); }\nint after; // HERE\nint later(void) { return 1; }',
+    'COMMAND( Open, 0 ) {\n  use(1); // HERE',
+], ids=["if-defined-row", "if-defined", "define", "namespace", "extern-c", "if", "while", "initializer", "lambda", "lambda-argument", "enum",
+        "macro-enum", "macro-struct", "macro-namespace", "after", "unclosed"])
+def test_code_that_is_no_macro_style_function_stays_unresolved(source):
+    resolution, _lines = _resolve_outside(source)
+    assert resolution.extent is None and "tree_sitter places line" in resolution.reason, resolution
+
+
+def test_a_long_macro_style_function_is_cut_around_the_line():
+    lines = ["COMMAND( Long, 0 )", "{", *["  use(1);"] * 900, "}"]
+    extent = resolve(lines, 700, "src/a.cpp", "a" * 64, rows=_outside(lines, 700)).extent
+    assert extent.truncated and extent.first < 700 < extent.last and extent.last - extent.first < spans.MAX_FUNCTION_LINES
+    assert (extent.name, extent.begins) == ("COMMAND(Long)", 1)
+
+
+def test_the_text_rules_never_read_a_preprocessor_line_as_a_header():
+    lines = ["Item table[] = {", "#if defined(A)", "{", "  1,", "},", "#endif", "};"]
+    assert resolve(lines, 4, "src/a.c", "a" * 64).extent is None

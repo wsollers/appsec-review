@@ -446,7 +446,7 @@ flowchart LR
 | `emit_svg` | `false` |
 | `emit_tm7` | `true` |
 | `enabled` | `true` |
-| `max_assets` | `1000` |
+| `max_assets` | `5000` |
 | `max_assumptions` | `600` |
 | `max_boundaries` | `400` |
 | `max_callee_queries` | `1024` |
