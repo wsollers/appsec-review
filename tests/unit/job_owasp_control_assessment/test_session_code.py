@@ -41,6 +41,8 @@ HANDLES_A_SESSION = {
     "compares-secret": "int who(const char *t) { for (int i = 0; i < n; i++) if (!strcmp(sessions[i].token, t)) return i; return -1; }",
     "compares-member": "bool known(const Session &s, const std::string &given) { return s.token == given; }",
     "sets-cookie": "void enter(Response &r) { r.header(\"Set-Cookie\", \"session=\" + id + \"; HttpOnly\"); }",
+    "takes-over-a-token": "void LoginAnswer::Read(const Json &j) { if (j.ok()) { sessionToken = j.at(\"token\"); } }",
+    "constructs-and-answers": "void enter(Request &r, Response &a) { auto s = std::make_shared<UserSession>(r.user); a.headers = keep(s); }",
     "type-with-expiry": "struct AuthToken { long expires_at; };",
     "type-with-user": "struct Session { int user_id; char token[33]; };",
     "type-with-subject": "struct SessionState { std::string session_id; std::string role; };",
@@ -54,6 +56,14 @@ ONLY_MENTIONS_ONE = {
     "null-check": "bool has(const Session *s) { return s->id != 0 && s->token != nullptr; }",
     "telemetry-event": "void Telemetry::SendSessionStart(const Session &s) { Event e(\"session\"); e.add(s.id); send(e); }",
     "telemetry-session": "void AnalyticsClient::StartSession() { session_.start(); }",
+    "bi-session": "void BiSessionStore::StartSession(int id) { sessions_.insert(id); }",
+    "game-session": "void StartGameSession(int id) { put(id); }",
+    "network-session": "NetworkSession::NetworkSession(int port) { port_ = port; }",
+    "http-client": "Answer Api::GetItem(int id) { auto session = std::make_shared<http::Session>(); session->SetUrl(url(id)); return send(session); }",
+    "logs-a-setting": "void Setting::LogOutSetting() { print(name_); }",
+    "thread-sign-off": "void Pool::ThreadSignOff(int id) { count_ -= 1; }",
+    "local-copy": "void send(Client &c) { std::string sessionToken = c.token(); post(sessionToken); }",
+    "data-model": "void SeasonDataModel::SessionStart() { rows_.clear(); }",
     "session-event": "void TrackSessionEvent(int id) { post(\"session\", id); }",
     "session-log": "void log_session(Session *s) { print(\"%s\", s->id); }",
     "tracker-login-view": "void TicketLoginView::OnLoginClicked() { tracker->Login(user, token); RefreshTicket(1); }",
@@ -158,3 +168,48 @@ def test_a_mention_stays_in_the_record_so_other_controls_send_the_same_request()
 def test_only_a_logging_name_is_a_log_sink(name, logs) -> None:
     assert (c.LOG_SINK in _only(f"void work(int n) {{ {name}(n); }}").families) is logs
     assert (c.LOG_SINK in _only(f"void {name}(int n) {{ printf(\"%d\", n); }}").families) is logs
+
+
+SIGNS_IN = {
+    "ticketed-login": ("Request Client::TicketedLogin(const std::string &ticket) { return post(\"/login\", ticket); }", "signed_in"),
+    "asks-for-a-ticket": ("Request LoginClient::RequestTicket(const std::string &loginToken) { return post(loginToken); }", "signed_in"),
+    "reads-the-answer": ("void LoginClient::Answer::Read(const Json &j) { sessionToken = j.at(\"token\"); }", "signed_in"),
+    "authenticates": ("bool authenticate(const char *user, const char *password) { return check(user, password); }", "checked signed_in"),
+    "password": ("bool CheckPassword(const char *user, const char *password) { return same(hash(password), user); }", "checked"),
+    "compares-tokens": ("void on_unlock(Player &p, Request &r) { if (p.GetAuthToken() == r.authToken) { run(r); } }", "checked"),
+    "admits-by-ticket": ("void Server::HandleNewConnection(const Request &r) { add(r.PlatformTicket); }", "checked"),
+    "presence-only": ("bool AuthedValidator::Validate(const Headers &h) { return h.has(GetSessionHeaderKey()); }", "checked"),
+}
+
+SIGNS_NOBODY_IN = {
+    "joins-with-a-session": "bool Push::PushLogin(const std::string &sessionToken) { return connect(sessionToken); }",
+    "auth-headers": "Headers Services::GenerateAuthedHeaders(const std::string &sessionToken) { return {{KEY, sessionToken}}; }",
+    "hands-a-token-on": "Request Shop::Buy(const std::string &sessionToken) { return post(\"/buy\", GenerateAuthedHeaders(sessionToken)); }",
+    "token-getter": "std::string Client::GetAuthToken() const { return authToken_; }",
+    "tracker-call": "Answer AuthenticatedApi::GetIssue(int id) { auto s = std::make_shared<http::Session>(); s->SetAuth(token_); return send(s); }",
+    "scanner": "bool Lexer::MatchToken(int kind) { return token_.kind == kind; }",
+    "login-view": "void LoginView::OnLogin() { client->Login(user, password); }",
+    "login-queue": "void LoginQueue::PushLogin(const Ticket &ticket) { items_.push_back(ticket); }",
+    "error-text": "Error ErrAuthTokenMismatch(const std::string &token) { return {code, token}; }",
+    "null-token": "bool ready(Client &c) { return c.authToken == nullptr; }",
+    "no-credential": "void OnLogin(int user) { players_ += 1; }",
+    "outgoing": "void NetClient::RequestConnection(const std::string &ticket) { send(ticket); }",
+    "transport-handshake": "void Handshake::HandleHello(const Message &m) { cookie_ = m.cookie; }",
+    "device": "void Pad::OnConnectionChanged(int id) { unregister(token_); }",
+}
+
+
+@pytest.mark.parametrize("case", sorted(SIGNS_IN))
+def test_sign_in_code_is_recognised_in_a_file_and_in_its_excerpt(case) -> None:
+    code, expected = SIGNS_IN[case]
+    text = "int before;\n\n" + code + "\nint after;\n"
+    [whole] = c.scan(text).functions
+    [excerpt] = c.scan(text[whole.start:whole.end] + "\n").functions
+    assert c.SIGN_IN in whole.families and c.SIGN_IN in excerpt.families
+    assert " ".join(sorted(whole.sign_in_phases)) == " ".join(sorted(excerpt.sign_in_phases)) == expected
+
+
+@pytest.mark.parametrize("case", sorted(SIGNS_NOBODY_IN))
+def test_code_around_a_sign_in_is_not_taken_for_one(case) -> None:
+    item = _only(SIGNS_NOBODY_IN[case])
+    assert c.SIGN_IN not in item.families and not item.sign_in_phases

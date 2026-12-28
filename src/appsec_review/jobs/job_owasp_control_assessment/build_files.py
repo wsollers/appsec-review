@@ -1,21 +1,26 @@
-"""Read the accepted lists of files that the recorded C and C++ builds compiled or included."""
+"""Read what the recorded C and C++ builds compiled: their accepted file lists and their compiler records."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import json
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from appsec_review.graph.catalog import LANGUAGE_ALIASES
-from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY
+from appsec_review.jobs.artifacts import CODEQL_DATABASE, CODEQL_PLAN_AND_SUMMARY
 from appsec_review.jobs.job_code_graph_index.build_membership import build_memberships, uncompiled_files
+from appsec_review.jobs.job_owasp_control_assessment.recorded_builds import NotRecorded, recorded_build
 from appsec_review.owasp_workbench.build_files import BuildFiles
+from appsec_review.owasp_workbench.preprocessor import Build, SwitchedOff
+from appsec_review.runtime.artifacts import resolve_artifact_inputs, sanitize_instance_slug
 
 
 def accepted_build_files(job: Any) -> tuple[BuildFiles, list[str]]:
     """The build file lists and the reasons why some are missing.
 
-    The lists only order and label evidence. An unusable one makes its files ``unknown``; it never fails the
-    job and never makes a file ``not_compiled``.
+    An unusable list makes its files ``unknown``; it never fails the job and never makes a file ``not_compiled``.
+    Code is left out of the assessment only where every build that could contain it also has usable compiler
+    records. Otherwise the lists only order and label evidence.
     """
     documents: dict[str, list[Any]] = {"plan.json": [], "summary.json": []}
     try:
@@ -33,13 +38,49 @@ def accepted_build_files(job: Any) -> tuple[BuildFiles, list[str]]:
                   if LANGUAGE_ALIASES.get(str(scope.get("language") or "").strip().lower()) == "cpp"]
         memberships = build_memberships(job.run_root, scopes, summary)
         scopes = [{**scope, "build_membership": memberships[str(scope["scope_id"])]} for scope in scopes]
-        return (BuildFiles({scope_id: frozenset(item["compiled"]) for scope_id, item in sorted(memberships.items())
-                            if item["compiled"] is not None}, uncompiled_files(scopes)),
-                [_unavailable(f"{scope_id}: {item['reason']}") for scope_id, item in sorted(memberships.items())
-                 if item["compiled"] is None])
+        reasons = [_unavailable(f"{scope_id}: {item['reason']}") for scope_id, item in sorted(memberships.items())
+                   if item["compiled"] is None]
+        read = {scope_id: frozenset(item["compiled"]) for scope_id, item in sorted(memberships.items())
+                if item["compiled"] is not None}
+        uncompiled = uncompiled_files(scopes)
+        builds, unreadable = _recorded(job.run_root, [scope for scope in scopes if str(scope["scope_id"]) in read],
+                                       summary)
+        reasons += [f"compiler records of a build are unavailable ({scope_id}: {reason}); code its preprocessor "
+                    "switched off is still assessed" for scope_id, reason in unreadable.items()]
+        if not builds:
+            return BuildFiles(read, uncompiled), reasons
+        planned = {str(scope["scope_id"]): {str(item["path"]) for item in scope.get("files", ())} for scope in scopes}
+        everywhere = len(builds) == len(scopes)
+        undecided = set().union(*(files for scope_id, files in planned.items() if scope_id not in builds))
+        decided = frozenset(set().union(*planned.values()) - undecided)
+        return BuildFiles(
+            read, uncompiled, left_out=uncompiled & decided,
+            planned_folders=frozenset(PurePosixPath(path).parent.as_posix() for path in decided)
+            if everywhere else frozenset(),
+            switched_off=SwitchedOff(list(builds.values()), None if everywhere else decided)), reasons
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
         return BuildFiles(), [_unavailable(f"the accepted CodeQL plan or summary could not be read "
                                            f"({type(exc).__name__})")]
+
+
+def _recorded(run_root: Path, scopes: Sequence[Mapping[str, Any]], summary: Mapping[str, Any]
+              ) -> tuple[dict[str, Build], dict[str, str]]:
+    """Per build what its compiler records say, or why they cannot be used."""
+    checks = {str(row.get("scope_id")): (row.get("source_coverage") or {}).get("extraction")
+              for row in summary.get("scopes") or () if isinstance(row, Mapping)}
+    folders = {item.instance: item.path for item in resolve_artifact_inputs(run_root, CODEQL_DATABASE)}
+    builds: dict[str, Build] = {}
+    reasons: dict[str, str] = {}
+    for scope_id, scope in sorted((str(scope["scope_id"]), scope) for scope in scopes):
+        try:
+            builds[scope_id] = recorded_build(folders[sanitize_instance_slug(scope_id)] / "database",
+                                              source_prefix=scope.get("external_source_prefix"),
+                                              extraction=checks.get(scope_id))
+        except NotRecorded as exc:
+            reasons[scope_id] = str(exc)
+        except (KeyError, OSError, TypeError, ValueError) as exc:
+            reasons[scope_id] = f"they could not be read ({type(exc).__name__})"
+    return builds, reasons
 
 
 def _unavailable(reason: str) -> str:

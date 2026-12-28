@@ -29,8 +29,9 @@ from appsec_review.storage.validation import validation_scope
 from .standards import digest
 from . import c_subjects
 from .obligations import PROCEDURES
-from .build_files import COMPILED, NOT_COMPILED, UNKNOWN, BuildFiles, is_header
+from .build_files import COMPILED, NOT_COMPILED, NOT_IN_BUILDS, UNKNOWN, BuildFiles, is_header
 from .linked_classes import apply_linked_classes
+from .preprocessor import Range, compiled_definitions, overlap, without_lines
 from .read_focus import SourceText
 from .subject_selection import (
     LANGUAGE_LABELS, SELECTION_RULE, SourceSubject, max_excerpt_chars, parse_gaps, parse_subjects, select_subjects,
@@ -345,7 +346,7 @@ class EvidenceResolver:
             raise ValueError("evidence resolver run/target/manifest isolation mismatch")
         self.core, self.scope = core, scope
         self.max_source_lines = max_source_lines
-        self._subject_cache: dict[str, tuple[SourceSubject, ...]] = {}
+        self._subject_cache: dict[tuple[str, tuple[Range, ...]], tuple[SourceSubject, ...]] = {}
         self._parse_gap_cache: dict[tuple[str, str], tuple[str, ...]] = {}
         self._entity_cache: dict[str, tuple[Mapping[str, Any], tuple[Mapping[str, Any], ...]]] = {}
         self._subject_indexes: dict[tuple[int, tuple[Any, ...]], _SubjectIndex] = {}
@@ -717,12 +718,15 @@ class EvidenceResolver:
             raise ValueError("accepted source span is outside verified content")
         return data
 
-    def _subjects(self, data: bytes, sha: str, language: str) -> tuple[SourceSubject, ...]:
-        if sha not in self._subject_cache:
+    def _subjects(self, data: bytes, sha: str, language: str, off: tuple[Range, ...] = ()
+                  ) -> tuple[SourceSubject, ...]:
+        """The subjects of a source, read without the lines ``off``."""
+        if (sha, off) not in self._subject_cache:
             with _PARSING:
-                if sha not in self._subject_cache:
-                    self._subject_cache[sha] = parse_subjects(workbench_text(data), language=language)
-        return self._subject_cache[sha]
+                if (sha, off) not in self._subject_cache:
+                    self._subject_cache[sha, off] = parse_subjects(without_lines(workbench_text(data), off),
+                                                                   language=language)
+        return self._subject_cache[sha, off]
 
     def _parse_gaps(self, text: str, sha: str, language: str) -> tuple[str, ...]:
         if (sha, language) not in self._parse_gap_cache:
@@ -1043,14 +1047,26 @@ def _build_order(source: Any, membership: str, component_is_built: bool) -> int:
     return 1 if is_header(source.path) else 0
 
 
+def _marked(record: Mapping[str, Any], subject: SourceSubject, off: Sequence[Range]) -> dict[str, Any]:
+    """The evidence of a function with the lines no reviewed build compiled, and without what was recognised there."""
+    lines = overlap(((subject.first, subject.last),), off)
+    if not lines:
+        return dict(record)
+    read = subject.record()
+    return {**record, "switched_off_lines": [list(item) for item in lines],
+            "source_subject": {**record["source_subject"],
+                               **{key: read[key] for key in ("recognisers", "entries") if key in read}}}
+
+
 def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any, settings: OwaspSettings,
                        *, builds: BuildFiles | None = None, omitted_by_kind: dict[str, int] | None = None
                        ) -> tuple[list[dict[str, Any]], list[str]]:
     """Bound discovery reads per component; delivery independently re-verifies selected sources.
 
     With ``builds``, files a recorded build compiled come first, files known to be in no build only get what the
-    others leave, and every source sample carries its ``build_membership``. ``omitted_by_kind`` receives, for each
-    recogniser, how many matching functions were found but are not in the evidence.
+    others leave, and every source sample carries its ``build_membership``. A file or function that every reviewed
+    build left out is no subject, and a chosen function names its ``switched_off_lines``. ``omitted_by_kind``
+    receives, for each recogniser, how many matching functions were found but are not in the evidence.
     """
     supported = supported_source
     gaps = []
@@ -1094,9 +1110,15 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
     ranks, ranks_capped = resolver.file_priorities(settings.max_discovery_files * 8)
     if ranks_capped:
         gaps.append("accepted review priority scan cap reached; files beyond it are read in path order")
+    first_party = [source for source in distinct if getattr(source, "disposition", FIRST_PARTY) == FIRST_PARTY]
+    reviewed = [source for source in first_party if builds is None or not builds.leaves_out(source.path)]
+    if absent := len(first_party) - len(reviewed):
+        noun = "source file is" if absent == 1 else "source files are"
+        gaps.append(f"{absent} accepted {noun} {NOT_IN_BUILDS}: none of them compiled or included the code, so its "
+                    "functions are unassessed; another build may contain them")
     membership = {source.path: builds.membership(source.path) if builds else UNKNOWN for source in distinct}
     built = COMPILED in membership.values()
-    ordered = sorted((source for source in distinct if getattr(source, "disposition", FIRST_PARTY) == FIRST_PARTY),
+    ordered = sorted(reviewed,
                      key=lambda source: (not supported(source),
                                          _build_order(source, membership[source.path], built),
                                          source.path not in hints,
@@ -1106,7 +1128,8 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
         gaps.append(f"max_discovery_files reached; {omitted_files} accepted files omitted (subject count unknown)")
     remaining = settings.max_discovery_bytes
     # Subjects are chosen before any excerpt is built, so one large file cannot use the whole evidence cap.
-    chosen: list[tuple[Any, Mapping[str, Any], list[SourceSubject]]] = []
+    chosen: list[tuple[Any, Mapping[str, Any], list[SourceSubject], tuple[Range, ...]]] = []
+    switched_off, only_there = 0, 0
     left_out: list[Collection[str]] = []
     unread_files, displaced_hints = 0, 0
     for source in ordered[:settings.max_discovery_files]:
@@ -1166,6 +1189,19 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
                 verified_hints.append(hint)
             else:
                 displaced_hints += 1
+        off = builds.off_lines(source.path, text) if builds and language == c_subjects.LANGUAGE else ()
+        try:
+            compiled = resolver._subjects(data, location["file_sha256"], language, off) if off else parsed
+        except (ValueError, RecursionError):
+            off = ()
+        if off:
+            text, whole = without_lines(text, off), parsed
+            parsed = tuple(compiled_definitions(whole, compiled, off))
+            still = {(item.first, item.last, item.name) for item in parsed}
+            gone = sum(item.recognized and (item.first, item.last, item.name) not in still for item in whole)
+            switched_off += gone
+            only_there += max(0, sum(item.recognized for item in whole) - gone
+                              - sum(item.recognized for item in parsed))
         selected, omitted = select_subjects(parsed, text, max_lines=settings.max_source_lines,
                                            hints=verified_hints, language=language)
         gaps.extend(f"{source.path}: {gap}" for gap in omitted)
@@ -1177,15 +1213,15 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
                     left_out.append([kind for kind in item.families
                                      if item.kind != "module" or kind not in in_functions])
         if selected:
-            chosen.append((source, location, selected))
+            chosen.append((source, location, selected, off))
     evidence, omitted_subjects, omitted_context, omitted_uncompiled = [], 0, 0, 0
     # The files left out by every build are last in the order, so they share only what the others leave.
-    first_uncompiled = next((number for number, (source, _, _) in enumerate(chosen)
+    first_uncompiled = next((number for number, (source, *_) in enumerate(chosen)
                              if membership[source.path] == NOT_COMPILED), len(chosen))
-    places = _choose_subjects([selected for _, _, selected in chosen], range(first_uncompiled, len(chosen)),
+    places = _choose_subjects([selected for _, _, selected, _ in chosen], range(first_uncompiled, len(chosen)),
                               settings.max_evidence_per_component)
     samples: dict[str, int] = {}
-    for (source, location, selected), positions in zip(chosen, places):
+    for (source, location, selected, off), positions in zip(chosen, places):
         label = membership[source.path]
         samples[label] = samples.get(label, 0) + len(positions)
         taken = set(positions)
@@ -1200,8 +1236,9 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
                          "source_custody": location.get("producer_location")}
                         for subject in (selected[number] for number in positions)]
             labels = {"build_membership": label} if builds is not None else {}
-            evidence.extend({"component_id": component_id, **value, **labels} for value in resolver.materialize_each(
-                source.identity, component_id=component_id, locators=locators))
+            evidence.extend({"component_id": component_id, **_marked(value, selected[number], off), **labels}
+                            for number, value in zip(positions, resolver.materialize_each(
+                                source.identity, component_id=component_id, locators=locators), strict=True))
     if unread_files:
         noun = "file" if unread_files == 1 else "files"
         order = "review-priority order" if ranks else "path order because no accepted review priority ranks them"
@@ -1214,6 +1251,10 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
         gaps.append(f"evidence cap reached; {omitted_subjects} complete recognized subjects omitted")
     if omitted_context:
         gaps.append(f"evidence cap reached; {omitted_context} call-linked context functions omitted")
+    if switched_off or only_there:
+        gaps.append(f"{switched_off + only_there} recognized functions are {NOT_IN_BUILDS}: the preprocessor switched "
+                    f"off {switched_off} of them completely in every one, and {only_there} matched only on lines it "
+                    "switched off; that code is unassessed and another build may contain it")
     if omitted_uncompiled:
         gaps.append(f"evidence cap reached; {omitted_uncompiled} of the omitted functions are in files that no "
                     "recorded build compiled; the other files use the cap first")
@@ -1577,8 +1618,10 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
                                                       omitted_by_kind=omitted_by_kind)
         evidence.extend(selected)
         # Sources outside the first-party disposition are excluded coverage (a gap), not a method limitation.
-        gaps.extend(item for item in component_gaps if FIRST_PARTY_EXCLUSION in item)
-        limitations.extend(item for item in component_gaps if FIRST_PARTY_EXCLUSION not in item)
+        # So is code no reviewed build contains.
+        excluded = [item for item in component_gaps if FIRST_PARTY_EXCLUSION in item or NOT_IN_BUILDS in item]
+        gaps.extend(excluded)
+        limitations.extend(item for item in component_gaps if item not in excluded)
         # D2: a component whose accepted sources no recogniser reads has no subjects to assess; the
         # applicability rows name that cause instead of an unresolved class (T-5011/T-5013).
         supported_files = sum(1 for source in files if supported_source(source))
@@ -1627,6 +1670,8 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
             "limitations": [item for item in limitations if item.startswith(component.component_id + ":")],
         })
     limitations.extend(apply_linked_classes(resolver, components))
+    absent = sorted({source.path for source in scope.source_files if builds is not None
+                     and builds.leaves_out(source.path)})
     scope.verify()
     return {
         "components": components, "evidence": evidence, "input_mode": "accepted_indexes",
@@ -1639,4 +1684,5 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
                                        for item in scope.excluded_shards]}
                                   if getattr(scope, "selection", None) is not None else {})},
         "limitations": limitations, "gaps": gaps, "retrieval_metrics": dict(resolver.metrics),
+        **({"not_in_builds": absent} if absent else {}),
     }

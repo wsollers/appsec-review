@@ -53,6 +53,11 @@ _SESSION_QUESTIONS = (
     "connection?",
     "Is a timeout or lifetime bound enforced by code, by documentation only, or not at all?",
 )
+_SIGN_IN_PREREQUISITES = (
+    "Resolve which credential, ticket or token the function handles, who issued it and which party can choose it.",
+    "Resolve where that credential is verified and whether the result decides what happens next.",
+    "Resolve whether the code runs in the client, which its user controls, or in a trusted backend service.",
+)
 _LOG_PREREQUISITES = (
     "Resolve what the function writes, to which stream or facility, and which values of the message "
     "are client-controlled.",
@@ -300,6 +305,51 @@ C_PROCEDURE_FIELDS: tuple[Mapping[str, Any], ...] = (
                        "The operation and the missing check are both cited."),
     ),
     _procedure(
+        "V7.2.1",
+        "Verify that the application performs all session token verification using a trusted, backend service.",
+        c.SIGN_IN,
+        invariant="The token or credential the named function checks is verified by a trusted backend "
+                  "service.",
+        subject_scope="One complete function that checks a token, ticket or credential or admits a connection by "
+                      "one.",
+        prerequisites=_SIGN_IN_PREREQUISITES,
+        questions=(
+            "Is the token's validity decided by a trusted backend service, or by code its holder controls?",
+            "Does the function check the value itself, or only that some value is present?",
+            "Can a missing, malformed or rejected token still reach the authenticated path?",
+        ),
+        support="A trusted backend service verifies the token before the authenticated path is taken.",
+        contradiction="A resolved path accepts a token on a client-side or presence-only check, or goes on after "
+                      "verification failed.",
+        satisfied=("Cited source shows the verification by a trusted backend service and its result deciding the "
+                   "path.",
+                   "Material paths that skip the verification are resolved."),
+        not_satisfied=("Cited source shows an authenticated path taken without that verification.",
+                       "The missing or untrusted check and the path are both cited."),
+    ),
+    _procedure(
+        "V7.2.4",
+        "Verify that the application generates a new session token on user authentication, including "
+        "re-authentication, and terminates the current session token.",
+        c.SIGN_IN,
+        invariant="The named sign-in ends with a new session token and the previous one no longer works.",
+        subject_scope="One complete function that signs a user in, requests a login ticket or token, or takes over "
+                      "the session token of a login answer.",
+        prerequisites=_SIGN_IN_PREREQUISITES,
+        questions=(
+            "Is a new session token generated or received on every sign-in and re-authentication?",
+            "Is the previous session token terminated where it is accepted, not only replaced in memory?",
+            "Can a caller choose or keep the session token across the sign-in?",
+        ),
+        support="Every sign-in yields a new session token and the previous one is terminated.",
+        contradiction="A resolved sign-in keeps the existing session token, or leaves the previous one usable.",
+        satisfied=("Cited source shows the new token and the termination of the previous one on the named path.",
+                   "Material re-authentication paths are resolved."),
+        not_satisfied=("Cited source shows a sign-in that keeps the session token or leaves the previous one "
+                       "usable.",
+                       "The sign-in and the kept or surviving token are both cited."),
+    ),
+    _procedure(
         "V7.2.2",
         "Verify that the application uses either self-contained or reference tokens that are dynamically "
         "generated for session management, i.e. not using static API secrets and keys.",
@@ -437,6 +487,28 @@ C_PROCEDURE_FIELDS: tuple[Mapping[str, Any], ...] = (
                    "level requires it.",),
         not_satisfied=("Cited source traces a protected value unmasked into the named log write.",
                        "The value's provenance and the write are both cited."),
+    ),
+    _procedure(
+        "V16.3.1",
+        "Verify that all authentication operations are logged, including successful and unsuccessful attempts. "
+        "Additional metadata, such as the type of authentication or factors used, should also be collected.",
+        c.SIGN_IN,
+        invariant="The named authentication operation is logged whether it succeeds or fails.",
+        subject_scope="One complete function that signs a user in, admits a connection or checks a credential; not "
+                      "the log itself.",
+        prerequisites=_SIGN_IN_PREREQUISITES + (
+            "Resolve whether the function, its callers or its completion handler writes the log entry.",),
+        questions=(
+            "Is a successful attempt logged, with who and by which type of authentication?",
+            "Is every failed attempt logged, including early returns, exceptions and rejected credentials?",
+            "Is the log written where the person signing in cannot suppress it?",
+        ),
+        support="Both outcomes of the named operation reach a resolved log write with that metadata.",
+        contradiction="A resolved success or failure path of the operation ends without any log entry.",
+        satisfied=("Cited source shows the log write for success and for each failure path.",
+                   "Material callers and completion handlers are resolved."),
+        not_satisfied=("Cited source shows an authentication outcome that no resolved code logs.",
+                       "The outcome and the path without a log write are both cited."),
     ),
     _procedure(
         "V16.3.4",

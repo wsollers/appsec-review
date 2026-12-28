@@ -26,6 +26,7 @@ from typing import Any, Mapping, Sequence
 
 from . import c_subjects, session_code
 from .c_procedures import C_PROCEDURE_FIELDS
+from .preprocessor import compiled_definitions, without_lines
 from .standards import digest
 
 
@@ -486,13 +487,21 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
     """
     scan = c_subjects.scan_excerpt(excerpt)
     original_lines = excerpt.splitlines()
+    functions = list(scan.functions)
+    if off := evidence.get("switched_off_lines"):
+        # What is recognised only on lines no reviewed build compiled is no question.
+        compiled = c_subjects.scan_excerpt(without_lines(excerpt, off, span[0])).functions
+        functions = compiled_definitions(functions, compiled, off, span[0])
     result = []
-    for item in scan.functions:
+    for item in functions:
         marked = item.families.get(rule.recognizer)
         if not marked:
             continue
         if (rule.recognizer == c_subjects.SESSION_STATE
                 and session_code.CONTROL_PHASE[rule.control] not in item.session_phases):
+            continue
+        if (rule.recognizer == c_subjects.SIGN_IN
+                and not session_code.SIGN_IN_PHASES[rule.control] & item.sign_in_phases):
             continue
         pieces = original_lines[item.first - 1:item.last]
         site_locator = {"kind": "source", "path": path, "file_sha256": sha,
@@ -534,7 +543,7 @@ def subjects(rule: Procedure, evidence: Mapping[str, Any]) -> list[str]:
     return [site["subject_id"] for site in _sites(rule, evidence)[0]]
 
 
-_SITE_FIELDS = ("category", "reference", "limitations", "truncated", "redaction")
+_SITE_FIELDS = ("category", "reference", "limitations", "truncated", "redaction", "switched_off_lines")
 
 
 @lru_cache(maxsize=8192)
@@ -660,6 +669,10 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
             action = session_code.PHASE_LABELS[session_code.CONTROL_PHASE[rule.control]]
             gaps.append(f"no accepted source function or type was recognised as {action} an authenticated session; "
                         "the control is not assessed and nothing is concluded about it")
+        elif rule.recognizer == c_subjects.SIGN_IN:
+            gaps.append("no accepted source function was recognised as "
+                        f"{session_code.SIGN_IN_LABELS[rule.control]}; the control is not assessed and nothing is "
+                        "concluded about it")
     elif len(rules) > 1:
         found = {item.language for item in site_rules.values()}
         gaps.extend(f"no resolving {language} subject/evidence for this bounded procedure"

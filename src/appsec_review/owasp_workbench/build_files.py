@@ -6,6 +6,10 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
 
+from .preprocessor import Range, SwitchedOff
+
+# What evidence selection says about code it leaves out. Only the recorded builds are known, so never "not shipped".
+NOT_IN_BUILDS = "not in the reviewed builds"
 COMPILED, NOT_COMPILED, UNKNOWN = "compiled", "not_compiled", "unknown"
 HEADER_SUFFIXES = frozenset({".h", ".hh", ".hpp", ".hxx", ".h++", ".inc", ".inl", ".ipp", ".tcc", ".tpp"})
 
@@ -15,15 +19,35 @@ class BuildFiles:
     """The files each build scope with a complete list read, and the files known to be in no build.
 
     A file in neither set is ``unknown``: no scope planned it, or a scope that did has no complete list.
+    ``left_out`` are the files of ``not_compiled`` that no build without usable records may contain; nobody is asked
+    about them. The plan does not list every kind of included file (``.inl``). One beside a planned file, in
+    ``planned_folders``, that no build read is left out too.
     """
 
     read_by_scope: Mapping[str, frozenset[str]] = field(default_factory=dict)
     not_compiled: frozenset[str] = frozenset()
+    left_out: frozenset[str] = frozenset()
+    planned_folders: frozenset[str] = frozenset()
+    switched_off: SwitchedOff | None = None
 
     def membership(self, path: str) -> str:
         if any(path in files for files in self.read_by_scope.values()):
             return COMPILED
-        return NOT_COMPILED if path in self.not_compiled else UNKNOWN
+        return NOT_COMPILED if path in self.not_compiled or self._unplanned_header(path) else UNKNOWN
+
+    def leaves_out(self, path: str) -> bool:
+        """No recorded build read this file, and every build that could have has usable records."""
+        return self.switched_off is not None and self.membership(path) == NOT_COMPILED and (
+            path in self.left_out or self._unplanned_header(path)) and not self.switched_off.was_read(path)
+
+    def off_lines(self, path: str, text: str) -> tuple[Range, ...]:
+        """The lines of a file that the preprocessor switched off in every reviewed build that read it."""
+        return self.switched_off.lines(path, text) if self.switched_off is not None else ()
+
+    def _unplanned_header(self, path: str) -> bool:
+        return (self.switched_off is not None and is_header(path) and path not in self.not_compiled
+                and PurePosixPath(path).parent.as_posix() in self.planned_folders
+                and not self.switched_off.was_read(path))
 
     def scopes_reading(self, paths: Iterable[str]) -> frozenset[str]:
         """The scopes whose builds compile one of these files, or read one if none of them is compiled."""

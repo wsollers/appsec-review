@@ -37,6 +37,7 @@ _ARCHIVE_WORKSPACE = "scratch/workspace/"
 _WINDOWS_ARCHIVE_WORKSPACE = "C_/scratch/workspace/"
 _ARCHIVE_INDEX_BYTES = 32 * 1024 * 1024
 _TEXT_FILES, _TEXT_FILE_BYTES, _TEXT_BYTES = 4000, 4 * 1024 * 1024, 128 * 1024 * 1024
+_CONTENT_FILE_BYTES, _CONTENT_BYTES = 64 * 1024 * 1024, 4 * 1024 * 1024 * 1024
 _UNREADABLE_ARCHIVE = (OSError, ValueError, OverflowError, NotImplementedError, RuntimeError, struct.error, zlib.error,
                        EOFError, zipfile.BadZipFile)
 _BUILD_WORKSPACE = "/workspace/"
@@ -222,6 +223,30 @@ def archived_texts(database: Path, digests: Mapping[str, str], *, source_prefix:
     except (_TooLarge, *_UNREADABLE_ARCHIVE):
         pass
     return texts
+
+
+def archived_contents(database: Path, *, source_prefix: str | None = None) -> Iterator[tuple[str | None, bytes]]:
+    """Every file in the database's source archive: its target-relative path, or ``None`` outside the target.
+
+    Raises ``ValueError`` when the archive cannot be read as a whole within fixed limits.
+    """
+    if database.is_symlink():
+        raise ValueError("the CodeQL database is a link")
+    prefixes = _archive_prefixes(source_prefix, database_source_location_prefix(database))
+    room = _CONTENT_BYTES
+    try:
+        with _archive_stream(database) as stream, zipfile.ZipFile(_BoundedReads(stream)) as archive:
+            for member in archive.infolist():
+                if member.is_dir():
+                    continue
+                with archive.open(member) as content:
+                    data = content.read(min(_CONTENT_FILE_BYTES, room) + 1)
+                room -= len(data)
+                if len(data) > _CONTENT_FILE_BYTES or room < 0:
+                    raise ValueError("the source archive of the CodeQL database is too large to read")
+                yield _target_path(member.filename, prefixes), data
+    except (_TooLarge, *_UNREADABLE_ARCHIVE) as exc:
+        raise ValueError("the source archive of the CodeQL database could not be read") from exc
 
 
 def target_files_in_database(database: Path, files: Iterable[str], *, source_prefix: str | None,

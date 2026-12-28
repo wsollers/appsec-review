@@ -114,8 +114,9 @@ def test_procedures_match_actual_pinned_controls_not_fixture_paraphrases(catalog
     # T-5013: the C/C++ procedures cover admitted network-service chapters only, one recogniser family each.
     c_rules = [rule for rule in PROCEDURES if rule.language == "c-cpp"]
     assert {rule.control for rule in c_rules} == {
-        "V1.2.4", "V1.2.5", "V1.3.3", "V1.3.10", "V1.4.1", "V1.4.2", "V1.4.3", "V2.2.1", "V5.3.2", "V7.2.2",
-        "V7.2.3", "V7.3.1", "V7.3.2", "V7.4.1", "V16.2.1", "V16.2.5", "V16.3.4", "V16.4.1", "V16.5.1", "V16.5.3"}
+        "V1.2.4", "V1.2.5", "V1.3.3", "V1.3.10", "V1.4.1", "V1.4.2", "V1.4.3", "V2.2.1", "V5.3.2", "V7.2.1",
+        "V7.2.2", "V7.2.3", "V7.2.4", "V7.3.1", "V7.3.2", "V7.4.1", "V16.2.1", "V16.2.5",
+        "V16.3.1", "V16.3.4", "V16.4.1", "V16.5.1", "V16.5.3"}
     assert all(rule.control.split(".")[0] in {"V1", "V2", "V5", "V7", "V16"} for rule in c_rules)
     assert all(rule.recognizer.startswith("c_") and rule.evidence_mode == "static_source" for rule in c_rules)
     assert len({(rule.control, rule.language) for rule in PROCEDURES}) == len(PROCEDURES)
