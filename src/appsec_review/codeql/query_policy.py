@@ -38,6 +38,8 @@ DIAGNOSTIC = "DIAGNOSTIC"
 UNREADABLE = "UNREADABLE"
 BELOW_LEVEL, BY_NAME = "below_minimum_level", "excluded_by_name"
 CATEGORIES = ("stylistic", "design_tradeoff", "duplicate")
+# CodeQL's names for the kinds of local input a rule can treat as untrusted besides remote input.
+THREAT_MODELS = ("commandargs", "database", "environment", "file", "local", "stdin", "windows-registry")
 
 _ALERT_KINDS = {"problem", "path-problem"}
 _HEADER_BYTES = 256 * 1024
@@ -51,6 +53,13 @@ def parse_level(value: Any) -> str:
     if not isinstance(value, str) or value.upper() not in LEVELS:
         raise ValueError("minimum_codeql_query_level must be one of " + ", ".join(LEVELS))
     return value.upper()
+
+
+def parse_threat_models(value: Any) -> tuple[str, ...]:
+    if (not isinstance(value, (list, tuple)) or not all(isinstance(item, str) for item in value)
+            or not set(value) <= set(THREAT_MODELS) or len(set(value)) != len(value)):
+        raise ValueError("CodeQL threat models must be a list of different names from " + ", ".join(THREAT_MODELS))
+    return tuple(sorted(value))
 
 
 def _canonical(value: Any) -> bytes:
@@ -80,13 +89,16 @@ def load_rule_list(path: Path) -> dict[str, list[dict[str, str]]]:
     return languages
 
 
-def build_policy(level: str, language: str, rules: Mapping[str, Sequence[Mapping[str, str]]]) -> dict[str, Any]:
+def build_policy(level: str, language: str, rules: Mapping[str, Sequence[Mapping[str, str]]],
+                 threat_models: Sequence[str] = ()) -> dict[str, Any]:
     """What one language's query sets run by. Part of the query identity, so results are never reused
-    under another level or list; other languages' entries are left out so they do not matter here."""
+    under another level, list or threat model; other languages' entries are left out so they do not
+    matter here, and so is an empty list of extra threat models."""
     level = parse_level(level)
     excluded = [] if level == ALL else [dict(entry) for entry in rules.get(language, ())]
     return {"schema": POLICY_SCHEMA, "minimum_level": level, "language": language, "excluded_rules": excluded,
-            "excluded_rules_sha256": hashlib.sha256(_canonical(excluded)).hexdigest()}
+            "excluded_rules_sha256": hashlib.sha256(_canonical(excluded)).hexdigest(),
+            **({"threat_models": list(parse_threat_models(threat_models))} if threat_models else {})}
 
 
 def read_policy(path: Path) -> dict[str, Any]:
@@ -96,6 +108,7 @@ def read_policy(path: Path) -> dict[str, Any]:
             or hashlib.sha256(_canonical(value["excluded_rules"])).hexdigest()
             != value.get("excluded_rules_sha256")):
         raise ValueError("CodeQL query policy is invalid")
+    parse_threat_models(value.get("threat_models", ()))
     return value
 
 
@@ -171,7 +184,8 @@ def select(paths: Sequence[str], policy: Mapping[str, Any]) -> tuple[list[str], 
     return keep, {"schema": SELECTION_SCHEMA, "minimum_level": level,
                   "excluded_rules_sha256": policy["excluded_rules_sha256"],
                   "query_count": len(paths), "run_count": len(keep), "run_by_rating": counts,
-                  "left_out": left_out, "unreadable_metadata": unreadable}
+                  "left_out": left_out, "unreadable_metadata": unreadable,
+                  **({"threat_models": policy["threat_models"]} if "threat_models" in policy else {})}
 
 
 def load_selection(path: Path, policy: Mapping[str, Any]) -> dict[str, Any]:
@@ -183,6 +197,7 @@ def load_selection(path: Path, policy: Mapping[str, Any]) -> dict[str, Any]:
     if (not isinstance(left_out, list) or value.get("schema") != SELECTION_SCHEMA
             or value.get("minimum_level") != policy["minimum_level"]
             or value.get("excluded_rules_sha256") != policy["excluded_rules_sha256"]
+            or value.get("threat_models") != policy.get("threat_models")
             or type(value.get("run_count")) is not int or value["run_count"] < 0
             or value.get("query_count") != value["run_count"] + len(left_out)
             or not all(isinstance(item, dict) and item.get("reason") in (BELOW_LEVEL, BY_NAME)
@@ -195,7 +210,8 @@ def load_selection(path: Path, policy: Mapping[str, Any]) -> dict[str, Any]:
 def scope_summary(selection: Mapping[str, Any]) -> dict[str, Any]:
     """One query set's short form; the full record is published once under ``selection_sha256``."""
     return {"minimum_level": selection["minimum_level"], "queries_run": selection["run_count"],
-            "rules_left_out": len(selection["left_out"]), "selection_sha256": selection_sha256(selection)}
+            "rules_left_out": len(selection["left_out"]), "selection_sha256": selection_sha256(selection),
+            **({"threat_models": selection["threat_models"]} if "threat_models" in selection else {})}
 
 
 def selection_sha256(selection: Mapping[str, Any]) -> str:

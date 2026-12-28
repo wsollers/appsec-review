@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 import functools
 import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -15,7 +16,7 @@ from appsec_review.config import load_config
 from appsec_review.config.assurance import ComponentReleases, ReviewPolicy
 from appsec_review.config.codeql import parse_windows_analysis
 from appsec_review.config.loader import _apply_local_exclusions, local_exclusions_keys
-from appsec_review.config.operational import operational_changes
+from appsec_review.config.operational import MaterialConfigurationChange, operational_changes
 from appsec_review.jobs.job_codeql_analysis import job as mod
 from appsec_review.jobs.job_codeql_analysis.planning import SOURCE_ONLY_LIMITATION, build_codeql_plan
 from appsec_review.storage import canonical_json
@@ -112,6 +113,32 @@ def test_the_setting_is_a_typed_host_choice_that_old_runs_still_admit() -> None:
     _apply_local_exclusions(after, host)
     assert [(item["path"], item["before"], item["after"]) for item in operational_changes(before, after)] == [
         (["settings", "csharp_source_fallback"], True, False)]
+
+
+def test_the_threat_models_are_a_typed_host_choice_that_old_runs_still_admit() -> None:
+    def job_settings(**values):
+        return {"jobs": {"job_codeql_analysis": {"settings": values}}}
+
+    assert SETTINGS.csharp_threat_models == ("file",)
+    host = job_settings(csharp_threat_models=["stdin", "file"])
+    assert local_exclusions_keys(host) == ("jobs.job_codeql_analysis.settings.csharp_threat_models",)
+    for bad in ("file", ["remote"], ["file", "file"], [1]):
+        with pytest.raises(ValueError, match="threat models must be a list"):
+            local_exclusions_keys(job_settings(csharp_threat_models=bad))
+    before, after = job_settings(threads=2), job_settings(threads=2)
+    assert operational_changes(before, job_settings(threads=2, csharp_threat_models=["file"])) == []
+    _apply_local_exclusions(after, host)
+    assert [(item["path"], item["before"], item["after"]) for item in operational_changes(before, after)] == [
+        (["settings", "csharp_threat_models"], ["file"], ["stdin", "file"])]
+    after["jobs"]["job_codeql_analysis"]["settings"]["csharp_threat_models"] = ["everything"]
+    with pytest.raises(MaterialConfigurationChange):
+        operational_changes(before, after)
+
+
+def test_the_new_settings_leave_the_frozen_configuration_of_a_run_unchanged() -> None:
+    resolved = json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
+    settings = resolved["jobs"]["job_codeql_analysis"]["settings"]
+    assert not {"csharp_threat_models", "csharp_source_fallback"} & set(settings)
 
 
 @pytest.mark.parametrize("profile", [{"tag": "dotnet:local", "image_id": DOTNET["image_id"], "user": "10001:10001"},

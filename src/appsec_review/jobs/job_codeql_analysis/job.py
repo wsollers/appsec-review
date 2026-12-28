@@ -1043,6 +1043,13 @@ def _query_profiles(language: Any) -> tuple[Mapping[str, Any], ...]:
     return (default, *additional, *custom)
 
 
+def _scope_query_policy(settings: Any, language: str) -> dict[str, Any]:
+    return query_policy.build_policy(
+        settings.minimum_codeql_query_level, language,
+        query_policy.load_rule_list(application_asset(query_policy.RULE_LIST_PATH)),
+        settings.csharp_threat_models if language == "csharp" else ())
+
+
 def _query_identity(database: Mapping[str, Any], query_profile: Mapping[str, Any],
                     settings: CodeQLAnalysisSettings, *, query_release: str | None = None,
                     policy: Mapping[str, Any] | None = None) -> str:
@@ -1761,9 +1768,7 @@ def _query_one(unit: UnitContext, database: Mapping[str, Any],
     settings = _settings(unit)
     scope = _scope_from(database["scope"])
     query_component = f"query_{scope.language}_{query_profile['query_id']}"
-    policy = query_policy.build_policy(
-        settings.minimum_codeql_query_level, scope.language,
-        query_policy.load_rule_list(application_asset(query_policy.RULE_LIST_PATH)))
+    policy = _scope_query_policy(settings, scope.language)
     identity = _query_identity(database, query_profile, settings, policy=policy,
                               query_release=_policy(unit).releases.values.get(query_component))
     scope_root = _scope_scratch_root(unit, scope.scope_id)
