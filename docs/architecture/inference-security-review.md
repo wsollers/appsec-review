@@ -621,13 +621,22 @@ max_tokens: 1500
 
 #### Persona assignment
 
-A deterministic assignment rule (`persona-routing/1`) picks one primary persona per finding-lead
-package and per claim. It tries these bases in order and records the one that decided:
+A deterministic assignment rule (`persona-routing/2`) picks one primary persona per finding-lead
+package. It tries these bases in order and records the one that decided:
 
-1. the lead's normalized CWE, when it is in the CWE mapping;
-2. the `func:*`, `infra:*`, and `data:*` tags assigned at the lead or claim location;
-3. the component's tag cloud;
-4. `generalist`, with a `routing_gap`.
+1. what the leads themselves say. Each lead has one vote: for the persona that covers a CWE its scanner
+   reported (`lead_cwe`), else for the one that covers what its rule stands for (`lead_rule`,
+   `review/lead_rules.py`). The persona with most votes wins; a tie goes to the more severe lead;
+2. the `func:*`, `infra:*`, `data:*` and facet tags on a lead's own line (`line_tags`);
+3. those elsewhere in the leads' files (`location_tags`);
+4. the tags of the component as a whole (`component_tags`);
+5. `generalist`, with a `routing_gap`.
+
+A CWE that no persona covers, such as CWE-398 (poor code quality), says nothing. What a rule stands for comes
+from hash-pinned catalogues (`data/reference/scoring/rule-cwe.json`, CodeChecker's SEI CERT and CWE labels, the
+CERT rule the scanner named) and is used for this choice only: it never becomes a CWE of the lead. The package
+records the names of all its tags by how near they are (`routing_tags`), so a package that shows only part of
+its context is routed by all of them.
 
 A partition test enforces that every `cwe`, `func`, `infra`, and `data` tag in the taxonomy maps to
 exactly one primary persona. There are no orphans and no double claims. Hunt packages have no
@@ -1472,7 +1481,7 @@ model_profile = "default"
 require_distinct_from_roles = ["hypothesis_hunter", "red_team_analyst", "blue_team_refuter"]
 
 [jobs.job_inference_security_review.settings.routing]
-persona_rule = "persona-routing/1"
+persona_rule = "persona-routing/2"
 stack_rule = "stack-routing/1"
 
 [jobs.job_inference_security_review.settings.scoring]
@@ -2223,7 +2232,7 @@ planning. Workers therefore cannot call MCP, and slice 1 does not expose MCP to 
   and a second identical denial ends the cell `invalid` with one `authority_error` gap naming the request and code.
   `expand` (application-only, granted to every cell, not an MCP tool) returns the labelled rows that bear on a label or
   one page of a package file. `find`, `query_observations` and `query_codeql` accept `locator: {path, line}`, resolved
-  inside the package scope (`entity_out_of_scope` otherwise); a flat `path` stays forbidden. `query_code_graph` repairs
+  inside the package scope (`entity_out_of_scope` otherwise), and `{path}` alone for the whole file; a flat `path` stays forbidden. `query_code_graph` repairs
   a mode and subject kind mismatch only when one identity is the unambiguous stand-in, and says so in its response.
 
 ### R3 Evidence relations and "direct" evidence

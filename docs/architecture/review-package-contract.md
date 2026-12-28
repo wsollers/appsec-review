@@ -9,7 +9,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 # Review package and finding-lead contract
 
 Status: implementation contract. Inference review packages are schema version 7
-(`appsec-review/review-package/7`, assembly rule `assemble-review-packages/17`); the catalog-derived
+(`appsec-review/review-package/7`, assembly rule `assemble-review-packages/18`); the catalog-derived
 document packages below stay at version 3. Accepted-manifest scope assembly, lane A
 finding-lead packages for every lead family, lane B review-unit ranking and hunt packages,
 membership audits and the package manifest are implemented in `src/appsec_review/review/`
@@ -69,7 +69,7 @@ Missing optional build context adds a named gap and no artifact grant.
 |---|---|
 | `run_id`, `manifest_sha256`, `target_snapshot` | `resolve_accepted_manifest` and `load_verified_manifest` in `retrieval/core.py` and `retrieval/index.py`; verify each shard and the source snapshot before assembly. |
 | `scope`, `source_ids`, `artifact_ids` | Catalog component, source, build-unit and artifact entities; `find`, `query_artifacts`. No synthetic trust boundary: use `null` until an accepted producer provides it. On a hunt package (v7) `scope` has no `source_ids`: the unit's source identities are in the referenced unit context document. |
-| `unit_context` (v7, hunt lane) | `{schema, path, sha256, size_bytes, counts}`: the hash-pinned reference to the unit's context document (`package-unit-context/2`, `unit-context/<sha256>.json` beside the packages), published once per hunted unit and listed in the manifest under `unit_contexts`. It holds the unit's `context` entries, `scope.source_ids`, unit-wide `entity_ids` and, from `/2`, the unit's collation `facets` ([collation-pass.md](collation-pass.md)); the body's `context` is empty and its `retrieval.entity_ids` are the partition's own. `null` on a finding-lead package. Consumers read the body through `resolve_package_document`, which verifies and merges the document back ([dataflow-bounded-slices.md](dataflow-bounded-slices.md), "Package, view and manifest"). |
+| `unit_context` (v7) | `{schema, path, sha256, size_bytes, counts}`: the hash-pinned reference to the unit's context document (`package-unit-context/2`, `unit-context/<sha256>.json` beside the packages), published once per hunted unit and listed in the manifest under `unit_contexts`. It holds the unit's `context` entries, `scope.source_ids`, unit-wide `entity_ids` and, from `/2`, the unit's collation `facets` ([collation-pass.md](collation-pass.md)); the body's `context` is empty and its `retrieval.entity_ids` are the partition's own. The document also lists every coverage gap of the unit and every function and entry point of its campaign area. A finding-lead package has such a document as soon as `max_context_entries` or `max_package_bytes` cuts anything from it: written before the first cut, it lists every context entry (tags by name), evidence gap and granted identity. `null` on a finding-lead package that is shown whole. Consumers read the body through `resolve_package_document`, which verifies and merges the document back ([dataflow-bounded-slices.md](dataflow-bounded-slices.md), "Package, view and manifest"). |
 | `lead_menu` | `review/lead_families.py`: one versioned rule per lead family (see gate 3). Source-SAST and CodeQL reuse `normalize_reported_severity` and the accepted `scanner_correlation` lead facts of `indexing/sast.py` for suppression, duplicate and flow identities. Each lead keeps its accepted identity, scanner, rule, bounded `message`, `rule_cwe` (from the scanner's CWE fields or its SARIF rule and result tags, else from the CERT rule; `retrieval/rule_tags.py`, `review/cert_weaknesses.py`), native severity, reported severity, `severity_rule` and `severity_basis`. `severity_record` preserves the original values, any audited assessment and reason, the effective value, and any unresolved triage gap. |
 | `lead_menu[].advisory_context` (lane A only) | `review/advisories.py` over the accepted `dependency_advisories` facts that cite the lead's observation: up to three advisories, each with the OSV summary, fixed versions and aliases; CVE ids; NVD records (status, dates, bounded description, CWEs, up to six CVSS metrics with family, version, vector, base score and severity); KEV entries (listed, date added, due date, ransomware use, name); EPSS entries (score, percentile, score date); per-join status; the snapshot id and staleness of each feed; and the fact's gaps. `null` when no accepted fact cites the lead. Reference context only (R3: indirect for every predicate). |
 | `lead_menu[].advisory_summary` | The compact form on every lead (the only advisory form on hunt menus): CVE ids, KEV flag (`null` when unknown), highest EPSS percentile and max CVSS base score; `null` without an advisory fact. |
@@ -292,11 +292,12 @@ required keys, validated at load:
 | `max_slice_lines` | slice lines per package | 1–2000 |
 | `max_slice_lines_per_function` | slice lines per function | 1–`max_slice_lines` |
 
-**The model-facing view (`package-view/7`, `review/package_view.py`).** A cell is shown a view built at cell time
+**The model-facing view (`package-view/8`, `review/package_view.py`).** A cell is shown a view built at cell time
 from the stored package, never stored as an identity and never part of a reuse basis (the basis stays the hash of the
 stored package). Labels are assigned in a fixed order so one package always yields the same labels: `L` lead, `S`
 source, `K` sink, `R` range, `G` guard, `F` call site (chain hops first, then callers, then callees), `P` flow, `E`
-entry point, `M` memory context, `C` corroborating finding, `B` build, `T` tag, `X` material gap, `O` other context;
+entry point, `M` memory context, `C` corroborating finding, `B` build, `T` tag, `X` material gap, `O` other context,
+`U` group of context entries;
 `Q` labels are added for every row a retrieval turn returns, and `A` labels for a claim's affected entities in blue and
 verifier cells. The view:
 
@@ -308,8 +309,8 @@ verifier cells. The view:
   function, build unit, a lead or a sink: `package-gap-view/1`). Every other gap stays in the stored package and is
   written once to a hash-referenced `gaps.jsonl` listed under `files` with its count and SHA-256, reachable with
   `expand`; inline plus file always equals the stored gap count;
-- has a byte budget (`max_view_bytes`) and drops the least valuable rows first, counted in `omitted` and named by a
-  material gap;
+- has a byte budget (`max_view_bytes`) and drops the least valuable rows first, counted in `omitted`, named by a
+  material gap and written whole to `omitted_rows.jsonl`, reachable with `expand`;
 - omits `retrieval.entity_ids` and every raw identity that is not a labelled row;
 - redacts the literal on the line(s) of every `secret` lead (`secret-redaction/1`; see gate 2);
 - under the `dataflow_path` bound, shows only the slice's lines in the `S` source section: one `slice` row per slice
@@ -320,7 +321,24 @@ verifier cells. The view:
 View rule history: `/2` added the secret redaction; `/3` carries a lead's `artifacts` into its row, keeps an
 artifact lead without a source path out of source rendering, and adds the scope's artifact ids to the retrieval
 terms; `/4` renders dataflow-bounded leads as slice lines and adds the slice summary (paths, lines, omitted lines,
-strategy states) to the neighborhood summary.
+strategy states) to the neighborhood summary; `/8` adds `omitted_rows.jsonl`, the context entries of a cut
+finding-lead package in `unit_context.jsonl` and the campaign files to the paths a locator may name.
+
+**Nothing that is cut is out of reach.** A package or view may show the start of a list; its gap then names a route
+that brings the rest, to the end: `expand` for the `.jsonl` files, `query_code_graph` for callers, callees, flows,
+entry points and sinks (subject: the function; depth: the package's call depth) and for guards and ranges (subject: a
+sink), `find` with kind `tool_observation` and a locator for the leads of a file. A gap names only lookups that every
+reviewing role has; the refuter, the verifier and the judge have no `query_observations`, for example. The lists are
+read page by page as described in [worker-prompt-contracts.md](worker-prompt-contracts.md); the last page carries
+`list_complete: true`. A gap longer than 300 characters is shown shortened in the view; its whole text is in
+`gaps.jsonl`.
+
+`unit_context.jsonl` keeps one record per context entry, and a worker reads it as a shorter list
+(`review/context_rows.py`): the entries on the package's own lines and functions, then those elsewhere in its files,
+then those without a recorded place, each in a row of its own. Entries of other files share one row per tag or kind and
+file, with their number and line numbers; `gap:crosswalk-unmapped`, which is about the tag mapping and not about the
+code, is one row at the end. Entries that read the same share a row with `×N`. Such a row has a `U` label, and `expand`
+on it gives its single entries, which can be cited like any other. The first page states the totals by kind and place.
 
 Every view is validated against [review-package-view.schema.json](../schemas/review-package-view.schema.json) when it
 is built (`build_view`, `review/schemas.py`). A violation raises `IntegrityError`; it is never turned into a gap.

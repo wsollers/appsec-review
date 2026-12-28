@@ -1,6 +1,7 @@
 """Focused unit tests for deterministic scanner-blind ``query_code_graph`` subject adaptation."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -855,7 +856,8 @@ def test_run_cell_executes_label_and_ast_adapted_graph_queries_and_denies_out_of
     assert [row["identity"] for row in responses[0]["results"]] == [guard_helper_ent.identity.value]
 
     assert responses[1]["status"] == "ok"
-    assert [row["identity"] for row in responses[1]["results"]] == [call_into_helper_ent.identity.value]
+    labels = json.loads(outcome.receipt_paths[-1].read_text(encoding="utf-8"))["label_table"]["retrieved"]
+    assert [labels[row.split(" | ")[0]] for row in responses[1]["results"]] == [call_into_helper_ent.identity.value]
 
     assert responses[2]["status"] == "ok"
     assert any("A2" in note for note in responses[2].get("adapted", ()))

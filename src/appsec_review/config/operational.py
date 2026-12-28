@@ -361,6 +361,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'retry', 'backoff_seconds'), category='coverage', value_type='backoff'),
     OperationalSetting('job_inference_security_review', ('settings', 'retry', 'max_attempts'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'retry', 'retry_on_timeout'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_inference_security_review', ('settings', 'routing', 'persona_rule'), category='coverage', value_type='rule'),
     OperationalSetting('job_inference_security_review', ('settings', 'roles', 'adjudication_judge', 'max_cited_row_chars'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'roles', 'adjudication_judge', 'max_cited_rows_per_side'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'roles', 'adjudication_judge', 'max_why_chars'), category='coverage', value_type='positive_integer'),
@@ -1063,6 +1064,8 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
         return True
     if setting.value_type in {"identifier", "identifier_or_empty"}:
         return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", value) is not None
+    if setting.value_type == "rule":
+        return isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,63}/[1-9][0-9]{0,3}", value) is not None
     if setting.value_type == "model_list":
         from .inference_settings import valid_model_list
         return valid_model_list(value)

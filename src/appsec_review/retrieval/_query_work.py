@@ -11,6 +11,14 @@ if TYPE_CHECKING:
     from .core import ShardGroup
 
 
+class RequestError(ValueError):
+    """The arguments cannot be answered. The caller's mistake, never a fault of the index."""
+
+
+class CursorError(RequestError):
+    """The cursor is not one that this request returned."""
+
+
 @dataclass(slots=True)
 class _QueryWork:
     tool: str
@@ -29,6 +37,7 @@ class _QueryWork:
     diagnostics: dict[str, Any] | None = None
     worker_wait_ms: int | None = None  # Set on the outermost lookup of a request to a worker process.
     swift_enabled: bool | None = None  # The run's setting, checked once per lookup.
+    list_hash: str = ""  # What its cursors are bound to: the request without its page size.
 
     def complete(self, response: Mapping[str, Any], *, duration_ms: int | None = None,
                  result_count: int | None = None) -> None:

@@ -2407,6 +2407,15 @@ def _is_sca_lead_package(document: Mapping[str, Any]) -> bool:
     )
 
 
+def _lead_persona(covers: Mapping[str, Any], document: Mapping[str, Any], tags: Mapping[str, float]) -> dict[str, Any]:
+    """The specialist of a finding-lead package. The package names every tag it was built with by how near it is to
+    its leads; ``tags``, those of its context entries, stand in for a document without that record."""
+    near = document.get("routing_tags") or {"file": sorted(tag for tag in tags if not tag.startswith("cwe:"))}
+    return route_persona(covers, leads=[row for row in document.get("lead_menu") or () if isinstance(row, Mapping)],
+                         line_tags=near.get("line", ()), location_tags=near.get("file", ()),
+                         component_tags=near.get("component", ()))
+
+
 def _apply_sca_lead_routing(
     covers: Mapping[str, Any],
     document: Mapping[str, Any],
@@ -2419,11 +2428,8 @@ def _apply_sca_lead_routing(
 ) -> bool:
     if not _is_sca_lead_package(document):
         return False
-    fallback_persona = route_persona(
-        covers,
-        lead_cwe=lead_cwes[0] if lead_cwes else "CWE-1395",
-        location_tags=sorted(tag for tag in tags if not tag.startswith("cwe:")),
-    )
+    fallback_persona = route_persona(covers, leads=[{"rule_cwe": lead_cwes}],
+                                     location_tags=sorted(tag for tag in tags if not tag.startswith("cwe:")))
     selected_persona = (
         DEFAULT_SCA_PERSONA
         if DEFAULT_SCA_PERSONA in covers
@@ -2440,7 +2446,7 @@ def _apply_sca_lead_routing(
 
 
 def route(ctx: ReviewContext, work: PackageWork) -> dict[str, Any]:
-    """persona-routing/1 and stack-routing/1 for one package, with every basis recorded."""
+    """persona-routing/2 and stack-routing/1 for one package, with every basis recorded."""
     document = work.document
     scope = document["scope"]
     languages: dict[str, float] = {}
@@ -2453,7 +2459,7 @@ def route(ctx: ReviewContext, work: PackageWork) -> dict[str, Any]:
             languages[tag] = languages.get(tag, 0.0) + 1.0
     tags: dict[str, float] = {}
     for entry in document.get("context", ()):
-        if entry.get("kind") == "tag_assignment" and (name := ctx.entity_name(entry["id"])):
+        if entry.get("kind") == "tag_assignment" and (name := entry.get("tag") or ctx.entity_name(entry["id"])):
             tags[name] = tags.get(name, 0.0) + 1.0
     lead_cwes = sorted({cwe for lead in document.get("lead_menu", ()) for cwe in lead.get("rule_cwe", ())})
     if _is_sca_lead_package(document) and not lead_cwes:
@@ -2509,8 +2515,7 @@ def route(ctx: ReviewContext, work: PackageWork) -> dict[str, Any]:
             gaps=gaps,
             package_id=work.package_id,
         ):
-            persona = route_persona(ctx.covers, lead_cwe=lead_cwes[0] if lead_cwes else None,
-                                    location_tags=sorted(tag for tag in tags if not tag.startswith("cwe:")))
+            persona = _lead_persona(ctx.covers, document, tags)
             routing.update(persona=persona["persona"], persona_basis=persona["basis"],
                            matched_tags=persona["matched_tags"])
             if persona.get("routing_gap"):
@@ -2667,7 +2672,7 @@ def _package_has_crypto_signal(
         if isinstance(item, Mapping) and item.get("persona") == _CRYPTO_PERSONA:
             if any(_tag_is_crypto(t) for t in (item.get("matched_tags") or ())):
                 return True
-    if routing.get("persona") == _CRYPTO_PERSONA and routing.get("persona_basis") == "lead_cwe":
+    if routing.get("persona") == _CRYPTO_PERSONA and routing.get("persona_basis") in {"lead_cwe", "lead_rule"}:
         return True
     for seed in work.known_claims:
         if isinstance(seed, Mapping) and (
@@ -2684,7 +2689,7 @@ def _package_has_crypto_signal(
     cached_names = getattr(ctx, "_names", None) or {}
     for entry in doc.get("context") or ():
         if isinstance(entry, Mapping) and entry.get("kind") == "tag_assignment":
-            if _tag_is_crypto(entry.get("name") or cached_names.get(entry.get("id"))):
+            if _tag_is_crypto(entry.get("tag") or entry.get("name") or cached_names.get(entry.get("id"))):
                 return True
     for lead in doc.get("lead_menu") or ():
         if isinstance(lead, Mapping):
@@ -2911,7 +2916,7 @@ def _route_without_sqlite(ctx: ReviewContext, work: PackageWork) -> dict[str, An
         if not isinstance(entry, Mapping):
             continue
         if entry.get("kind") == "tag_assignment":
-            raw_name = entry.get("name") or cached_names.get(entry.get("id"))
+            raw_name = entry.get("tag") or entry.get("name") or cached_names.get(entry.get("id"))
             if isinstance(raw_name, str) and raw_name:
                 tags[raw_name] = tags.get(raw_name, 0.0) + 1.0
     unit_facets = document.get("unit_facets")
@@ -2979,11 +2984,7 @@ def _route_without_sqlite(ctx: ReviewContext, work: PackageWork) -> dict[str, An
             gaps=gaps,
             package_id=work.package_id,
         ):
-            persona = route_persona(
-                covers,
-                lead_cwe=lead_cwes[0] if lead_cwes else None,
-                location_tags=sorted(tag for tag in tags if not tag.startswith("cwe:")),
-            )
+            persona = _lead_persona(covers, document, tags)
             routing.update(
                 persona=persona["persona"],
                 persona_basis=persona["basis"],

@@ -725,7 +725,7 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 | `rounds.max_attack_chains` | `50` |
 | `rounds.max_rounds` | `1` |
 | `rounds.stable_rounds_required` | `1` |
-| `routing.persona_rule` | `persona-routing/1` |
+| `routing.persona_rule` | `persona-routing/2` |
 | `routing.stack_rule` | `stack-routing/1` |
 | `scoring` | `{5 keys}` |
 | `ship_block.blocking_technical_severities` | `high, critical` |

@@ -1,7 +1,7 @@
 """Artifact-local scan and build provenance from accepted indexes, never family-wide coverage."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import Any
@@ -172,6 +172,28 @@ def extract_scan_security_properties(
     return merged
 
 
+class _RepeatedGaps:
+    """The gaps of one artifact's build and link records: one gap per kind, with the number of records it holds for."""
+
+    def __init__(self, identity: str, records: int):
+        self.identity, self.records = identity, records
+        self.counts: Counter[tuple[str, str]] = Counter()
+        self.texts: dict[tuple[str, str], tuple[str, str]] = {}
+
+    def add(self, state: str, kind: str, text: str | None = None, repeated: str | None = None) -> None:
+        """Count one record. ``text`` is the gap when it stays the only one, ``repeated`` what several are called."""
+        self.texts.setdefault((state, kind), (text or kind, repeated or kind))
+        self.counts[state, kind] += 1
+
+    def gaps(self) -> list[ScopeGap]:
+        found = []
+        for (state, kind), count in self.counts.items():
+            text, repeated = self.texts[state, kind]
+            found.append(ScopeGap("artifact_provenance", self.identity, state, text if count == 1 else
+                                  f"{repeated} ({count} of {self.records} related build/link records)"))
+        return found
+
+
 class ArtifactContext:
     def __init__(self, scope: AcceptedScope):
         self.entities: dict[str, Mapping[str, Any]] = {}
@@ -335,50 +357,59 @@ class ArtifactContext:
             record["provenance_omitted"] = max(0, len(relations) - limit)
             if record["provenance_omitted"]:
                 gaps.append(ScopeGap("artifact_provenance", identity, "truncated",
-                                     f"{record['provenance_omitted']} related build/link records omitted"))
-            for key in sorted(relations)[:limit]:
+                                     f"{record['provenance_omitted']} related build/link records omitted; the context "
+                                     "entries name what they connect (roles build and artifact)"))
+            repeated = _RepeatedGaps(identity, len(relations))
+            for position, key in enumerate(sorted(relations)):
                 relation = relations[key]
                 other_id = (relation["target_id"] if relation["source_id"] == identity
                             else relation["source_id"])
                 other = self.entities.get(other_id)
                 if other is None:
-                    gaps.append(ScopeGap("artifact_provenance", identity, "unavailable",
-                                         f"accepted {relation['kind']} endpoint {other_id} is unavailable"))
+                    repeated.add("unavailable", f"accepted {relation['kind']} endpoint is unavailable",
+                                 f"accepted {relation['kind']} endpoint {other_id} is unavailable",
+                                 f"accepted {relation['kind']} endpoints are unavailable, the first is {other_id}")
                     continue
                 entries.append(context_entry(other_id, "build" if other["kind"] == "build_action" else "artifact"))
                 other_payload = other["payload"]
                 facts = sorted(self.commands.get(other_id, ()), key=lambda fact: fact["identity"])
-                commands = []
+                commands, reasons = [], set()
                 for fact in facts:
                     entries.append(context_entry(fact["identity"], "build"))
                     result = fact["payload"]["result"]
-                    for reason in (*fact["payload"].get("gaps", ()), *result.get("gaps", ())):
-                        if isinstance(reason, str) and reason:
-                            gaps.append(ScopeGap("artifact_provenance", identity, "partial", reason))
+                    reasons.update(reason for reason in (*fact["payload"].get("gaps", ()), *result.get("gaps", ()))
+                                   if isinstance(reason, str) and reason)
                     # Only indexed safe command tokens, never raw argv or environment values.
                     for command in result.get("command_facts", ()):
                         tokens = command.get("ordered_tokens", ())
                         text = " ".join(str(token.get("safe_value", "<redacted>")) for token in tokens)
                         commands.append({"ref": fact["identity"], "text": text[:1024],
                                          "truncated": len(text) > 1024})
+                for reason in sorted(reasons):
+                    repeated.add("partial", reason)
                 if len(commands) > limit or any(command["truncated"] for command in commands):
-                    gaps.append(ScopeGap("artifact_provenance", identity, "truncated",
-                                         f"build command context bounded to {limit} commands of 1024 characters; "
-                                         f"{max(0, len(commands) - limit)} commands omitted"))
-                record["provenance"].append({
-                    "relation": relation["kind"], "source_id": relation["source_id"],
-                    "target_id": relation["target_id"], "exact": bool(relation["exact"]),
-                    "confidence": relation["confidence"], "ambiguity": relation["ambiguity"],
-                    "name": other["name"], "workspace_path": other_payload.get("workspace_path"),
-                    "tool": other_payload.get("tool"), "working_directory": other_payload.get("working_directory"),
-                    "argv_sha256": other_payload.get("argv_sha256"), "commands": commands[:limit],
-                })
+                    bounded = f"build command context bounded to {limit} commands of 1024 characters"
+                    complete = "expand with a command's ref returns all of them"
+                    repeated.add("truncated", bounded,
+                                 f"{bounded}; {max(0, len(commands) - limit)} commands omitted; {complete}",
+                                 f"{bounded}; {complete}")
+                if position < limit:
+                    record["provenance"].append({
+                        "relation": relation["kind"], "source_id": relation["source_id"],
+                        "target_id": relation["target_id"], "exact": bool(relation["exact"]),
+                        "confidence": relation["confidence"], "ambiguity": relation["ambiguity"],
+                        "name": other["name"], "workspace_path": other_payload.get("workspace_path"),
+                        "tool": other_payload.get("tool"), "working_directory": other_payload.get("working_directory"),
+                        "argv_sha256": other_payload.get("argv_sha256"), "commands": commands[:limit],
+                    })
                 if not relation["exact"]:
-                    gaps.append(ScopeGap("artifact_provenance", identity, "ambiguous",
-                                         relation["ambiguity"] or f"{relation['kind']} mapping is not exact"))
+                    repeated.add("ambiguous", relation["ambiguity"] or f"{relation['kind']} mapping is not exact")
                 if other["kind"] == "build_action" and not commands:
-                    gaps.append(ScopeGap("artifact_provenance", identity, "unavailable",
-                                         f"safe command tokens unavailable for accepted build action {other_id}"))
+                    repeated.add("unavailable", "safe command tokens unavailable for accepted build actions",
+                                 f"safe command tokens unavailable for accepted build action {other_id}",
+                                 "safe command tokens unavailable for accepted build actions; the context entries with "
+                                 "role build name them")
+            gaps.extend(repeated.gaps())
             if not any(r["kind"] == "GENERATED_FROM" for r in relations.values()):
                 gaps.append(ScopeGap("artifact_provenance", identity, "unavailable",
                                      "no accepted producing-action relation; build command is unknown"))

@@ -412,6 +412,20 @@ def test_a_run_frozen_without_the_score_before_vetting_continues_and_can_change_
                 (item["category"], item["path"][-1]) for item in operational_changes(frozen, changed)}
 
 
+def test_a_run_frozen_with_the_first_routing_rule_continues_with_the_second():
+    from pathlib import Path
+
+    after = json.loads(load_config(Path(__file__).resolve().parents[1] / "appsec-review.toml").resolved_json)
+    before = deepcopy(after)
+    before["jobs"]["job_inference_security_review"]["settings"]["routing"]["persona_rule"] = "persona-routing/1"
+    [change] = operational_changes(before, after)
+    assert (change["job_id"], change["category"], change["before"], change["after"]) == (
+        "job_inference_security_review", "coverage", "persona-routing/1", "persona-routing/2")
+    before["jobs"]["job_inference_security_review"]["settings"]["routing"]["persona_rule"] = "anything"
+    with pytest.raises(MaterialConfigurationChange):
+        operational_changes(before, after)
+
+
 def test_all_other_new_job_tunables_load_and_validate_ranges():
     from pathlib import Path
     from appsec_review.config.cbmc import CbmcSettings

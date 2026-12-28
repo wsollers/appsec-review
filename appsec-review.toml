@@ -3956,7 +3956,7 @@ kev_dependency_blocks = true
 dependency_lead_families = ["dependency_advisory", "artifact_scanner"]
 
 [jobs.job_inference_security_review.settings.routing]
-persona_rule = "persona-routing/1"
+persona_rule = "persona-routing/2"
 stack_rule = "stack-routing/1"
 
 [jobs.job_inference_security_review.settings.scoring]

@@ -177,7 +177,7 @@ recorded file hash.
 
 ## Package, view and manifest
 
-**Assembly** (`review/packages.py`, `assemble-review-packages/17`) reads the slice inputs through
+**Assembly** (`review/packages.py`, `assemble-review-packages/18`) reads the slice inputs through
 `SliceSources`. `GraphContext.neighborhood` takes the lead's observation identity and picks the bound:
 
 - **`dataflow_path`:** `flows` are the lead's correlated paths, sorted by identity, at most
@@ -208,7 +208,7 @@ flows, ranges, guards, entries and sinks. The anchor floor protects relevant sin
 guards/ranges, entries and chain references until other material is exhausted; breaching it
 adds an explicit gap. Trimmed slice lines are counted in `omitted.lines`.
 
-**View** (`review/package_view.py`, `package-view/7`): under the `dataflow_path` bound, the `S` source
+**View** (`review/package_view.py`, `package-view/8`): under the `dataflow_path` bound, the `S` source
 section shows one `slice` row per slice function. Each row contains only the slice's lines, with
 `...| n line(s) elided` markers between runs and per-line `reasons`. The lead's line is always shown,
 and secret redaction applies as before.
@@ -235,23 +235,25 @@ package id is still the hash of the body, so the reference is part of the packag
 the cell reuse `basis`: a partition whose leads and unit context are unchanged keeps its basis.
 `split()` measures the partition body alone, so a menu of N leads yields
 ceil(N / `hunt_menu_partition_size`) packages unless a single partition's own leads exceed
-`max_package_bytes`. Lead-lane bodies keep `unit_context: null`: their context is local to the
-defect-site package, which can contain several leads.
+`max_package_bytes`. Lead-lane bodies that are shown whole keep `unit_context: null`: their context is local to the
+defect-site package, which can contain several leads. A lead-lane body that a bound cuts references a document of the
+same form with everything it had before the cut.
 
-Consumers never read a hunt body raw. `packages.resolve_package_document(path)` loads the body, reads
+Consumers never read a body with a reference raw. `packages.resolve_package_document(path)` loads the body, reads
 the referenced document at its pinned hash and size, validates it, and merges it back
 (`merge_unit_context`: the unit's `context`, `scope.source_ids`, and the sorted union of entity ids),
 so routing, the capability grant (`job.py` lane records take `Package.resolved()` entity ids), the
-coverage adapter and the evidence report see the resolved identities. The view (`package-view/7`)
+coverage adapter and the evidence report see the resolved identities. The view (`package-view/8`)
 shows the reference and its counts under `unit_context` and writes the entries to the
 hash-referenced `unit_context.jsonl` (listed under `files`, reachable with `expand`) instead of
 rendering them as `T` and `O` rows; the label table still knows every identity the resolved package
 names, so the citable identities are unchanged while the cell request shrinks.
 
 **Manifest:** `counts.neighborhood_bounds` counts finding-lead packages by bound. `unit_contexts`
-lists each hunted unit's context document (`unit_key`, `path`, `sha256`, `bytes`, `counts`), and each
-`packages[]` row carries `unit_context_sha256` (`null` for a finding-lead package).
-`verify_package_manifest` checks every listed document's bytes against the manifest and every hunt
+lists each context document (`unit_key`, `path`, `sha256`, `bytes`, `counts`; for a cut finding-lead
+package `unit_key` is its partition key), and each `packages[]` row carries `unit_context_sha256` (`null`
+for a finding-lead package that is shown whole).
+`verify_package_manifest` checks every listed document's bytes against the manifest and every
 package's reference against the listed document, and refuses a package whose referenced hash does
 not match the document on disk. `publish_packages` writes the documents before the packages. Cell
 receipts carry no package or view metadata and are unchanged.

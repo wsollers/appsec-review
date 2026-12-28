@@ -48,7 +48,7 @@ EXPAND_TOOL = "expand"
 EXPAND_SCHEMA: Mapping[str, Any] = {
     "type": "object", "required": [],
     "properties": {
-        "label": {"type": "string", "pattern": "^[A-Z][0-9]{1,4}$"},
+        "label": {"type": "string", "pattern": "^[A-Z][0-9]+$"},
         "ref": {"type": "string", "pattern": "^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$"},
         "files": {"type": "string", "minLength": 1, "maxLength": 64},
         "offset": {"type": "integer", "minimum": 0, "maximum": 100000}}}
@@ -56,7 +56,9 @@ IN_PROCESS_TOOLS = (frozenset(tool["name"] for tool in TOOLS) - {"query_owasp_wo
 TOOL_SCHEMAS: Mapping[str, Mapping[str, Any]] = {
     **{tool["name"]: tool["inputSchema"] for tool in TOOLS if tool["name"] in IN_PROCESS_TOOLS},
     EXPAND_TOOL: EXPAND_SCHEMA}
-# Tools that accept a ``locator`` {"path", "line"}: the application resolves it inside the package scope.
+# Tools that accept a ``locator`` {"path", "line"}: the application resolves it inside the package scope. Without
+# ``line`` it names the whole file, except for the tools that analyse one site.
+SITE_LOCATOR_TOOLS = frozenset({"query_cfg_function", "query_guard_dominators", "query_cpg_slice"})
 LOCATOR_TOOLS = frozenset({"find", "query_observations", "query_codeql", "query_cfg_function", "query_guard_dominators", "query_cpg_slice", "query_threat_boundaries", "query_doc_drift", "query_engineering_signals"})
 
 # Indexes each tool reads when it takes no `indexes` parameter. Identity-addressed tools
@@ -203,7 +205,8 @@ class AuthorityDenied:
 _DENIAL_CODES = frozenset({"malformed_request", "unknown_tool", "tool_not_granted", "schema_violation",
                            "forbidden_parameter", "path_like_value", "regex_like_value", "sql_like_value",
                            "entity_out_of_scope", "index_not_granted", "query_cap_exceeded",
-                           "page_cap_exceeded", "depth_cap_exceeded", "unknown_label", "invalid_locator"})
+                           "page_cap_exceeded", "depth_cap_exceeded", "unknown_label", "invalid_locator",
+                           "invalid_cursor", "invalid_request"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -454,10 +457,15 @@ class CellCapability:
             if tool not in LOCATOR_TOOLS:
                 return deny("schema_violation", "locator is accepted only by find, query_observations and query_codeql")
             locator = parameters["locator"]
-            if (not isinstance(locator, Mapping) or set(locator) != {"path", "line"} or not isinstance(locator["path"], str)
-                    or not 1 <= len(locator["path"]) <= 1024 or isinstance(locator["line"], bool)
-                    or not isinstance(locator["line"], int) or not 1 <= locator["line"] <= 10_000_000):
-                return deny("invalid_locator", 'a locator is exactly {"path": <relative file path>, "line": <positive integer>}')
+            fields = {"path", "line"}
+            if isinstance(locator, Mapping) and "line" not in locator and tool not in SITE_LOCATOR_TOOLS:
+                fields = {"path"}
+            if (not isinstance(locator, Mapping) or set(locator) != fields or not isinstance(locator["path"], str)
+                    or not 1 <= len(locator["path"]) <= 1024
+                    or "line" in fields and (isinstance(locator["line"], bool) or not isinstance(locator["line"], int)
+                                             or not 1 <= locator["line"] <= 10_000_000)):
+                return deny("invalid_locator", 'a locator is {"path": <relative file path>, "line": <positive integer>}'
+                            + ("" if tool in SITE_LOCATOR_TOOLS else "; without line it names the whole file"))
             if _PATH_LIKE.search(locator["path"]) or _REGEX_LIKE.search(locator["path"]) or _SQL_LIKE.search(locator["path"]):
                 return deny("path_like_value", "locator path must be a plain relative path named by the package")
             if self.read_view_sha256 is None and locator["path"] not in locator_paths:
@@ -541,12 +549,17 @@ class CellCapability:
         line = None
         if locator is not None:
             normalized["path"] = locator["path"]
-            loc_line = int(locator["line"])
-            if tool == "query_observations":
+            loc_line = int(locator["line"]) if "line" in locator else None
+            if loc_line is None:
+                pass
+            elif tool == "query_observations":
                 normalized.update(start_line=loc_line, end_line=loc_line)
                 line = loc_line
             elif tool in {"query_guard_dominators", "query_cpg_slice"}:
                 normalized["line"] = loc_line
+            elif tool in {"find", "query_codeql"}:
+                # The index filters by line, so the rows of one line come on the first page, whatever the file holds.
+                normalized["line"] = line = loc_line
             elif tool in {"query_threat_boundaries", "query_doc_drift", "query_engineering_signals"}:
                 line = None
             else:
@@ -572,8 +585,6 @@ class CellCapability:
         if tool == QUERY_DEBUG_SYMBOLS and parameters.get("mode") == "graph_links" and GRAPH_INDEX not in self.indexes:
             return deny("index_not_granted", "debug-symbol graph_links also requires the graph index")
         if "limit" in schema["properties"]:
-            if int(parameters.get("limit", self.page_size)) > self.page_size:
-                return deny("page_cap_exceeded", "limit exceeds the cell page size")
             normalized.setdefault("limit", self.page_size)
         if tool == "trace":
             if int(parameters.get("depth", 2)) > self.max_depth:

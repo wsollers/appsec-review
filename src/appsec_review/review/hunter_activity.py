@@ -14,7 +14,9 @@ from appsec_review.review.models import IntegrityError
 SCHEMA = "appsec-review/hunter-activity/1"
 MAX_IDS = 128
 _NUMBERS = {"limit", "depth", "offset", "line", "start_line", "end_line", "context_lines"}
-_FILES = {"gaps.jsonl", "corroborating_findings.jsonl", "unit_context.jsonl", "function_source.jsonl"}
+_FILES = {"gaps.jsonl", "corroborating_findings.jsonl", "unit_context.jsonl", "function_source.jsonl",
+          "omitted_rows.jsonl"}
+_CONTEXT_GROUP = re.compile(r"U[0-9]+")       # a line of the unit context that stands for several entries
 _GAPS = {"missing", "skipped", "failed", "unavailable", "partial", "stale", "ambiguous", "truncated", "unresolved"}
 
 
@@ -95,9 +97,10 @@ def safe_parameters(request: Any, capability, labels: LabelTable, seen: set[str]
         elif key in IDENTITY_PARAMETERS and _identity(value) and (
                 value in capability.entities or value in seen):
             kept[key] = value
-        elif key == "label" and isinstance(value, str) and LABEL.fullmatch(value) and labels.resolve(value):
+        elif key == "label" and isinstance(value, str) and (
+                _CONTEXT_GROUP.fullmatch(value) or LABEL.fullmatch(value) and labels.resolve(value)):
             kept[key] = value
-        elif key == "files" and isinstance(value, str) and value in _FILES:
+        elif key == "files" and isinstance(value, str) and (value in _FILES or _CONTEXT_GROUP.fullmatch(value)):
             kept[key] = value
         elif isinstance(value, str) and value in schema.get("enum", ()):
             kept[key] = value

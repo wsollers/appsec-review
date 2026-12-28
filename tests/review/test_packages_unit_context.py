@@ -21,7 +21,7 @@ from appsec_review.review.cells import run_cell
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_families import collect_leads
 from appsec_review.review.models import CellStatus, IntegrityError, Lane
-from appsec_review.review.package_view import UNIT_CONTEXT_FILE, ViewLimits, build_view
+from appsec_review.review.package_view import UNIT_CONTEXT_FILE, ViewLimits, build_view, page_of_rows
 from appsec_review.review import packages
 from appsec_review.review.packages import (
     UNIT_CONTEXT_SCHEMA, PackageSettings, assemble_packages, publish_packages, resolve_package_document,
@@ -256,8 +256,8 @@ def test_view_resolved_through_the_reference_keeps_the_citable_identities(views)
         "size_bytes": resolved["unit_context"]["size_bytes"], "counts": resolved["unit_context"]["counts"],
         "file": UNIT_CONTEXT_FILE}
     assert referenced.document["files"][UNIT_CONTEXT_FILE]["count"] == len(inline_rows)
-    page = referenced.file_page(UNIT_CONTEXT_FILE, 0, 3)
-    assert page["count"] == len(inline_rows) and page["rows"] == list(referenced.files[UNIT_CONTEXT_FILE][:3])
+    page = page_of_rows(referenced.files, UNIT_CONTEXT_FILE, 0, 1)
+    assert page["count"] == len(inline_rows) and page["rows"] == list(referenced.files[UNIT_CONTEXT_FILE][:1])
     assert inline.document["unit_context"] is None and UNIT_CONTEXT_FILE not in inline.document["files"]
     # Labels agree outside the T/O rows; the label table resolves every unit identity cited raw.
     assert {label: ref for label, ref in inline.labels.items() if label[0] not in "TO"} == referenced.labels
@@ -285,7 +285,7 @@ def test_cell_request_for_a_hunt_package_is_smaller_and_still_validates(views, t
                            receipts_root=tmp_path / name, validate_final=validate)
         assert outcome.record.status is CellStatus.SUCCEEDED
         [request] = infer.requests
-        assert request.task_input["input"]["view"]["rule"] == "appsec-review/package-view/7"
+        assert request.task_input["input"]["view"]["rule"] == "appsec-review/package-view/8"
         return len(canonical_json(asdict(request)))
 
     smaller, larger = request_size(referenced, "referenced"), request_size(inline, "inline")

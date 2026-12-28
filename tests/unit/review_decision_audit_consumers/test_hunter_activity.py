@@ -10,6 +10,7 @@ from appsec_review.review.capability import share_entity_sets
 from appsec_review.review.cells import run_cell
 from appsec_review.review.decision_audit.query import Query, execute
 from appsec_review.review.identity import sha256_hex
+from appsec_review.review.labels import LabelTable
 from appsec_review.review.models import IntegrityError
 from tests.review.test_cells import FakeCore, ScriptedInfer, capability, spec
 from .helpers import Fixture
@@ -80,3 +81,11 @@ def test_one_hunter_resolves_pinned_task_and_only_its_retry_chain(tmp_path):
     outcome.receipt_paths[0].write_bytes(b"{}")
     with pytest.raises(IntegrityError, match="hash changed"):
         fixture.load(hunter_cell=identity)
+
+
+def test_the_group_of_context_entries_that_a_hunter_expands_is_recorded():
+    labels = LabelTable({})
+    grant = capability(tools=("find", "expand"))
+    for asked, omitted in (({"label": "U12"}, 0), ({"files": "U12", "offset": 40}, 0), ({"label": "S99"}, 1)):
+        recorded = hunter_activity.safe_parameters({"tool": "expand", "parameters": asked}, grant, labels, set())
+        assert recorded["omitted"] == omitted and (omitted or recorded["parameters"] == asked)

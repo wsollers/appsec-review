@@ -1718,6 +1718,13 @@
           },
           "uniqueItems": true
         },
+        "rule_tags": {
+          "description": "What the scanner's rule stands for by its own or a pinned rule catalogue, as taxonomy tags, most telling first. Read only to choose the specialist; the scanner did not report it. Absent when nothing is known about the rule.",
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string", "pattern": "^(cwe:[0-9]+|cert-(c|cpp):[a-z0-9-]+)$"},
+          "uniqueItems": true
+        },
         "native_severity": {
           "type": [
             "string",
@@ -2170,10 +2177,21 @@
         "assembly_rule": {
           "enum": ["appsec-review/assemble-review-packages/12", "appsec-review/assemble-review-packages/13",
                    "appsec-review/assemble-review-packages/15", "appsec-review/assemble-review-packages/16",
-                   "appsec-review/assemble-review-packages/17"]
+                   "appsec-review/assemble-review-packages/17", "appsec-review/assemble-review-packages/18"]
         },
         "scope": {
           "$ref": "#/$defs/inference_scope"
+        },
+        "routing_tags": {
+          "description": "Finding-lead package: the names of every tag the package was built with, by how near the tag is to the leads: on a lead's own line, elsewhere in its files, or only on the component as a whole. The specialist is chosen from it (persona-routing/2) when no lead says anything itself. Routing data, never evidence.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["line", "file", "component"],
+          "properties": {
+            "line": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+            "file": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+            "component": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+          }
         },
         "campaign_area": {
           "description": "Hunt lane (T-5030, review/hunt_plan.py): the hunting campaign plan's area record for the hunted unit (hunting-campaign/1): plan id, area id, title, mission, weakness classes, priority, agents, and the functions and entry points of this unit the plan assigned. Routing context for the hunters, never evidence. Absent when the deterministic rank selected the unit (those bodies keep their pre-plan identity) and on a finding-lead package; null is accepted for compatibility.",
@@ -2209,7 +2227,7 @@
           ]
         },
         "unit_context": {
-          "description": "Schema v7 (T-5000), hunt lane: the hash-pinned reference to the unit's context document (package-unit-context/2), published once per hunted unit under unit-context/<sha256>.json beside the packages and holding the unit's context entries, source identities and unit-wide retrieval entity ids. null on a finding-lead package. Consumers merge the document back with review/packages.py merge_unit_context.",
+          "description": "Schema v7 (T-5000): the hash-pinned reference to a context document (package-unit-context/2) under unit-context/<sha256>.json beside the packages. A hunt package references its unit's, published once per hunted unit, which holds the unit's context entries, source identities and unit-wide retrieval entity ids. A finding-lead package that had to leave something out references its complete lists; null on one that shows everything. Consumers merge the document back with review/packages.py merge_unit_context.",
           "oneOf": [
             {
               "type": "null"
@@ -2396,9 +2414,6 @@
               "$ref": "#/$defs/inference_lead_family"
             },
             "rank": {
-              "type": "null"
-            },
-            "unit_context": {
               "type": "null"
             },
             "scope": {

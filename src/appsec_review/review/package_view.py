@@ -1,4 +1,4 @@
-"""The model-facing view of a review package (``package-view/7``, review-protocol-v2.md section 4).
+"""The model-facing view of a review package (``package-view/8``, review-protocol-v2.md section 4).
 
 The stored package is hash-pinned and keeps every identity and every gap. A review cell is shown a *view* of
 it, built at cell time and never stored as an identity: labelled sections (``L`` lead, ``S`` source, ``K`` sink,
@@ -20,12 +20,14 @@ application assigns in a fixed order, so one package always yields the same labe
   hash-referenced ``gaps.jsonl`` (counted under ``files``); only gaps whose scope is the package, its function,
   build unit, file or sink are shown inline as ``X`` labels. Every stored gap is accounted: inline plus file.
 * The view has a byte budget. Rows are dropped from the least valuable section first, counted in ``omitted`` and
-  named by a ``truncated`` ``X`` label; ``expand`` (or the typed tools) reaches whatever was omitted.
+  named by a ``truncated`` ``X`` label. Every dropped row goes to ``omitted_rows.jsonl`` with its identity, as do
+  the campaign functions and entry points a hunt partition has no room for; ``expand`` pages through the file.
 * A hunt package references its unit's context once (``unit_context``, schema v7, T-5000) instead of embedding it.
   The view shows that reference (schema, hash, size and counts) under ``unit_context`` and writes the entries to
   the hash-referenced ``unit_context.jsonl`` (counted under ``files``, reachable with ``expand``) rather than
   rendering them as ``T`` and ``O`` rows. The identities stay citable: the label table knows every identity the
-  resolved package names.
+  resolved package names. A finding-lead package that had to leave context entries out references its complete
+  list the same way: the entries its body embeds are rows, and ``unit_context.jsonl`` lists all of them.
 
 Guard rows repeat what a ``guard_fact`` states (``review.fact_summary``); a view never says a guard is adequate.
 """
@@ -47,6 +49,8 @@ from appsec_review.debug_symbols.inlining import (
     MAX_COMPILED_DEBUG_RECORDS,
     build_compiled_debug_layouts,
 )
+from appsec_review.retrieval.short_rows import CONTEXT, line_bytes
+from appsec_review.review.context_rows import OwnLines, list_context
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.labels import LabelTable
@@ -65,7 +69,7 @@ from appsec_review.review.source_windows import (
 )
 
 VIEW_SCHEMA = "appsec-review/review-package-view/1"
-VIEW_RULE = "appsec-review/package-view/7"
+VIEW_RULE = "appsec-review/package-view/8"
 GAP_VIEW_RULE = "appsec-review/package-gap-view/1"
 PROTOCOL = "review-protocol/2"
 MAX_INLINE_GAPS = 12
@@ -81,8 +85,12 @@ TRIM_ORDER = ("other", "tags", "model", "memory", "corroboration", "callees", "c
               "ranges")
 UNIT_CONTEXT_FILE = "unit_context.jsonl"
 FUNCTION_SOURCE_FILE = "function_source.jsonl"
+OMITTED_ROWS_FILE = "omitted_rows.jsonl"
+# What only the package records about a context entry; its other fields are on the line and in the index.
+_RECORDED_ONLY_HERE = frozenset({"control_assessment", "document_navigation", "bounded_analysis"})
+_ROW_LABEL_BYTES = len('"label": "F12345", ') + len(", ")
 FUNCTION_SOURCE_LINES = 40
-_FILE_ROWS = ("gaps.jsonl", "corroborating_findings.jsonl", UNIT_CONTEXT_FILE, FUNCTION_SOURCE_FILE)
+_FILE_ROWS = ("gaps.jsonl", "corroborating_findings.jsonl", UNIT_CONTEXT_FILE, FUNCTION_SOURCE_FILE, OMITTED_ROWS_FILE)
 PEELF_DISSECTION_PRODUCER = "tool-exe-viewer:peelf_dissection/1"
 PEELF_DISSECTION_ROLE = "peelf_dissection"
 COMPILED_DEBUG_LAYOUT_ROLE = "compiled_debug_layout"
@@ -129,6 +137,10 @@ class PackageView:
     texts: Mapping[str, str] = field(default_factory=dict)   # X label -> the material gap it names
     compiled_debug_layouts: tuple[Mapping[str, Any], ...] = ()
     lookup_gaps: tuple[str, ...] = ()                    # evidence lookups that failed; for the job, not the model
+    own_lines: OwnLines = field(default_factory=dict)    # what the package is about: lists start with what is on it
+    # How ``unit_context.jsonl`` is listed (review/context_rows.py): one line per entry or group, and what there is.
+    context_lines: tuple[Mapping[str, Any], ...] = ()
+    context_totals: Mapping[str, Any] = field(default_factory=dict)
 
     def table(self, extra_known: Iterable[str] = ()) -> LabelTable:
         return LabelTable(self.labels, known=(*self.packaged_refs, *extra_known), texts=self.texts)
@@ -159,13 +171,76 @@ class PackageView:
     def view_sha256(self) -> str:
         return sha256_hex(dict(self.document))
 
-    def file_page(self, name: str, offset: int, limit: int) -> dict[str, Any] | None:
-        rows = self.files.get(name)
-        if rows is None:
-            return None
-        page = rows[offset:offset + limit]
-        return {"file": name, "offset": offset, "count": len(rows), "rows": list(page),
-                "next_offset": offset + len(page) if offset + len(page) < len(rows) else None}
+
+def page_of_rows(files: Mapping[str, Sequence[Mapping[str, Any]]], name: str, offset: int,
+                 max_bytes: int) -> dict[str, Any] | None:
+    """The rows of a package file from ``offset`` that fit ``max_bytes``, at least one; None for an unknown file."""
+    rows = files.get(name)
+    if rows is None:
+        return None
+    end, used = offset, 0
+    while end < len(rows):
+        used += len(file_bytes(rows[end:end + 1])) + 1
+        if used > max_bytes and end > offset:
+            break
+        end += 1
+    return {"file": name, "offset": offset, "count": len(rows), "rows": list(rows[offset:end]),
+            "next_offset": end if end < len(rows) else None}
+
+
+def context_lines_of(view: Any, name: Any) -> Sequence[Mapping[str, Any]] | None:
+    """The lines of the unit context, or the entries behind one of its group labels; None for anything else."""
+    lines = getattr(view, "context_lines", ())
+    if not lines or not isinstance(name, str):
+        return None
+    if name == UNIT_CONTEXT_FILE:
+        return lines
+    group = next((line for line in lines if "count" in line and line["label"] == name), None)
+    return None if group is None else \
+        view.files[UNIT_CONTEXT_FILE][group["start"]:group["start"] + group["count"]]
+
+
+def is_context_group(view: Any, name: Any) -> bool:
+    return name != UNIT_CONTEXT_FILE and context_lines_of(view, name) is not None
+
+
+def context_page(view: Any, name: str, offset: int, max_bytes: int) -> dict[str, Any] | None:
+    """The lines of such a list from ``offset`` that fit ``max_bytes`` as they are shown, at least one."""
+    lines = context_lines_of(view, name)
+    if lines is None:
+        return None
+    end, used = offset, 0
+    while end < len(lines):
+        used += line_bytes(lines[end], CONTEXT)
+        if used > max_bytes and end > offset:
+            break
+        end += 1
+    totals = view.context_totals if name == UNIT_CONTEXT_FILE else {"entries": len(lines)}
+    return {"file": name, "offset": offset, "count": len(lines), "rows": list(lines[offset:end]),
+            "next_offset": end if end < len(lines) else None,
+            "totals": dict(totals) if not offset else {key: totals[key] for key in ("entries", "lines") if key in totals}}
+
+
+def context_record(view: Any, ref: str) -> Mapping[str, Any] | None:
+    """The package's own record of a context entry, if it says more than the index and the entry's line do."""
+    rows = (getattr(view, "files", None) or {}).get(UNIT_CONTEXT_FILE, ())
+    return next((row for row in rows if row["ref"] == ref and not _RECORDED_ONLY_HERE.isdisjoint(row)), None)
+
+
+def own_lines_of(package: Mapping[str, Any], source: Iterable[Mapping[str, Any]],
+                 leads: Iterable[Mapping[str, Any]]) -> dict[str, tuple[tuple[int, int], ...]]:
+    """What a package is about, by file: the source it shows, its leads, the functions and entry points of its area."""
+    ranges: dict[str, list[tuple[int, int]]] = {}
+    for row in source:
+        first, _, last = str(row["lines"]).partition("-")
+        ranges.setdefault(str(row["path"]), []).append((int(first), int(last or first)))
+    area = package.get("campaign_listing") or package.get("campaign_area") or {}
+    for place in (*(lead["where"] for lead in leads), *area.get("functions", ()), *area.get("entry_points", ())):
+        if place.get("path"):
+            lines = ranges.setdefault(str(place["path"]), [])
+            if place.get("line"):
+                lines.append((int(place["line"]), int(place["line"])))
+    return {path: tuple(merge_ranges(lines)) for path, lines in sorted(ranges.items())}
 
 
 def file_bytes(rows: Sequence[Mapping[str, Any]]) -> bytes:
@@ -1747,24 +1822,60 @@ def _compiled_debug_view_fields(rec: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _gap_text(gap: Mapping[str, Any]) -> str:
-    return f"{gap.get('producer')}: {gap.get('state')}: {gap.get('reason')}"[:300]
+    return f"{gap.get('producer')}: {gap.get('state')}: {gap.get('reason')}"
 
 
-def campaign_view(campaign: Any) -> dict[str, Any] | None:
-    """The bounded view of a package's ``campaign_area``: names, paths and lines, never identities or prose beyond
-    the planner's mission."""
+def _inline_gap_text(gap: Mapping[str, Any]) -> tuple[str, bool]:
+    """The gap as the document states it, and whether that is all of it. What the package itself cut keeps its
+    whole text, because the text ends with the way to the rest."""
+    text = _gap_text(gap)
+    if len(text) <= 300 or gap.get("state") == "truncated":
+        return text, True
+    return f"{text[:300]} ... (whole text in gaps.jsonl)", False
+
+
+def campaign_view(campaign: Any, *, complete: bool = False) -> dict[str, Any] | None:
+    """The view of a package's ``campaign_area``: names, paths and lines, never identities or prose beyond the
+    planner's mission. The two lists are bounded unless ``complete``."""
     if not isinstance(campaign, Mapping):
         return None
+    bound = None if complete else 400
     return {"rule": str(campaign.get("rule", "")), "authority": "routing_context",
             "plan_id": str(campaign.get("plan_id", "")), "area_id": str(campaign.get("area_id", "")),
             "title": str(campaign.get("title", ""))[:120], "mission": str(campaign.get("mission", ""))[:1000],
             "weakness_classes": [str(item) for item in campaign.get("weakness_classes", ())][:8],
             "priority": int(campaign.get("priority", 0)), "agents": int(campaign.get("agents", 0)),
             "functions": [{"name": str(item.get("name", ""))[:160], "path": str(item.get("path", "")),
-                           "line": item.get("line")} for item in campaign.get("functions", ())][:400],
+                           "line": item.get("line")} for item in campaign.get("functions", ())][:bound],
             "entry_points": [{"path": item.get("path"), "line": item.get("line"),
                               "display": str(item.get("display", ""))[:120]}
-                             for item in campaign.get("entry_points", ())][:400]}
+                             for item in campaign.get("entry_points", ())][:bound]}
+
+
+def campaign_paths(package: Mapping[str, Any]) -> set[str]:
+    """The files of the campaign area, which a hunter may name in a locator whether or not a window shows them."""
+    area = package.get("campaign_listing") or package.get("campaign_area")
+    return {item["path"] for section in ("functions", "entry_points")
+            for item in (area.get(section, ()) if isinstance(area, Mapping) else ())
+            if isinstance(item.get("path"), str) and item["path"]}
+
+
+def campaign_rows_left_out(package: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The functions and entry points of the campaign area that ``campaign_view`` doesn't show."""
+    area = package.get("campaign_area")
+    if not isinstance(area, Mapping):
+        return []
+    listing = package.get("campaign_listing") or area
+    shown = campaign_view(area) or {}
+    left_out: list[dict[str, Any]] = []
+    for section, name in (("functions", "name"), ("entry_points", "display")):
+        items = listing.get(section, ())
+        inline = {(row["path"], row["line"], row[name]) for row in shown[section]}
+        whole = campaign_view({**area, section: items}, complete=True) or {}
+        left_out.extend(
+            {"section": f"campaign_{section}", **({"ref": item["identity"]} if item.get("identity") else {}), **row}
+            for item, row in zip(items, whole[section]) if (row["path"], row["line"], row[name]) not in inline)
+    return left_out
 
 
 _TOOL_OBS_PREFIX = "asr:tool_observation:"
@@ -1786,6 +1897,12 @@ def _has_tool_observation_ref(value: Any) -> bool:
     if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
         return any(_has_tool_observation_ref(item) for item in value)
     return False
+
+
+def _without_scanner_route(gap: Mapping[str, Any]) -> dict[str, Any]:
+    """The gap without the clauses that send the reader to a scanner lookup."""
+    clauses = [clause for clause in str(gap.get("reason", "")).split("; ") if "tool_observation" not in clause]
+    return {**gap, "reason": "; ".join(clauses)}
 
 
 def _sanitize_package_for_blind_view(package: Mapping[str, Any]) -> dict[str, Any]:
@@ -1829,6 +1946,11 @@ def _sanitize_package_for_blind_view(package: Mapping[str, Any]) -> dict[str, An
             }
             clean_context.append(clean_entry)
         sanitized["context"] = clean_context
+    if "embedded_context" in sanitized:
+        sanitized["embedded_context"] = [
+            item for item in sanitized["embedded_context"] if not _has_tool_observation_ref(item)]
+    if "coverage_gaps" in sanitized:
+        sanitized["coverage_gaps"] = [_without_scanner_route(gap) for gap in sanitized["coverage_gaps"]]
     if isinstance(sanitized.get("neighborhood"), Mapping):
         nb = dict(sanitized["neighborhood"])
         nb["corroboration"] = []
@@ -1900,6 +2022,10 @@ def build_view(
     granted_entity_ids = set((raw_package.get("retrieval") or {}).get("entity_ids") or ())
     if scanner_blind:
         package = _sanitize_package_for_blind_view(package)
+    listed = package.get("context", ())
+    embedded = ({(role, ref) for role, ref in package["embedded_context"]} if "embedded_context" in package else None)
+    if embedded is not None:
+        package = {**package, "context": [entry for entry in listed if (entry["role"], entry["id"]) in embedded]}
     builder = _Builder(package, core, limits)
     nb = builder.neighborhood
     leads = builder.leads()
@@ -1913,11 +2039,13 @@ def build_view(
     neighborhood_refs |= {nb["build"]["ref"]} if nb.get("build") else set()
     neighborhood_refs |= {nb["function"]["symbol"]} if nb.get("function") else set()
     lead_refs = {lead["ref"] for lead in leads}
-    # A hunt package's context is unit-wide and referenced once (T-5000): it goes to a file, not into rows.
+    # A hunt package's context is unit-wide and referenced once (T-5000): it goes to a file, not into rows. Of a
+    # lead package's complete list, the entries the body embeds are rows as well.
     unit_reference = package.get("unit_context") if isinstance(package.get("unit_context"), Mapping) else None
     unit_facets = package.get("unit_facets") if isinstance(package.get("unit_facets"), Mapping) else None
+    tag_names = {identity: row["tag"] for row in (unit_facets or {}).get("tags", ()) for identity in row["entity_ids"]}
     tag_refs, memory, other, unit_rows = [], [], [], []
-    for entry in package.get("context", ()):
+    for entry in listed:
         ref, role = entry["id"], entry["role"]
         if ref in neighborhood_refs or ref in lead_refs:
             continue
@@ -1941,11 +2069,15 @@ def build_view(
                 raise IntegrityError("bounded-check package context no longer resolves to its accepted result")
             bounded = {"bounded_analysis": bounded_summary(found[0]["payload"])}
         if unit_reference is not None:
-            unit_rows.append({"ref": ref, "role": role, "kind": entry["kind"],
+            tag = entry.get("tag") or tag_names.get(ref)
+            unit_rows.append({"ref": ref, "role": role, "kind": entry["kind"], **({"tag": tag} if tag else {}),
+                              **{key: entry[key] for key in ("name", "path", "line", "end_line") if key in entry},
                               **navigation, **bounded,
                               **({"control_assessment": entry["control_assessment"]}
                                  if entry.get("control_assessment") is not None else {})})
-        elif entry["kind"] == "tag_assignment":
+            if embedded is None or (role, ref) not in embedded:
+                continue
+        if entry["kind"] == "tag_assignment":
             tag_refs.append(ref)
         elif role in {"points_to", "indirect_call", "memory_object"}:
             memory.append({"ref": ref, "role": role, "kind": entry["kind"]})
@@ -1955,6 +2087,9 @@ def build_view(
                           **({"control_assessment": entry["control_assessment"]}
                              if entry.get("control_assessment") is not None else {})})
 
+    own_lines = own_lines_of(package, source, leads)
+    context_listing = list_context(unit_rows, own_lines)
+    unit_rows = list(context_listing.rows)
     if scanner_blind and unit_reference is not None:
         if not unit_rows:
             unit_reference = None
@@ -2072,14 +2207,27 @@ def build_view(
     for gap in package.get("coverage_gaps", ()):
         (material if is_material_gap(gap, partition_key=partition_key, unit_key=unit_key, terms=terms)
          else file_gaps).append(gap)
-    inline_gaps = [_gap_text(gap) for gap in material[:MAX_INLINE_GAPS]]
+    inline_gaps = [_inline_gap_text(gap)[0] for gap in material[:MAX_INLINE_GAPS]]
     file_gaps.extend(material[MAX_INLINE_GAPS:])
+    clipped_gaps = [gap for gap in material[:MAX_INLINE_GAPS] if not _inline_gap_text(gap)[1]]
     local_gaps = list(source_gaps)
     if nb.get("build") is None and package.get("kind") == "finding_lead":
         pass                                      # a missing build summary is already a stored build_provenance gap
     omitted: dict[str, int] = {}
+    omitted_rows = campaign_rows_left_out(package)
 
     texts: dict[str, str] = {}
+
+    def side_file(items: Sequence[Mapping[str, Any]]) -> tuple[tuple[Mapping[str, Any], ...], dict[str, Any]]:
+        data = file_bytes(items)
+        return tuple(items), {"count": len(items), "bytes": len(data), "sha256": sha256_hex(data.decode("utf-8"))}
+
+    # Rows taken out of the view go to omitted_rows.jsonl; these files stay the same whatever is taken out.
+    unchanged = {name: side_file(items) for name, items in (
+        ("gaps.jsonl", [*clipped_gaps, *file_gaps]), (UNIT_CONTEXT_FILE, unit_rows),
+        (FUNCTION_SOURCE_FILE, builder.function_source)) if items}
+    if UNIT_CONTEXT_FILE in unchanged:
+        unchanged[UNIT_CONTEXT_FILE][1]["lines"] = len(context_listing.lines)
 
     def render() -> tuple[dict[str, Any], dict[str, str], dict[str, tuple[Mapping[str, Any], ...]]]:
         labels: dict[str, str] = {}
@@ -2185,7 +2333,7 @@ def build_view(
         dropped = {key: value for key, value in omitted.items() if value}
         if dropped:
             gap_texts.append("view byte budget: omitted " + ", ".join(f"{key}={value}" for key, value in sorted(dropped.items()))
-                         + "; evidence rows remain reachable with expand; routing context remains in the stored package")
+                         + ("; omitted_rows.jsonl lists them" if set(dropped) - {"control_assessment"} else ""))
         material_rows = []
         for item in gap_texts:
             marker = label("X", None)
@@ -2194,12 +2342,10 @@ def build_view(
         corroborating_rows = [dict(item) for item in inline_rest]
         files: dict[str, tuple[Mapping[str, Any], ...]] = {}
         file_index: dict[str, Any] = {}
-        for name, items in (("gaps.jsonl", file_gaps), ("corroborating_findings.jsonl", corroborating_rows),
-                            (UNIT_CONTEXT_FILE, unit_rows), (FUNCTION_SOURCE_FILE, builder.function_source)):
-            if items:
-                files[name] = tuple(items)
-                data = file_bytes(items)
-                file_index[name] = {"count": len(items), "bytes": len(data), "sha256": sha256_hex(data.decode("utf-8"))}
+        changing = {name: side_file(items) for name, items in (
+            ("corroborating_findings.jsonl", corroborating_rows), (OMITTED_ROWS_FILE, omitted_rows)) if items}
+        for name, (items, entry) in (unchanged | changing).items():
+            files[name], file_index[name] = items, entry
         document: dict[str, Any] = {
             "schema": VIEW_SCHEMA, "rule": VIEW_RULE, "protocol": PROTOCOL, "kind": package.get("kind"),
             "lane": package.get("lane"), "lead_family": package.get("lead_family"),
@@ -2224,7 +2370,7 @@ def build_view(
                         "target_classes": list(unit_facets.get("target_classes", ())),
                         "obligations": [{"obligation": item["obligation"], "basis_tags": list(item["basis_tags"])}
                                         for item in unit_facets.get("obligations", ())]}
-                       if unit_facets else None),
+                       if unit_facets and package.get("kind") == "hunt" else None),
             # The hunting campaign plan's area record of a hunt package (hunting-campaign/1, review/hunt_plan.py):
             # the mission and weakness classes the planner set and the functions and entry points of this unit it
             # assigned. Routing context, never evidence; null on a finding-lead view or a rank-selected unit.
@@ -2240,37 +2386,48 @@ def build_view(
             }
         return document, labels, files
 
+    def take_out(excess: int) -> bool:
+        """Take rows out, the section least needed first, until they are worth ``excess`` bytes of the view.
+
+        A row counts with at least what it takes in the view, so that none is taken out that could have stayed.
+        """
+        taken: list[dict[str, Any]] = []
+        while excess > 0:
+            section = next((name for name in TRIM_ORDER
+                            if rows[name] or (name == "memory" and build_debug_items)), None)
+            if section is None:
+                break
+            if section == "memory" and build_debug_items:
+                ref, fields = build_debug_items.pop()
+                section, item = "compiled_debug_layouts", {"ref": ref, **fields}
+            else:
+                last = rows[section].pop()
+                item = last if isinstance(last, Mapping) else {"ref": last}
+            taken.append({"section": section, **item})
+            omitted[section] = omitted.get(section, 0) + 1
+            excess -= len(json.dumps(item, ensure_ascii=False).encode("utf-8")) + _ROW_LABEL_BYTES
+        omitted_rows[:0] = reversed(taken)
+        return bool(taken)
+
     control_tier = 0
     has_lead_control = any(isinstance(lead.get("control_assessment"), Mapping) for lead in leads) or any(
         isinstance(item.get("control_assessment"), Mapping) for item in rows["other"]
     )
     while True:
         document, labels, files = render()
-        if len(json.dumps(document, sort_keys=True, ensure_ascii=False).encode("utf-8")) <= limits.max_bytes:
+        excess = len(json.dumps(document, sort_keys=True, ensure_ascii=False).encode("utf-8")) - limits.max_bytes
+        if excess <= 0:
             break
         if has_lead_control and control_tier < MAX_CONTROL_ASSESSMENT_TIER:
             control_tier += 1
             omitted["control_assessment"] = control_tier
-            continue
-        for section in TRIM_ORDER:
-            if section == "memory" and build_debug_items:
-                build_debug_items.pop()
-                omitted["compiled_debug_layouts"] = omitted.get("compiled_debug_layouts", 0) + 1
-                break
-            if rows[section]:
-                rows[section].pop()
-                omitted[section] = omitted.get(section, 0) + 1
-                break
-        else:
-            if has_lead_control and control_tier < MAX_CONTROL_ASSESSMENT_TIER:
-                control_tier += 1
-                omitted["control_assessment"] = control_tier
-                continue
+        elif not take_out(excess):
             document["omitted"] = {**document["omitted"], "view_over_budget": True}
             break
     validate_schema(VIEW_SCHEMA_FILE, document, "package view")
     return PackageView(
-        document=document, labels=labels, files=files, locator_paths=frozenset(builder.locator_paths),
+        document=document, labels=labels, files=files,
+        locator_paths=frozenset(builder.locator_paths | campaign_paths(package)),
         lead_refs=tuple(lead["ref"] for lead in leads), texts=dict(texts),
         packaged_refs=frozenset({
             *(package.get("retrieval") or {}).get("entity_ids", ()),
@@ -2282,6 +2439,7 @@ def build_view(
         }),
         compiled_debug_layouts=tuple(compiled_layouts),
         lookup_gaps=tuple(dict.fromkeys(builder.lookup_gaps)),
+        own_lines=own_lines, context_lines=context_listing.lines, context_totals=context_listing.totals,
     )
 
 

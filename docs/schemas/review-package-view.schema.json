@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://appsec-review.local/schemas/review-package-view.schema.json",
-  "title": "Review package view (package-view/7; reads /4, /5 and /6)",
+  "title": "Review package view (package-view/8; reads /4 to /7)",
   "description": "The labelled, budgeted, model-facing view of a stored review package (review/package_view.py, review-protocol-v2.md section 4). Built at cell time and never stored as an identity; build_view validates every view against this schema. Persona and stack profile are routing fields the caller sets per cell.",
   "type": "object",
   "additionalProperties": false,
@@ -12,7 +12,8 @@
   "properties": {
     "schema": {"const": "appsec-review/review-package-view/1"},
     "rule": {"enum": ["appsec-review/package-view/4", "appsec-review/package-view/5",
-                      "appsec-review/package-view/6", "appsec-review/package-view/7"]},
+                      "appsec-review/package-view/6", "appsec-review/package-view/7",
+                      "appsec-review/package-view/8"]},
     "protocol": {"const": "review-protocol/2"},
     "kind": {"type": ["string", "null"]},
     "lane": {"type": ["string", "null"]},
@@ -91,7 +92,7 @@
     "files": {
       "type": "object",
       "propertyNames": {"enum": ["gaps.jsonl", "corroborating_findings.jsonl", "unit_context.jsonl",
-                                 "function_source.jsonl"]},
+                                 "function_source.jsonl", "omitted_rows.jsonl"]},
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
@@ -99,6 +100,7 @@
         "properties": {
           "count": {"type": "integer", "minimum": 1},
           "bytes": {"type": "integer", "minimum": 1},
+          "lines": {"description": "Lines the list has when it is read: entries about other files share one per kind or tag and file.", "type": "integer", "minimum": 1},
           "sha256": {"$ref": "#/$defs/sha"}
         }
       }
@@ -164,7 +166,7 @@
     "graph_families": {"type": "array", "items": {"type": "string"}},
     "truncation": {"type": ["object", "null"]},
     "unit_context": {
-      "description": "Hunt packages (package-view/6, T-5000): the unit context the package references instead of embedding. Its entries are not rendered as T and O rows; they are reachable with expand on the unit_context.jsonl file, whose count, bytes and sha256 are under files. null on a finding-lead view.",
+      "description": "The context document the package references. The entries of a hunt package (package-view/6, T-5000) are not rendered as T and O rows; a finding-lead package (package-view/8) shows those its body embeds. All of them are reachable with expand on the unit_context.jsonl file, whose count, bytes and sha256 are under files. null on a finding-lead view that shows everything.",
       "oneOf": [
         {"type": "null"},
         {

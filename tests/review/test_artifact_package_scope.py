@@ -201,6 +201,35 @@ def test_missing_link_provenance_is_unknown_not_unused(artifact_run):
     assert any("build command is unknown" in gap.reason for gap in gaps)
 
 
+def test_a_gap_that_holds_for_many_build_records_is_one_gap_with_their_number(artifact_run) -> None:
+    _, scope, ids, _ = artifact_run
+    lead = next(lead for lead in collect_leads(scope).leads if lead.observation_id == ids["blint"])
+    context = ArtifactContext(scope)
+    fact, = context.commands[ids["compile"]]
+    action = context.entities[ids["compile"]]
+    producing = next(row for row in context.relations[ids["dll"]] if row["kind"] == "GENERATED_FROM")
+    many = [f"asr:build_action:{number:064x}" for number in range(100)]
+    for number, identity in enumerate(many[:90]):          # the last ten are not in the index
+        context.entities[identity] = {**action, "identity": identity}
+        if number >= 30:
+            context.commands[identity] = [{**fact, "identity": f"asr:precomputed_fact:{number:064x}", "payload": {
+                **fact["payload"], "gaps": ["response file was not recorded"]}}]
+    context.relations[ids["dll"]] = [{**producing, "target_id": identity} for identity in many]
+
+    [record], entries, gaps = context.for_lead(lead, limit=64)
+    reasons = {(gap.state, gap.reason) for gap in gaps if gap.producer == "artifact_provenance"}
+    assert len(record["provenance"]) + record["provenance_omitted"] == 100
+    assert {*many[:90], *(f"asr:precomputed_fact:{number:064x}" for number in range(30, 90))} <= {e.id for e in entries}
+    assert {reason for reason in reasons if "of 100 related" in reason[1]} == {
+        ("ambiguous", "producer mapping is ambiguous (90 of 100 related build/link records)"),
+        ("partial", "response file was not recorded (60 of 100 related build/link records)"),
+        ("unavailable", f"accepted GENERATED_FROM endpoints are unavailable, the first is {many[90]} "
+                        "(10 of 100 related build/link records)"),
+        ("unavailable", "safe command tokens unavailable for accepted build actions; the context entries with role "
+                        "build name them (30 of 100 related build/link records)")}
+    assert len(reasons) == 6          # these four, the omitted records and the missing link use
+
+
 def test_hunt_size_probe_includes_continuation_and_partition_local_artifacts(artifact_run, monkeypatch):
     from appsec_review.review.packages import _Assembler
     _, scope, ids, _ = artifact_run

@@ -855,7 +855,7 @@
     },
     "label": {
       "type": "string",
-      "pattern": "^([A-Z][0-9]{1,4}|asr:[a-z][a-z0-9_]*:[0-9a-f]{64})$",
+      "pattern": "^([A-Z][0-9]+|asr:[a-z][a-z0-9_]*:[0-9a-f]{64})$",
       "description": "A cell-local evidence label (L1, K2, G1, Q7) or an identity the cell received."
     },
     "labels": {

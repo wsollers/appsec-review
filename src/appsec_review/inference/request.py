@@ -157,10 +157,10 @@ def _reviewer_protocol(protocol: dict[str, Any], card: Mapping[str, Any], capabi
         protocol["actions"] = ["final"]
         return
     if "find" in card["operations"] and capability["indexes"]:
-        example = next(({"kind": r["find_kinds"][0], "indexes": [r["name"].removeprefix("index/")], "limit": 1}
+        example = next(({"kind": r["find_kinds"][0], "indexes": [r["name"].removeprefix("index/")]}
                         for r in card["datasets"] if r.get("find_kinds")), None)
         if example is None and capability.get("entities"):
-            example = {"identity": capability["entities"][0], "limit": 1}
+            example = {"identity": capability["entities"][0]}
         if example:
             protocol["request_example"] = {"tool": "find", "parameters": example}
     protocol["request_rule"] = ('For a retrieval turn return {"action":"retrieve","requests":[...]} as JSON; each '

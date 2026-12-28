@@ -12,32 +12,36 @@ Shard contract read here (published by ``job_code_graph_index``): one ``graph`` 
 """
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import ExitStack, closing, contextmanager
 import json
 import sqlite3
-from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping
+import sys
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping
 
 from appsec_review.graph.contract import (
     DEPTH_MODES, GRAPH_INDEX, MAX_TOOL_DEPTH, MAX_TOOL_LIMIT, MODE_FAMILY, MODE_SUBJECT_KINDS, QUERY_CODE_GRAPH,
     SINK_CLASS_MODES, SOURCE_CLASS_MODES, Dispatch, Family, GraphSettings, GuardState, Mode, SinkClass, SourceClass,
 )
-from appsec_review.retrieval._query_work import _QUERY, read_packed
+from appsec_review.retrieval._query_work import _QUERY, RequestError, read_packed
 from appsec_review.retrieval.cpg_index import (
     ALTERNATE_CPG_SHARD_ID, DiskCpgView, GraphLookupUnavailable, alternate_cpg_shards, open_graph_lookup,
 )
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity, RelationKind, normalize_relative_path
 from appsec_review.retrieval.router import deep_clone_json, summarize_shard_coverage_gaps
+from appsec_review.retrieval.short_rows import SHORT_MODES, UNRESOLVED_CANDIDATE, full_bytes, line_bytes
 
 if TYPE_CHECKING:  # pragma: no cover
     from appsec_review.retrieval.core import RetrievalCore
 
 TOOL_RULE = "query-code-graph/1"
 _BASE = "SELECT e.*, l.*, {sort} AS sort_key FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity WHERE "
+_KEYS = "SELECT e.identity, {sort} AS sort_key FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity WHERE "
 _GUARD_ORDER = "CASE json_extract(e.payload_json, '$.result.guard_state') " + " ".join(
     f"WHEN '{state.value}' THEN {rank}" for rank, state in enumerate(GuardState)) + f" ELSE {len(GuardState)} END"
 _LAST = 2_147_483_647
 _LISTED = "IN (SELECT value FROM json_each(?))"
-UNRESOLVED_CANDIDATE = "unresolved_indirect_candidate"
+_BUILT_AT_ONCE = 100
 _SORT = {
     Mode.PATHS: f"COALESCE(CAST(json_extract(e.payload_json, '$.result.hop_count') AS INTEGER), {_LAST})",
     Mode.GUARDS: _GUARD_ORDER,
@@ -140,6 +144,7 @@ class _GraphQuery:
         self.subject, self.subject_kind = subject, LogicalIdentity.parse(subject).kind
         self.depth, self.sink_class, self.source_class = depth, sink_class, source_class
         self.gaps: list[str] = []
+        self.totals: dict[str, Any] | None = None
         # The graph's own symbols for the subject, each with how it was matched (None: the subject itself).
         self.symbols: dict[str, dict[str, Any] | None] = {subject: None}
 
@@ -269,8 +274,12 @@ class _GraphQuery:
         return item
 
     # -- run ------------------------------------------------------------------------------------
-    def run(self, deadline: float, offset: int, limit: int) -> tuple:
-        bound = offset + limit + 1
+    def run(self, deadline: float, offset: int, limit: int, page_bytes: int | None = None,
+            page_rows: int | None = None) -> tuple:
+        """One page: ``limit`` rows, or, for a review cell, as many rows as fill ``page_bytes``."""
+        by_bytes = page_bytes is not None or page_rows is not None
+        # The order of the rows does not depend on the bound, so a page filled by bytes continues any other page.
+        bound = sys.maxsize if by_bytes else offset + limit + 1
         all_graph_shards = self._shards()
         family_shards = self._shards(self.family)
         router = self.core._router
@@ -333,9 +342,14 @@ class _GraphQuery:
                     family_dbs.append((shard, ensure_open(shard)))
             truncated = False
             wanted = slice(offset, offset + limit)  # Only the rows of the requested page are built.
+
+            def built(rows: list, build: Callable[[list], list[dict[str, Any]]]) -> list[dict[str, Any]]:
+                return self._filled(rows, build, offset, page_bytes, page_rows) if by_bytes else build(rows[wanted])
+
             if self.mode in DEPTH_MODES:
                 rows, truncated = self._closure(family_dbs, deadline, bound)
-                page = self._site_rows(family_dbs, rows[wanted], deadline)
+                page = built(rows, lambda sites: self._site_rows(family_dbs, sites, deadline))
+                self.totals = _totals(rows)
             elif self.mode is Mode.SARIF_PATH:
                 # Broken correlations hang on the sink_site (no path joins the flow's endpoints).
                 sink_dbs = [
@@ -346,13 +360,15 @@ class _GraphQuery:
                     and (not use_router_cache or bool(prof.entity_kinds) or bool(prof.edge_relations))
                 ]
                 rows = self._sarif(family_dbs + sink_dbs, deadline, bound)
-                page = rows[wanted]
+                page = built(rows, list)
             else:
                 rows = self._select(family_dbs, deadline, bound)
-                page = [self._row(row, shard) for row, shard in rows[wanted]]
-        has_more = len(rows) > offset + limit
+                page = built(rows, lambda sites: self._site_rows(family_dbs, sites, deadline))
+                self.totals = {"rows": len(rows)}
+        has_more = len(rows) > offset + len(page)
         if has_more:
             truncated = True
+        if has_more and not by_bytes:
             self.gaps.append(f"query_code_graph result limit {limit} reached; further {self.family.value} rows are "
                              "available through the cursor")
         if not rows and family_shards and coverage and all(status == "complete" for _, status, _ in coverage):
@@ -360,6 +376,21 @@ class _GraphQuery:
                 f"no {self.family.value} row for this subject within the catalog, bounds and model coverage of the "
                 "accepted graph export; absence is a gap, not evidence that none exists")
         return page, self.gaps, has_more, offset, truncated
+
+    def _filled(self, rows: list, build: Callable[[list], list[dict[str, Any]]], offset: int,
+                page_bytes: int | None, page_rows: int | None) -> list[dict[str, Any]]:
+        """The rows from ``offset`` on that fit; always one, so that a list can never stand still."""
+        mode = self.mode.value
+        page: list[dict[str, Any]] = []
+        used = 0
+        for start in range(offset, len(rows), _BUILT_AT_ONCE):
+            for row in build(rows[start:start + _BUILT_AT_ONCE]):
+                used += line_bytes(row, mode) if mode in SHORT_MODES else full_bytes(row)
+                if page and ((page_bytes is not None and used > page_bytes)
+                             or (page_rows is not None and len(page) >= page_rows)):
+                    return page
+                page.append(row)
+        return page
 
     # -- subject-scoped selection ---------------------------------------------------------------
     def _subject_clause(self) -> tuple[str, list[Any]] | None:
@@ -427,7 +458,7 @@ class _GraphQuery:
             return None
         return str(location["path"])
 
-    def _select(self, databases, deadline: float, bound: int) -> list[tuple[sqlite3.Row, Mapping[str, Any]]]:
+    def _select(self, databases, deadline: float, bound: int) -> list[_Site]:
         clause = self._subject_clause()
         if clause is None:
             return []
@@ -441,16 +472,15 @@ class _GraphQuery:
             if value is not None:
                 conditions.append("json_extract(e.payload_json, ?) = ?")
                 values.extend((field[self.mode], value))
-        sql = (_BASE.format(sort=_SORT.get(self.mode, "0")) + " AND ".join(conditions)
+        sql = (_KEYS.format(sort=_SORT.get(self.mode, "0")) + " AND ".join(conditions)
                + " ORDER BY sort_key, e.identity LIMIT ?")
-        found: list[tuple[int, str, str, sqlite3.Row, Mapping[str, Any]]] = []
-        for shard, database in databases:
+        found: list[tuple[int, str, str, int]] = []
+        for position, (shard, database) in enumerate(databases):
             self.core._check_deadline(deadline)
             shard_id = str(shard.get("shard_id", "default"))
-            found.extend((int(row["sort_key"]), row["identity"], shard_id, row, shard)
+            found.extend((int(row["sort_key"]), row["identity"], shard_id, position)
                          for row in database.execute(sql, [*values, bound]))
-        found.sort(key=lambda item: item[:3])
-        return [item[3:] for item in found[:bound]]
+        return [(identity, position, {}) for _, identity, _, position in sorted(found)[:bound]]
 
     # -- SARIF correlation ----------------------------------------------------------------------
     def _sarif(self, databases, deadline: float, bound: int) -> list[dict[str, Any]]:
@@ -607,14 +637,14 @@ class _GraphQuery:
         return rows, False, touched
 
     def _site_rows(self, databases, sites: list[_Site], deadline: float) -> list[dict[str, Any]]:
-        stored: dict[str, sqlite3.Row] = {}
+        stored: dict[tuple[int, str], sqlite3.Row] = {}
         for position, (_, database) in enumerate(databases):
             wanted = [site for site, at, _ in sites if at == position]
             if wanted:
                 self.core._check_deadline(deadline)
                 for row in database.execute(_BASE.format(sort="0") + f"e.identity {_LISTED}", (json.dumps(wanted),)):
-                    stored[row["identity"]] = row
-        return [self._row(stored[site], databases[position][0], **extra) for site, position, extra in sites]
+                    stored[position, row["identity"]] = row
+        return [self._row(stored[position, site], databases[position][0], **extra) for site, position, extra in sites]
 
     def _neighbors(self, databases, sites: Mapping[str, int], deadline: float) -> dict[str, set[str]]:
         """The next frontier symbol(s) of each call site: its caller (callers) or callee (callees)."""
@@ -660,6 +690,13 @@ def indirect_call_sites(core: "RetrievalCore", shard: Mapping[str, Any], databas
     return core._router.indirect_call_sites(_shard_key(shard), read)
 
 
+def _totals(rows: list[_Site]) -> dict[str, Any]:
+    """How many rows the whole list has at each depth, and how many of its calls have an unknown target."""
+    depths = Counter(extra["depth"] for _, _, extra in rows if extra.get("closure_role") != UNRESOLVED_CANDIDATE)
+    return {"rows": len(rows), "by_depth": {str(depth): depths[depth] for depth in sorted(depths)},
+            "unknown_target": len(rows) - sum(depths.values())}
+
+
 def _is_symbol(value: str) -> bool:
     try:
         return LogicalIdentity.parse(value).kind is EntityKind.SYMBOL
@@ -669,28 +706,37 @@ def _is_symbol(value: str) -> bool:
 
 def query_code_graph(core: "RetrievalCore", settings: GraphSettings, *, mode: str, subject: str,
                      depth: int | None = None, sink_class: str | None = None, source_class: str | None = None,
-                     limit: int = 20, cursor: str | None = None) -> dict[str, Any]:
-    """Run one ``query_code_graph`` request against ``core``'s accepted manifest."""
+                     limit: int = 20, cursor: str | None = None, _cell_bytes: int | None = None,
+                     _cell_rows: int | None = None) -> dict[str, Any]:
+    """Run one ``query_code_graph`` request against ``core``'s accepted manifest.
+
+    A review cell asks for a page of ``_cell_bytes`` bytes, or of ``_cell_rows`` rows, instead of ``limit`` rows. Only
+    the application sets these. The answer then also has ``list_totals``; its cursor continues at any page size.
+    """
     error = request_error({"mode": mode, "subject": subject, "depth": depth, "sink_class": sink_class,
                            "source_class": source_class})
     if error:
-        raise ValueError(f"schema_violation: {error}")
+        raise RequestError(f"schema_violation: {error}")
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= min(MAX_TOOL_LIMIT,
                                                                                           core.limits.max_results):
-        raise ValueError("result limit exceeds bound")
+        raise RequestError("result limit exceeds bound")
     parsed = Mode(mode)
     if parsed in DEPTH_MODES:
         cap = min(MAX_TOOL_DEPTH, settings.max_call_depth, core.limits.max_depth)
         depth = 1 if depth is None else depth
         if not 1 <= depth <= cap:
-            raise ValueError(f"depth exceeds bound {cap}")
+            raise RequestError(f"depth exceeds bound {cap}")
     parameters = {"mode": parsed.value, "subject": subject, "depth": depth, "sink_class": sink_class,
                   "source_class": source_class, "limit": limit, "cursor": cursor}
     request_hash = core._request_hash(QUERY_CODE_GRAPH, parameters)
     offset = core._offset(cursor, request_hash)
     query = _GraphQuery(core, settings, mode=parsed, subject=subject, depth=depth, sink_class=sink_class,
                         source_class=source_class)
-    return core._execute(QUERY_CODE_GRAPH, parameters, lambda deadline: query.run(deadline, offset, limit))
+    response = core._execute(QUERY_CODE_GRAPH, parameters, lambda deadline: query.run(
+        deadline, offset, limit, _cell_bytes, _cell_rows))
+    if (_cell_bytes is not None or _cell_rows is not None) and query.totals is not None:
+        response["list_totals"] = query.totals
+    return response
 
 
 QUERY_CPG_SLICE = "query_cpg_slice"
@@ -749,24 +795,24 @@ def query_cpg_slice(
     )
 
     if direction not in {"backward", "forward"}:
-        raise ValueError("schema_violation: direction must be 'backward' or 'forward'")
+        raise RequestError("schema_violation: direction must be 'backward' or 'forward'")
     if isinstance(max_depth, bool) or not isinstance(max_depth, int) or not 1 <= max_depth <= 16:
-        raise ValueError("schema_violation: max_depth must be an integer between 1 and 16")
+        raise RequestError("schema_violation: max_depth must be an integer between 1 and 16")
     if criterion_node_id is None and path is None and line is None and function_name is None:
-        raise ValueError(
+        raise RequestError(
             "schema_violation: query_cpg_slice requires criterion_node_id, path, line, or function_name"
         )
     if line is not None and (isinstance(line, bool) or not isinstance(line, int) or line < 1):
-        raise ValueError("schema_violation: line must be an integer >= 1")
+        raise RequestError("schema_violation: line must be an integer >= 1")
     norm_path = normalize_relative_path(path) if path is not None else None
     kinds_tuple = tuple(sorted({str(k) for k in edge_kinds})) if edge_kinds is not None else None
     if kinds_tuple is not None:
         bad = [k for k in kinds_tuple if k not in CPG_EDGE_KINDS]
         if bad:
-            raise ValueError("schema_violation: unknown edge_kinds: " + ", ".join(bad))
+            raise RequestError("schema_violation: unknown edge_kinds: " + ", ".join(bad))
     cap = min(MAX_TOOL_LIMIT, core.limits.max_results)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= cap:
-        raise ValueError("result limit exceeds bound")
+        raise RequestError("result limit exceeds bound")
 
     parameters = {
         "criterion_node_id": criterion_node_id,
@@ -849,10 +895,10 @@ def query_call_paths(
     )
 
     if isinstance(max_hops, bool) or not isinstance(max_hops, int) or not 1 <= max_hops <= 16:
-        raise ValueError("schema_violation: max_hops must be an integer between 1 and 16")
+        raise RequestError("schema_violation: max_hops must be an integer between 1 and 16")
     cap = min(MAX_TOOL_LIMIT, core.limits.max_results)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= cap:
-        raise ValueError("result limit exceeds bound")
+        raise RequestError("result limit exceeds bound")
 
     parameters = {
         "source": source,

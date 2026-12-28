@@ -233,9 +233,11 @@ def test_partitioned_hunt_menus_cover_every_lead_exactly_once(fixture) -> None:
 
 def test_context_and_byte_bounds_create_truncation_gaps_or_split_partitions(scope, assembly) -> None:
     capped = assemble_packages(scope, PackageSettings(max_context_entries=1))
-    truncated = [item.resolved() for item in capped.packages if item.document()["truncation"]["omitted_context"]]
+    truncated = [item for item in capped.packages if item.document()["truncation"]["omitted_context"]]
     assert truncated
-    for document in truncated:
+    for package in truncated:
+        # A lead package's body embeds the capped entries, a hunt package only references its unit's.
+        document = package.resolved() if package.kind == "hunt" else package.document()
         # Neighborhood rows are bounded by the code-graph settings, not by ``max_context_entries``.
         neighborhood = document["neighborhood"]
         refs = {row["ref"] for name in ("sinks", "ranges", "guards", "callers", "callees", "flows", "entries",

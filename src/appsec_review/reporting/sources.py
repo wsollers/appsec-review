@@ -329,14 +329,30 @@ class RunReader:
                 direct = attempt_dir / "out" / "assembled_review_packages" / "packages" / f"{package_id}.json"
                 candidates = [direct] if direct.is_file() else sorted(attempt_dir.glob(f"**/packages/{package_id}.json"))
                 for path in candidates:
-                    value = self.read_json(path, f"assembled package {package_id[:24]}")
-                    if isinstance(value, dict):
+                    value = self._merged_package(path, package_id)
+                    if value is not None:
                         return path, value
         for path in sorted(self.data.glob(f"jobs/{JOB}/attempts/*/steps/packages/tasks/*/assembly/packages/{package_id}.json")):
-            value = self.read_json(path, f"assembled package {package_id[:24]}")
-            if isinstance(value, dict):
+            value = self._merged_package(path, package_id)
+            if value is not None:
                 return path, value
         return None
+
+    def _merged_package(self, path: Path, package_id: str) -> dict[str, Any] | None:
+        """The package with the context document it references; as stored when that document can't be read."""
+        value = self.read_json(path, f"assembled package {package_id[:24]}")
+        if not isinstance(value, dict):
+            return None
+        if not isinstance(value.get("unit_context"), Mapping):
+            return value
+        # The review package imports this module.
+        from appsec_review.review.models import IntegrityError
+        from appsec_review.review.packages import resolve_package_document
+        try:
+            return resolve_package_document(path)
+        except (OSError, ValueError, KeyError, IntegrityError) as error:
+            self.gap(f"assembled package {package_id[:24]}: its context document is unreadable ({type(error).__name__})")
+            return value
 
     def review_package(self, package_id: str) -> tuple[Path, dict[str, Any]] | None:
         if not _SAFE_SEGMENT.match(package_id):

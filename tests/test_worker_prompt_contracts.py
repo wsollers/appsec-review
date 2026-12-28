@@ -244,7 +244,7 @@ def test_review_turn_catalog_is_standalone_and_resets_on_schema_change(tmp_path)
     signatures = {sig["name"]: sig for sig in protocol(second)["tool_catalog"]}
     assert signatures["read_excerpt"]["required"] == ["identity"]
     assert "backward|forward" in signatures["query_cpg_slice"]["fields"]["direction"]
-    assert signatures["find"]["fields"]["locator"].startswith("{path:string, line:integer")
+    assert signatures["find"]["fields"]["locator"].startswith("{path:string, line?:integer")
     assert signatures["expand"]["selectors"] == "exactly one of label, ref, files; offset pages files"
     assert len(canonical_json(protocol(second))) < len(canonical_json(protocol(first)))
     changed = deepcopy(second.task_input)

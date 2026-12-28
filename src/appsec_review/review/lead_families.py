@@ -46,6 +46,7 @@ from appsec_review.review.cert_weaknesses import cwes_for_cert
 from appsec_review.review.dispositions import EXCLUDED_DISPOSITIONS, FIRST_PARTY
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_filters import STYLISTIC, LeadFilters, StylisticRuleClass
+from appsec_review.review.lead_rules import rule_tags
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.scope import AcceptedScope, ScopeGap, sorted_gaps
 from appsec_review.review.secret_redaction import redact_message
@@ -346,6 +347,9 @@ class Lead:
     first_check: str | None = None      # one of FIRST_CHECK_STATES; None when no first check ran
     # The members of ``rule_cwe`` the scanner did not state: the reference map gives them for its CERT rule.
     mapped_cwe: tuple[str, ...] = ()
+    # What the rule stands for when the scanner states no weakness the review can use (review.lead_rules). Only the
+    # choice of the specialist reads it.
+    rule_tags: tuple[str, ...] = ()
     # high, medium or low as the CERT rule's author tagged the rule. It rates the rule, not this finding, so it is
     # never the reported severity and takes no part in admission or ranking.
     rule_author_severity_tag: str | None = None
@@ -1060,8 +1064,11 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
             path, line, exact = _location(row)
             rule_id, message, rule_cwe = rule_of(payload), _message(payload), _cwes(payload)
             mapped_cwe: tuple[str, ...] = ()
+            stands_for: tuple[str, ...] = ()
             if family in {"source_sast", "codeql"}:
-                if not rule_cwe and (named := cert_rules(payload, rule_id)):
+                named = cert_rules(payload, rule_id)
+                stands_for = rule_tags(scanner_of(payload), rule_id, named)
+                if not rule_cwe and named:
                     cert_named[row["identity"]] = named
                     rule_cwe = mapped_cwe = cwes_for_cert(named)
                 rule_cwe = infer_dangerous_sink_cwes(
@@ -1095,7 +1102,7 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                 suppression_status=str(state.get("suppression_status") or "unknown"),
                 duplicate_of=state.get("duplicate_of") if isinstance(state.get("duplicate_of"), str) else None,
                 flow_ids=tuple(sorted(str(item) for item in state.get("flow_ids") or ())),
-                related=related, advisory=context, mapped_cwe=mapped_cwe,
+                related=related, advisory=context, mapped_cwe=mapped_cwe, rule_tags=stands_for,
                 rule_author_severity_tag=cert_severity_tag(payload),
                 coverage_gaps=tuple(ScopeGap(scanner_of(payload), row["identity"], "partial", gap)
                                     for gap in payload.get("gaps", ()) if isinstance(gap, str) and gap),

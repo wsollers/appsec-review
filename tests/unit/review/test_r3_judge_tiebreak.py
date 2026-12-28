@@ -56,7 +56,7 @@ from tests.config_support import toml_document
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = SchemaSet(REPO_ROOT / SCHEMA_DIRECTORY)
 EXPECTED_PRE_520A924_SEMANTIC_SHA256 = "46f8c5035a2837d307402d9319a884153a2157d8c534dda7e594a43e05378f7a"
-EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "75e7b4cdeb0f0bba44f54cbe193eb40aa5ffa01c66c52e40de5e6d557c7f15db"
+EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "93b7bbde721b3898a135de2bfde20c5d7dbca2b6869be27cb6bc59fa7a07eac0"
 
 
 def _raw_inference_settings() -> dict:
@@ -240,6 +240,7 @@ def test_default_policy_and_semantic_hashes_unchanged_and_conflict_stays_r3() ->
     # The first check, the rating and the reachability questions are newer than that hash; triage.max_leads was still set.
     del pre_520_raw["first_check"], pre_520_raw["models"]["first_check"], pre_520_raw["pre_vetting"], pre_520_raw["reach_judgments"]
     pre_520_raw["triage"]["max_leads"] = 5000
+    pre_520_raw["routing"]["persona_rule"] = "persona-routing/1"
     pre_520_raw["poc_candidates"] = {"accept_partly": False, "risk_ratings": ["medium", "high", "critical"]}
     assert semantic_settings_sha256(parse_inference_review_settings(pre_520_raw)) == EXPECTED_PRE_520A924_SEMANTIC_SHA256
 

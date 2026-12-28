@@ -42,7 +42,10 @@ A hunt body carries only its partition (``lead_menu``, partition record, per-lea
 its ``scope`` has no ``source_ids`` and its ``retrieval.entity_ids`` hold only the partition's own
 identities. Consumers read the stored body through :func:`resolve_package_document`, which verifies
 the referenced document and merges it back, so the citable identities are those of schema v6.
-``finding_lead`` bodies are unchanged (``unit_context`` is ``null``): their context is per lead.
+A ``finding_lead`` body keeps its own context entries. When it had to leave something out, the complete list
+of its context entries, coverage gaps and retrieval identities is published the same way and referenced by the
+body, so that routing decides on everything and a reviewer can page through what the body doesn't show. A body
+that shows everything has no reference (``unit_context`` is ``null``).
 
 Packages are canonical JSON. ``package_id`` is the kind plus the SHA-256 of the canonical body
 without ``package_id``; arrays sort by stable identity; nothing time- or order-dependent enters a
@@ -131,7 +134,7 @@ from appsec_review.storage.atomic import canonical_json
 
 
 PACKAGE_SCHEMA = "appsec-review/review-package/7"
-ASSEMBLY_RULE = "appsec-review/assemble-review-packages/17"
+ASSEMBLY_RULE = "appsec-review/assemble-review-packages/18"
 UNIT_CONTEXT_SCHEMA = "appsec-review/package-unit-context/2"
 UNIT_FACETS_RULE = "appsec-review/unit-facets/2"
 HUNT_FACET_OBLIGATION_RULE = "appsec-review/hunt-facet-obligations/1"
@@ -432,7 +435,8 @@ class PackageSettings:
 
 @dataclass(frozen=True)
 class UnitContext:
-    """A hunted unit's context published once (``package-unit-context/1``) and referenced by its partitions."""
+    """Context published once beside the packages and referenced by hash: a hunted unit's by its partitions, a lead
+    package's complete lists by the body that had to leave some of them out."""
 
     unit_key: str
     document: Mapping[str, Any]
@@ -458,7 +462,7 @@ class UnitContext:
                 "entity_ids": len(self.document["entity_ids"])}
 
     def reference(self) -> dict[str, Any]:
-        """The hash-pinned reference a hunt body carries in place of the unit-wide material."""
+        """The hash-pinned reference a body carries in place of the material."""
         return {"schema": UNIT_CONTEXT_SCHEMA, "path": self.path, "sha256": self.sha256,
                 "size_bytes": len(self.body), "counts": self.counts}
 
@@ -477,7 +481,7 @@ class Package:
     lead_ids: tuple[str, ...]
     unit_key: str | None
     body: bytes
-    # The unit context document a hunt body references; ``None`` for a finding-lead package.
+    # The document a hunt body references, or a finding-lead body that had to leave something out.
     unit_context: UnitContext | None = None
 
     @property
@@ -521,11 +525,13 @@ class Assembly:
 
 
 def merge_unit_context(document: Mapping[str, Any], unit_document: Mapping[str, Any]) -> dict[str, Any]:
-    """A hunt body with its referenced unit context merged back into the schema v6 shape.
+    """A body with its referenced unit context merged back into the schema v6 shape.
 
-    ``context`` becomes the unit's entries, ``scope.source_ids`` the unit's source identities and
-    ``retrieval.entity_ids`` the sorted union of the partition's own identities and the unit's. The
-    ``unit_context`` reference stays, so a view can show the reference instead of the entries.
+    ``context`` becomes the document's entries, ``scope.source_ids`` its source identities and
+    ``retrieval.entity_ids`` the sorted union of the body's own identities and the document's. The coverage gaps
+    are the body's, which say what it leaves out, and then those only the document lists. The
+    ``unit_context`` reference stays, so a view can show the reference instead of the entries; the entries a
+    finding-lead body embeds itself are named in ``embedded_context``.
     """
     reference = document.get("unit_context")
     if not isinstance(reference, Mapping):
@@ -538,14 +544,22 @@ def merge_unit_context(document: Mapping[str, Any], unit_document: Mapping[str, 
         raise IntegrityError("package unit context names another unit scope")
     retrieval = {**document["retrieval"],
                  "entity_ids": sorted({*document["retrieval"]["entity_ids"], *unit_document["entity_ids"]})}
-    return {**document, "scope": {**scope, "source_ids": list(unit_scope["source_ids"])},
-            "context": [dict(item) for item in unit_document["context"]], "retrieval": retrieval,
-            # The unit's collation facets and derived hunt obligations (T-5008), for the view and routing.
-            "unit_facets": dict(unit_document.get("facets") or {})}
+    stated = {gap["gap_id"] for gap in document["coverage_gaps"]}
+    merged = {**document, "scope": {**scope, "source_ids": list(unit_scope["source_ids"])},
+              "context": [dict(item) for item in unit_document["context"]], "retrieval": retrieval,
+              "coverage_gaps": [*document["coverage_gaps"], *(dict(gap) for gap in unit_document.get("coverage_gaps", ())
+                                                              if gap["gap_id"] not in stated)],
+              # The unit's collation facets and derived hunt obligations (T-5008), for the view and routing.
+              "unit_facets": dict(unit_document.get("facets") or {})}
+    if document["kind"] == "finding_lead":
+        merged["embedded_context"] = [[item["role"], item["id"]] for item in document["context"]]
+    if "campaign" in unit_document:
+        merged["campaign_listing"] = unit_document["campaign"]
+    return merged
 
 
 def load_unit_context(assembly_dir: Path, reference: Mapping[str, Any]) -> dict[str, Any]:
-    """Read and verify the unit context document a hunt body references (hash, size and schema)."""
+    """Read and verify the unit context document a body references (hash, size and schema)."""
     if reference.get("schema") != UNIT_CONTEXT_SCHEMA:
         raise IntegrityError("unsupported package unit context schema")
     path = Path(assembly_dir) / str(reference["path"])
@@ -561,10 +575,10 @@ def load_unit_context(assembly_dir: Path, reference: Mapping[str, Any]) -> dict[
 
 def resolve_package_document(package_path: Path, *,
                              unit_contexts: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
-    """A stored package read for consumption: the body, with a hunt body's unit context verified and merged.
+    """A stored package read for consumption: the body, with the unit context it references verified and merged.
 
     ``package_path`` is ``<assembly>/packages/<package_id>.json``; the unit context lives under the same
-    assembly directory. A finding-lead body is returned as stored. ``unit_contexts`` keeps each verified unit
+    assembly directory. A body without a reference is returned as stored. ``unit_contexts`` keeps each verified unit
     context by its hash, so a caller with many packages of one unit reads it once.
     """
     package_path = Path(package_path)
@@ -652,12 +666,37 @@ def largest_part(body: bytes) -> tuple[str, int]:
 
 
 def _dropped_bytes(before: Sequence[ContextEntry], after: Sequence[ContextEntry]) -> int:
-    """The most a package body can lose with the entries of ``before`` that ``after`` lacks: record and identity."""
+    """What a package body loses with the entries of ``before`` that ``after`` lacks. Their identities are in the
+    complete lists beside the body, not in the body."""
     if len(before) == len(after):
         return 0
     kept = {(item.role, item.id) for item in after}
-    return sum(len(canonical_json(item.record())) + len(canonical_json(item.id)) + 2
-               for item in before if (item.role, item.id) not in kept)
+    return sum(len(canonical_json(item.record())) + 1 for item in before if (item.role, item.id) not in kept)
+
+
+# The query_code_graph mode that lists each neighborhood section to its end: with the function as subject, and for
+# guards and ranges with each sink.
+FUNCTION_MODES = {"callees": "callees", "callers": "callers", "flows": "paths", "entries": "entry_points",
+                  "sinks": "sinks"}
+SINK_MODES = {"guards": "guards", "ranges": "ranges"}
+
+
+def section_routes(sections: Iterable[str], depth: int) -> str:
+    """How a reviewer reads on where the byte trim or the graph bound cut these sections, as clauses of the gap
+    text. ``depth`` is the package's own call depth; the tool looks one call step far unless it is told more.
+    A gap reaches every role that reviews the package, so it names lookups all of them have: ``search`` and
+    ``query_observations`` are not among them."""
+    sections = set(sections)
+    by_function = sorted(FUNCTION_MODES[section] for section in sections if section in FUNCTION_MODES)
+    by_sink = sorted(SINK_MODES[section] for section in sections if section in SINK_MODES)
+    return "".join((
+        f"; query_code_graph lists them page by page with the function's S label as subject and depth {depth} "
+        "(mode " + ", ".join(by_function) + ")" if by_function else "",
+        "; query_code_graph mode " + " and ".join(by_sink) + " lists them page by page with a sink as subject (mode "
+        "sinks with the function's S label names the sinks)" if by_sink else "",
+        "; read_excerpt returns the source lines" if "slice" in sections else "",
+        "; find with kind tool_observation and the lead's locator lists the other tools' results"
+        if "corroboration" in sections else ""))
 
 
 def oversize_gap(producer: str, subject: str, body: bytes, limit: int) -> ScopeGap:
@@ -1033,6 +1072,25 @@ def _context_entry_record(entry: ContextEntry, control_tier: int = 0) -> dict[st
         "role": entry.role,
         "control_assessment": compact_context_control_assessment(entry.control_assessment, control_tier),
     }
+
+
+def _place(location: Mapping[str, Any]) -> dict[str, Any]:
+    """``path``, ``line`` and ``end_line`` of an indexed location, as far as it has them."""
+    path, line, end = location.get("path"), location.get("start_line"), location.get("end_line")
+    if not isinstance(path, str) or not path:
+        return {}
+    return {"path": path, **({"line": line} if line else {}), **({"end_line": end} if line and end and end > line else {})}
+
+
+def _tag_reach(subject: Mapping[str, Any], evidence: Any) -> str | tuple[tuple[str, int, int], ...]:
+    """``component`` for a tag of the whole component, the lines of a tag that sits on a span, else ``file``."""
+    if subject.get("kind") == "component":
+        return "component"
+    spans = {(row["path"], span["start_line"], span.get("end_line") or span["start_line"])
+             for row in (evidence if isinstance(evidence, (list, tuple)) else ())
+             if isinstance(row, Mapping) and isinstance(span := row.get("span"), Mapping)
+             and isinstance(row.get("path"), str) and isinstance(span.get("start_line"), int)}
+    return tuple(sorted(spans)) if subject.get("kind") == "source_span" and spans else "file"
 
 
 def _strip_source_prefix(path: str | None) -> str | None:
@@ -1837,6 +1895,7 @@ def lead_record(lead: Lead, component_id: str, build_unit_id: str | None, *,
             "advisory_summary": advisory_reference.summary_of(lead.advisory),
         "observation_id": lead.observation_id, "lead_family": lead.family, "scanner": lead.scanner,
         "rule_id": lead.rule_id, "message": lead.message, "rule_cwe": list(lead.rule_cwe),
+        **({"rule_tags": list(lead.rule_tags)} if lead.rule_tags else {}),
         "native_severity": lead.native_severity, "reported_severity": lead.reported_severity,
         "severity_rule": lead.severity_rule, "severity_basis": lead.severity_basis,
         "severity_record": lead.severity_record(),
@@ -2561,17 +2620,19 @@ class GraphContext:
         for section in NEIGHBORHOOD_SECTIONS:
             record[section] = [row.record() for row in rows[section]]
             context.extend(self._fact_entry(row) for row in rows[section])
-        gaps.extend(self._bound_gap(subject, rows, omitted))
+        gaps.extend(self._bound_gap(subject, rows, omitted, settings.max_call_depth))
         return record, context, gaps
 
     @staticmethod
-    def _bound_gap(subject: str, rows: Mapping[str, Sequence[Any]], omitted: Mapping[str, int]) -> list[ScopeGap]:
+    def _bound_gap(subject: str, rows: Mapping[str, Sequence[Any]], omitted: Mapping[str, int],
+                   depth: int) -> list[ScopeGap]:
         """The gap that says how many rows of each bounded section are shown out of how many were found."""
         cut = [f"{section} {len(rows[section])} of {len(rows[section]) + omitted[section]}"
                for section in sorted(rows) if omitted.get(section)]
         return [ScopeGap("code_graph_neighborhood", subject, "truncated",
                          f"neighborhood rows shown of those found: {', '.join(cut)}; the others exceed the code-graph "
-                         "bounds and are available through query_code_graph")] if cut else []
+                         "bounds" + section_routes((section for section in rows if omitted.get(section)), depth)
+                         )] if cut else []
 
     def slice_paths(self, paths: Iterable[str]) -> list[tuple[str, dict[str, Any]]]:
         """``(identity, {"result", "gaps"})`` path payloads for ``slicing.anchors.build_request``; bare guard
@@ -2692,7 +2753,7 @@ class GraphContext:
                 context.append(context_entry(row.ref, row.role, fact.shard_sha256 if fact else
                                              self.calls_by_id[row.ref].shard_sha256 if row.ref in self.calls_by_id
                                              else None))
-        gaps.extend(self._bound_gap(subject, rows, omitted))
+        gaps.extend(self._bound_gap(subject, rows, omitted, settings.max_call_depth))
         return record, context, gaps
 
     def unit_neighborhood(self, entries: Iterable[ContextEntry], depth: int) -> dict[str, Any]:
@@ -3287,6 +3348,12 @@ class _Assembler:
         self.bounded_analysis = BoundedAnalysisContext(scope)
         self.sca_reachability = _ScaReachabilityContext(scope)
         self.routing_tags: dict[str, list[ContextEntry]] = defaultdict(list)
+        self.tag_names: dict[str, str] = {}
+        self.tag_reach: dict[str, str | tuple[tuple[str, int, int], ...]] = {}
+        # What the context documents say about an entry besides its identity, and the entries as they are listed.
+        self.entry_names: dict[str, dict[str, Any]] = {}
+        self.listed_entries: dict[tuple[str, str], dict[str, Any]] = {}
+        self.tags_on_tool_results: set[str] = set()
         # Collation facets (T-5008) by subject logical id, path and component id: tag, basis, ids.
         self.facet_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.control_context: dict[tuple[str, str], list[ContextEntry]] = defaultdict(list)
@@ -3339,6 +3406,13 @@ class _Assembler:
                 tag = row.get("name") if isinstance(row.get("name"), str) and ":" in str(row.get("name")) \
                     else payload.get("tag")
                 namespace = tag.split(":", 1)[0] if isinstance(tag, str) else None
+                if isinstance(tag, str) and tag:
+                    self.tag_names[row["identity"]] = tag
+                    self.tag_reach[row["identity"]] = _tag_reach(subject, payload.get("evidence"))
+                    self.entry_names[row["identity"]] = {
+                        "tag": tag, **_place(row["location"] or {"path": subject.get("path")})}
+                    if subject.get("kind") == "tool_observation":
+                        self.tags_on_tool_results.add(row["identity"])
                 for key in {key for key in keys if isinstance(key, str) and key}:
                     self.routing_tags[key].append(context_entry(row["identity"], "tag",
                                                                shard_sha256=scope.shard_sha256(shard)))
@@ -3424,6 +3498,22 @@ class _Assembler:
 
     def scoped_tags(self, component_id: str, source_ids: Iterable[str], paths: Iterable[str]) -> list[ContextEntry]:
         return [entry for key in {component_id, *source_ids, *paths} for entry in self.routing_tags.get(key, ())]
+
+    def routing_names(self, tags: Iterable[ContextEntry], leads: Iterable[Lead]) -> dict[str, list[str]]:
+        """The names of a lead package's tags by how near they are to its leads: on a lead's own line, elsewhere in
+        its files, or only on the component as a whole. A package that shows few of its tags is routed by all."""
+        lines = {(lead.path, lead.start_line) for lead in leads if lead.path and lead.start_line}
+        names: dict[str, set[str]] = {"line": set(), "file": set(), "component": set()}
+        for entry in tags:
+            if (name := self.tag_names.get(entry.id)) is None:
+                continue
+            reach = self.tag_reach[entry.id]
+            if isinstance(reach, str):
+                names[reach].add(name)
+            else:
+                names["line" if any(path == at and first <= line <= last for path, first, last in reach
+                                    for at, line in lines) else "file"].add(name)
+        return {key: sorted(value) for key, value in names.items()}
 
     def scoped_controls(self, component_id: str, source_ids: Iterable[str]) -> list[ContextEntry]:
         entries = {entry.id: entry for source_id in source_ids
@@ -3652,14 +3742,16 @@ class _Assembler:
             total = sum(context.values())
             gaps.append(ScopeGap(family, subject, "truncated",
                                  f"{total} of {total + kept_context} context entries omitted to respect "
-                                 f"max_package_bytes, tags and precomputed signals first (by role: {breakdown(context)})"))
+                                 f"max_package_bytes, tags and precomputed signals first (by role: {breakdown(context)}); "
+                                 "unit_context.jsonl lists all of them"))
         if rows:
             total = sum(rows.values())
             kept = sum(len((neighborhood or {}).get(section) or ()) for section in NEIGHBORHOOD_SECTIONS)
             kept += sum(len(function["lines"]) for function in ((neighborhood or {}).get("slice") or {}).get("functions", ()))
             gaps.append(ScopeGap("code_graph_neighborhood", subject, "truncated",
                                  f"{total} of {total + kept} neighborhood rows and slice lines omitted to respect max_package_bytes "
-                                 f"after the context (by section: {breakdown(rows)})"))
+                                 f"after the context (by section: {breakdown(rows)})"
+                                 + section_routes(rows, int((neighborhood or {}).get("call_depth") or 1))))
         if breached:
             gaps.append(ScopeGap("code_graph_neighborhood", subject, "truncated",
                                  "the anchor floor was cut to respect max_package_bytes: the package no longer carries "
@@ -3782,15 +3874,18 @@ class _Assembler:
                graph_shards: Iterable[str] = (), graph_scopes: Iterable[str] = (),
                neighborhood: Mapping[str, Any] | None = None,
                unit_context: UnitContext | None = None,
+               embed_context: bool = False,
                campaign: Mapping[str, Any] | None = None,
                scanner_blind: bool = False,
                control_tier: int = 0,
                provenance_rows: int = 0,
-               provenance_commands: int = 0) -> tuple[str, bytes]:
-        """Render one package body. With ``unit_context`` (hunt lane) the unit-wide material is referenced,
-        not embedded: the body's ``context`` is empty, its ``scope`` omits ``source_ids`` and its
-        ``retrieval.entity_ids`` exclude the identities the unit context document lists. The fingerprint
-        still covers the whole scope, every shard and the unit context hash."""
+               provenance_commands: int = 0,
+               routing_tags: Mapping[str, Sequence[str]] | None = None) -> tuple[str, bytes]:
+        """Render one package body. With ``unit_context`` the unit-wide material is referenced, not embedded: the
+        body's ``context`` is empty, its ``scope`` omits ``source_ids`` and its ``retrieval.entity_ids`` exclude
+        the identities the unit context document lists. With ``embed_context`` (lead lane) the body still embeds
+        ``context`` and its source identities. The fingerprint covers the whole scope, every shard and the unit
+        context hash."""
         leads = sorted(menu, key=lambda item: (SEVERITY_ORDER[item[0].effective_severity], item[0].observation_id))
         lead_ids = sorted(item[0].observation_id for item in leads)
         artifact_records = {
@@ -3875,7 +3970,7 @@ class _Assembler:
             "cwe_reference": self.cwe_reference.record() if self.cwe_reference is not None else None,
             "caps": self.settings.record(), "graph_caps": asdict(self.graph_settings),
             "unit_context_sha256": unit_context.sha256 if unit_context is not None else None})
-        body_scope = dict(scope_record) if unit_context is None else {
+        body_scope = dict(scope_record) if unit_context is None or embed_context else {
             key: value for key, value in scope_record.items() if key != "source_ids"}
         body = {
             "schema": PACKAGE_SCHEMA, "kind": kind, "lane": "lead" if kind == "finding_lead" else "hunt",
@@ -3892,7 +3987,8 @@ class _Assembler:
                               if artifact_records[item[0].observation_id] else {})}
                           for item in leads],
             "evidence": sorted((_evidence(item[0]) for item in leads), key=lambda value: value["entity_id"]),
-            "context": [_context_entry_record(item, control_tier) for item in context] if unit_context is None else [],
+            "context": [_context_entry_record(item, control_tier) for item in context]
+            if unit_context is None or embed_context else [],
             "unit_context": unit_context.reference() if unit_context is not None else None,
             "neighborhood": dict(neighborhood) if neighborhood is not None
             else empty_record(self.graph_settings.max_call_depth),
@@ -3900,6 +3996,8 @@ class _Assembler:
             "retrieval": retrieval, "coverage_gaps": [gap.record() for gap in sorted_gaps(gaps)],
             "truncation": dict(truncation),
         }
+        if routing_tags is not None:
+            body["routing_tags"] = {key: list(names) for key, names in routing_tags.items()}
         if kind == "hunt" and campaign is not None:
             # The hunting campaign plan's area record (review/hunt_plan.py): routing context for the hunters, never
             # evidence. Absent when the rank selected the unit, so those bodies keep their pre-plan identity.
@@ -3907,7 +4005,57 @@ class _Assembler:
         package_id = f"{kind}-{sha256_hex(body)}"
         return package_id, canonical_json({**body, "package_id": package_id})
 
+    def listed_context(self, entries: Sequence[ContextEntry], control_tier: int = 0, *,
+                       scanner_blind: bool = False) -> list[dict[str, Any]]:
+        """The entries as a context document lists them: with the tag or name and the place the index has for each,
+        so that a reader can tell what an entry is and whether it is about its own code."""
+        unknown: dict[str, set[str]] = defaultdict(set)
+        for entry in entries:
+            if entry.shard_sha256 is not None and entry.id not in self.entry_names:
+                unknown[entry.shard_sha256].add(entry.id)
+        if unknown:
+            store = self.scope.store
+            for shard in self.scope.shards:
+                identities = unknown.get(str(shard["sha256"]))
+                if not identities:
+                    continue
+                self.entry_names.update((identity, {}) for identity in identities)
+                for row in store.names(shard, identities):
+                    place = _place(row)
+                    named = isinstance(row["name"], str) and row["name"] and row["name"] != place.get("path")
+                    self.entry_names[row["identity"]] = {**({"name": row["name"]} if named else {}), **place}
+        listed = []
+        for entry in entries:
+            # Where a scanner reported something is not told to a hunter that works without the scanners' results.
+            names = {} if scanner_blind and entry.id in self.tags_on_tool_results else self.entry_names.get(entry.id, {})
+            if entry.control_assessment is not None or not names:
+                listed.append({**_context_entry_record(entry, control_tier), **names})
+                continue
+            # The same entry is in the context of many units: one record serves them all.
+            record = self.listed_entries.get((entry.id, entry.role))
+            if record is None:
+                record = self.listed_entries[entry.id, entry.role] = {**entry.record(), **names}
+            listed.append(record)
+        return listed
+
     # Lane A ---------------------------------------------------------------------------------------
+    def lead_context_document(self, scope_record: Mapping[str, Any], paths: Iterable[str],
+                              context: Sequence[ContextEntry], gaps: Iterable[ScopeGap],
+                              entity_ids: Iterable[str]) -> UnitContext:
+        """The complete lists of a finding-lead package whose body can't show them all: every context entry with its
+        name and place, every coverage gap and every identity the package grants."""
+        document = {
+            "schema": UNIT_CONTEXT_SCHEMA, "assembly_rule": ASSEMBLY_RULE, "unit_key": scope_record["partition_key"],
+            "scope": {key: scope_record[key]
+                      for key in ("component_id", "trust_boundary_id", "build_unit_id", "source_ids")},
+            "context": self.listed_context(context),
+            "facets": self.unit_facets(scope_record["component_id"], scope_record["source_ids"], paths),
+            "entity_ids": sorted(entity_ids),
+            "coverage_gaps": [gap.record() for gap in sorted_gaps(gaps)],
+        }
+        validate_schema(UNIT_CONTEXT_SCHEMA_FILE, document, "package unit context")
+        return UnitContext(scope_record["partition_key"], document, canonical_json(document))
+
     def finding_lead(self, lead: Lead) -> Package:
         return self.finding_leads((lead,))
 
@@ -3946,7 +4094,9 @@ class _Assembler:
         if unit is not None:
             context.append(context_entry(unit.identity, "build_unit"))
         paths = tuple(dict.fromkeys([*(member.path for member in leads if member.path), *sca_paths]))
-        context.extend(self.scoped_tags(component_id, sources, paths))
+        tags = self.scoped_tags(component_id, sources, paths)
+        context.extend(tags)
+        routing_tags = self.routing_names(tags, leads)
         context.extend(self.scoped_controls(component_id, sources))
         context.extend(self.document_entries(paths))
         context.extend(context_entry(row["identity"], "priority", row["shard_sha256"])
@@ -3991,8 +4141,8 @@ class _Assembler:
                 context_gaps.append(ScopeGap(CALLER_PRODUCER, partition_key, "truncated",
                                              f"{len(callers)} of {len(callers) + caller_omitted} caller call sites "
                                              f"shown (max_callers={self.settings.max_callers}), those from functions "
-                                             "an attacker drives directly first; the others are available through "
-                                             "query_code_graph mode=callers"))
+                                             "an attacker drives directly first"
+                                             + section_routes(("callers",), self.settings.caller_depth)))
             if self.graph.available and (uncalled := self.graph.uncalled(functions)):
                 context_gaps.append(ScopeGap(CALLER_PRODUCER, partition_key, "unavailable",
                                              "no accepted call site reaches " + ", ".join(uncalled) + "; a call "
@@ -4017,8 +4167,10 @@ class _Assembler:
                                               if not binary_only else ([], [], []))
         capped, beyond = self._cap(context)
         omitted = len(beyond)
-        gaps = [self._cap_gap(lead.family, partition_key, capped, beyond,
-                              "graph rows among the others are available through query_code_graph")] if beyond else []
+        # What this body leaves out, apart from the gaps of the evidence itself.
+        cap_gaps = [self._cap_gap(lead.family, partition_key, capped, beyond,
+                                  "unit_context.jsonl lists all of them")] if beyond else []
+        gaps: list[ScopeGap] = []
         neighborhood, nb_entries, nb_gaps = self.merged_neighborhood(
             [self.lead_neighborhood(member, partition_key, unit_id) for member in leads], members, partition_key)
         sca_corrob_rows, sca_corrob_entries = self.sca_reachability.corroboration_for_leads(leads)
@@ -4103,7 +4255,6 @@ class _Assembler:
         trimmed_rows: Counter[str] = Counter()
         breached: Counter[str] = Counter()
         control_tier = 0
-        gap_tier = 0
         provenance_rows = max((len(record["provenance"]) for record in artifact_records), default=0)
         provenance_commands = max((len(row["commands"]) for record in artifact_records
                                    for row in record["provenance"]), default=0)
@@ -4146,36 +4297,53 @@ class _Assembler:
                     break
             return trimmed
 
-        while True:
-            merged = {(item.role, item.id): item for item in (*capped, *nb_entries)}
-            visible = [*compact_coverage_gaps(
-                [
-                    *gaps,
-                    *self.trim_gaps(
-                        lead.family, partition_key, trimmed_context, trimmed_rows, breached, control_tier=control_tier,
-                        kept_context=len(capped), neighborhood=neighborhood,
-                    ),
-                    *([ScopeGap("artifact_provenance", partition_key, "truncated",
-                                f"at most {provenance_rows} build and link records of an artifact shown, with at most "
-                                f"{provenance_commands} commands each, to respect max_package_bytes")]
-                      if provenance_cut else []),
-                ],
-                partition_key,
-                gap_tier,
-            ), *oversize]
-            package_id, body = self._build(
+        everything = sorted({(item.role, item.id): item for item in (*capped, *beyond, *nb_entries)}.values(),
+                            key=self._context_order)
+        menu = [(member, *self._locate(member)[:2]) for member in leads]
+        shards = (*graph_shards, *(item.shard_sha256 for item in everything if item.shard_sha256))
+        graph_scopes = self.graph.scopes(unit_id, paths) if not binary_only else ()
+        complete: UnitContext | None = None
+
+        def render(context: Iterable[ContextEntry], shown_gaps: Iterable[ScopeGap]) -> tuple[str, bytes]:
+            return self._build(
                 kind="finding_lead", lead_family=lead.family, scope_record=scope_record, partition=(0, 1), rank=None,
-                menu=[(member, *self._locate(member)[:2]) for member in leads],
-                context=sorted(merged.values(), key=self._context_order), obligations=obligations,
-                gaps=visible, truncation={"omitted_leads": 0, "omitted_context": omitted + sum(trimmed_context.values()),
-                                          "next_partition": None},
-                graph_families=families, graph_shards=graph_shards,
-                graph_scopes=self.graph.scopes(unit_id, paths) if not binary_only else (),
-                neighborhood=neighborhood, control_tier=control_tier, provenance_rows=provenance_rows,
-                provenance_commands=provenance_commands)
+                menu=menu, context=sorted(context, key=self._context_order), obligations=obligations, gaps=shown_gaps,
+                truncation={"omitted_leads": 0, "omitted_context": omitted + sum(trimmed_context.values()),
+                            "next_partition": None},
+                graph_families=families, graph_shards=shards, graph_scopes=graph_scopes,
+                neighborhood=neighborhood, unit_context=complete, embed_context=True, control_tier=control_tier,
+                provenance_rows=provenance_rows, provenance_commands=provenance_commands, routing_tags=routing_tags)
+
+        def complete_lists() -> UnitContext:
+            _identity, body = render(everything, ())
+            granted = set(json.loads(body)["retrieval"]["entity_ids"]) - members
+            return self.lead_context_document(scope_record, paths, everything, gaps, granted)
+
+        if beyond:
+            complete = complete_lists()
+        while True:
+            own_gaps = [
+                *cap_gaps,
+                *self.trim_gaps(
+                    lead.family, partition_key, trimmed_context, trimmed_rows, breached, control_tier=control_tier,
+                    kept_context=len(capped), neighborhood=neighborhood,
+                ),
+                *([ScopeGap("artifact_provenance", partition_key, "truncated",
+                            f"at most {provenance_rows} build and link records of an artifact shown, with at most "
+                            f"{provenance_commands} commands each, to respect max_package_bytes; unit_context.jsonl "
+                            "names all of them (roles build and artifact), and expand with a ref opens one")]
+                  if provenance_cut else []),
+            ]
+            # The gaps of the evidence never displace evidence: with the complete lists beside it the body
+            # states only what it leaves out itself.
+            package_id, body = render(
+                {(item.role, item.id): item for item in (*capped, *nb_entries)}.values(),
+                [*(gaps if complete is None else ()), *own_gaps, *oversize])
             if oversize or len(body) <= self.settings.max_package_bytes:
-                gaps = visible
                 break
+            if complete is None:
+                complete = complete_lists()
+                continue
             # One build action can list the commands of a whole build, so commands go before build and link rows.
             if provenance_commands > 1 or provenance_rows > 1:
                 provenance_cut = True
@@ -4189,16 +4357,13 @@ class _Assembler:
                 continue
             if trim_rows(len(body) - self.settings.max_package_bytes):
                 continue
-            if gap_tier < MAX_COVERAGE_GAPS_TIER:
-                gap_tier += 1
-                continue
             if len(leads) > 1:
                 raise IntegrityError(f"finding-lead package for {partition_key} exceeds max_package_bytes; "
                                      "its leads need packages of their own")
             oversize = [oversize_gap("package_size", partition_key, body, self.settings.max_package_bytes)]
-        self.extra_gaps.extend((*(gap for gap in gaps if gap.state == "truncated"), *oversize))
+        self.extra_gaps.extend((*(gap for gap in (*gaps, *own_gaps) if gap.state == "truncated"), *oversize))
         return Package(package_id, "finding_lead", "lead", lead.family, partition_key, tuple(sorted(members)),
-                       None, body)
+                       None, body, complete)
 
     def _source_lines_for_consolidation(self, path: str) -> tuple[tuple[str, ...], str] | None:
         if path in self._source_text_cache:
@@ -4326,6 +4491,8 @@ class _Assembler:
                 build_group(group[:mid])
                 build_group(group[mid:])
                 return
+            if pkg.unit_context is not None:
+                self.unit_contexts[pkg.partition_key] = pkg.unit_context
             final_groups.append(group)
             built_packages.append(pkg)
             work_finished()
@@ -4337,6 +4504,7 @@ class _Assembler:
     # Lane B ---------------------------------------------------------------------------------------
     def unit_context_document(self, unit: Any, context: Sequence[ContextEntry], *,
                               rest: Sequence[ContextEntry] = (), unlisted_leads: Iterable[str] = (),
+                              gaps: Iterable[ScopeGap] = (), campaign: Mapping[str, Any] | None = None,
                               scanner_blind: bool = False) -> UnitContext:
         """The unit-wide material of one hunted unit, published once and referenced by every partition.
 
@@ -4344,8 +4512,12 @@ class _Assembler:
         its context entries and the resolved underlying evidence of context-level control assessments.
         ``context`` are the entries the packages embed too, ``rest`` those beyond ``max_context_entries``: the
         document lists both, so nothing of the unit is missing from it. ``unlisted_leads`` are the scanner leads the
-        menu has no room for: their identities are granted, so retrieval returns them.
+        menu has no room for: their identities are granted, so retrieval returns them. ``gaps`` are the unit's
+        coverage gaps and ``campaign`` its area record: the document lists all gaps, functions and entry points and
+        grants the identities of the latter two, also where a partition has no room for them.
         """
+        listing = {key: [{name: value for name, value in item.items() if value is not None}
+                         for item in campaign.get(key, ())] for key in ("functions", "entry_points")} if campaign else None
         if scanner_blind:
             context, rest = ([item for item in items if item.kind != "tool_observation"
                               and not item.id.startswith("asr:tool_observation:")] for items in (context, rest))
@@ -4367,6 +4539,7 @@ class _Assembler:
             paths=unit_debug_paths,
         )
         unit_ids = {*unit.source_ids, *op_anchors, *unit_debug_ids, *unlisted_leads,
+                    *(item["identity"] for items in (listing or {}).values() for item in items if "identity" in item),
                     *(identity for row in facets["tags"] for identity in row["entity_ids"])}
 
         # Pure content, with no run or manifest identity: the same accepted facts give the same document
@@ -4392,7 +4565,12 @@ class _Assembler:
         while (has_control and control_tier < MAX_CONTROL_ASSESSMENT_TIER
                and len(canonical_json(content(context, control_tier))) > self.settings.max_package_bytes):
             control_tier += 1
-        document = content([*context, *rest], control_tier)
+        everything = [*context, *rest]
+        document = {**content(everything, control_tier),
+                    "context": self.listed_context(everything, control_tier, scanner_blind=scanner_blind),
+                    "coverage_gaps": [gap.record() for gap in sorted_gaps(gaps)
+                                      if not (scanner_blind and gap.scope.startswith("asr:tool_observation:"))],
+                    **({"campaign": listing} if listing is not None else {})}
         encoded = canonical_json(document)
         validate_schema(UNIT_CONTEXT_SCHEMA_FILE, document, "package unit context")
         return UnitContext(unit.key, document, encoded)
@@ -4533,9 +4711,10 @@ class _Assembler:
                     "lane_b_hunt",
                     unit.key,
                     "truncated",
-                    f"{len(menu)} of {len(all_leads)} scanner leads of this unit shown "
+                    f"{len(menu)} of {len(all_leads)} scanner leads of this unit shown across its packages "
                     f"(hunt_max_menu_partitions={max_menu_parts}, partition_size={part_size}), those without a lead "
-                    "package of their own first; the others are available through query_observations by path",
+                    "package of their own first; find with kind tool_observation and locator {\"path\": <file>} "
+                    "lists all of them",
                 )
             )
         unit_base_context: Sequence[ContextEntry] = unit.context
@@ -4630,7 +4809,8 @@ class _Assembler:
         # the byte cap below applies to the partition's own body and a menu of N leads yields
         # ceil(N / hunt_menu_partition_size) packages unless one partition's own leads exceed the cap.
         unit_context = self.unit_context_document(unit, embedded, rest=beyond, unlisted_leads=unlisted_leads,
-                                                  scanner_blind=scanner_blind)
+                                                  gaps=(*unit_gaps, *bounded_gaps, *graph_gaps, *missing),
+                                                  campaign=campaign, scanner_blind=scanner_blind)
         self.unit_contexts[unit.key] = unit_context
 
         def render(chunk: list, number: int, count: int, share: int, omitted: int
@@ -4706,7 +4886,7 @@ class _Assembler:
                     trim_extra.append(ScopeGap(
                         "hunting_campaign", key, "truncated",
                         f"{trimmed_campaign} campaign_area routing entr{'y' if trimmed_campaign == 1 else 'ies'} "
-                        "omitted to respect max_package_bytes"))
+                        "omitted to respect max_package_bytes; omitted_rows.jsonl lists them"))
                 part_gaps = compact_coverage_gaps([*base_gaps, *trim_extra], key, part_gap_tier)
                 if part_gap_tier > 0:
                     trim_extra = [gap for gap in part_gaps if gap.state == "truncated"]

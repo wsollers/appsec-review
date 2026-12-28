@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, field, replace
 import base64
@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat as stat_mod
+import sys
 import threading
 from threading import RLock
 from types import MappingProxyType
@@ -32,7 +33,9 @@ from appsec_review.fault_context import activity, fault_scope, inventory_sample
 from appsec_review.observability.inventory import inventory_call, phase, shard_done
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval import dfd_controls
-from appsec_review.retrieval._query_work import _QUERY, _QueryWork, connect_shard, read_packed
+from appsec_review.retrieval._query_work import (
+    _QUERY, CursorError, RequestError, _QueryWork, connect_shard, read_packed,
+)
 from appsec_review.retrieval.index import (
     INDEX_NAMES, MANIFEST_SCHEMA, IndexIdentity, IndexSelection, SelectedShardFacts, load_verified_manifest, write_manifest,
 )
@@ -56,6 +59,7 @@ from appsec_review.retrieval.router import (
     make_cached_query_entry,
     summarize_shard_coverage_gaps,
 )
+from appsec_review.review.context_rows import OwnLines, distance
 from appsec_review.stall import work_finished
 from appsec_review.storage import RunStore, file_sha256
 
@@ -913,8 +917,75 @@ def _projection_counts(database: sqlite3.Connection, shard: Mapping[str, Any]) -
     return ()
 
 
+_BUILT_AT_ONCE = 100        # full rows read in one statement while a page is filled
+
+
+def _order_of(own_lines: OwnLines | None) -> dict[str, str]:
+    """What the order of a list depends on besides the request, so that a cursor belongs to one order."""
+    return {} if not own_lines else {"own_lines_sha256": hashlib.sha256(canonical_json(
+        {path: [list(item) for item in ranges] for path, ranges in own_lines.items()})).hexdigest()}
+
+
+def _nearness(own_lines: OwnLines | None, path: str | None, start: int | None, end: int | None) -> tuple[int, int]:
+    """``(0, lines to the nearest own line)`` in a file of the package, ``(1, 0)`` elsewhere."""
+    ranges = (own_lines or {}).get(path) if path is not None else None
+    if ranges is None:
+        return 1, 0
+    if start is None or not ranges:
+        return 0, sys.maxsize
+    end = start if end is None else end
+    return 0, distance(ranges, start, end)
+
+
+class _ObservationTotals:
+    """How many tool results a list has, by tool and by the severity the tool reports."""
+
+    def __init__(self) -> None:
+        self.rows, self.by_tool, self.by_severity = 0, Counter(), Counter()
+
+    def add(self, payload: Mapping[str, Any]) -> None:
+        from appsec_review.retrieval.observations import normalize_reported_severity, scanner_of
+        self.rows += 1
+        self.by_tool[scanner_of(payload)] += 1
+        self.by_severity[normalize_reported_severity(payload)["value"]] += 1
+
+    def record(self) -> dict[str, Any]:
+        from appsec_review.retrieval.observations import REPORTED_SEVERITIES
+        return {"rows": self.rows, "by_tool": dict(self.by_tool.most_common()),
+                "by_reported_severity": {name: self.by_severity[name] for name in REPORTED_SEVERITIES
+                                         if self.by_severity[name]}}
+
+
+def _filled_page(keys: Sequence[tuple], offset: int, build: Callable[[list[tuple]], list[dict[str, Any]]],
+                 page_bytes: int | None, page_rows: int | None) -> tuple[list[dict[str, Any]], bool]:
+    """The tool results from ``offset`` on that fit, always one, and whether they are to be shown as one line each.
+
+    A list that fits in its first page is given in full rows.
+    """
+    from appsec_review.retrieval.short_rows import OBSERVATIONS, full_bytes, line_bytes
+    if page_rows is not None:
+        return build(list(keys[offset:offset + max(1, page_rows)])), True
+    assert page_bytes is not None
+    if offset == 0 and len(keys) <= _BUILT_AT_ONCE:
+        rows = build(list(keys))
+        if sum(map(full_bytes, rows)) <= page_bytes:
+            return rows, False
+    page: list[dict[str, Any]] = []
+    used = 0
+    for start in range(offset, len(keys), _BUILT_AT_ONCE):
+        for row in build(list(keys[start:start + _BUILT_AT_ONCE])):
+            used += line_bytes(row, OBSERVATIONS)
+            if page and used > page_bytes:
+                return page, True
+            page.append(row)
+    return page, True
+
+
 class RetrievalCore:
     """Read immutable shards for exactly one accepted run and manifest set."""
+
+    # ``query_code_graph`` can fill a review cell's page by bytes (``_cell_bytes``).
+    fills_cell_pages = True
 
     def __init__(self, runs_dir: Path, run_id: str, *, manifest_sha256: str | None = None,
                  manifest_path: Path | None = None,
@@ -1295,7 +1366,7 @@ class RetrievalCore:
         invocation = {"mcp_session_id": self.mcp_session_id,
                       "mcp_invocation_id": uuid.uuid4().hex,
                       "mcp_tool": tool,
-                      "request_sha256": self._request_hash(tool, parameters)}
+                      "request_sha256": self._query_hash(tool, parameters)}
         self.log.write("MCP_TOOL_STARTED", run_id=self.run_id, job_id="retrieval", trigger="mcp",
                        orchestrator="retrieval", details={**invocation,
                        "manifest_sha256": self.manifest_sha256})
@@ -1415,12 +1486,12 @@ class RetrievalCore:
 
         name = str(identity["name"])
         if name not in INDEX_NAMES:
-            raise ValueError("invalid index name")
+            raise RequestError("invalid index name")
         key = _shard_key(identity)
         path = safe_path(self.run_root, identity["relative_path"])
         if not path.is_file():
             self._evict_pooled_shard(key)
-            raise ValueError(f"index is unavailable: {name}")
+            raise RequestError(f"index is unavailable: {name}")
         cache = self._shard_cache.get(key)
         if cache is not None:
             expected_stamp = cache.snapshot.stamp if cache.snapshot is not None else cache.verified_stamp
@@ -1574,10 +1645,10 @@ class RetrievalCore:
                         from appsec_review.storage.validation import verified_digest
                         name = str(shard["name"])
                         if name not in INDEX_NAMES:
-                            raise ValueError("invalid index name")
+                            raise RequestError("invalid index name")
                         with phase("file_checks"):
                             if not path.is_file():
-                                raise ValueError(f"index is unavailable: {name}")
+                                raise RequestError(f"index is unavailable: {name}")
                             try:
                                 verified_digest(self.run_root, path, str(shard["sha256"]))
                             except ValueError as exc:
@@ -1647,10 +1718,10 @@ class RetrievalCore:
                         from appsec_review.storage.validation import verified_digest
                         name = str(shard["name"])
                         if name not in INDEX_NAMES:
-                            raise ValueError("invalid index name")
+                            raise RequestError("invalid index name")
                         with phase("file_checks"):
                             if not path.is_file():
-                                raise ValueError(f"index is unavailable: {name}")
+                                raise RequestError(f"index is unavailable: {name}")
                             try:
                                 verified_digest(self.run_root, path, str(shard["sha256"]))
                             except ValueError as exc:
@@ -1759,6 +1830,13 @@ class RetrievalCore:
 
     @staticmethod
     def _request_hash(tool: str, parameters: Mapping[str, Any]) -> str:
+        """The list a request reads. A cursor is a position in that list, so it holds for any page size."""
+        stable = {key: value for key, value in parameters.items() if key not in ("cursor", "limit")}
+        return hashlib.sha256(canonical_json({"tool": tool, **stable})).hexdigest()
+
+    @staticmethod
+    def _query_hash(tool: str, parameters: Mapping[str, Any]) -> str:
+        """The query as it was asked, page size included."""
         stable = {key: value for key, value in parameters.items() if key != "cursor"}
         return hashlib.sha256(canonical_json({"tool": tool, **stable})).hexdigest()
 
@@ -1778,14 +1856,14 @@ class RetrievalCore:
                 raise ValueError
             return value
         except (ValueError, TypeError, json.JSONDecodeError) as exc:
-            raise ValueError("invalid or tampered cursor") from exc
+            raise CursorError("invalid or tampered cursor") from exc
 
     def _names(self, requested: Iterable[str] | None, *, empty_is_all: bool = True) -> tuple[str, ...]:
         names = tuple(self.indexes if requested is None or (empty_is_all and not requested) else requested)
         if len(names) != len(set(names)):
-            raise ValueError("index selection is duplicated")
+            raise RequestError("index selection is duplicated")
         if any(name not in INDEX_NAMES for name in names):
-            raise ValueError("invalid index selection")
+            raise RequestError("invalid index selection")
         return tuple(sorted(names))
 
     @staticmethod
@@ -1907,7 +1985,8 @@ class RetrievalCore:
                      filters: Mapping[str, Any] | None = None, indexes: Iterable[str] = ()) -> Iterator[_QueryWork]:
         parent = _QUERY.get()
         started = self.clock()
-        work = _QueryWork(tool, query_sha256 or self._request_hash(tool, parameters), started, self.indexes)
+        work = _QueryWork(tool, query_sha256 or self._query_hash(tool, parameters), started, self.indexes,
+                          list_hash=self._request_hash(tool, parameters))
         if (waited_ms := _WORKER_WAIT_MS.get()) is not None:
             work.worker_wait_ms = waited_ms
             _WORKER_WAIT_MS.set(None)
@@ -2023,10 +2102,11 @@ class RetrievalCore:
             return names
         return self._TOOL_INDEXES.get(tool, ())
 
-    def _execute(self, tool: str, parameters: Mapping[str, Any], operation: Callable[[float], tuple]) -> dict[str, Any]:
+    def _execute(self, tool: str, parameters: Mapping[str, Any], operation: Callable[[float], tuple], *,
+                 cache: bool = True) -> dict[str, Any]:
         indexes = self._declared_indexes(tool, parameters)
         with self._query_scope(tool, parameters, indexes=indexes) as work:
-            cacheable = tool in {"find", "trace"} and self._can_use_router_cache()
+            cacheable = cache and tool in {"find", "trace"} and self._can_use_router_cache()
             cache_key = (
                 (tool, work.request_hash, parameters.get("cursor"), self.limits)
                 if cacheable
@@ -2055,7 +2135,7 @@ class RetrievalCore:
                             results=deep_clone_json(list(cached.results)),
                             gaps=list(cached.gaps),
                             started=started,
-                            request_hash=work.request_hash,
+                            request_hash=work.list_hash,
                             offset=cached.offset,
                             has_more=cached.has_more,
                             truncated=cached.operation_truncated,
@@ -2070,7 +2150,7 @@ class RetrievalCore:
                             results=[],
                             gaps=["query execution-time budget exceeded"],
                             started=started,
-                            request_hash=work.request_hash,
+                            request_hash=work.list_hash,
                             offset=0,
                             has_more=False,
                             truncated=True,
@@ -2148,7 +2228,7 @@ class RetrievalCore:
             results, gaps, has_more, offset, timed_out, operation_truncated = (
                 [], ["query execution-time budget exceeded"], False, 0, True, False)
         return self._envelope(tool=work.tool, results=results, gaps=gaps, started=started,
-                              request_hash=work.request_hash, offset=offset, has_more=has_more,
+                              request_hash=work.list_hash, offset=offset, has_more=has_more,
                               truncated=timed_out or operation_truncated, page_cursors=page_cursors,
                               status="timeout" if timed_out else "ok")
 
@@ -2156,9 +2236,9 @@ class RetrievalCore:
                limit: int = 20, cursor: str | None = None) -> dict[str, Any]:
         tokens = _WORD.findall(query or "")[:32]
         if not tokens:
-            raise ValueError("search query requires searchable terms")
+            raise RequestError("search query requires searchable terms")
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         names, kind_values = self._names(indexes), tuple(kinds)
         for kind in kind_values:
             EntityKind(kind)
@@ -2728,9 +2808,15 @@ class RetrievalCore:
 
     def find(self, *, identity: str | None = None, kind: str | None = None, name: str | None = None,
              path: str | None = None, indexes: Iterable[str] | None = None, limit: int = 20,
-             cursor: str | None = None) -> dict[str, Any]:
+             cursor: str | None = None, line: int | None = None, _cell_bytes: int | None = None,
+             _cell_rows: int | None = None, _own_lines: OwnLines | None = None) -> dict[str, Any]:
+        """Entities that meet every filter; ``line`` keeps those whose lines in the file include it.
+
+        A review cell reads the tool results of a file, which can be thousands, as ``query_observations`` gives them:
+        see there for ``_cell_bytes``, ``_cell_rows`` and ``_own_lines``. Other lists take no notice of them.
+        """
         if identity is None and kind is None and name is None and path is None:
-            raise ValueError("find requires at least one structured filter")
+            raise RequestError("find requires at least one structured filter")
         if identity is not None:
             LogicalIdentity.parse(identity)
         if kind is not None:
@@ -2738,14 +2824,21 @@ class RetrievalCore:
         if path is not None:
             path = normalize_relative_path(path)
         if name is not None and (not name or len(name) > 4096):
-            raise ValueError("invalid exact name")
+            raise RequestError("invalid exact name")
+        if line is not None and line < 1:
+            raise RequestError("invalid line")
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         names = self._names(indexes, empty_is_all=identity is None)
+        by_cell = (kind == EntityKind.TOOL_OBSERVATION.value and identity is None
+                   and (_cell_bytes is not None or _cell_rows is not None))
         parameters = {"identity": identity, "kind": kind, "name": name, "path": path,
-                      "indexes": names, "limit": limit, "cursor": cursor}
+                      "indexes": names, "limit": limit, "cursor": cursor,
+                      **({"line": line} if line is not None else {}),
+                      **(_order_of(_own_lines) if by_cell else {})}
         request_hash = self._request_hash("find", parameters)
         offset = self._offset(cursor, request_hash)
+        extra: dict[str, Any] = {}
 
         def operation(deadline: float):
             if identity is not None:
@@ -2755,9 +2848,11 @@ class RetrievalCore:
                     auto_scope=indexes is None,
                     offset=offset,
                 )
-                rows = matches[identity]
+                rows = [row for row in matches[identity] if line is None or (
+                    row.get("location") and row["location"]["start_line"] <= line <= row["location"]["end_line"])]
                 return rows[offset:offset + limit], gaps, len(rows) > offset + limit, offset
             found, gaps = [], ["accepted index set is empty"] if not names else []
+            totals = _ObservationTotals()
             for index_name in names:
                 self._check_deadline(deadline)
                 if index_name not in self.indexes:
@@ -2768,12 +2863,17 @@ class RetrievalCore:
                     if value is not None:
                         clauses.append(column + "=?")
                         values.append(value)
-                join_kind = "INNER JOIN" if path is not None else "LEFT JOIN"
-                order_col = "l.entity_id" if path is not None else "e.identity"
-                matching = (f"(SELECT e.identity FROM entities e {join_kind} locations l "
-                            f"ON l.entity_id=e.identity WHERE {' AND '.join(clauses)} "
-                            f"ORDER BY {order_col} LIMIT ?)")
-                values.append(offset + limit + 1)
+                if line is not None:
+                    clauses.append("l.start_line<=? AND l.end_line>=?")
+                    values.extend((line, line))
+                located = path is not None or line is not None
+                join_kind = "INNER JOIN" if located else "LEFT JOIN"
+                order_col = "l.entity_id" if located else "e.identity"
+                selected = (f"FROM entities e {join_kind} locations l "
+                            f"ON l.entity_id=e.identity WHERE {' AND '.join(clauses)}")
+                matching = f"(SELECT e.identity {selected} ORDER BY {order_col} LIMIT ?)"
+                if not by_cell:
+                    values.append(offset + limit + 1)
                 use_router = self._can_use_router_cache()
                 for number, shard in enumerate(self.indexes[index_name]):
                     shard_id_val = str(shard.get("shard_id", "default"))
@@ -2797,8 +2897,19 @@ class RetrievalCore:
                                 if prof.file_paths is not None and path not in prof.file_paths:
                                     continue
                     with closing(self._database(shard, deadline)) as database:
-                        found.extend((entity, index_name, shard_id_val, number)
-                                     for (entity,) in read_packed(database, "identity", matching, values))
+                        if by_cell:
+                            for row in database.execute(
+                                    "SELECT e.identity, e.payload_json, l.path, l.start_line, l.end_line " + selected,
+                                    values):
+                                self._check_deadline(deadline)
+                                payload = json.loads(row["payload_json"])
+                                totals.add(payload)
+                                found.append((*_nearness(_own_lines, row["path"], row["start_line"], row["end_line"]),
+                                              row["path"] or "", row["start_line"] or 0, row["identity"], index_name,
+                                              shard_id_val, number))
+                        else:
+                            found.extend((entity, index_name, shard_id_val, number)
+                                         for (entity,) in read_packed(database, "identity", matching, values))
                         if not use_router:
                             gaps.extend(f"{index_name}/{shard_id_val}: {item['gap']}"
                                         for item in database.execute(
@@ -2807,6 +2918,13 @@ class RetrievalCore:
                         gaps.extend(f"{index_name}/{shard_id_val}: {gap}"
                                     for gap in shard.get("gaps", ()))
             found.sort()
+            if by_cell:
+                def build(keys: list[tuple]) -> list[dict[str, Any]]:
+                    return self._observation_rows([key[-4:] for key in keys], deadline)
+
+                rows, one_line = _filled_page(found, offset, build, _cell_bytes, _cell_rows)
+                extra.update(list_totals=totals.record(), one_line=one_line)
+                return rows, gaps, len(found) > offset + len(rows), offset
             page = found[offset:offset + limit]
             # Only the rows of this page are read in full: a file can have thousands of them.
             of_shard: dict[tuple[str, str, int], list[str]] = {}
@@ -2821,7 +2939,27 @@ class RetrievalCore:
                         items[row["identity"], index_name, shard_id, number] = {
                             **self._entity(row, index_name), "shard_id": shard_id}
             return [items[key] for key in page], gaps, len(found) > offset + limit, offset
-        return self._execute("find", parameters, operation)
+        response = self._execute("find", parameters, operation, cache=not by_cell)
+        return {**response, **extra}
+
+    def _observation_rows(self, keys: Sequence[tuple[str, str, str, int]], deadline: float,
+                          ) -> list[dict[str, Any]]:
+        """The full rows of tool results named by ``(identity, index, shard id, number of the shard)``, in order."""
+        from appsec_review.retrieval.observations import normalize_reported_severity, rule_of, scanner_of
+        of_shard: dict[tuple[str, str, int], list[str]] = {}
+        for entity, *shard_key in keys:
+            of_shard.setdefault(tuple(shard_key), []).append(entity)
+        rows = {}
+        for (index_name, shard_id, number), entities in of_shard.items():
+            with closing(self._database(self.indexes[index_name][number], deadline)) as database:
+                for row in database.execute(
+                        "SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity "
+                        f"WHERE e.identity IN ({','.join('?' for _ in entities)})", entities):
+                    payload = json.loads(row["payload_json"])
+                    rows[row["identity"], index_name, shard_id, number] = {
+                        **self._entity(row, index_name), "shard_id": shard_id, "scanner": scanner_of(payload),
+                        "rule_id": rule_of(payload), "reported_severity": normalize_reported_severity(payload)}
+        return [rows[key] for key in keys]
 
     @staticmethod
     def _privacy_metadata_only(row: Mapping[str, Any]) -> bool:
@@ -2877,7 +3015,7 @@ class RetrievalCore:
     def read_excerpt(self, *, identity: str, context_lines: int = 2) -> dict[str, Any]:
         parsed = LogicalIdentity.parse(identity)
         if not 0 <= context_lines <= 20:
-            raise ValueError("context line bound exceeded")
+            raise RequestError("context line bound exceeded")
         parameters = {"identity": identity, "context_lines": context_lines}
 
         def operation(deadline: float):
@@ -2973,7 +3111,7 @@ class RetrievalCore:
               limit: int = 50) -> dict[str, Any]:
         LogicalIdentity.parse(identity)
         if not 1 <= depth <= self.limits.max_depth or not 1 <= limit <= self.limits.max_results:
-            raise ValueError("trace bound exceeded")
+            raise RequestError("trace bound exceeded")
         kinds = tuple(relations)
         for kind in kinds:
             RelationKind(kind)
@@ -3052,7 +3190,7 @@ class RetrievalCore:
         kind_val = parsed.kind.value
         raw_depth = 2 if max_depth is None else int(max_depth)
         if isinstance(max_depth, bool) or raw_depth < 1:
-            raise ValueError("expand depth bound exceeded")
+            raise RequestError("expand depth bound exceeded")
         depth = max(1, min(raw_depth, self.limits.max_depth, self.graph_settings.max_call_depth))
         parameters = {"ref": ref, "max_depth": depth}
         request_hash = self._request_hash("expand", parameters)
@@ -3180,7 +3318,7 @@ class RetrievalCore:
     def resolve_evidence(self, *, identity: str, limit: int = 50) -> dict[str, Any]:
         parsed = LogicalIdentity.parse(identity)
         if parsed.kind not in {EntityKind.TOOL_OBSERVATION, EntityKind.EVIDENCE_ARTIFACT, EntityKind.FINDING_PACKAGE}:
-            raise ValueError("resolve_evidence requires an evidence-bearing identity")
+            raise RequestError("resolve_evidence requires an evidence-bearing identity")
 
         def operation(deadline: float):
             found = self.find(identity=identity, limit=1)
@@ -3202,7 +3340,7 @@ class RetrievalCore:
                  cursor: str | None = None) -> dict[str, Any]:
         names = self._names(indexes)
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         parameters = {"indexes": names, "limit": limit, "cursor": cursor}
         request_hash = self._request_hash("coverage", parameters)
         offset = self._offset(cursor, request_hash)
@@ -3262,7 +3400,7 @@ class RetrievalCore:
                 build_unit, project, component, producing_build_action, package, purl, scanner,
                 tool, coverage_status, shard, cursor)) or limit != 20
             if supplied:
-                raise ValueError("artifact request object cannot be combined with keyword filters")
+                raise RequestError("artifact request object cannot be combined with keyword filters")
             return self.query_artifacts(**request.filters, limit=request.limit, cursor=request.cursor)
         request = ArtifactQueryRequest(
             artifact_identity=artifact_identity, sha256=sha256, kind=kind, format=format,
@@ -3275,18 +3413,18 @@ class RetrievalCore:
         if artifact_identity is not None:
             LogicalIdentity.parse(artifact_identity)
         if sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", sha256):
-            raise ValueError("artifact sha256 must be lowercase hexadecimal")
+            raise RequestError("artifact sha256 must be lowercase hexadecimal")
         if kind is not None:
             EntityKind(kind)
         if producing_build_action is not None:
             parsed_action = LogicalIdentity.parse(producing_build_action)
             if parsed_action.kind is not EntityKind.BUILD_ACTION:
-                raise ValueError("producing build action requires a build_action identity")
+                raise RequestError("producing build action requires a build_action identity")
         if coverage_status is not None and coverage_status not in {
                 "complete", "partial", "unavailable", "stale"}:
-            raise ValueError("invalid artifact coverage status")
+            raise RequestError("invalid artifact coverage status")
         if shard is not None and not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", shard):
-            raise ValueError("invalid artifact shard")
+            raise RequestError("invalid artifact shard")
 
         parameters = {**request.filters, "limit": limit, "cursor": cursor}
         request_hash = self._request_hash("query_artifacts", parameters)
@@ -3402,11 +3540,11 @@ class RetrievalCore:
             "category": category, "finding_id": canonical_finding,
         }.items() if value is not None}
         if any(not value or len(value) > 4096 for value in filters.values()):
-            raise ValueError("invalid CI query facet")
+            raise RequestError("invalid CI query facet")
         if shard is not None and (not shard or len(shard) > 128):
-            raise ValueError("invalid CI shard")
+            raise RequestError("invalid CI shard")
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         parameters = {"provider": provider, "pipeline": pipeline, "workflow": workflow,
                       "stage": stage, "job": job, "step": step, "tool": tool, "rule": rule,
                       "category": category, "canonical_finding": canonical_finding,
@@ -3455,7 +3593,7 @@ class RetrievalCore:
         self, *, language: str | None = None, source_language: str | None = None,
         scope: str | None = None, build_unit: str | None = None,
         rule: str | None = None, level: str | None = None, path: str | None = None,
-        shard: str | None = None, limit: int = 20, cursor: str | None = None,
+        shard: str | None = None, limit: int = 20, cursor: str | None = None, line: int | None = None,
     ) -> dict[str, Any]:
         """Query accepted CodeQL observations by exact bounded facets."""
         filters = {key: value for key, value in {
@@ -3465,14 +3603,17 @@ class RetrievalCore:
         if any(not value or len(value) > 4096 for value in (*filters.values(), *(
                 [source_language] if source_language is not None else []),
                 *([path] if path is not None else []))):
-            raise ValueError("invalid CodeQL query facet")
+            raise RequestError("invalid CodeQL query facet")
         if shard is not None and not re.fullmatch(r"codeql-[A-Za-z0-9_.-]{1,120}", shard):
-            raise ValueError("invalid CodeQL shard")
+            raise RequestError("invalid CodeQL shard")
+        if line is not None and line < 1:
+            raise RequestError("invalid line")
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         parameters = {"language": language, "source_language": source_language, "scope": scope,
                       "build_unit": build_unit, "rule": rule, "level": level, "path": path,
-                      "shard": shard, "limit": limit, "cursor": cursor}
+                      "shard": shard, "limit": limit, "cursor": cursor,
+                      **({"line": line} if line is not None else {})}
         request_hash = self._request_hash("query_codeql", parameters)
         offset = self._offset(cursor, request_hash)
 
@@ -3498,6 +3639,9 @@ class RetrievalCore:
                 if path is not None:
                     clauses.append("l.path = ?")
                     values.append(path)
+                if line is not None:
+                    clauses.append("l.start_line <= ? AND l.end_line >= ?")
+                    values.extend((line, line))
                 sql = ("SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity "
                        "WHERE " + " AND ".join(clauses) + " ORDER BY e.identity LIMIT ?")
                 values.append(offset + limit + 1)
@@ -3550,13 +3694,13 @@ class RetrievalCore:
                    "repeated_repair_peak", "fix_on_fix_event_count", "untested_production_change_count",
                    "lifetime_principal_author_share", "departed_dominant_owner")
         if scope is not None and scope not in {"file", "function", "component"}:
-            raise ValueError("invalid change context scope")
+            raise RequestError("invalid change context scope")
         if signal is not None and signal not in signals:
-            raise ValueError("invalid change context signal")
+            raise RequestError("invalid change context signal")
         if any(value is not None and (not value or len(value) > 4096) for value in (path, component)):
-            raise ValueError("invalid change context facet")
+            raise RequestError("invalid change context facet")
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         parameters = {"scope": scope, "path": path, "component": component, "signal": signal,
                       "limit": limit, "cursor": cursor}
         request_hash = self._request_hash("query_change_context", parameters)
@@ -3604,14 +3748,14 @@ class RetrievalCore:
     ) -> dict[str, Any]:
         """Return bounded ranked priority items, with their metric and evidence payloads."""
         if scope is not None and scope not in {"file", "function"}:
-            raise ValueError("invalid hotspot scope")
+            raise RequestError("invalid hotspot scope")
         if path is not None:
             path = normalize_relative_path(path)
         if isinstance(min_score, bool) or not isinstance(min_score, (int, float)) or not math.isfinite(min_score) \
                 or not 0 <= min_score <= 100:
-            raise ValueError("invalid hotspot minimum score")
+            raise RequestError("invalid hotspot minimum score")
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         parameters = {"scope": scope, "path": path, "min_score": min_score, "limit": limit, "cursor": cursor}
         request_hash = self._request_hash("query_hotspots", parameters)
         offset = self._offset(cursor, request_hash)
@@ -3654,13 +3798,13 @@ class RetrievalCore:
     ) -> dict[str, Any]:
         """Read a named run-owned fact set; never compute a graph or execute a query at inference time."""
         if query_set not in QUERY_SETS:
-            raise ValueError("invalid precomputed query set")
+            raise RequestError("invalid precomputed query set")
         if subject is not None:
             LogicalIdentity.parse(subject)
         if path is not None:
             path = normalize_relative_path(path)
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         parameters = {"query_set": query_set, "subject": subject, "path": path,
                       "limit": limit, "cursor": cursor}
         request_hash = self._request_hash("query_precomputed", parameters)
@@ -3719,11 +3863,13 @@ class RetrievalCore:
     def query_code_graph(
         self, *, mode: str, subject: str, depth: int | None = None, sink_class: str | None = None,
         source_class: str | None = None, limit: int = 20, cursor: str | None = None,
+        _cell_bytes: int | None = None, _cell_rows: int | None = None,
     ) -> dict[str, Any]:
         """Read accepted code-graph facts by mode and exact subject; see ``retrieval/graph.py``."""
         from appsec_review.retrieval.graph import query_code_graph
         return query_code_graph(self, self.graph_settings, mode=mode, subject=subject, depth=depth,
-                                sink_class=sink_class, source_class=source_class, limit=limit, cursor=cursor)
+                                sink_class=sink_class, source_class=source_class, limit=limit, cursor=cursor,
+                                _cell_bytes=_cell_bytes, _cell_rows=_cell_rows)
 
     def list_codeql_databases(
         self, *, language: str | None = None, limit: int = 20, cursor: str | None = None,
@@ -3752,14 +3898,13 @@ class RetrievalCore:
         if not shards:
             return {}, ["accepted scanner_correlation lead facts are unavailable: suppression and duplicate "
                         "state is unknown"]
-        candidate_bound = max(1_000, self.limits.max_results * 100)
         use_router = self._can_use_router_cache()
         stamps_list: list[tuple[tuple[str, str, str], tuple[int, ...]]] = []
         if use_router:
             for shard in shards:
                 with self._routed_read(shard, deadline, read_rows=False) as (facts, _):
                     stamps_list.append((_shard_key(shard), facts.stamp))
-            cached_ls = self._router.get_lead_states(tuple(stamps_list), candidate_bound)
+            cached_ls = self._router.get_lead_states(tuple(stamps_list), sys.maxsize)
             if cached_ls is not None:
                 return cached_ls[0], list(cached_ls[1])
         states: dict[str, Mapping[str, Any]] = {}
@@ -3769,18 +3914,13 @@ class RetrievalCore:
                         "SELECT payload_json FROM entities WHERE kind='precomputed_fact' "
                         "AND json_extract(payload_json, '$.fact_type') = 'lead'"):
                     self._check_deadline(deadline)
-                    if len(states) >= candidate_bound:
-                        bound_gaps = ["scanner lead-state candidate bound exceeded; narrow the observation query"]
-                        if use_router:
-                            self._router.put_lead_states(tuple(stamps_list), candidate_bound, {}, bound_gaps)
-                        return {}, bound_gaps
                     result = json.loads(row["payload_json"]).get("result") or {}
                     if isinstance(result.get("observation_id"), str):
                         states[result["observation_id"]] = {key: result.get(key) for key in (
                             "suppressed", "suppression_status", "suppression_ids", "duplicate_of", "duplicate_method",
                             "component_id", "flow_ids")}
         if use_router:
-            self._router.put_lead_states(tuple(stamps_list), candidate_bound, states, ())
+            self._router.put_lead_states(tuple(stamps_list), sys.maxsize, states, ())
         return states, []
 
     def query_dfd_controls(self, *, subject: str, view: str = "assessment", limit: int = 20,
@@ -3788,9 +3928,9 @@ class RetrievalCore:
         """Read generated assessment metadata or separate flow-only context for one exact DFD ID."""
         dfd_controls.validate_lookup(subject, view)
         if type(limit) is not int or not 1 <= limit <= min(100, self.limits.max_results):
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         if cursor is not None and (not isinstance(cursor, str) or not 1 <= len(cursor) <= 4096):
-            raise ValueError("invalid DFD control cursor")
+            raise CursorError("invalid DFD control cursor")
         params = {"subject": subject, "view": view, "limit": limit, "cursor": cursor}
         offset = self._offset(cursor, self._request_hash(dfd_controls.QUERY, params))
 
@@ -3823,6 +3963,7 @@ class RetrievalCore:
         start_line: int | None = None, end_line: int | None = None, shard: str | None = None,
         seed: str | None = None, function: str | None = None, fix_it: bool | None = None,
         min_trace_length: int | None = None, limit: int = 20, cursor: str | None = None,
+        _cell_bytes: int | None = None, _cell_rows: int | None = None, _own_lines: OwnLines | None = None,
     ) -> dict[str, Any]:
         """Filter accepted observation shards by exact scanner, rule, reported severity, suppression and scope.
 
@@ -3834,6 +3975,12 @@ class RetrievalCore:
 
         Severity is normalized from the indexed payload by a versioned rule; raw scanner output is never
         read. Results are tool observations ordered by reported severity; they are never confirmed findings.
+        Every accepted observation is looked at, one at a time, and only the rows of the page are kept.
+
+        A review cell asks for a page of ``_cell_bytes`` bytes, or of ``_cell_rows`` rows, instead of ``limit`` rows,
+        and gives the lines its package shows (``_own_lines``), whose results then come first. Only the application
+        sets these. The answer then also has ``list_totals`` and ``one_line``: whether the page was filled with one
+        line per row, because the list is longer than its first page has room for in full.
         """
         from appsec_review.retrieval.observations import (
             OBSERVATION_CLASSES, REPORTED_SEVERITIES, SEVERITY_ORDER, classify, normalize_reported_severity,
@@ -3841,56 +3988,57 @@ class RetrievalCore:
         )
         for name, value in (("scanner", scanner), ("rule", rule)):
             if value is not None and (not isinstance(value, str) or not value or len(value) > 4096):
-                raise ValueError(f"invalid observation filter: {name}")
+                raise RequestError(f"invalid observation filter: {name}")
         if severity is not None and severity not in REPORTED_SEVERITIES:
-            raise ValueError("invalid normalized reported severity")
+            raise RequestError("invalid normalized reported severity")
         if observation_class is not None and observation_class not in OBSERVATION_CLASSES:
-            raise ValueError("invalid observation class")
+            raise RequestError("invalid observation class")
         for name, value in (("suppressed", suppressed), ("duplicate", duplicate)):
             if value is not None and not isinstance(value, bool):
-                raise ValueError(f"invalid observation filter: {name}")
+                raise RequestError(f"invalid observation filter: {name}")
         if source is not None and LogicalIdentity.parse(source).kind is not EntityKind.SOURCE_FILE:
-            raise ValueError("source filter requires a source_file identity")
+            raise RequestError("source filter requires a source_file identity")
         if artifact is not None:
             LogicalIdentity.parse(artifact)
         if path is not None:
             path = normalize_relative_path(path)
         for name, value in (("start_line", start_line), ("end_line", end_line)):
             if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
-                raise ValueError(f"invalid observation filter: {name}")
+                raise RequestError(f"invalid observation filter: {name}")
         if (start_line is not None or end_line is not None) and path is None:
-            raise ValueError("a line filter requires an exact path")
+            raise RequestError("a line filter requires an exact path")
         if shard is not None and not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", shard):
-            raise ValueError("invalid observation shard")
+            raise RequestError("invalid observation shard")
         seed_path, seed_line = None, None
         if seed is not None:
             if not isinstance(seed, str) or not re.fullmatch(r"^.{1,4096}:[0-9]{1,9}$", seed):
-                raise ValueError("invalid observation filter: seed")
+                raise RequestError("invalid observation filter: seed")
             seed_path, _, text = seed.rpartition(":")
             seed_path, seed_line = normalize_relative_path(seed_path), int(text)
         if function is not None and (not isinstance(function, str) or not 1 <= len(function) <= 4096):
-            raise ValueError("invalid observation filter: function")
+            raise RequestError("invalid observation filter: function")
         if fix_it is not None and not isinstance(fix_it, bool):
-            raise ValueError("invalid observation filter: fix_it")
+            raise RequestError("invalid observation filter: fix_it")
         if min_trace_length is not None and (isinstance(min_trace_length, bool) or not isinstance(min_trace_length, int)
                                              or not 0 <= min_trace_length <= 100_000):
-            raise ValueError("invalid observation filter: min_trace_length")
+            raise RequestError("invalid observation filter: min_trace_length")
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         parameters = {"scanner": scanner, "rule": rule, "severity": severity, "observation_class": observation_class,
                       "suppressed": suppressed, "duplicate": duplicate, "source": source, "artifact": artifact,
                       "path": path, "start_line": start_line, "end_line": end_line, "shard": shard,
                       "seed": seed, "function": function, "fix_it": fix_it, "min_trace_length": min_trace_length,
-                      "limit": limit, "cursor": cursor}
+                      "limit": limit, "cursor": cursor, **_order_of(_own_lines)}
         request_hash = self._request_hash("query_observations", parameters)
         offset = self._offset(cursor, request_hash)
+        extra: dict[str, Any] = {}
 
         def operation(deadline: float):
-            found: list[tuple[int, str, dict[str, Any]]] = []
+            found: list[tuple[int, int, int, str, str, str, int]] = []
             gaps: list[str] = []
-            candidate_bound = max(1_000, self.limits.max_results * 100)
-            scanned = 0
-            candidates = [item for item in self.indexes.get("observations", ())
+            totals = _ObservationTotals()
+            other_scanners: Counter[str] = Counter()
+            candidates = [(number, item) for number, item in enumerate(self.indexes.get("observations", ()))
                           if shard is None or str(item.get("shard_id")) == shard]
             if not candidates:
                 gaps.append("accepted observation indexes are unavailable" if shard is None
@@ -3900,7 +4048,7 @@ class RetrievalCore:
             if (suppressed is not None or duplicate is not None) and state_gaps:
                 return [], gaps + ["suppression/duplicate filters cannot be evaluated; no result is a clean answer"], \
                     False, offset
-            for identity in candidates:
+            for number, identity in candidates:
                 self._check_deadline(deadline)
                 shard_id = str(identity.get("shard_id", "default"))
                 clauses, values = ["e.kind = 'tool_observation'"], []
@@ -3918,8 +4066,8 @@ class RetrievalCore:
                         clauses.append("EXISTS (SELECT 1 FROM relations r WHERE r.source_id = e.identity "
                                        "AND r.kind = ? AND r.target_id = ?)")
                         values.extend((relation, target))
-                sql = ("SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity WHERE " +
-                       " AND ".join(clauses) + " ORDER BY e.identity")
+                sql = ("SELECT e.identity, e.payload_json, l.path, l.start_line, l.end_line FROM entities e "
+                       "LEFT JOIN locations l ON l.entity_id=e.identity WHERE " + " AND ".join(clauses))
                 if self._can_use_router_cache():
                     with self._routed_read(identity, deadline, read_rows=False) as (facts, _):
                         prof = self._router.get_profile(
@@ -3941,12 +4089,9 @@ class RetrievalCore:
                 with closing(self._database(identity, deadline)) as database:
                     for row in database.execute(sql, values):
                         self._check_deadline(deadline)
-                        scanned += 1
-                        if scanned > candidate_bound:
-                            return [], gaps + ["observation candidate bound exceeded; narrow the filters"], \
-                                False, offset, True
                         payload = json.loads(row["payload_json"])
                         if scanner is not None and scanner_of(payload) != scanner:
+                            other_scanners[scanner_of(payload)] += 1
                             continue
                         if rule is not None and rule_of(payload) != rule:
                             continue
@@ -3956,29 +4101,47 @@ class RetrievalCore:
                         reported = normalize_reported_severity(payload)
                         if severity is not None and reported["value"] != severity:
                             continue
-                        kind = classify(payload)
-                        if observation_class is not None and kind != observation_class:
+                        if observation_class is not None and classify(payload) != observation_class:
                             continue
                         state = states.get(row["identity"])
                         if suppressed is not None and (state is None or bool(state.get("suppressed")) != suppressed):
                             continue
                         if duplicate is not None and (state is None or bool(state.get("duplicate_of")) != duplicate):
                             continue
-                        item = self._entity(row, "observations")
-                        item.update(shard_id=shard_id, scanner=scanner_of(payload), rule_id=rule_of(payload),
-                                    observation_class=kind, reported_severity=reported,
-                                    lead_state=dict(state) if state is not None else None,
-                                    authority="tool observation; scanner severity orders review and is not an "
-                                              "adjudicated finding severity")
-                        found.append((SEVERITY_ORDER[reported["value"]], row["identity"], item))
+                        totals.add(payload)
+                        found.append((*_nearness(_own_lines, row["path"], row["start_line"], row["end_line"]),
+                                      SEVERITY_ORDER[reported["value"]], row["identity"], "observations", shard_id,
+                                      number))
                     gaps.extend(f"observations/{shard_id}: {row['area']}: {row['status']}: {row['gap']}"
                                 for row in database.execute(
                                     "SELECT area, status, gap FROM coverage WHERE status != 'complete' ORDER BY area"))
                 gaps.extend(f"observations/{shard_id}: {gap}" for gap in identity.get("gaps", ()))
-            found.sort(key=lambda item: (item[0], item[1], item[2]["shard_id"]))
-            page = [item[2] for item in found[offset:offset + limit]]
-            return page, gaps, len(found) > offset + limit, offset
-        return self._execute("query_observations", parameters, operation)
+            found.sort()
+            if candidates and not found:
+                # First, because an answer has room for only some of the gaps of a large run.
+                gaps.insert(0, "no accepted tool observation meets these filters; not proof of absence")
+
+            def build(keys: list[tuple]) -> list[dict[str, Any]]:
+                rows = self._observation_rows([key[-4:] for key in keys], deadline)
+                for row in rows:
+                    state = states.get(row["identity"])
+                    row.update(observation_class=classify(row["payload"]),
+                               lead_state=dict(state) if state is not None else None,
+                               authority="tool observation; scanner severity orders review and is not an "
+                                         "adjudicated finding severity")
+                return rows
+
+            if _cell_bytes is None and _cell_rows is None:
+                page = build(found[offset:offset + limit])
+            else:
+                page, one_line = _filled_page(found, offset, build, _cell_bytes, _cell_rows)
+                extra.update(list_totals=totals.record(), one_line=one_line)
+                if other_scanners and not found:
+                    # A scanner has the name its results carry (``tool-cppcheck``), which a caller may not know.
+                    extra["list_totals"]["other_scanners"] = dict(other_scanners.most_common())
+            return page, gaps, len(found) > offset + len(page), offset
+        response = self._execute("query_observations", parameters, operation)
+        return {**response, **extra}
 
     @staticmethod
     def _analyzer_filters(payload: Mapping[str, Any], location_path: str | None, seed_path: str | None,
@@ -4023,9 +4186,9 @@ class RetrievalCore:
             name = {"job_id": "job"}.get(key, key)
             if not isinstance(value, str) or not value or len(value) > 256 or (
                     name in allowed and value not in allowed[name]):
-                raise ValueError(f"invalid dataset inventory filter: {name}")
+                raise RequestError(f"invalid dataset inventory filter: {name}")
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         parameters = {**{("job" if key == "job_id" else key): value for key, value in filters.items()},
                       "limit": limit, "cursor": cursor}
         request_hash = self._request_hash("query_dataset_inventory", parameters)
@@ -4076,9 +4239,9 @@ class RetrievalCore:
             "linked_artifact": linked_artifact, "producer": producer, "shard": shard,
         }.items() if value is not None}
         if any(not isinstance(value, str) or not value or len(value) > 4096 for value in filters.values()):
-            raise ValueError("build-security scope values must be bounded non-empty strings")
+            raise RequestError("build-security scope values must be bounded non-empty strings")
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         parameters = {**filters, "limit": limit, "cursor": cursor}
         request_hash = self._request_hash("query_build_security", parameters)
         offset = self._offset(cursor, request_hash)
@@ -4252,13 +4415,13 @@ class RetrievalCore:
         self, *, subject: str | None = None, function_name: str | None = None,
         path: str | None = None, limit: int = 20, cursor: str | None = None,
         block_limit: int | None = None, edge_limit: int | None = None,
-        _cell_fits: Callable[[dict], bool] | None = None, _cell_line: int | None = None,
+        _cell_bytes: int | None = None, _cell_line: int | None = None,
     ) -> dict[str, Any]:
         """Read accepted CFGs; either item limit selects compact pages of one function at a time."""
         from appsec_review.retrieval.syntax import query_cfg_function
         return query_cfg_function(
             self, subject=subject, function_name=function_name, path=path, limit=limit, cursor=cursor,
-            block_limit=block_limit, edge_limit=edge_limit, _cell_fits=_cell_fits, _cell_line=_cell_line,
+            block_limit=block_limit, edge_limit=edge_limit, _cell_bytes=_cell_bytes, _cell_line=_cell_line,
         )
 
     def query_guard_dominators(
@@ -4316,7 +4479,7 @@ class RetrievalCore:
         if path is not None:
             path = normalize_relative_path(path)
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         full_params = {**parameters, "limit": limit, "cursor": cursor}
         request_hash = self._request_hash(tool_name, full_params)
         state = self._cursor_state(cursor, request_hash)
@@ -4325,7 +4488,7 @@ class RetrievalCore:
         if (not isinstance(position, list) or len(position) != 2
                 or any(not isinstance(part, str) for part in position)
                 or (offset and "position" not in state)):
-            raise ValueError("invalid filtered-query cursor; restart pagination")
+            raise CursorError("invalid filtered-query cursor; restart pagination")
 
         def operation(deadline: float):
             found: list[dict[str, Any]] = []
@@ -4472,7 +4635,7 @@ class RetrievalCore:
         """Query indexed threat-model trust boundaries, cross-boundary flows, entry points, and STRIDE threats."""
         for label, val in (("boundary_id", boundary_id), ("trust_level", trust_level)):
             if val is not None and (not isinstance(val, str) or not val or len(val) > 512):
-                raise ValueError(f"invalid threat boundary filter: {label}")
+                raise RequestError(f"invalid threat boundary filter: {label}")
 
         def pred(_payload: Mapping[str, Any], res: Mapping[str, Any]) -> bool:
             if boundary_id is not None and res.get("boundary_id") != boundary_id:
@@ -4709,9 +4872,9 @@ class RetrievalCore:
 
         for label, val in (("component_id", component_id), ("control_id", control_id), ("status", status)):
             if val is not None and (not isinstance(val, str) or not val or len(val) > 512):
-                raise ValueError(f"invalid OWASP gap filter: {label}")
+                raise RequestError(f"invalid OWASP gap filter: {label}")
         if status is not None and status != "not_satisfied":
-            raise ValueError("status must be not_satisfied")
+            raise RequestError("status must be not_satisfied")
 
         def pred(_payload: Mapping[str, Any], res: Mapping[str, Any]) -> bool:
             evidence = res.get("evidence") or ()
@@ -4752,14 +4915,14 @@ class RetrievalCore:
                  "parameter_constraint_drift", "role_or_scope_mismatch"}
         for label, val in (("drift_kind", drift_kind), ("severity", severity)):
             if val is not None and (not isinstance(val, str) or not val or len(val) > 256):
-                raise ValueError(f"invalid doc drift filter: {label}")
+                raise RequestError(f"invalid doc drift filter: {label}")
         if drift_kind is not None and drift_kind not in kinds:
-            raise ValueError(f"drift_kind must be one of {sorted(kinds)}")
+            raise RequestError(f"drift_kind must be one of {sorted(kinds)}")
         if subject is not None:
             LogicalIdentity.parse(subject)
         norm_path = normalize_relative_path(path) if path is not None else None
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         params = {"subject": subject, "path": norm_path, "drift_kind": drift_kind,
                   "severity": severity, "limit": limit, "cursor": cursor}
         request_hash = self._request_hash("query_doc_drift", params)
@@ -4868,12 +5031,12 @@ class RetrievalCore:
         """Query indexed git history, change-context, test-coverage, execution-profile, and priority signals."""
         allowed_families = {"history", "change_context", "test_coverage", "profile", "priority"}
         if signal_family is not None and signal_family not in allowed_families:
-            raise ValueError(f"signal_family must be one of {sorted(allowed_families)}")
+            raise RequestError(f"signal_family must be one of {sorted(allowed_families)}")
         if subject is not None:
             LogicalIdentity.parse(subject)
         norm_path = normalize_relative_path(path) if path is not None else None
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         params = {"path": norm_path, "subject": subject, "signal_family": signal_family,
                   "limit": limit, "cursor": cursor}
         request_hash = self._request_hash("query_engineering_signals", params)
@@ -4963,11 +5126,11 @@ class RetrievalCore:
         """Query indexed dependency advisories and SCA/FFI symbol reachability records."""
         for label, val in (("package", package), ("advisory_id", advisory_id), ("reachability_class", reachability_class)):
             if val is not None and (not isinstance(val, str) or not val or len(val) > 512):
-                raise ValueError(f"invalid SCA reachability filter: {label}")
+                raise RequestError(f"invalid SCA reachability filter: {label}")
         if subject is not None:
             LogicalIdentity.parse(subject)
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         params = {"subject": subject, "package": package, "advisory_id": advisory_id,
                   "reachability_class": reachability_class, "limit": limit, "cursor": cursor}
         request_hash = self._request_hash("query_sca_reachability", params)
@@ -5025,9 +5188,9 @@ class RetrievalCore:
         """Query indexed build evidence, not runtime verification; never open protected workspaces."""
         for label, val in (("build_unit", build_unit), ("sanitizer", sanitizer), ("status", status)):
             if val is not None and (not isinstance(val, str) or not val or len(val) > 512):
-                raise ValueError(f"invalid sanitizer readiness filter: {label}")
+                raise RequestError(f"invalid sanitizer readiness filter: {label}")
         if not 1 <= limit <= self.limits.max_results:
-            raise ValueError("result limit exceeds bound")
+            raise RequestError("result limit exceeds bound")
         params = {"build_unit": build_unit, "sanitizer": sanitizer, "status": status,
                   "limit": limit, "cursor": cursor}
         request_hash = self._request_hash("query_sanitizer_readiness", params)
@@ -5037,7 +5200,7 @@ class RetrievalCore:
         if (not isinstance(position, list) or len(position) != 3
                 or any(not isinstance(part, str) for part in position)
                 or (offset and "position" not in state)):
-            raise ValueError("invalid sanitizer-query cursor; restart pagination")
+            raise CursorError("invalid sanitizer-query cursor; restart pagination")
         aliases = {"asan": "address", "ubsan": "undefined"}
         selected_sanitizer = aliases.get(sanitizer.lower(), sanitizer.lower()) if sanitizer else None
 

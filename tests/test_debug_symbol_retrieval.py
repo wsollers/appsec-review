@@ -221,9 +221,11 @@ def test_deterministic_pages_query_bound_cursors(symbols):
     assert cursor
     second = core.query_debug_symbols(**query, cursor=cursor)
     assert second["results"][0]["identity"] != first["results"][0]["identity"]
-    for change in ({"mode": "type_layout"}, {"artifact_identity": ids["other_artifact"]}, {"limit": 2}):
+    for change in ({"mode": "type_layout"}, {"artifact_identity": ids["other_artifact"]}):
         with pytest.raises(ValueError, match="cursor"):
             core.query_debug_symbols(**{**query, **change, "cursor": cursor})
+    wider = core.query_debug_symbols(**{**query, "limit": 2, "cursor": cursor})
+    assert wider["results"][0] == second["results"][0]
     with pytest.raises(ValueError, match="cursor"):
         core.query_debug_symbols(**query, cursor="invalid")
     core.limits = RetrievalLimits(max_results=1)

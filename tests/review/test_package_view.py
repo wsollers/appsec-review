@@ -1,6 +1,7 @@
 """The model-facing package view (``package-view/6``) and package neighborhood (``package-neighborhood/3``)."""
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -8,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from appsec_review.retrieval.core import RetrievalCore
+from appsec_review.review import package_view
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.neighborhood import function_extent, type_names
 from appsec_review.review.package_view import ViewLimits, build_view, file_bytes, is_material_gap
@@ -99,7 +101,6 @@ def test_the_anchor_floor_is_trimmed_last_and_the_cut_is_named() -> None:
     """Item 1 of the run 2026-11-16-0005 audit: every neighborhood section was trimmed to nothing before a single
     context entry. Rows in the floor (the anchor's sinks, their guards, every entry and the chain) survive until
     nothing else is left, and cutting into them is a named gap."""
-    from collections import Counter
     from appsec_review.review.packages import _Assembler
     from appsec_review.review.units import context_entry
     sink, other_sink = "asr:sink_site:" + "1" * 64, "asr:sink_site:" + "2" * 64
@@ -143,15 +144,30 @@ def test_context_is_trimmed_before_the_neighborhood_tags_first_and_the_package_r
     collection = collect_leads(scope)
     lead = next(item for item in collection.leads if item.observation_id == fixture.ids["sast_critical"])
     assembler = _Assembler(scope, PackageSettings(lead_cluster_lines=0, max_package_bytes=size - 1), collection)
-    package = assembler.finding_leads((lead,)).document()
-    assert len(package["context"]) < len(full["context"])
-    assert len([entry for entry in package["context"] if entry["role"] == "tag"]) < len(tags)
+    # The gaps and granted identities move out first: they never displace evidence.
+    beside = assembler.finding_leads((lead,))
+    assert beside.document()["context"] == full["context"] and beside.document()["neighborhood"] == full["neighborhood"]
+    assert beside.document()["coverage_gaps"] == []
+    assert {gap["gap_id"] for gap in beside.resolved()["coverage_gaps"]} == {gap["gap_id"] for gap in full["coverage_gaps"]}
+    assert beside.resolved()["retrieval"]["entity_ids"] == full["retrieval"]["entity_ids"]
+    # With more tags than the body has room for, tags go and nothing else does.
+    more, scoped_tags = [context_entry(f"asr:tag_assignment:{number:064x}", "tag") for number in range(1, 13)], assembler.scoped_tags
+    assembler.scoped_tags = lambda *args: [*scoped_tags(*args), *more]
+    assembler.settings = replace(assembler.settings, max_package_bytes=len(beside.body) + 900)
+    cut = assembler.finding_leads((lead,))
+    package = cut.document()
+    assert [entry for entry in package["context"] if entry["role"] != "tag"] == [
+        entry for entry in full["context"] if entry["role"] != "tag"]
+    shown = [entry for entry in package["context"] if entry["role"] == "tag"]
+    assert 0 < len(shown) < len(tags) + 12
+    assert len([entry for entry in cut.resolved()["context"] if entry["role"] == "tag"]) == len(tags) + 12
     for section in ("sinks", "entries", "guards", "ranges", "flows", "callers", "callees", "corroboration"):
         assert package["neighborhood"][section] == full["neighborhood"][section], section
     assert package["neighborhood"]["chain"] == full["neighborhood"]["chain"]
     [gap] = [gap for gap in package["coverage_gaps"] if "max_package_bytes" in gap["reason"]]
-    assert gap["state"] == "truncated" and "by role: " in gap["reason"] and "tag=1" in gap["reason"]
-    assert package["truncation"]["omitted_context"] == len(full["context"]) - len(package["context"])
+    assert gap["state"] == "truncated" and f"by role: tag={len(tags) + 12 - len(shown)})" in gap["reason"]
+    assert gap["reason"].endswith("; unit_context.jsonl lists all of them")
+    assert package["truncation"]["omitted_context"] == len(full["context"]) + 12 - len(package["context"])
     # The trim order itself: tags, precomputed signals, then derived graph context, the component last.
     capped = [context_entry("asr:component:" + "1" * 64, "component"), context_entry("asr:tag_assignment:" + "2" * 64, "tag"),
               context_entry("asr:call_site:" + "3" * 64, "caller"), context_entry("asr:priority_item:" + "4" * 64, "priority")]
@@ -173,7 +189,8 @@ def test_trimming_several_rows_per_render_gives_the_package_that_a_render_per_ro
     def built(limit: int) -> tuple[bytes, int]:
         renders.clear()
         assembler.settings = replace(assembler.settings, max_package_bytes=limit)
-        return assembler.finding_leads((lead,)).body, len(renders)
+        # The whole body, the complete lists and the body beside them come before the first trimmed one.
+        return assembler.finding_leads((lead,)).body, len(renders) - 3
 
     limits = range(len(stored.body) - 1, len(stored.body) // 3, -211)
     several = [built(limit) for limit in limits]
@@ -209,6 +226,34 @@ def test_view_byte_budget_drops_least_valuable_rows_and_names_the_omission(graph
     assert any("view byte budget" in item["text"] for item in narrow.document["material_gaps"])
     # What the narrow view shows is a labelled subset of the wide view.
     assert set(narrow.labels.values()) <= set(wide.labels.values())
+
+
+def test_rows_taken_out_by_their_size_are_the_rows_taken_out_one_at_a_time(graph, monkeypatch) -> None:
+    fixture, _ids, assembly, core = graph
+    package = _package(assembly, fixture, "sast_critical")
+    package = {**package, "context": [*package["context"], *(
+        {"id": f"asr:dependency_package:{n:064x}", "kind": "dependency_package", "role": "dependency"} for n in range(60))]}
+    size = len(json.dumps(build_view(package, core, LIMITS).document, sort_keys=True, ensure_ascii=False).encode())
+    sizes = range(size - 1, 2_000, -1_300)
+    renders = Counter()
+
+    def views(rows: str) -> list:
+        digest = package_view.sha256_hex
+        found = []
+        for limit in sizes:
+            with monkeypatch.context() as patch:      # the omitted rows are written once per render
+                patch.setattr(package_view, "sha256_hex", lambda text: (renders.update([rows]), digest(text))[1])
+                view = build_view(package, core, ViewLimits(limit, 160, 6))
+            found.append((view.document, dict(view.files), view.labels))
+        return found
+
+    by_size = views("by size")
+    monkeypatch.setattr(package_view, "_ROW_LABEL_BYTES", 1 << 40)      # one row is worth any excess
+    one_at_a_time = views("one at a time")
+    assert by_size == one_at_a_time
+    left_out = [document["omitted"] for document, _files, _labels in by_size]
+    assert left_out[0] and not left_out[0].get("view_over_budget") and left_out[3]["other"] > 10
+    assert renders["by size"] < renders["one at a time"] / 5
 
 
 def test_hunt_view_labels_the_unit_leads_sinks_and_entries(graph) -> None:

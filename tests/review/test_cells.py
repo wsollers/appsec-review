@@ -345,12 +345,12 @@ def test_a_locator_names_a_file_and_line_inside_the_package_scope(tmp_path: Path
     core = RowCore()
     outcome = run(tmp_path, infer, cell_spec=spec(view=view_for()), cap=cap, core=core)
     responses = infer.requests[1].transcript[1]["responses"]
-    assert core.calls == [("find", {"path": "src/a.c", "indexes": ["source"], "limit": 10})]
+    assert core.calls == [("find", {"path": "src/a.c", "line": 3, "indexes": ["source"], "limit": 10})]
     assert [row["identity"] for row in responses[0]["results"]] == [SPAN]          # only rows covering line 3
     assert responses[1]["code"] == "entity_out_of_scope"
     assert responses[2]["code"] == "forbidden_parameter"
     assert responses[2]["corrected"] == {"tool": "find", "parameters": {"locator": {
-        "path": "src/a.c", "line": "<line number>"}}}
+        "path": "src/a.c", "line": "<line number>"}}, "note": "leave out line for the whole file"}
     assert outcome.gaps == ()
 
 

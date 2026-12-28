@@ -362,6 +362,15 @@ class Execution:
              "failure_code": item.failure_code or item.category, **item.usage.actual}
             for item in self.last_call_receipts[:-1] if item.dispatched]}
 
+    def allow_page_turn(self, *, timeout_seconds: float) -> None:
+        """One more call, with its time, for a turn that only read on in a list.
+
+        Not a remediation: nothing failed, so it also applies while the first error stops the run. What the calls may
+        cost stays with the launch check and the accounting.
+        """
+        self.max_calls += 1
+        self.deadline.extend(float(timeout_seconds))
+
     def extend_for_remediation(self, *, extra_calls: int = 1, extra_timeout_seconds: float = 0.0) -> None:
         """Grant bounded call/deadline headroom for an active response-remediation attempt."""
         if safety.active():

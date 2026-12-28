@@ -21,11 +21,13 @@ from __future__ import annotations
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
+import itertools
 import json
 from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import sys
 import time
 import traceback
 from typing import Any, Callable, Iterator, Mapping, Sequence
@@ -50,8 +52,12 @@ from appsec_review.inference.response_remediation import (
 )
 from appsec_review.inference.usage import Usage
 from appsec_review.runtime import execution_safety as safety
+from appsec_review.retrieval._query_work import CursorError, RequestError
 from appsec_review.retrieval.core import _CALLER, RetrievalGap, RetrievalIntegrityError, retrieval_caller
 from appsec_review.graph.contract import QUERY_CODE_GRAPH
+from appsec_review.retrieval import short_rows
+from appsec_review.retrieval.neighborhood import QUERY_CODEQL_NEIGHBORHOOD
+from appsec_review.retrieval.short_rows import SHORT_MODES
 from appsec_review.review.capability import (
     EXPAND_SCHEMA, EXPAND_TOOL, GRAPH_ROW_KINDS, LOCATOR_TOOLS, TOOL_OBSERVATION_PREFIX, AuthorityDenied,
     CellCapability, TOOL_SCHEMAS, normalize_request,
@@ -62,7 +68,9 @@ from appsec_review.review.compact import add_answers
 from appsec_review.review.fact_summary import summarize_fact
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.labels import LABEL, LabelTable
-from appsec_review.review.package_view import PROTOCOL
+from appsec_review.review.package_view import (
+    PROTOCOL, context_lines_of, context_page, context_record, is_context_group, page_of_rows,
+)
 from appsec_review.review.models import (
     CellRecord, CellStatus, Gap, GapClass, IntegrityError, Lane, Role,
 )
@@ -70,7 +78,7 @@ from appsec_review.storage import atomic_json, file_sha256
 
 TURN_SCHEMA = "appsec-review/worker-turn/1"
 RECEIPT_SCHEMA = "appsec-review/cell-attempt-receipt/1"
-EXECUTOR_VERSION = "review-cell-executor/4"
+EXECUTOR_VERSION = "review-cell-executor/5"
 MIN_REQUESTS_PER_TURN = 1
 MAX_REQUESTS_PER_TURN = 32
 DEFAULT_MAX_WINDOW_LINES = 240
@@ -117,6 +125,30 @@ _PRESERVED_ROW_KEYS = _ANCHOR_IDENTITY_KEYS | frozenset({
     "kind", "index", "shard_id", "name", "label", "location", "record_type",
 })
 TRANSCRIPT_BUDGET_NOTE = "transcript_budget_reached: submit final answer using collected evidence"
+TRANSCRIPT_ROOM_NOTE = ("no room was left in this turn; list pages you have read are shortened before the next answers, "
+                        "so ask again if you still need this")
+PAGING_RULE = (
+    "A list has been read to its end only when its answer says list_complete: true. Until then copy next_cursor into "
+    "cursor (or next_offset into offset, or send one request of continue_with as it stands) with the same tool and "
+    "filters. The application fills each page with as many rows as fit; no row is repeated or skipped. Rows given as "
+    "one line are explained by columns; expand with the label of such a line gives the full row, once per line without "
+    "using a query. totals counts the rows of the whole list by depth: nearest first, so decide from it whether you "
+    "need the rest. A continuation uses no query either, and a turn of only continuations and such expands uses no "
+    "turn, so read on for as long as the list matters to your answer. After the last query or turn continuations_only "
+    "is true: then send only those, or answer. list_complete: false without any "
+    "continuation means that the tool itself stopped: narrow the request, or name the gap. list_complete: true together "
+    "with truncated: true means that every call site within the depth you asked for was listed and deeper ones exist. "
+    "withheld_out_of_scope counts rows of that page about code outside your package.")
+# These tools list every row within the depth asked for. Without a cursor, their ``truncated`` only says that the
+# call graph goes on below that depth.
+_DEPTH_BOUNDED_TOOLS = frozenset({QUERY_CODE_GRAPH, QUERY_CODEQL_NEIGHBORHOOD})
+# These answer with rows that have a place. One in a file the package names is about code the cell reviews.
+_PLACE_ROW_TOOLS = frozenset({"find", "search", "query_codeql", "query_observations"})
+_CURSOR_RESERVE_BYTES = 512
+_CONTINUE_RESERVE_BYTES = 640
+# What a page of one-line rows holds besides its rows: the envelope, its gaps, the totals, the columns and the cursor.
+_LIST_ENVELOPE_BYTES = 4096
+_ROW_LABEL_BYTES = len('"label": "Q12345", ')
 _LOGICAL_ID = re.compile(r"^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$")
 _SUMMARIZED_KINDS = frozenset({"sink_site", "range_fact", "guard_fact", "call_site", "entry_point", "dataflow_path",
                                "flow_summary"})
@@ -282,6 +314,13 @@ class _Attempt:
     seen_coverage_gaps: set[str] = field(default_factory=set)
     remediation_exhausted: bool = False
     first_answer: _FirstAnswer | None = None
+    # Places at which an answered list goes on, with the list's name. Reading on from one is free once, so paging is
+    # bounded by the list and not by the query and turn caps.
+    open_pages: dict[str, str] = field(default_factory=dict)
+    used_pages: set[str] = field(default_factory=set)
+    short_rows: set[str] = field(default_factory=set)   # rows shown as one line whose full row was not asked for yet
+    free_turns: int = 0
+    paging_closed: bool = False
 
     def end(self, status: CellStatus, gap_class: GapClass, reason: str) -> None:
         self.status, self.gap_class, self.reason = status, gap_class, reason[:256]
@@ -408,6 +447,11 @@ class _TurnCheckpoint:
     feedback: list[str]
     labels: LabelTable
     seen_coverage_gaps: set[str]
+    open_pages: dict[str, str]
+    used_pages: set[str]
+    short_rows: set[str]
+    free_turns: int
+    paging_closed: bool
     previous_catalog_sha256: str | None
     previous_given: dict[str, Any] | None
     deferred_zero_query_final: bool
@@ -436,6 +480,11 @@ def _capture_turn_checkpoint(
         feedback=list(attempt.feedback),
         labels=deepcopy(attempt.labels),
         seen_coverage_gaps=set(attempt.seen_coverage_gaps),
+        open_pages=dict(attempt.open_pages),
+        used_pages=set(attempt.used_pages),
+        short_rows=set(attempt.short_rows),
+        free_turns=attempt.free_turns,
+        paging_closed=attempt.paging_closed,
         previous_catalog_sha256=previous_catalog_sha256,
         previous_given=deepcopy(previous_given),
         deferred_zero_query_final=deferred_zero_query_final,
@@ -459,6 +508,11 @@ def _restore_turn_checkpoint(
     attempt.feedback = list(checkpoint.feedback)
     attempt.labels = deepcopy(checkpoint.labels)
     attempt.seen_coverage_gaps = set(checkpoint.seen_coverage_gaps)
+    attempt.open_pages = dict(checkpoint.open_pages)
+    attempt.used_pages = set(checkpoint.used_pages)
+    attempt.short_rows = set(checkpoint.short_rows)
+    attempt.free_turns = checkpoint.free_turns
+    attempt.paging_closed = checkpoint.paging_closed
     attempt.status = CellStatus.SUCCEEDED
     attempt.gap_class = None
     attempt.reason = ""
@@ -1163,6 +1217,8 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                           "retrieve_shape": {"action": "retrieve", "requests": [_request_example(capability)]},
                           "request_rule": "each request is exactly {tool, parameters}; use only the parameter names "
                                           "listed for that tool in tool_catalog",
+                          **({"paging_rule": PAGING_RULE} if capability.max_queries and capability.max_turns > 1
+                             else {}),
                           "tool_catalog": review_tool_catalog(capability.tools, capability=grant,
                                                               lookup_page_size=admission.get("lookup_page_size"))},
     }
@@ -1181,7 +1237,9 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
         previous_given=previous_given,
         deferred_zero_query_final=deferred_zero_query_final,
     )
-    for turn_number in range(1, capability.max_turns + 1):
+    for turn_number in itertools.count(1):
+        # Turns that only read on in open lists don't count towards the turn cap.
+        counted_turn = turn_number - attempt.free_turns
         turn_retry_count = 0
         turn_retry_reason: str | None = None
         turn_repair_errors: tuple[str, ...] = ()
@@ -1347,11 +1405,12 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
 
             attempt.effective_model = turn_model
             attempt.reasoning = turn_reasoning
+            capped = counted_turn >= capability.max_turns or attempt.queries >= capability.max_queries
             final_required = (
-                turn_number == capability.max_turns
-                or attempt.queries >= capability.max_queries
+                (capped and not _free_requests(attempt))
                 or bool(transcript and transcript[-1].get("final_required"))
             )
+            pages_only = capped and not final_required
             request = ReviewModelRequest(
                 schema=TURN_SCHEMA, role=Role(spec.role).value, persona=spec.persona,
                 stack_profile=spec.stack_profile, guidance_bundle_sha256=spec.guidance_bundle_sha256,
@@ -1546,7 +1605,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             entry["response_sha256"] = sha256_hex(response.raw_response if response.raw_response is not None
                                                   else _plain(response.proposal))
             remaining_queries_before = max(0, capability.max_queries - attempt.queries)
-            effective_max = min(max_requests_per_turn, remaining_queries_before)
+            effective_max = min(max_requests_per_turn, remaining_queries_before + _free_requests(attempt))
             effective_min = min(min_requests_per_turn, max(1, effective_max))
             turn, error = _parse_turn(
                 response.proposal,
@@ -1691,13 +1750,13 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                     unanswered
                     and attempt.first_answer is None
                     and over_cap is None
-                    and turn_number < capability.max_turns
+                    and counted_turn < capability.max_turns
                     and (launch_allowed is None or launch_allowed())
                 ):
                     attempt.first_answer = _FirstAnswer(attempt.compact, final, unanswered)
                     attempt.feedback.append(f"turn {turn_number}: asked again about {', '.join(unanswered)}"[:256])
                     next_final_required = (
-                        turn_number + 1 == capability.max_turns or attempt.queries >= capability.max_queries
+                        counted_turn + 1 >= capability.max_turns or attempt.queries >= capability.max_queries
                     )
                     rem_queries = max(0, capability.max_queries - attempt.queries)
                     transcript.append({"turn": turn_number, "from": "worker", "content": turn})
@@ -1714,7 +1773,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                                 + ("" if next_final_required else " You may retrieve evidence about them first.")
                             ),
                             "remaining_queries": rem_queries,
-                            "remaining_turns": capability.max_turns - turn_number,
+                            "remaining_turns": capability.max_turns - counted_turn,
                             "min_requests_this_turn": 0,
                             "max_requests_this_turn": (
                                 0 if next_final_required else min(max_requests_per_turn, rem_queries)
@@ -1760,7 +1819,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                     attempt.feedback.append(f"turn {turn_number}: {defer_msg}")
                     rem_queries = max(0, capability.max_queries - attempt.queries)
                     next_final_required = (
-                        turn_number + 1 == capability.max_turns
+                        counted_turn + 1 >= capability.max_turns
                         or attempt.queries >= capability.max_queries
                     )
                     next_effective_max = 0 if next_final_required else min(max_requests_per_turn, rem_queries)
@@ -1775,7 +1834,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                             "responses": [],
                             "feedback": defer_msg,
                             "remaining_queries": rem_queries,
-                            "remaining_turns": capability.max_turns - turn_number,
+                            "remaining_turns": capability.max_turns - counted_turn,
                             "min_requests_this_turn": next_effective_min,
                             "max_requests_this_turn": next_effective_max,
                             "final_required": next_final_required,
@@ -1801,28 +1860,41 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 attempt.repair_errors = ("the cell's query or turn cap was reached; the next turn must be final",)
                 return attempt
             separators = (",", ":") if spec.provider == "copilot-sdk" else (", ", ": ")
-            prior_transcript_bytes = (
-                len(json.dumps(transcript, separators=separators, sort_keys=True, default=str).encode("utf-8"))
-                if transcript
-                else 2
-            )
+
+            def transcript_budgets(prior_bytes: int, freed_bytes: int = 0) -> tuple[int, int]:
+                reported = turn_usage.effective_input_tokens
+                return _next_turn_transcript_budgets(
+                    spec,
+                    cell_id=cell_id,
+                    task_input=task_input,
+                    previous_catalog_sha256=previous_catalog_sha256,
+                    effective_reasoning=turn_reasoning,
+                    turn_number=counted_turn,
+                    max_turns=capability.max_turns,
+                    turn_prompt_bytes=int(entry.get("prompt_bytes") or 0),
+                    prior_transcript_bytes=prior_bytes,
+                    reported_input_tokens=(
+                        max(1, reported - freed_bytes // _BYTES_PER_TOKEN_ESTIMATE)
+                        if freed_bytes and type(reported) is int else reported
+                    ),
+                    max_transcript_bytes=max_transcript_bytes,
+                )
+
+            prior_transcript_bytes = _json_bytes(transcript, separators) if transcript else 2
             worker_turn_entry = {"turn": turn_number, "from": "worker", "content": turn}
             worker_turn_bytes = len(
                 json.dumps(worker_turn_entry, separators=separators, sort_keys=True, default=str).encode("utf-8")
             )
-            soft_turn_budget, hard_turn_budget = _next_turn_transcript_budgets(
-                spec,
-                cell_id=cell_id,
-                task_input=task_input,
-                previous_catalog_sha256=previous_catalog_sha256,
-                effective_reasoning=turn_reasoning,
-                turn_number=turn_number,
-                max_turns=capability.max_turns,
-                turn_prompt_bytes=int(entry.get("prompt_bytes") or 0),
-                prior_transcript_bytes=prior_transcript_bytes,
-                reported_input_tokens=turn_usage.effective_input_tokens,
-                max_transcript_bytes=max_transcript_bytes,
-            )
+            soft_turn_budget, hard_turn_budget = transcript_budgets(prior_transcript_bytes)
+            if transcript and (attempt.open_pages or attempt.free_turns):
+                soft_total = max(0, soft_turn_budget + prior_transcript_bytes)
+                if soft_turn_budget - worker_turn_bytes < _page_room(soft_total):
+                    transcript, freed = _shorten_read_lists(
+                        transcript, prior_transcript_bytes + worker_turn_bytes - soft_total // 2, separators)
+                    if freed > 0:
+                        entry["transcript_bytes_shortened"] = freed
+                        prior_transcript_bytes = _json_bytes(transcript, separators)
+                        soft_turn_budget, hard_turn_budget = transcript_budgets(prior_transcript_bytes, freed)
             requests_batch = turn["requests"]
             total_requests = len(requests_batch)
             single_initial_request = total_requests == 1 and not transcript
@@ -1899,6 +1971,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                                 citable_package=citable_package,
                                 max_window_lines=max_window_lines,
                                 max_response_bytes=max_resp_bytes,
+                                pages_only=pages_only,
                             )
                     else:
                         deferred_reserve = len(pending_deferred) * SPECIALIST_FAIR_SHARE_RESERVE_BYTES
@@ -1919,6 +1992,11 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                                 single_initial_request=single_initial_request,
                                 remaining_hard=max(512, remaining_hard - deferred_reserve),
                             )
+                            if (max_resp_bytes is not None and _is_open_page(attempt, _page_key(item))
+                                    and _is_one_line_list(core, spec.view, item)):
+                                # The model chose to read on, so the page is what this turn has room for.
+                                share = (effective_soft - _LIST_ENVELOPE_BYTES // 2) // (remaining_after + 1)
+                                max_resp_bytes = max(max_resp_bytes, min(share, remaining_hard - deferred_reserve))
                             response_item = _retrieve(
                                 spec,
                                 cell_id,
@@ -1932,6 +2010,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                                 citable_package=citable_package,
                                 max_window_lines=max_window_lines,
                                 max_response_bytes=max_resp_bytes,
+                                pages_only=pages_only,
                             )
                     resp_bytes = (
                         len(json.dumps(response_item, separators=separators, sort_keys=True, default=str).encode("utf-8"))
@@ -1947,6 +2026,17 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             entry["retrievals"].extend(call for call in calls_by_index if call is not None)
             responses = [resp for resp in responses_by_index if resp is not None]
             transcript_full = skipped_for_budget > 0 or turn_used_bytes >= soft_turn_budget
+            read_on = [call for call in entry["retrievals"] if call.get("continuation")]
+            if read_on and all(call.get("continuation") or call["status"] == "skipped" for call in entry["retrievals"]):
+                attempt.free_turns += 1
+                execution.allow_page_turn(timeout_seconds=spec.timeout_seconds)
+            elif pages_only:
+                attempt.paging_closed = True
+                execution.allow_page_turn(timeout_seconds=spec.timeout_seconds)
+            next_counted_turn = turn_number + 1 - attempt.free_turns
+            next_capped = next_counted_turn >= capability.max_turns or attempt.queries >= capability.max_queries
+            next_pages = 0 if attempt.paging_closed else len(attempt.open_pages)
+            next_free = _free_requests(attempt)
             if spec.role == Role.HYPOTHESIS_HUNTER:
                 for call, response in zip(entry["retrievals"], responses, strict=True):
                     call["activity"]["return_sha256"] = sha256_hex(response)
@@ -1954,23 +2044,6 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 attempt.end(CellStatus.INVALID, GapClass.AUTHORITY_ERROR, attempt.repeated)
                 attempt.repair_errors = ("the same request was denied twice; the cell ended without a usable result",)
                 return attempt
-            if skipped_for_budget > 0:
-                entry["transcript_budget_skipped"] = skipped_for_budget
-                attempt.feedback.append(
-                    f"turn {turn_number}: skipped {skipped_for_budget} of {total_requests} "
-                    f"requests ({TRANSCRIPT_BUDGET_NOTE})"
-                )
-                attempt.gaps.append(
-                    _gap(
-                        cell_id,
-                        spec,
-                        attempt.number,
-                        f"turn-{turn_number}",
-                        GapClass.BUDGET_GAP,
-                        f"transcript_budget_reached: skipped {skipped_for_budget} of {total_requests} requests",
-                    )
-                )
-            transcript.append(worker_turn_entry)
             added_bytes = len(
                 json.dumps(
                     {"turn": turn, "responses": responses},
@@ -1992,26 +2065,66 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 and projected_input_tokens >= int(spec.max_input_tokens * 0.85)
             )
             rem_queries = max(0, capability.max_queries - attempt.queries)
-            next_final_required = (
-                turn_number + 1 == capability.max_turns
-                or attempt.queries >= capability.max_queries
-                or input_near_cap
-                or transcript_full
-            )
-            next_effective_max = 0 if next_final_required else min(max_requests_per_turn, rem_queries)
+            out_of_room = input_near_cap or transcript_full
+            if out_of_room and (next_free or attempt.free_turns):
+                # The next turn can go on when shortening what the model has read by then makes room for a page.
+                soft_total = max(0, soft_turn_budget + prior_transcript_bytes)
+                _, freeable = _shorten_read_lists(
+                    [*transcript, worker_turn_entry, {"turn": turn_number, "from": "application", "responses": responses}],
+                    prior_transcript_bytes + turn_used_bytes, separators)
+                out_of_room = (
+                    soft_turn_budget - turn_used_bytes + freeable < _page_room(soft_total)
+                    or (input_near_cap and projected_input_tokens - freeable // _BYTES_PER_TOKEN_ESTIMATE
+                        >= int(spec.max_input_tokens * 0.85))
+                )
+                if out_of_room and next_pages:
+                    attempt.gaps.append(_gap(
+                        cell_id, spec, attempt.number, f"turn-{turn_number}", GapClass.BUDGET_GAP,
+                        f"lists_not_read_to_the_end: the model's context is full; {next_pages} have more rows: "
+                        f"{', '.join(sorted(set(attempt.open_pages.values())))}"[:1024]))
+            budget_note = (TRANSCRIPT_BUDGET_NOTE if out_of_room or not (next_free or attempt.free_turns)
+                           else TRANSCRIPT_ROOM_NOTE)
+            if skipped_for_budget > 0:
+                entry["transcript_budget_skipped"] = skipped_for_budget
+                attempt.feedback.append(
+                    f"turn {turn_number}: skipped {skipped_for_budget} of {total_requests} "
+                    f"requests ({budget_note})"
+                )
+                for call, response_item in zip(entry["retrievals"], responses, strict=True):
+                    if response_item.get("code") == "transcript_budget_reached":
+                        response_item["reason"] = budget_note
+                        if "return_sha256" in call.get("activity", {}):
+                            call["activity"]["return_sha256"] = sha256_hex(response_item)
+            if skipped_for_budget > 0 and budget_note is TRANSCRIPT_BUDGET_NOTE:
+                attempt.gaps.append(
+                    _gap(
+                        cell_id,
+                        spec,
+                        attempt.number,
+                        f"turn-{turn_number}",
+                        GapClass.BUDGET_GAP,
+                        f"transcript_budget_reached: skipped {skipped_for_budget} of {total_requests} requests",
+                    )
+                )
+            transcript.append(worker_turn_entry)
+            next_final_required = out_of_room or (next_capped and not next_free)
+            continuations_only = next_capped and not next_final_required
+            next_effective_max = 0 if next_final_required else min(
+                max_requests_per_turn, next_free + (0 if continuations_only else rem_queries))
             next_effective_min = 0 if next_final_required else min(min_requests_per_turn, max(1, next_effective_max))
             app_turn: dict[str, Any] = {
                 "turn": turn_number,
                 "from": "application",
                 "responses": responses,
                 "remaining_queries": rem_queries,
-                "remaining_turns": capability.max_turns - turn_number,
+                "remaining_turns": max(0, capability.max_turns + 1 - next_counted_turn),
                 "min_requests_this_turn": next_effective_min,
                 "max_requests_this_turn": next_effective_max,
                 "final_required": next_final_required,
+                **({"open_lists": next_pages, "continuations_only": continuations_only} if next_free else {}),
             }
             if skipped_for_budget > 0:
-                app_turn["transcript_budget_note"] = TRANSCRIPT_BUDGET_NOTE
+                app_turn["transcript_budget_note"] = budget_note
             transcript.append(app_turn)
             _note_turn_remediation_succeeded(turn_model)
             checkpoint = _capture_turn_checkpoint(
@@ -2022,7 +2135,113 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 deferred_zero_query_final=deferred_zero_query_final,
             )
             break
-    raise AssertionError("unreachable: the last permitted turn always ends the attempt")
+    raise AssertionError("unreachable: the turns of an attempt are only left by its result")
+
+
+def _json_bytes(value: Any, separators: tuple[str, str] = (", ", ": ")) -> int:
+    return len(json.dumps(value, separators=separators, sort_keys=True, default=str).encode("utf-8"))
+
+
+def _page_room(soft_total: int) -> int:
+    """The transcript bytes that must be free for a turn to read on in a list."""
+    return min(DEFAULT_BATCH_TOOL_MAX_RESPONSE_BYTES, soft_total // 2)
+
+
+_SHORT_ROW_KEYS = ("label", "role", "section", "kind", "name", "summary", "rule", "severity", "title", "reason", "id",
+                   "path", "file", "line")
+
+
+def _short_row(row: Any) -> str:
+    """One line for a row that has been read: its label, what it is and where."""
+    entity = row.get("entity") if isinstance(row, Mapping) and isinstance(row.get("entity"), Mapping) else row
+    if not isinstance(entity, Mapping):
+        return str(entity)[:160]
+    facts = {**entity, "label": row.get("label") or entity.get("label")}
+    if facts["label"]:
+        facts.pop("id", None)
+    parts = [str(facts[key])[:96] for key in _SHORT_ROW_KEYS
+             if isinstance(facts.get(key), (str, int)) and facts[key] != ""]
+    location = entity.get("location")
+    if isinstance(location, Mapping) and (place := location.get("path") or location.get("file")):
+        parts.append(f"{place}:{location.get('start_line', '?')}")
+    return " | ".join(parts)[:240]
+
+
+def _shorten_read_lists(transcript: Sequence[Mapping[str, Any]], needed: int,
+                        separators: tuple[str, str]) -> tuple[list[dict[str, Any]], int]:
+    """The transcript with its oldest list pages shortened until ``needed`` bytes are free, and the bytes freed.
+
+    First every row of a page becomes one line, then whole turns that only read pages are folded into one entry with
+    the rows read per list, so that a list of any length fits. The model has read these pages, and ``expand`` shows a
+    row again. Entries are replaced, never changed, because earlier requests and checkpoints hold them; the result
+    depends on the arguments alone, so that a repeated attempt sends the same requests.
+    """
+    turns = [dict(turn) for turn in transcript]
+    freed = 0
+
+    def is_page(response: Any) -> bool:
+        return isinstance(response, Mapping) and response.get("status") == "ok" and "list_complete" in response
+
+    for position, turn in enumerate(turns):
+        if freed >= needed:
+            return turns, freed
+        if turn.get("from") != "application" or not any(is_page(item) for item in turn.get("responses", ())):
+            continue
+        shorter = []
+        for response in turn["responses"]:
+            if is_page(response) and any(not isinstance(row, str) for row in response.get("results", ())):
+                short = {"index": response["index"], "status": "ok", "tool": response.get("tool"), "shortened": True,
+                         "list_complete": response["list_complete"], "results": [],
+                         "rows_read": [_short_row(row) for row in response["results"]]}
+                response = min((short, response), key=lambda item: _json_bytes(item, separators))
+            shorter.append(response)
+        changed = {**turn, "responses": shorter}
+        freed += _json_bytes(turn, separators) - _json_bytes(changed, separators)
+        turns[position] = changed
+    kept: list[dict[str, Any]] = []
+    folded: dict[str, Any] | None = None
+    lists: dict[str, dict[str, Any]] = {}
+    position = 0
+    while position < len(turns):
+        turn = turns[position]
+        answer = turns[position + 1] if position + 1 < len(turns) else {}
+        responses = answer.get("responses") or ()
+        if "lists_read" in turn:
+            folded = dict(turn)
+            lists = {_list_key(item["request"]): dict(item) for item in turn["lists_read"]}
+            kept.append(folded)
+            position += 1
+            continue
+        if (freed >= needed or turn.get("from") != "worker" or answer.get("from") != "application"
+                or not any(is_page(item) for item in responses)
+                or not all(is_page(item) or item.get("status") == "skipped" for item in responses)):
+            kept.append(turn)
+            position += 1
+            continue
+        before = _json_bytes([turn, answer] + ([folded] if folded else []), separators)
+        if folded is None:
+            folded = {"from": "application",
+                      "note": "You read rows of these lists in earlier turns; they were taken out of this conversation "
+                              "to make room. Their labels stay valid: expand(label=...) shows a row again, and the "
+                              "request without a cursor starts its list again."}
+            kept.append(folded)
+        for response in responses:
+            if not is_page(response):
+                continue
+            asked = normalize_request(turn["content"]["requests"][response["index"]])
+            request = {"tool": asked["tool"], "parameters": {
+                key: value for key, value in asked["parameters"].items() if key not in {"cursor", "offset", "limit"}}}
+            item = lists.setdefault(_list_key(request), {"request": request, "pages": 0, "rows": 0})
+            item["pages"] += 1
+            item["rows"] += len(response.get("rows_read") or response.get("results") or ())
+        folded.update(turn=answer["turn"], lists_read=list(lists.values()))
+        freed += before - _json_bytes([folded], separators)
+        position += 2
+    return kept, freed
+
+
+def _list_key(request: Mapping[str, Any]) -> str:
+    return json.dumps(_plain(request), sort_keys=True, default=str)
 
 
 def _read_excerpt(core: Any, parameters: Mapping[str, Any], *,
@@ -2328,8 +2547,11 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
               turn: int, index: int, request: Any, entry: dict[str, Any], *,
               citable_package: set[str] | frozenset[str] = frozenset(),
               max_window_lines: int = DEFAULT_MAX_WINDOW_LINES,
-              max_response_bytes: int | None = None) -> dict[str, Any]:
-    """Run one model request. A denial is feedback (code, reason, corrected shape), never a gap by itself."""
+              max_response_bytes: int | None = None, pages_only: bool = False) -> dict[str, Any]:
+    """Run one model request. A denial is feedback (code, reason, corrected shape), never a gap by itself.
+
+    Reading on in an open list is free: it costs no query, and it is all that ``pages_only`` lets through.
+    """
     view = spec.view
     base_granted = attempt.seen | set(citable_package)
     original = request
@@ -2374,7 +2596,10 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
         and isinstance(request.get("parameters"), Mapping)
     ):
         expand_params = request["parameters"]
-        if "files" in expand_params and "label" not in expand_params and "ref" not in expand_params:
+        if {"label"} <= set(expand_params) <= {"label", "offset"} and is_context_group(view, expand_params["label"]):
+            request = {**request, "parameters": {
+                "files" if key == "label" else key: value for key, value in expand_params.items()}}
+        elif "files" in expand_params and "label" not in expand_params and "ref" not in expand_params:
             raw_files = expand_params["files"]
             if isinstance(raw_files, (list, tuple)) and len(raw_files) == 1 and isinstance(raw_files[0], str):
                 expand_params = {**expand_params, "files": raw_files[0]}
@@ -2392,9 +2617,21 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
                         "label": file_candidate,
                     },
                 }
+    page = _page_key(request)
+    short_row = _short_row_asked_for(request, attempt)
+    free = _is_open_page(attempt, page) or short_row is not None
+    request = _with_full_page(request, core, capability, reads_on=free)
+    if free:
+        queries_used = min(attempt.queries, capability.max_queries - 1)
+    else:
+        queries_used = capability.max_queries if pages_only else attempt.queries
     decision = capability.authorize(
-        request, queries_used=attempt.queries, granted=auth_granted, labels=attempt.labels.labels,
+        request, queries_used=queries_used, granted=auth_granted, labels=attempt.labels.labels,
         locator_paths=view.locator_paths if view is not None else frozenset())
+    if (pages_only and not free and isinstance(decision, AuthorityDenied) and decision.code == "query_cap_exceeded"):
+        decision = replace(decision, reason="the query and turn budget is used up; only open lists can be read on, "
+                                            "each with the continuation its last answer gave, and one-line rows "
+                                            "be expanded, each once")
     _missing_expand_file_reason = (
         "the cell package has no such file label; use expand(label=...) on an entity label or "
         "find(locator=...)/read_excerpt(identity=...)"
@@ -2404,6 +2641,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
         and decision.tool == EXPAND_TOOL
         and "files" in decision.parameters
         and (view is None or str(decision.parameters["files"]) not in getattr(view, "files", ()))
+        and not is_context_group(view, decision.parameters["files"])
     ):
         decision = AuthorityDenied("unknown_label", _missing_expand_file_reason, decision.filter_sha256)
     elif (
@@ -2449,9 +2687,10 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
                                  f"tool_error:{tool}:{unanswered[0]}"))
         return {"index": index, "status": "tool_error", "tool": tool, "error_class": RetrievalGap.__name__,
                 "coverage_gaps": unanswered}
-    if isinstance(decision, AuthorityDenied):
+
+    def refuse(decision: AuthorityDenied, *, counted: bool = False) -> dict[str, Any]:
         attempt.denials += 1
-        if decision.code != "query_cap_exceeded":
+        if decision.code != "query_cap_exceeded" and not counted:
             attempt.queries += 1                      # a denied request costs one query from the budget
         call.update(status="denied", denial_code=decision.code)
         attempt.security_events.append({
@@ -2467,14 +2706,21 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
                 shown = json.dumps(request, sort_keys=True, default=str, ensure_ascii=True)[:120]
                 attempt.repeated += f" {shown}"
         return _denied_response(index, request, decision, capability)
-    attempt.queries += 1
+
+    if isinstance(decision, AuthorityDenied):
+        return refuse(decision)
+    if not free:
+        attempt.queries += 1
     try:
         result_byte_limit = _effective_result_bytes(capability, max_response_bytes)
         if decision.tool == EXPAND_TOOL:
             scope = (core.application_query(EXPAND_TOOL, decision.parameters, query_sha256=decision.filter_sha256)
                      if hasattr(core, "application_query") else nullcontext())
             with scope as complete:
-                response, skipped = _expand(spec, attempt, capability, core, decision, citable_package=citable_package)
+                response, skipped, sublists = _expand(
+                    spec, attempt, capability, core, decision, citable_package=citable_package,
+                    page_bytes=_full_page_bytes(EXPAND_TOOL, capability, max_response_bytes),
+                    line_bytes=_list_bytes(capability, max_response_bytes))
                 result = _query_result(
                     decision,
                     response,
@@ -2486,41 +2732,71 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
                     notes,
                     skipped,
                     max_response_bytes=max_response_bytes,
+                    core=core,
+                    sublists=sublists,
+                    page=page,
+                    free=free,
+                    short_row=short_row,
                 )
                 if complete is not None:
                     complete(result)
                 return result
         elif decision.tool == "query_cfg_function":
-            # Only the application supplies the fit predicate. Charge the same JSON the
-            # worker sees, including escaped Unicode, the citation label and wrapper.
+            # Charge the same JSON the worker sees, including escaped Unicode, the citation label and wrapper.
+            # The lookup may run in another process, so it gets a number of bytes and never a function.
             preview_labels = deepcopy(attempt.labels) if result_byte_limit is not None else None
 
-            def fits(page: dict) -> bool:
-                if result_byte_limit is None:
-                    return True
+            def size_of(page: Mapping[str, Any]) -> int:
                 preview, _ = _bound(tool, page, capability, attempt.seen,
                                     locator_paths=view.locator_paths if view is not None else None, trim=False)
                 _label_rows(preview["results"], preview_labels)
                 return len(json.dumps({"index": index, "status": "ok", **preview}, sort_keys=True,
-                                      default=str).encode()) <= result_byte_limit
+                                      default=str).encode())
 
-            response = core.query_cfg_function(**decision.parameters, _cell_line=decision.line, _cell_fits=fits)
-            if not fits(response):  # Even a terminal gap/timeout must fit its envelope.
+            def ask(cell_bytes: int) -> dict[str, Any]:
+                return core.query_cfg_function(**decision.parameters, _cell_line=decision.line,
+                                               _cell_bytes=cell_bytes)
+
+            if result_byte_limit is None:
+                response = ask(sys.maxsize)
+            else:
+                empty = {"results": [], "coverage_gaps": [], "next_cursor": None}
+                wrapper = size_of({"results": [], "coverage_gaps": [], "pagination": {"next_cursor": None}}) \
+                    - len(json.dumps(empty, sort_keys=True))
+                room = result_byte_limit - wrapper - _ROW_LABEL_BYTES
+                response = ask(max(0, room))
+                while room > 0 and (over := size_of(response) - result_byte_limit) > 0:
+                    room -= over
+                    response = ask(max(0, room))
+            if result_byte_limit is not None and size_of(response) > result_byte_limit:
+                # Even a terminal gap or timeout must fit its envelope.
                 if "activity" in call:
                     rows = response.get("results")
                     call["activity"]["lookup_rows"] = len(rows) if isinstance(rows, (list, tuple)) else None
                 response = {**response, "results": [], "pagination": {"next_cursor": None}, "truncated": True,
                             "gaps_truncated": True, "coverage_gaps": ["CFG result cannot fit the cell byte cap"]}
-                if not fits(response):
+                if size_of(response) > result_byte_limit:
                     raise RetrievalGap("CFG result envelope cannot fit the cell byte cap")
         elif decision.tool == "read_excerpt":
             response = _read_excerpt(core, decision.parameters, max_window_lines=max_window_lines)
+        elif _fills_pages(core, decision.tool, decision.parameters):
+            response = getattr(core, decision.tool)(
+                **dict(decision.parameters), **_order_arguments(decision.tool, view),
+                _cell_bytes=_list_bytes(capability, max_response_bytes))
         else:
             response = getattr(core, decision.tool)(**dict(decision.parameters))
     except IntegrityError:
         raise
     except RetrievalIntegrityError as exc:
         raise IntegrityError(f"retrieval core integrity failure: {type(exc).__name__}") from exc
+    except RequestError as exc:
+        # The index is fine; what the model asked for is not.
+        wrong_cursor = isinstance(exc, CursorError)
+        return refuse(AuthorityDenied(
+            "invalid_cursor" if wrong_cursor else "invalid_request",
+            "the cursor does not belong to this request; copy next_cursor unchanged and keep the other parameters, or "
+            "leave the cursor out to start the list again" if wrong_cursor else str(exc)[:200],
+            decision.filter_sha256), counted=not free)
     except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error) as exc:
         # The ledger retains the failure site; the hunter projection never echoes raw parameters or exceptions.
         site, frames = _failure_site(exc)
@@ -2550,17 +2826,208 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
         notes,
         (),
         max_response_bytes=max_response_bytes,
+        core=core,
+        page=page,
+        free=free,
+        short_row=short_row,
     )
+
+
+def _page_key(request: Any) -> str | None:
+    """What a request reads: a place in a list (its cursor, or an offset in a package file) or the request itself."""
+    norm = normalize_request(request)
+    parameters = norm.get("parameters") if isinstance(norm, Mapping) else None
+    if not isinstance(parameters, Mapping):
+        return None
+    if isinstance(cursor := parameters.get("cursor"), str) and cursor:
+        return f"cursor:{cursor}"
+    if norm.get("tool") == EXPAND_TOOL and "files" in parameters and type(parameters.get("offset")) is int:
+        return f"file:{parameters['files']}:{parameters['offset']}"
+    return "request:" + sha256_hex({"tool": str(norm.get("tool")), "parameters": {
+        str(key): value for key, value in _plain(parameters).items() if key != "limit"}})
+
+
+def _reads_a_list(tool: str) -> bool:
+    return tool == EXPAND_TOOL or "cursor" in TOOL_SCHEMAS.get(tool, {}).get("properties", {})
+
+
+def _stopped_short(tool: str, response: Mapping[str, Any]) -> bool:
+    """Whether the tool left rows of the list out that no cursor brings."""
+    return (bool(response.get("truncated")) and tool not in _DEPTH_BOUNDED_TOOLS
+            and (response.get("pagination") or {}).get("next_cursor") is None)
+
+
+def _list_name(tool: str, parameters: Mapping[str, Any]) -> str:
+    chosen = next((parameters[key] for key in ("files", "mode", "query_set", "kind")
+                   if isinstance(parameters.get(key), str)), None)
+    return f"{tool}({chosen})" if chosen else tool
+
+
+def _is_open_page(attempt: _Attempt, page: str | None) -> bool:
+    return page is not None and page in attempt.open_pages and page not in attempt.used_pages
+
+
+def _free_requests(attempt: _Attempt) -> int:
+    """How many requests the cell may still send that use no query: list pages, and full rows of one-line rows."""
+    return 0 if attempt.paging_closed else len(attempt.open_pages) + len(attempt.short_rows)
+
+
+def _short_row_asked_for(request: Any, attempt: _Attempt) -> str | None:
+    """The one-line row that this ``expand`` asks to see in full for the first time: its identity or group label."""
+    norm = normalize_request(request)
+    if not isinstance(norm, Mapping) or norm.get("tool") != EXPAND_TOOL:
+        return None
+    parameters = norm.get("parameters")
+    if not isinstance(parameters, Mapping) or len(parameters) != 1:
+        return None
+    label, identity = parameters.get("label"), parameters.get("ref")
+    if isinstance(label, str):
+        identity = attempt.labels.labels.get(label)
+    elif identity is None:
+        identity = parameters.get("files")
+    return identity if isinstance(identity, str) and identity in attempt.short_rows else None
+
+
+def _with_full_page(request: Any, core: Any, capability: CellCapability, *, reads_on: bool) -> Any:
+    """The request with the page size the application chooses: all rows the index gives at once.
+
+    The byte cap of the answer decides how many of them are shown. A first request may ask for fewer; a continuation
+    may not, because its page size would only decide how many turns the list takes.
+    """
+    norm = normalize_request(request)
+    tool = norm.get("tool") if isinstance(norm, Mapping) else None
+    parameters = norm.get("parameters", {}) if isinstance(norm, Mapping) else None
+    if (not isinstance(tool, str) or not isinstance(parameters, Mapping)
+            or "limit" not in TOOL_SCHEMAS.get(tool, {}).get("properties", {})):
+        return request
+    full = int(getattr(getattr(core, "limits", None), "max_results", capability.page_size))
+    asked = parameters.get("limit", full)
+    if type(asked) is not int or asked < 1:
+        return request                       # refused with the reason
+    return {**norm, "parameters": {**parameters, "limit": full if reads_on else min(asked, full)}}
+
+
+def _fills_pages(core: Any, tool: str | None, parameters: Mapping[str, Any]) -> bool:
+    """Whether the index itself fills this list's page by bytes: graph rows and tool results."""
+    if getattr(core, "fills_cell_pages", False) is not True:
+        return False
+    return tool in {QUERY_CODE_GRAPH, "query_observations"} or (
+        tool == "find" and parameters.get("kind") == "tool_observation" and parameters.get("identity") is None)
+
+
+def _order_arguments(tool: str, view: Any) -> dict[str, Any]:
+    """The lines of the package, for the lists that begin with what is nearest to them."""
+    own_lines = getattr(view, "own_lines", None)
+    return {"_own_lines": own_lines} if own_lines and tool in {"find", "query_observations"} else {}
+
+
+def _is_one_line_list(core: Any, view: Any, request: Any) -> bool:
+    norm = normalize_request(request)
+    parameters = norm.get("parameters") if isinstance(norm, Mapping) else None
+    if not isinstance(parameters, Mapping):
+        return False
+    if norm.get("tool") == EXPAND_TOOL:
+        return context_lines_of(view, parameters.get("files")) is not None
+    return _fills_pages(core, norm.get("tool"), parameters)
+
+
+def _list_bytes(capability: CellCapability, max_response_bytes: int | None) -> int:
+    """The bytes of an answer that its rows may take."""
+    limit = _effective_result_bytes(
+        capability, DEFAULT_BATCH_TOOL_MAX_RESPONSE_BYTES if max_response_bytes is None else max_response_bytes)
+    return limit - min(_LIST_ENVELOPE_BYTES, limit // 3)
+
+
+def _short_mode(tool: str, parameters: Mapping[str, Any], response: Mapping[str, Any]) -> str | None:
+    """The list whose rows are shown as one line each, or None when the answer shows full rows."""
+    if response.get("one_line"):
+        return short_rows.CONTEXT if tool == EXPAND_TOOL else short_rows.OBSERVATIONS
+    mode = parameters.get("mode") if tool == QUERY_CODE_GRAPH else None
+    return mode if mode in SHORT_MODES else None
+
+
+def _full_page_bytes(tool: str, capability: CellCapability, max_response_bytes: int | None = None) -> int:
+    """The byte cap of one answer of ``tool`` when nothing else takes room in the turn, or less when something does."""
+    return min(limit for limit in (
+        max_response_bytes, capability.max_result_bytes,
+        GREEDY_TOOL_MAX_RESPONSE_BYTES if tool in GREEDY_DISCOVERY_TOOLS else DEFAULT_BATCH_TOOL_MAX_RESPONSE_BYTES)
+        if limit is not None)
+
+
+def _cursor_after(core: Any, tool: str, parameters: Mapping[str, Any], rows: Sequence[Any], count: int,
+                  view: Any = None) -> str | None:
+    """The cursor that goes on after the first ``count`` of ``rows``; None when the index gives none.
+
+    Only the index can sign a cursor, so it is asked for exactly these rows again. ``rows`` proves that they are.
+    """
+    if not {"limit", "cursor"} <= set(TOOL_SCHEMAS.get(tool, {}).get("properties", {})):
+        return None
+    size = ({"_cell_rows": count, **_order_arguments(tool, view)} if _fills_pages(core, tool, parameters)
+            else {"limit": count})
+    try:
+        again = getattr(core, tool)(**{**dict(parameters), **size})
+    except RetrievalIntegrityError as exc:
+        raise IntegrityError(f"retrieval core integrity failure: {type(exc).__name__}") from exc
+    except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error):
+        return None
+    if [_plain(row) for row in again.get("results", ()) or ()] != [_plain(row) for row in rows[:count]]:
+        return None
+    return (again.get("pagination") or {}).get("next_cursor")
+
+
+def _note_pages(attempt: _Attempt, decision: Any, bounded: Mapping[str, Any], read: str | None) -> None:
+    """Remember where this answer's lists go on, and that the continuation ``read`` has been used."""
+    if read is not None:
+        attempt.open_pages.pop(read, None)
+        attempt.used_pages.add(read)
+    onward = [{"tool": decision.tool, "parameters": {**dict(decision.parameters), key: bounded[source]}}
+              for key, source in (("cursor", "next_cursor"), ("offset", "next_offset"))
+              if bounded.get(source) is not None]
+    for request in (*onward, *bounded.get("continue_with", ())):
+        key = _page_key(request)
+        if key not in attempt.used_pages:
+            attempt.open_pages[key] = _list_name(request["tool"], request["parameters"])
+
+
+@dataclass(frozen=True, slots=True)
+class _SubList:
+    """One lookup of ``expand``: what it asked, its rows, and which of the merged rows are its own."""
+
+    tool: str
+    request: Mapping[str, Any]               # as the cell can send it
+    parameters: Mapping[str, Any]            # as the index was asked
+    rows: tuple[Any, ...]
+    next_cursor: str | None
+    merged: tuple[tuple[int, int], ...]      # (place among the merged rows, place among this lookup's rows)
+
+
+def _continue_with(core: Any, sublists: Sequence[_SubList], used: int) -> list[dict[str, Any]]:
+    """The requests that bring what ``expand`` left out after its first ``used`` merged rows."""
+    requests = []
+    for item in sublists:
+        first_left = next((own for place, own in item.merged if place >= used), None)
+        if first_left is None and item.next_cursor is None:
+            continue
+        cursor = (item.next_cursor if first_left is None
+                  else _cursor_after(core, item.tool, item.parameters, item.rows, first_left) if first_left else None)
+        requests.append({"tool": item.tool, "parameters": {
+            **dict(item.request), **({"cursor": cursor} if cursor is not None else {})}})
+    return requests
 
 
 def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCapability, attempt: _Attempt,
                   view: Any, call: dict[str, Any], index: int, notes: Sequence[str], skipped: Sequence[Any], *,
-                  max_response_bytes: int | None = None) -> dict[str, Any]:
+                  max_response_bytes: int | None = None, core: Any = None, sublists: Sequence["_SubList"] = (),
+                  page: str | None = None, free: bool = False, short_row: str | None = None) -> dict[str, Any]:
     raw_count = len(response["results"]) if isinstance(response.get("results"), (list, tuple)) else None
+    index_rows = list(response.get("results", ()) or ())
+    places = list(range(len(index_rows)))
     if decision.line is not None:
-        response = {**response, "results": [row for row in response.get("results", ())
-                                            if _covers_line(row, decision.line)]}
+        places = [place for place in places if _covers_line(index_rows[place], decision.line)]
+        response = {**response, "results": [index_rows[place] for place in places]}
     granted: set[str] = set()
+    progress: dict[str, int] = {}
+    short = _short_mode(decision.tool, decision.parameters, response)
     bounded, withheld = _bound(
         decision.tool,
         response,
@@ -2569,6 +3036,12 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
         granted,
         locator_paths=view.locator_paths if view is not None else None,
         max_response_bytes=max_response_bytes,
+        progress=progress,
+        reserve_bytes=_CONTINUE_RESERVE_BYTES * sum(1 for item in sublists if item.next_cursor),
+        cut_reserve_bytes=_CONTINUE_RESERVE_BYTES * len(sublists) if sublists else _CURSOR_RESERVE_BYTES,
+        short=short,
+        extra={**({"columns": short_rows.columns(short)} if short else {}),
+               **({"totals": response["list_totals"]} if response.get("list_totals") else {})},
     )
     raw_gaps = bounded.get("coverage_gaps")
     if isinstance(raw_gaps, list) and raw_gaps:
@@ -2576,7 +3049,8 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
         omitted_gaps = False
         for gap_item in raw_gaps:
             clipped = str(gap_item)[:MAX_ECHOED_COVERAGE_GAP_CHARS]
-            if clipped in attempt.seen_coverage_gaps:
+            # An answer without rows always says why, even if an earlier one said the same.
+            if clipped in attempt.seen_coverage_gaps and (bounded["results"] or fresh_gaps):
                 omitted_gaps = True
                 continue
             attempt.seen_coverage_gaps.add(clipped)
@@ -2600,10 +3074,40 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
     for key in ("file", "count", "next_offset"):
         if key in response:
             bounded[key] = response[key]
-    if "file" in response and not withheld and len(bounded["results"]) < (raw_count or 0):
-        # The page was cut to the byte cap: the next one starts at the first row left out, not after the page. A
-        # single row over the cap is named as the oversized item and passed over.
-        bounded["next_offset"] = int(response["offset"]) + max(1, len(bounded["results"]))
+    if "list_complete" in bounded:
+        # A page that was cut goes on at the first row left out, not after the page.
+        used = progress["used"]
+        cut = used < len(places)
+        timeout = response.get("status") == "timeout"
+        if "file" in response:
+            if cut:
+                bounded["next_offset"] = int(response["offset"]) + used
+        elif sublists:
+            if left := _continue_with(core, sublists, used):
+                bounded["continue_with"] = left
+        elif timeout or (cut and used == 0):
+            bounded["next_cursor"] = decision.parameters.get("cursor")
+        elif cut:
+            count = places[used]
+            bounded["next_cursor"] = _cursor_after(core, decision.tool, decision.parameters, index_rows, count, view)
+            if bounded["next_cursor"] is None:
+                bounded["narrowing_hint"] = (f"More rows follow. Ask again with limit={count}; the next_cursor of that "
+                                             "answer goes on after them.")
+        bounded["list_complete"] = not (
+            cut or timeout or bounded["next_cursor"] is not None or bounded.get("next_offset") is not None
+            or "continue_with" in bounded or response.get("stopped_short", _stopped_short(decision.tool, response)))
+        no_progress = timeout or (cut and used == 0)
+        _note_pages(attempt, decision, bounded, page if free and not no_progress else None)
+        if not no_progress:
+            attempt.short_rows.discard(short_row)
+        if free and no_progress:
+            attempt.queries = min(attempt.queries + 1, capability.max_queries)
+        elif free:
+            call["continuation"] = True
+    shown = bounded["results"]
+    if short:
+        attempt.short_rows.update(row.get("identity") or row.get("ref") or row["label"] for row in shown)
+        bounded["results"] = [short_rows.short_line(row, short, row["label"]) for row in shown]
     call.update(status="timeout" if response.get("status") == "timeout" else "executed",
                 duration_ms=response.get("duration_ms"), gaps_truncated=bounded["gaps_truncated"],
                 oversized_item=bounded.get("oversized_item"), narrowing_hint_emitted="narrowing_hint" in bounded,
@@ -2612,7 +3116,7 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
                 response_sha256=sha256_hex({key: value for key, value in _plain(response).items()
                                             if key not in _VOLATILE_RESPONSE_FIELDS}),
                 bytes=len(json.dumps(bounded, sort_keys=True, default=str).encode()))
-    call.update(_syntax_omissions(decision.tool, bounded["results"]))
+    call.update(_syntax_omissions(decision.tool, shown))
     extra: dict[str, Any] = {}
     if notes:
         extra["adapted"] = notes
@@ -2620,7 +3124,7 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
         extra["skipped"] = skipped
     result = {"index": index, "status": "ok", **extra, **bounded}
     if "activity" in call:
-        call["activity"].update(hunter_activity.returns(response, bounded, seen, attempt.labels,
+        call["activity"].update(hunter_activity.returns(response, {**bounded, "results": shown}, seen, attempt.labels,
             skipped=len(skipped), raw_count=call["activity"].get("lookup_rows", raw_count)))
     return result
 
@@ -2674,23 +3178,29 @@ def _covers_line(row: Any, line: int) -> bool:
 
 
 def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core: Any, decision: Any, *,
-            citable_package: set[str] | frozenset[str] = frozenset()) -> tuple[dict[str, Any], list[dict[str, str]]]:
+            citable_package: set[str] | frozenset[str] = frozenset(),
+            page_bytes: int = GREEDY_TOOL_MAX_RESPONSE_BYTES, line_bytes: int = GREEDY_TOOL_MAX_RESPONSE_BYTES,
+            ) -> tuple[dict[str, Any], list[dict[str, str]], list[_SubList]]:
     """``expand``: the rows bearing on one identity (or one page of a package file), within the cell\'s grant."""
     from appsec_review.runtime import execution_safety as safety
     parameters = decision.parameters
     if "files" in parameters:
-        page = spec.view.file_page(str(parameters["files"]), int(parameters.get("offset", 0)), capability.page_size) \
-            if spec.view is not None else None
+        name, offset = str(parameters["files"]), int(parameters.get("offset", 0))
+        page = None if spec.view is None else (
+            context_page(spec.view, name, offset, line_bytes) or page_of_rows(spec.view.files, name, offset, page_bytes))
         if page is None:
             raise LookupError("the package has no such file")
         return {"results": page["rows"], "coverage_gaps": [], "truncated": page["next_offset"] is not None,
                 "file": page["file"], "count": page["count"], "offset": page["offset"],
-                "next_offset": page["next_offset"]}, []
+                "next_offset": page["next_offset"], "stopped_short": False,
+                **({"one_line": True, "list_totals": page["totals"]} if "totals" in page else {})}, [], []
     ref = str(parameters["ref"])
-    results: list[dict[str, Any]] = []
+    # What only the package records about an entry of its context is not in the index.
+    unique: dict[str, dict[str, Any]] = {"": row} if (row := context_record(spec.view, ref)) else {}
+    sublists: list[_SubList] = []
     gaps: list[str] = []
     skipped: list[dict[str, str]] = []
-    truncated = False
+    truncated = stopped = False
     manifest: Mapping[str, Any] = {}
     queue = expand_plan(ref, max_depth=capability.max_depth)
     planned = {params["identity"] for tool, params in queue if tool == "find"}
@@ -2710,7 +3220,7 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
         except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error) as exc:
             if isinstance(exc, RetrievalIntegrityError):
                 raise
-            if not isinstance(exc, RetrievalGap):
+            if not isinstance(exc, (RetrievalGap, RequestError)):
                 safety.retain_failure("review.expand", exc)
                 safety.fail(f"retrieval expansion failed: {type(exc).__name__}", action="review.expand")
             skipped.append({"tool": tool, "code": f"tool_error:{type(exc).__name__}"})
@@ -2718,26 +3228,38 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
         manifest = response.get("index_manifest") or manifest
         gaps.extend(str(item) for item in response.get("coverage_gaps", ()) or ())
         truncated = truncated or bool(response.get("truncated"))
+        stopped = stopped or _stopped_short(sub.tool, response)
         rows = [_plain(row) for row in response.get("results", ()) or ()]
-        results.extend(rows)
+        merged = []
+        for own, row in enumerate(rows):
+            key = str(row.get("identity", id(row)))
+            if key not in unique:
+                merged.append((len(unique), own))
+                unique[key] = row
+        sublists.append(_SubList(sub.tool, params, sub.parameters, tuple(rows),
+                                 (response.get("pagination") or {}).get("next_cursor"), tuple(merged)))
         if tool == "find" and params.get("identity") == ref:
             for row in rows[:1]:
                 for item in related_identities(row):
                     if item not in planned:
                         planned.add(item)
                         queue.append(("find", {"identity": item}))
-    unique: dict[str, dict[str, Any]] = {}
-    for row in results:
-        unique.setdefault(str(row.get("identity", id(row))), row)
     return {"results": list(unique.values()), "coverage_gaps": list(dict.fromkeys(gaps))[:20],
-            "truncated": truncated, "index_manifest": manifest, "pagination": {}}, skipped
+            "truncated": truncated, "stopped_short": stopped, "index_manifest": manifest, "pagination": {}
+            }, skipped, sublists
 
 
 def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
            seen: set[str] | frozenset[str] = frozenset(), granted: set[str] | None = None,
            *, locator_paths: set[str] | frozenset[str] | None = None, trim: bool = True,
-           max_response_bytes: int | None = None) -> tuple[dict[str, Any], int]:
+           max_response_bytes: int | None = None, progress: dict[str, int] | None = None,
+           reserve_bytes: int = 0, cut_reserve_bytes: int = _CURSOR_RESERVE_BYTES, short: str | None = None,
+           extra: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], int]:
     """Withhold out-of-scope rows and trim to the cell byte cap; identities are retained.
+
+    ``progress["used"]`` becomes the number of response rows that this answer deals with (shown, withheld or named as
+    oversized): the list goes on at that row. The reserves are room for what the caller adds to name that place.
+    ``short`` names the list whose rows the caller shows as one line each; they are measured as such.
 
     A graph row of a granted CodeQL scope (``CellCapability.graph_row_in_scope``) is in scope, and its
     identity plus the graph-kind identities its payload references (facts and symbols of the same
@@ -2766,12 +3288,15 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
             _grant_graph_row(row["entity"], capability, granted)
     known = set(seen) | granted
     kept: list[Any] = []
+    places: list[int] = []
     withheld = 0
-    for row in rows:
+    for place, row in enumerate(rows):
         scoped, dropped = _scope_row(tool, row, capability, known, locator_paths)
         withheld += dropped
         if scoped is not None:
             kept.append(scoped)
+            places.append(place)
+    used = len(rows)
     manifest = response.get("index_manifest") if isinstance(response.get("index_manifest"), Mapping) else {}
     pagination = response.get("pagination") if isinstance(response.get("pagination"), Mapping) else {}
     gaps = response.get("coverage_gaps", ()) or ()
@@ -2780,7 +3305,9 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
                "coverage_gaps": [str(item)[:256] for item in gaps[:20]],
                "gaps_truncated": bool(response.get("gaps_truncated")) or len(gaps) > 20,
                "truncated": bool(response.get("truncated")),
-               "next_cursor": pagination.get("next_cursor") if not withheld else None}
+               "next_cursor": pagination.get("next_cursor"), **(extra or {})}
+    if _reads_a_list(tool):
+        bounded["list_complete"] = bounded["next_cursor"] is None and not _stopped_short(tool, response)
 
     def size(value: Any) -> int:
         return len(json.dumps(value, sort_keys=True, default=str).encode())
@@ -2791,31 +3318,51 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
         and (capability.max_result_bytes is None or max_response_bytes < capability.max_result_bytes)
     )
     compacted_single_row = False
-    while trim and limit_bytes is not None and size(bounded) > limit_bytes:
+
+    row_bytes = [short_rows.line_bytes(row, short) if short else size(row) + len(", ") for row in kept] \
+        if trim and limit_bytes is not None else []
+    rows_total = sum(row_bytes)
+
+    def answer_bytes() -> int:
+        return size({**bounded, "results": []}) + max(0, rows_total - len(", "))
+
+    def allowed() -> int:
+        reserve = reserve_bytes if used == len(rows) else max(reserve_bytes, cut_reserve_bytes)
+        return limit_bytes - min(reserve if _reads_a_list(tool) else 0, limit_bytes // 3)
+
+    while trim and limit_bytes is not None and answer_bytes() > allowed():
         if bounded["coverage_gaps"]:
             bounded["coverage_gaps"].pop()
             bounded["gaps_truncated"] = True
             continue
         if not kept:
             break
-        if len(kept) == 1 and soft_capped and not compacted_single_row:
+        if len(kept) == 1 and answer_bytes() <= limit_bytes:
+            break  # A row that fits is worth more than the room for naming where the list goes on.
+        if len(kept) == 1 and soft_capped and not compacted_single_row and not short:
             compacted_single_row = True
-            kept[0] = _compact_row_for_soft_cap(kept[0], target_bytes=max(256, limit_bytes - 384))
+            kept[0] = _compact_row_for_soft_cap(kept[0], target_bytes=max(256, allowed() - 384))
             bounded["truncated"] = True
-            bounded["next_cursor"] = None
-            if size(bounded) <= limit_bytes:
+            row_bytes[0] = rows_total = size(kept[0]) + len(", ")
+            if answer_bytes() <= allowed():
                 break
         omitted = kept.pop()
+        rows_total -= row_bytes.pop()
+        used = places.pop()
         bounded["truncated"] = True
+        if not kept:
+            too_large = limit_bytes >= _full_page_bytes(tool, capability)
+            used += too_large
+            bounded["oversized_item"] = {
+                "item_bytes": size(omitted), "limit_bytes": limit_bytes,
+                "hint": "Narrow the query to a smaller item or source span." if too_large
+                        else "There was no room for it in this turn. Ask for the same page again."}
         # The upstream cursor resumes *after* its whole page, not after this prefix.
-        bounded["next_cursor"] = None
-        if not kept:
-            bounded["oversized_item"] = {"item_bytes": size(omitted), "limit_bytes": limit_bytes,
-                                         "hint": "Narrow the query to a smaller item or source span."}
-        else:
-            bounded["narrowing_hint"] = "Retry with a smaller page limit; the upstream cursor would skip rows."
-        if not kept:
-            bounded.pop("narrowing_hint", None)
+        bounded["next_cursor"] = pagination.get("next_cursor") if used == len(rows) else None
+        if "list_complete" in bounded:
+            bounded["list_complete"] = False
+    if progress is not None:
+        progress["used"] = used
     return bounded, withheld
 
 
@@ -2829,7 +3376,7 @@ def _label_rows(rows: list[Any], labels: LabelTable) -> None:
         if not isinstance(row, dict):
             continue
         entity = row.get("entity") if isinstance(row.get("entity"), dict) else row
-        identity = entity.get("identity")
+        identity = entity.get("identity") or row.get("ref")
         if isinstance(identity, str) and _LOGICAL_ID.fullmatch(identity):
             row["label"] = labels.add_retrieved(identity)
         if entity.get("kind") in _SUMMARIZED_KINDS and isinstance(entity.get("payload"), dict):
@@ -2900,6 +3447,12 @@ def _grant_exploration_row(
     locator_paths: set[str] | frozenset[str] | None,
 ) -> None:
     if not isinstance(row, dict):
+        return
+    if tool in _PLACE_ROW_TOOLS:
+        location = row.get("location")
+        if (locator_paths and isinstance(location, Mapping) and location.get("path") in locator_paths
+                and _allowed_identity(row.get("identity"), capability)):
+            granted.add(row["identity"])
         return
     if tool in {"query_cfg_function", "query_guard_dominators"}:
         if "analysis" in capability.indexes and _exploration_row_in_scope(tool, row, capability, seen | granted, locator_paths):

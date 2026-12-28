@@ -641,8 +641,8 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         }
         invariants = [
             f"Top-level JSON object MUST carry `\"schema\": \"{schema}\"` and `\"action\"` in `{actions}` with NO extra top-level keys.",
-            "Mutual exclusion: when `action == \"retrieve\"`, include non-empty `requests` within `[min_requests_per_turn..max_requests_per_turn]` (and `<= remaining_queries`) and NEVER include `result`; when `action == \"final\"`, include `result` object and NEVER include `requests`.",
-            "When `final_required` is `true` (or `remaining_queries == 0`), `action` MUST be `\"final\"`.",
+            "Mutual exclusion: when `action == \"retrieve\"`, include non-empty `requests` within `[min_requests_per_turn..max_requests_per_turn]` (and `<= remaining_queries`, not counting continuations of open lists) and NEVER include `result`; when `action == \"final\"`, include `result` object and NEVER include `requests`.",
+            "When `final_required` is `true` (or `remaining_queries == 0` and no `open_lists` are reported), `action` MUST be `\"final\"`.",
             *inner_invariants,
         ]
         return ResponseContract(

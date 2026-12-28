@@ -1055,8 +1055,11 @@ When the run has accepted `graph` shards (`job_code_graph_index`):
   `packages.max_package_bytes` bounds the partition body alone. A package of one lead that stays
   above it after every cut is published at its size: it carries a `package_size` gap, the lane step
   counts it in `packages_above_max_bytes`, and an `INFERENCE_REVIEW_PACKAGE_ABOVE_MAX_BYTES` event
-  names its largest part. The worker's view shows the
-  reference and the counts and reaches the entries with `expand` on `unit_context.jsonl`; the
+  names its largest part. A lead package that is cut gets such a
+  document of its own, written before anything is shortened: all context entries (tags with their names), all
+  evidence gaps and every granted identity. The worker's view shows the
+  reference and the counts and reaches the entries with `expand` on `unit_context.jsonl`, which lists
+  the entries of other files in groups that `expand` opens; the
   grant and the citable identities are those of the resolved package, so `find`, `search` and
   citations behave as before. Smoke-cpp run `2026-11-14-0003` is the measured case: one 1,077-lead
   unit at partition size 25 produced 505 near-cap packages of 1 to 3 leads because each body

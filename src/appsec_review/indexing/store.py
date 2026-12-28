@@ -872,6 +872,9 @@ _THIRD_PARTY_SQL_EXPR = (
 )
 
 
+_NAMES_AT_ONCE = 500        # identities in one statement
+
+
 class ShardSet:
     """A fixed list of accepted shards with bounded, deterministic row iteration."""
 
@@ -979,6 +982,18 @@ class ShardSet:
                         remaining -= 1
                         if remaining <= 0:
                             return
+
+    def names(self, shard: Mapping[str, Any], identities: Iterable[str]) -> Iterator[dict[str, Any]]:
+        """The name and place of the given entities, for those the shard holds."""
+        wanted = sorted(set(identities))
+        with closing(self._open_shard(shard)) as database:
+            for start in range(0, len(wanted), _NAMES_AT_ONCE):
+                batch = wanted[start:start + _NAMES_AT_ONCE]
+                for row in database.execute(
+                        "SELECT e.identity, e.name, l.path, l.start_line, l.end_line FROM entities e "
+                        "LEFT JOIN locations l ON l.entity_id = e.identity "
+                        f"WHERE e.identity IN ({','.join('?' for _ in batch)})", batch):
+                    yield dict(row)
 
     def relations(self, shards: Iterable[Mapping[str, Any]], *, kinds: Sequence[str] = ()) -> Iterator[dict[str, Any]]:
         for shard in sorted(shards, key=shard_key):

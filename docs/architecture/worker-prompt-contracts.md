@@ -119,8 +119,9 @@ The request object, the card's `entities_count` and `entities_sha256`, and autho
 granted id. A large unit grants over 16,000, which as a list took more tokens per turn than the model accepts.
 
 The common catalog renderer preserves cell parameter schemas, including locator and `expand`
-forms. Existing `remaining_queries`, `remaining_turns`, and `final_required` are copied only from
-application turns, not recalculated from a second counter or accepted from worker prose.
+forms. Existing `remaining_queries`, `remaining_turns`, `final_required`, `open_lists` and
+`continuations_only` are copied only from application turns, not recalculated from a second counter or
+accepted from worker prose.
 Specialized protocol bounds remain those already supplied by the owning job.
 
 ### Using the reported-issue evidence directory
@@ -148,13 +149,22 @@ The reviewer chooses the question, tool and stopping point. To use the directory
 
 1. If the labelled package already settles the predicate, cite that evidence and finish. Otherwise
    consult the granted tool's `turn_protocol.tool_catalog` entry. For `find`, use an exact `identity`,
-   `name`, measured `kind`, or a package `locator` with `path` and `line`. `indexes`, `cursor` and
-   `limit` alone are not selectors. For example, **if** `index/build` lists `compile_unit` and
-   grants `find`, one request is `{"tool":"find","parameters":{"indexes":["build"],"kind":"compile_unit","limit":1}}`.
+   `name`, measured `kind`, or a package `locator` with `path` and `line` (only the rows on that line;
+   `path` alone is the whole file). `indexes` and `cursor` alone are not selectors. For example, **if**
+   `index/build` lists `compile_unit` and grants `find`, one request is
+   `{"tool":"find","parameters":{"indexes":["build"],"kind":"compile_unit"}}`.
    Put it in the `requests` list of a `retrieve` turn and respect the current batch bounds.
-2. Set `limit` within the displayed maximum. Page by copying `next_cursor` into `cursor` on the
-   **same** tool with the same filters and limit. `expand` on a listed package file uses `next_offset`
-   instead. With no continuation, a clipped or withheld page is not exhaustive. Narrow it or stop.
+2. A page holds what fits in the turn, in bytes, and at least one row; the review cells' tool cards name
+   no `limit`. Page by copying `next_cursor` into `cursor` on the **same** tool with the same filters.
+   `expand` on a listed package file uses `next_offset` instead, and `expand` on a label gives its open
+   lists as ready requests in `continue_with`. `list_complete: true` means that nothing is left. Reading on
+   costs no query, and a turn that only reads on costs no turn; when `continuations_only` is true, nothing
+   else is answered. Without any continuation, a clipped page is not exhaustive. Narrow it or stop.
+   `withheld_out_of_scope` counts the rows of a page about code outside the package.
+   Callers, callees, flows, sinks and tool results come as one short line per row (`retrieval/short_rows.py`):
+   label, name, `path:line`, depth, and `certain`, `possible` or `unknown` from the edge's own evidence;
+   `columns` explains the line. The nearest rows come first, and `totals` counts the whole list, by depth where
+   the list has one. `expand` on the label gives the full row, once per line without using a query.
 3. If a body matters and `read_excerpt` is granted, copy the exact identity of the relevant
    source-mapped row into `parameters.identity`. Inspect the returned excerpt and lines, not just
    a symbol, call, declaration or file name. Cite a supplied or returned cell-local label in the
