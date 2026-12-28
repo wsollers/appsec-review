@@ -72,6 +72,14 @@ from appsec_review.reporting.model import (
     Truncation,
 )
 from appsec_review.reporting.text import clean, tex, tex_code_line, tex_mono
+from appsec_review.reporting.threat_model_coverage import (
+    COVERAGE_TITLE,
+    build_coverage,
+    coverage_blocks,
+    coverage_intro,
+    more_reasons_line,
+    reason_line,
+)
 from appsec_review.reporting.tokens import STYLE_BY_KIND, BoxKind
 from appsec_review.storage import atomic_bytes
 from appsec_review.threat_model.contract import (
@@ -856,7 +864,7 @@ def _sliced_bullets(lines: Sequence[str], cap: int, unit: str) -> Bullets:
     return Bullets(items=shown, omitted=omitted)
 
 
-def _roles_and_assumptions_boxes(tm_doc: Mapping[str, Any], result_doc: Mapping[str, Any]) -> list[Box]:
+def _roles_and_assumptions_boxes(tm_doc: Mapping[str, Any]) -> list[Box]:
     boxes: list[Box] = []
     roles = [r for r in (tm_doc.get("roles") or ()) if isinstance(r, Mapping)]
     if roles:
@@ -896,37 +904,6 @@ def _roles_and_assumptions_boxes(tm_doc: Mapping[str, Any], result_doc: Mapping[
             )
         )
 
-    gaps = [g for g in (result_doc.get("gaps") or ()) if isinstance(g, Mapping)]
-    unknowns = [u for u in (tm_doc.get("unknowns") or ()) if isinstance(u, Mapping)]
-    if gaps or unknowns:
-        gap_box_items: list[Item] = []
-        if gaps:
-            all_gaps = [
-                sanitize_report_text(
-                    f"[{g.get('code') or 'gap'}] {g.get('detail') or g.get('scope_id') or 'Upstream gap'}",
-                    max_len=220,
-                )
-                for g in gaps
-            ]
-            gap_box_items.append(_sliced_bullets(all_gaps, 16, "gaps"))
-        if unknowns:
-            all_unknowns = [
-                sanitize_report_text(
-                    f"[unknown:{u.get('kind') or u.get('scope') or 'model'}] "
-                    f"{u.get('statement') or u.get('question') or u.get('reason') or u.get('id')}",
-                    max_len=220,
-                )
-                for u in unknowns
-            ]
-            gap_box_items.append(_sliced_bullets(all_unknowns, 12, "unknowns"))
-        boxes.append(
-            Box(
-                kind=BoxKind.GAP,
-                title=f"Named Coverage Gaps & Model Unknowns ({len(gaps)} gaps, {len(unknowns)} unknowns)",
-                badges=("coverage_gap",),
-                items=tuple(gap_box_items),
-            )
-        )
     return boxes
 
 
@@ -947,6 +924,8 @@ def build_threat_model_report(
     include_pieces: bool = True,
     include_roles_and_assumptions: bool = True,
     include_boundary_controls: bool = True,
+    gaps_path: str | None = None,
+    model_path: str | None = None,
 ) -> BuiltThreatModelReport:
     """Build deterministic Threat Model Report JSON payload, Document AST, and SVG bundle."""
     limits = layout_limits or Limits()
@@ -1013,11 +992,14 @@ def build_threat_model_report(
         ),
     ]
 
+    coverage = build_coverage(system_threat_model, system_result, gaps_path=gaps_path, model_path=model_path)
+    blocks.extend(coverage_blocks(coverage))
+
     sys_observations = _boundary_observations(system_dfd) if include_boundary_controls else None
     if sys_observations is not None:
         blocks.extend(_boundary_controls_box(sys_observations, table_page_rows))
     if include_roles_and_assumptions:
-        blocks.extend(_roles_and_assumptions_boxes(system_threat_model, system_result))
+        blocks.extend(_roles_and_assumptions_boxes(system_threat_model))
 
     # Section 2: Overall System Threat Model (SVG + 4-column issues table underneath)
     blocks.append(
@@ -1195,7 +1177,6 @@ def build_threat_model_report(
         source_date_epoch=SOURCE_DATE_EPOCH,
         ledger_head=handoff_sha[:16] or target_snapshot_id[:16] or "unpinned",
         blocks=tuple(blocks),
-        named_gaps=tuple(_text(g.get("code")) for g in gaps if _text(g.get("code"))),
         renderer=RENDERER_ID,
         head_label="threat-model handoff",
     )
@@ -1223,6 +1204,7 @@ def build_threat_model_report(
             "assumptions": len(system_threat_model.get("assumptions") or ()),
             "upstream_gaps": len(gaps),
         },
+        "coverage": coverage,
         "stride_counts": stride_counts,
         "system": {
             "title": "Overall System Threat Model",
@@ -1242,8 +1224,24 @@ def build_threat_model_report(
 
 
 def _md_cell(value: Any) -> str:
-    text = sanitize_report_text(value, max_len=640)
+    return _md_text(sanitize_report_text(value, max_len=640))
+
+
+def _md_text(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", r"\|")
+
+
+def _coverage_markdown(coverage: Mapping[str, Any]) -> list[str]:
+    lines = [f"## {COVERAGE_TITLE}", ""]
+    for text in coverage_intro(coverage):
+        lines.extend([_md_cell(text), ""])
+    for topic in coverage["topics"]:
+        lines.extend([f"### {_md_cell(topic['title'])} ({topic['count']})", "", _md_cell(topic["explanation"]), ""])
+        lines.extend(f"- {_md_text(reason_line(reason))}" for reason in topic["reasons"])
+        if more := more_reasons_line(topic):
+            lines.append(f"- {more}")
+        lines.append("")
+    return lines
 
 
 def render_threat_model_markdown(payload: Mapping[str, Any]) -> str:
@@ -1269,6 +1267,9 @@ def render_threat_model_markdown(payload: Mapping[str, Any]) -> str:
             "",
         ]
     )
+
+    if isinstance(coverage := payload.get("coverage"), Mapping):
+        lines.extend(_coverage_markdown(coverage))
 
     canonical_md_ids: set[str] = set()
 
