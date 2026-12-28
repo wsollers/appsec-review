@@ -68,6 +68,22 @@ def test_input_has_facts_of_its_own(tmp_path):
     assert facts(summary, "missing_facts_from_input") == {"input_path": (2, 2, 0)}
 
 
+def test_compile_errors_count_the_files_that_have_them(tmp_path):
+    detail = "compile_error in line 3"
+    states, summary = split(build(tmp_path / "s", [("main", "startup"), ("startup", "reader")], [MAIN], functions=[
+        function("faulty"), function("ns::named"), function("other::named")], gaps=[
+            Gap("callers_not_recorded", path="faulty.cpp", detail=detail), Gap("callers_not_recorded", path="more.cpp", detail=detail),
+            Gap("callers_not_recorded", path="faulty.cpp", name="named", detail="named in 2 source file(s) whose calls aren't known")]))
+    assert states == {**{key: ("missing_fact", "source_with_compile_errors") for key in ("faulty", "ns::named", "other::named")},
+                      **{key: ("possible", "start:certain_calls") for key in ("main", "startup", "reader")}}
+    assert facts(summary) == {"source_with_compile_errors": (3, 3, 2)}
+
+
+def test_a_function_that_only_gets_input_back_waits_for_that_fact(tmp_path):
+    states, _summary = split(build(tmp_path / "s", [("main", "reader"), ("reader", "dead", "input_returned_possible")], [MAIN, READER]))
+    assert states == {"dead": ("missing_fact", "input_is_handed_back"), "main": ("possible", "start:certain_calls")}
+
+
 @pytest.mark.parametrize("seed", range(20))
 def test_the_split_agrees_with_the_states(tmp_path, seed):
     pick = random.Random(seed)

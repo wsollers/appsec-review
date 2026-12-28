@@ -982,7 +982,7 @@ for paths from untrusted input only, so it also has the functions of `possible_f
 | `fact`, `tool` | the absent fact, and what could supply it (`FACTS` in `unknowns.py`) |
 | `functions` | each function counts once: for the first absent fact on a path with the fewest absent facts |
 | `each_path_needs_it` | functions where every path needs this fact. Without it they can't be settled; with it alone they may still need another one |
-| `sites` | different places in the source where the fact is absent on such a path. For a fact about a function: the functions |
+| `sites` | different places in the source where the fact is absent on such a path. For a fact about a function: the functions. For compile errors: the source files that have them, because their unknown calls may go to any function they name |
 
 ## Cache
 

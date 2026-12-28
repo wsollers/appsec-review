@@ -224,11 +224,13 @@ class _Split:
         paths = Paths(complete, bytearray(graph.count), [])
         self._first(paths, cost, gaps, inputs)
         paths.only = self._only(complete, cost, gaps, inputs)
-        rest = _NUMBER["input_path"] if inputs else _NUMBER["other_recorded_gap"]
+        # Without any path from a start, the sweep only got there because a function may hand input back to it.
+        rest = _NUMBER["input_path"] if inputs else _NUMBER["other_recorded_gap" if graph.anywhere else "input_is_handed_back"]
         for number, level in enumerate(complete):
             if not level and not paths.fact[number]:
-                paths.fact[number] = rest
-                paths.only[number] = 1 << rest
+                fact = _NUMBER["source_not_in_the_database"] if number in graph.bodyless else rest
+                paths.fact[number] = fact
+                paths.only[number] = 1 << fact
         return paths
 
     def _open(self, source: int, inputs: bool) -> Iterable[tuple[int, int]]:
@@ -251,7 +253,7 @@ class _Split:
         seen = bytearray(map(bool, paths.complete))
         edges: dict[int, list[tuple[int, int]]] = {}        # per fact: source and place of the edge
         places: dict[int, set[tuple[int, int, int]]] = {}
-        followed: dict[int, bool] = {}
+        followed: dict[int, bool] = {}      # per name: whether it leads to a function without a complete path
         climbed: set[int] = set()
 
         def spread(fresh: list[int]) -> list[int]:
@@ -288,7 +290,7 @@ class _Split:
                 for number, name in self._open(source, inputs):
                     if name not in followed:
                         followed[name] = any(not before[target] for target in graph.named_targets[name])
-                        for target in graph.named_targets[name]:
+                        for target in graph.named_targets[name] if followed[name] else ():
                             reach(target, number, source)
                     if first and followed[name]:
                         places.setdefault(number, set()).add((source, -1, name))
@@ -315,6 +317,9 @@ class _Split:
                             fact[number] = lowest
                             fresh.append(number)
                 ring += spread(fresh)
+        faulty = _NUMBER["source_with_compile_errors"]
+        if self.faulty and faulty in places:
+            places[faulty] = {(-1, file, 0) for file in self.faulty}
         paths.sites = self._sites(edges, places)
 
     def _sites(self, edges: dict[int, list[tuple[int, int]]], places: dict[int, set[tuple[int, int, int]]]
@@ -394,22 +399,30 @@ class _Split:
         """The facts that a recorded gap, or nothing at all, says are absent about the callers of a function."""
         graph, store = self.graph, self.program.store
         found: dict[int, int] = {}
-        lifted = self.program.lifted
+        own, not_lifted = graph.own, graph.own - self.program.lifted
+        by_name: dict[str, list[int]] = {}
+        for number, short in store.execute("SELECT id,short FROM functions"):
+            if number in own:
+                by_name.setdefault(short, []).append(number)
+        self.faulty: set[int] = set()       # the files with compile errors, whose calls the other gaps of this fact are about
         for kind, function, file, name, detail in store.execute(
                 "SELECT DISTINCT kind,function,file,name,detail FROM gaps WHERE kind<>'source_file_not_compiled'"):
             if GAPS[kind] != OWN:
                 continue
             fact = "caller_in_the_binary" if kind == "caller_not_named_in_binary" else next(
                 (fact for start, fact in _CAUSES if (detail or "").startswith(start)), "other_recorded_gap")
+            functions: Iterable[int]
             if name:
-                functions = set(graph.named(short_name(name)))
+                functions = by_name.get(short_name(name), ())
             elif function >= 0:
-                functions = {function}
+                functions = (function,)
             elif file:
+                if fact == "source_with_compile_errors":
+                    self.faulty.add(file)
                 functions = {number for number, in store.execute("SELECT id FROM functions WHERE file=?", (file,))}
             else:
                 continue
-            for number in functions & graph.own - (lifted if kind == "callers_not_recorded" else set()):
+            for number in (not_lifted if kind == "callers_not_recorded" else own).intersection(functions):
                 found[number] = found.get(number, 0) | 1 << _NUMBER[fact]
         for number in graph.own - found.keys():
             found[number] = 1 << _NUMBER["other_recorded_gap"]
