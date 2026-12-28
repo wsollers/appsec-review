@@ -17,6 +17,7 @@ from tests.unit.job_owasp_control_assessment.test_audit_assessment import (
 )
 from tests.unit.job_owasp_control_assessment.test_disputed_leads import judged
 from tests.unit.job_owasp_control_assessment.test_linked_classes import SERVER, STORE
+from tests.unit.job_owasp_control_assessment.test_review_share_and_rounds import always_reading
 from tests.unit.job_owasp_control_assessment.test_reviewer_independence import SOURCE
 from tests.unit.job_owasp_control_assessment.test_subject_acceptance import PROCEDURES, instantiate, package_for
 
@@ -146,6 +147,31 @@ def test_a_row_keeps_its_own_answers_beside_the_shared_ones(shared, tmp_path):
     assert outcomes.pop(own) == "satisfied"
     assert sorted(outcomes.values()) == ["cannot_verify", "cannot_verify", "satisfied"]
     assert row["execution_completion"] == "succeeded" and row["worker_attempt_count"] > 0
+
+
+def test_a_row_whose_own_question_ran_out_of_rounds_still_takes_the_shared_answers(shared, tmp_path):
+    boundary, packages, settings = shared
+    first = supported(packages["one"][0])[0]["evidence_ids"][0]
+    packages["one"][0]["evidence_references"] = [
+        {**item, "limitations": ["own"]} if item["evidence_id"] == first else item
+        for item in packages["one"][0]["evidence_references"]]
+    packages["one"][0]["expansion_identities"] += [boundary.files[1].identity]
+    assert ask_once(packages) == 3
+    own = supported(packages["one"][0])[0]["obligation_id"]
+    script, reading = judged((None, packages["two"][0], None), ASSESSOR), always_reading([])
+
+    def infer(request, **options):
+        [package] = request.task_input["packages"]
+        return (reading if package["row_id"] == "row-tool" else script)(request, **options)
+
+    rows = assess((boundary, packages, replace(settings, max_turns=4, max_assessor_rounds=2)), tmp_path, infer)
+    row = rows["tool"]
+    outcomes = {item["obligation"]["obligation_id"]: item["final_outcome"] for item in row["obligations"]
+                if item["obligation"]["supported"]}
+    assert outcomes.pop(own) == "cannot_verify"
+    assert sorted(outcomes.values()) == ["cannot_verify", "cannot_verify", "satisfied"]
+    assert row["execution_completion"] == "round_limit"
+    assert any("worker: round_limit" in gap for gap in row["gaps"])
 
 
 def test_a_source_the_other_component_cannot_read_is_not_taken_over(shared, tmp_path, monkeypatch):

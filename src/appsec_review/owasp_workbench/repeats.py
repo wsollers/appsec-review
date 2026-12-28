@@ -172,7 +172,8 @@ def record_repeats(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
                 if role == "independent_review":
                     states = [state for state in states if state["status"] != "not_dispatched"]
                 outcomes[role] = {
-                    "status": _merge_status(states), "attempts": [], "review_flow": run["settings"].review_flow.value,
+                    "status": _merge_status(states), "row_status": {row_id: _merge_status(states)}, "attempts": [],
+                    "review_flow": run["settings"].review_flow.value,
                     "answered_by": {row_id: {identity: value["models"] for identity, value in held.items()
                                              if value["models"]}},
                     "proposal": {"schema": TURN_SCHEMA, "action": "final", "results": [{
