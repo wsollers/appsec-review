@@ -949,7 +949,6 @@ def _compile_non_native_sandbox_candidate(
             evidence_root=unit.unit_root / "sandbox-evidence" / claim,
             timeout_seconds=settings.sandbox_timeout_seconds,
             output_bytes=settings.build.output_bytes,
-            byte_limit=settings.build.workspace_bytes_limit,
             run_root=run_root,
             execute_in_sandbox=settings.execute_in_sandbox,
         )
@@ -1001,7 +1000,6 @@ def _compile_candidate(unit: UnitContext, settings: PocGenerationSettings, servi
             builds.materialize(
                 build,
                 sandbox_ws,
-                byte_limit=settings.build.workspace_bytes_limit,
                 file_limit=settings.build.workspace_file_limit,
             )
             executor = services.executor(unit, settings, build, executors)

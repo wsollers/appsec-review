@@ -55,7 +55,6 @@ class RemediationModel:
 _REMEDIATION_REQUIRED_BOUNDS = {
     "max_candidates", "max_packages", "max_source_bytes", "max_patch_files",
     "max_patch_bytes", "max_file_bytes", "max_edits", "max_workspace_files",
-    "max_workspace_bytes",
 }
 _REMEDIATION_BOUND_LIMITS: dict[str, tuple[int, int, int]] = {
     "max_candidates": (256, 1, 100_000),
@@ -69,7 +68,6 @@ _REMEDIATION_BOUND_LIMITS: dict[str, tuple[int, int, int]] = {
     "max_list_items": (32, 1, 256),
     "max_text_chars": (16_000, 64, 16_000),
     "max_workspace_files": (100_000, 1, 1_000_000),
-    "max_workspace_bytes": (2**30, 1, 2**40),
     "min_requests_per_turn": (1, 1, 100),
     "max_requests_per_turn": (8, 1, 100),
     "max_window_lines": (240, 1, 2000),
@@ -90,7 +88,6 @@ class RemediationBounds:
     max_list_items: int = 32
     max_text_chars: int = 16_000
     max_workspace_files: int = 100_000
-    max_workspace_bytes: int = 2**30
     min_requests_per_turn: int = 1
     max_requests_per_turn: int = 8
     max_window_lines: int = 240

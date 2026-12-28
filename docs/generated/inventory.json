@@ -35409,7 +35409,6 @@
             "-fno-omit-frame-pointer"
           ],
           "scratch_directory": ".appsec-poc",
-          "workspace_bytes_limit": 1073741824,
           "workspace_file_limit": 20000
         },
         "enabled": true,
@@ -39293,7 +39292,6 @@
           "max_source_files": 8,
           "max_text_chars": 4000,
           "max_window_lines": 240,
-          "max_workspace_bytes": 1073741824,
           "max_workspace_files": 100000,
           "min_requests_per_turn": 1
         },
@@ -39665,7 +39663,6 @@
           "max_source_files": 8,
           "max_text_chars": 4000,
           "max_window_lines": 240,
-          "max_workspace_bytes": 1073741824,
           "max_workspace_files": 100000,
           "min_requests_per_turn": 1
         },

@@ -104,7 +104,6 @@ max_edits = 32
 max_list_items = 32
 max_text_chars = 4000
 max_workspace_files = 100000
-max_workspace_bytes = 1073741824
 [jobs.job_remediation_planning.settings.writer]
 provider = "claude-cli"
 model = "claude-haiku-5-5"
@@ -141,7 +140,6 @@ max_edits = 32
 max_list_items = 32
 max_text_chars = 4000
 max_workspace_files = 100000
-max_workspace_bytes = 1073741824
 [jobs.job_remediation_validation.settings.reviewer]
 provider = "claude-cli"
 model = "claude-haiku-5-5"

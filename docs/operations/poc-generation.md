@@ -239,7 +239,8 @@ This offline C/C++ object and sanitizer replay is enabled by default in the ship
 function with Clang in the build image and records `artifact_generated` (not compile or runtime
 verification). The steps below describe `build.compile_check = true`.
 
-`build.workspace_file_limit` and `build.workspace_bytes_limit` bound the accepted workspace copy.
+`build.workspace_file_limit` bounds the number of files in the accepted workspace copy. Its size has no limit of its
+own: the copy is refused before it starts when the disk has less free space than the accepted files need.
 `build.object_limit` admits one deterministic path-sorted prefix across object/static-library and
 shared-library outputs, before chunking symbol-reader commands. Omitted outputs are counted explicitly.
 
@@ -390,7 +391,6 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.build.command_timeout_seconds` | `"quick_tool"` (300) | execution | a [shared timeout](job-tuning.md#shared-timeouts) or a positive integer; exact parser/cross-field bounds† |
 | `settings.build.object_limit` | `512` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.build.output_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.build.workspace_bytes_limit` | `1073741824` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.build.workspace_file_limit` | `20000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_candidates` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.models.default.max_input_tokens` | `32000` | coverage | positive integer; exact parser/cross-field bounds† |

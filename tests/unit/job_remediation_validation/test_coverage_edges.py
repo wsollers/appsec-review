@@ -22,6 +22,7 @@ from appsec_review.jobs.completion_contracts import (
     RemediationValidationStatus as Status,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+from appsec_review.jobs.job_poc_generation import buildctx
 from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds, CompileCommand, Located
 from appsec_review.jobs.job_remediation_planning import build_job as build_planning_job
 from appsec_review.jobs.job_remediation_planning import inputs as planning_inputs, job as planning_job
@@ -255,9 +256,11 @@ def test_workspace_materialize_manifest_and_cleanup_edges(tmp_path: Path, monkey
     with pytest.raises(IntegrityError, match="already exists"):
         materialize(unit, existing, b, run_root=run_root)
 
-    # max_workspace_bytes exceeded
-    with pytest.raises(WorkspaceLimit, match="workspace_byte_bound_reached"):
-        materialize(unit, run_root / "dest-b", replace(b, max_workspace_bytes=2), run_root=run_root)
+    # The disk has less free space than the accepted files need
+    with monkeypatch.context() as full_disk:
+        full_disk.setattr(buildctx.shutil, "disk_usage", lambda _path: SimpleNamespace(free=2))
+        with pytest.raises(WorkspaceLimit, match="has 11 bytes, 2 bytes are free"):
+            materialize(unit, run_root / "dest-b", b, run_root=run_root)
 
     # Tampered workspace bytes refused
     bad_unit = replace(unit, workspace_manifest={"sub/a.c": "0" * 64})
@@ -272,11 +275,9 @@ def test_workspace_materialize_manifest_and_cleanup_edges(tmp_path: Path, monkey
     materialize(empty_unit, dest / "empty", b, run_root=run_root)
     assert manifest(dest / "empty", b) == {}
 
-    # manifest file/byte bounds & symlink check
+    # manifest file bound & symlink check
     with pytest.raises(WorkspaceLimit, match="scratch_workspace_bound_reached"):
         manifest(dest / "baseline", replace(b, max_workspace_files=0))
-    with pytest.raises(WorkspaceLimit, match="scratch_workspace_bound_reached"):
-        manifest(dest / "baseline", replace(b, max_workspace_bytes=2))
 
     sym = dest / "baseline" / "link.c"
     sym.symlink_to(f1)
@@ -654,14 +655,16 @@ def test_validate_patch_semantic_adapter_and_integrity_branches(tmp_path: Path, 
     monkeypatch.setattr(validation_inputs, "accepted_handoff", lambda _r, _j: env.accepted_box[0])
 
     # WorkspaceLimit caught -> manual_validation_required
-    res_wslim = build_job(
-        infer=support.Writer(semantic="supported"),
-        executor_factory=lambda _u, _p: support.Executor(),
-        builds_factory=lambda _r: env.builds,
-    ).execute(_val_ctx(env.root, support.validation_settings(max_workspace_bytes=4), "att-wslim"))
+    with monkeypatch.context() as full_disk:
+        full_disk.setattr(buildctx.shutil, "disk_usage", lambda _path: SimpleNamespace(free=4))
+        res_wslim = build_job(
+            infer=support.Writer(semantic="supported"),
+            executor_factory=lambda _u, _p: support.Executor(),
+            builds_factory=lambda _r: env.builds,
+        ).execute(_val_ctx(env.root, support.validation_settings(), "att-wslim"))
     sum_wslim = read_bound_json(env.root, res_wslim["outputs"]["acceptance.publish_handoff"]["artifact"])
     assert sum_wslim["items"][0]["status"] == Status.MANUAL_VALIDATION_REQUIRED.value
-    assert sum_wslim["items"][0]["reason"] == "workspace_byte_bound_reached"
+    assert sum_wslim["items"][0]["reason"].startswith("not enough free disk space: the accepted workspace has")
 
     # Mutating compiler -> IntegrityError
     res_mut = build_job(

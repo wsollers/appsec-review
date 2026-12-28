@@ -444,16 +444,14 @@ def test_buildcheck_and_buildctx_error_and_edge_branches(tmp_path: Path) -> None
     first_rel = sorted(tampered_manifest)[0]
     tampered_manifest[first_rel] = "0" * 64
     with pytest.raises(IntegrityError, match="changed after acceptance"):
-        acc.materialize(relay_unit(workspace, tampered_manifest), tmp_path / "tampered", byte_limit=10**8)
+        acc.materialize(relay_unit(workspace, tampered_manifest), tmp_path / "tampered")
     with pytest.raises(IntegrityError, match="outside the workspace"):
-        acc.materialize(relay_unit(workspace, {"../escape": "0" * 64}), tmp_path / "esc", byte_limit=10**8)
+        acc.materialize(relay_unit(workspace, {"../escape": "0" * 64}), tmp_path / "esc")
     with pytest.raises(IntegrityError, match="missing"):
-        acc.materialize(relay_unit(workspace, {"no_such_file.cpp": "0" * 64}), tmp_path / "miss", byte_limit=10**8)
-    with pytest.raises(ValueError, match="exceeds"):
-        acc.materialize(unit, tmp_path / "byte_lim", byte_limit=1)
+        acc.materialize(relay_unit(workspace, {"no_such_file.cpp": "0" * 64}), tmp_path / "miss")
     small_acc = buildctx.AcceptedBuilds(workspace.parent, loader=lambda _r: {"receipts": []}, file_limit=1)
     with pytest.raises(ValueError, match="bound is 1"):
-        small_acc.materialize(unit, tmp_path / "file_lim", byte_limit=10**8)
+        small_acc.materialize(unit, tmp_path / "file_lim")
 
     # prepare: existing scratch inside workspace refused; existing destination cleaned
     ans = WriterAnswer.from_result(relay.answer()["result"])

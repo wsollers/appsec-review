@@ -12,12 +12,13 @@ integrity rules (accepted pointer, receipt set hash, swift policy) are the ones 
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 from typing import Any
 
 from appsec_review.container_runtime.project_images import derived_base_image_id
@@ -186,6 +187,39 @@ def workspace_bytes(workspace: Path, manifest: Mapping[str, str], relative: str,
     if hashlib.sha256(data).hexdigest() != manifest[relative]:
         raise IntegrityError(f"accepted build workspace file changed after acceptance: {relative}")
     return data
+
+
+class CopyDoesNotFit(ValueError):
+    """The disk of the copy has less free space than the accepted files need."""
+
+
+def workspace_sizes(workspace: Path, manifest: Mapping[str, str], destination: Path) -> dict[str, int]:
+    """The size of each accepted file, sorted by path; refused when ``destination``'s disk cannot take them all.
+
+    Only the manifest's files count, because only they are copied. The accepted build decides how large they
+    are; the free space decides whether a copy is possible.
+    """
+    sizes: dict[str, int] = {}
+    for relative in sorted(manifest):
+        source = _owned_path(workspace, relative, "accepted workspace manifest")
+        try:
+            sizes[relative] = source.stat().st_size
+        except OSError as exc:
+            raise IntegrityError(f"accepted build workspace file is missing: {relative}") from exc
+    needed, free = sum(sizes.values()), shutil.disk_usage(destination).free
+    if needed > free:
+        raise CopyDoesNotFit(f"not enough free disk space: the accepted workspace has {needed} bytes, "
+                             f"{free} bytes are free")
+    return sizes
+
+
+def accepted_files(workspace: Path, manifest: Mapping[str, str], destination: Path) -> Iterator[tuple[str, bytes]]:
+    """Each accepted file with its verified bytes, for a copy into the existing directory ``destination``."""
+    for relative, size in workspace_sizes(workspace, manifest, destination).items():
+        data = workspace_bytes(workspace, manifest, relative, byte_limit=size)
+        if data is None:
+            raise IntegrityError(f"accepted build workspace file changed after acceptance: {relative}")
+        yield relative, data
 
 
 class AcceptedBuilds:
@@ -414,22 +448,15 @@ class AcceptedBuilds:
             derived_base_image_id(image))
 
     # -- the disposable copy -----------------------------------------------------------------------
-    def materialize(self, unit: BuildUnit, destination: Path, *, byte_limit: int,
-                    file_limit: int | None = None) -> int:
+    def materialize(self, unit: BuildUnit, destination: Path, *, file_limit: int | None = None) -> int:
         """Copy the manifest's files into ``destination``, verifying each hash; the copy's file count."""
         limit = self.file_limit if file_limit is None else file_limit
         if len(unit.workspace_manifest) > limit:
             raise ValueError(f"the accepted workspace has {len(unit.workspace_manifest)} files; the bound is "
                              f"{limit}")
         destination.mkdir(parents=True, exist_ok=True)
-        total = 0
-        for relative in sorted(unit.workspace_manifest):
-            logical = PurePosixPath(relative)
-            data = workspace_bytes(unit.workspace, unit.workspace_manifest, relative, byte_limit=byte_limit - total)
-            if data is None:
-                raise ValueError(f"the accepted workspace exceeds {byte_limit} bytes")
-            total += len(data)
-            target = destination.joinpath(*logical.parts)
+        for relative, data in accepted_files(unit.workspace, unit.workspace_manifest, destination):
+            target = destination.joinpath(*PurePosixPath(relative).parts)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         return len(unit.workspace_manifest)

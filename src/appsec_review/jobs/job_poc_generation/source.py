@@ -188,7 +188,6 @@ def default_writer_settings() -> PocGenerationSettings:
             command_timeout_seconds=TimeoutSettings().quick_tool_seconds,
             output_bytes=65536,
             workspace_file_limit=10000,
-            workspace_bytes_limit=104857600,
             ast_compilers={"c": "clang", "cxx": "clang++"},
             debug_flags=("-g",),
             sanitizer_flags=("-fsanitize=address",),

@@ -903,6 +903,18 @@ def test_a_continued_run_accepts_all_for_the_review_limits_it_froze_as_integers(
             operational_changes(after, before)
 
 
+def test_a_continued_run_that_froze_a_workspace_byte_limit_is_admitted_without_it(shipped):
+    after = json.loads(shipped.resolved_json)
+    before = deepcopy(after)
+    limits = {("job_poc_generation", "build", "workspace_bytes_limit"),
+              ("job_remediation_planning", "bounds", "max_workspace_bytes"),
+              ("job_remediation_validation", "bounds", "max_workspace_bytes")}
+    for job_id, section, name in limits:
+        before["jobs"][job_id]["settings"][section][name] = 2**30
+    assert {(row["job_id"], *row["path"][1:], row["category"]) for row in operational_changes(before, after)} == {
+        (*limit, "coverage") for limit in limits}
+
+
 def test_codeql_export_query_tree_and_asset_lock_digests_are_operational_coverage_changes(shipped):
     before = json.loads(shipped.resolved_json)
     after = deepcopy(before)

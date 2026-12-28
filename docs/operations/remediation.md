@@ -142,7 +142,7 @@ as worker guidance. These are provenance records, not dossier raw-prompt payload
 | Settings | Current defaults |
 | --- | --- |
 | Both `.settings.enabled` | `true` for new configurations; never retroactively changes frozen runs. |
-| Shared `.bounds` | `max_candidates = "all"` (an integer leaves the rest as `capped` rows), 100000 packages, 8 source files / 262144 source bytes, 4 patch files / 64000 patch bytes, 262144 bytes/file, 32 edits/list items, 4000 text chars, 100000 workspace files / 1073741824 bytes. |
+| Shared `.bounds` | `max_candidates = "all"` (an integer leaves the rest as `capped` rows), 100000 packages, 8 source files / 262144 source bytes, 4 patch files / 64000 patch bytes, 262144 bytes/file, 32 edits/list items, 4000 text chars, 100000 workspace files (free disk space alone limits the size of a workspace copy). |
 | Planning `.writer` | 64000 input / 32000 output tokens, 6 turns, 4 queries, 600 seconds. |
 | Validation `.reviewer` | 64000 input / 8000 output tokens, 2 turns, 0 queries, 600 seconds. |
 | Validation adapters / execution bounds | `["native_syntax"]` (or `[]` for selected static checks only), 120 seconds/command, 65536 retained diagnostic bytes. |
@@ -243,7 +243,6 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.bounds.max_source_files` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_text_chars` | `4000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_window_lines` | `240` | coverage | 10..2000; exact parser/cross-field bounds† |
-| `settings.bounds.max_workspace_bytes` | `1073741824` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.max_workspace_files` | `100000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.bounds.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.command_timeout_seconds` | `"quick_tool"` (300) | execution | a [shared timeout](job-tuning.md#shared-timeouts) or a positive integer; exact parser/cross-field bounds† |
