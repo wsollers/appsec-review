@@ -1704,6 +1704,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             worker_profile=settings["model"],
                             reviewer_profile=settings["models"][typed.reviewer_profile],
                             fallback_profile=settings["models"][typed.reviewer_profile],
+                            first_pass_profile=settings["models"].get(typed.first_pass_profile),
                             resolver=_res, infer=transport(), independent=False,
                             part_pool=part_pool,
                             attempt_id=unit.job.attempt_id, unit_id=_uid))
@@ -2682,6 +2683,9 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "repeated_questions": unit.output("batching.build_packages").get("repeated_question_count", 0),
             "repeated_questions_without_an_answer": sum(
                 is_repeat(item.get("obligation") or {}) for row in results for item in row.get("obligations", ())),
+            "questions_set_aside_by_first_pass": sum(
+                (item.get("obligation") or {}).get("not_asked", {}).get("why") == "first_pass"
+                for row in results for item in row.get("obligations", ())),
             "unreviewed_cannot_verify_obligations": _unreviewed_cannot_verify(
                 unit.output("verification.independent_review").get("batch_results", [])),
         }

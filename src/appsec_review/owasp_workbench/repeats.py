@@ -180,6 +180,8 @@ def record_repeats(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
                             _bound_to(package, item, held[item["obligation_id"]]["item"], resolver)
                             for item in questions if item["obligation_id"] in held]}]},
                 } if states else dict(_NOT_ASKED)
+                if own.get("first_pass"):
+                    outcomes[role]["first_pass"] = own["first_pass"]
             decided, = run_batch(
                 **run, batch={"batch_id": batch_id, "fingerprint": ""}, packages=[full], resolver=resolver,
                 infer=_never, worker_result=outcomes["worker"], review_result=(

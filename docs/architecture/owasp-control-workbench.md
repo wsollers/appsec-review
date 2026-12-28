@@ -483,6 +483,13 @@ Secret literals are redacted without erasing security-relevant identifiers, by t
 show is read. Redaction, clipping,
 ambiguity and omissions remain metadata and coverage gaps.
 
+An optional first pass (`owasp_workbench/first_pass.py`, off by default) lets a cheaper model say, before the worker
+is asked, which questions have nothing the control applies to in the source shown. It sends every function and
+control once per call. Only one plain, reasoned `no` sets a question aside. Everything else goes to the worker:
+`yes`, `unsure`, a missing, repeated or malformed answer, a failed call, and a question whose source is incomplete or
+redacted. A question set aside is not an answer: it stays `cannot_verify` with the reason, its row stays partial, and
+it is counted. How often the first pass misses a real problem has not been measured, so nothing enables it.
+
 Assessment dispatches actual configured `Infer` requests over bounded packages. A separate fresh
 **blinded reviewer** receives the original evidence, never the worker's answer or transcript.
 It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of those without a verdict it

@@ -52,6 +52,8 @@ class OwaspSettings:
     max_assessor_rounds: int = 2
     # Verdicts are always reviewed; this is the share of the assessor's cannot_verify answers reviewed too.
     cannot_verify_review_share: float = 0.0
+    # The models profile that first says which questions have nothing to look at; empty asks the assessor everything.
+    first_pass_profile: str = ""
 
 
 def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:
@@ -80,6 +82,7 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "source_dispositions": None,
         "max_assessor_rounds": 2,
         "cannot_verify_review_share": 0.0,
+        "first_pass_profile": "",
     }
     if not required <= set(value) or set(value) - required - optional.keys():
         raise ValueError(f"OWASP settings missing={sorted(required - set(value))}, "
@@ -96,8 +99,11 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
     profile = value["reviewer_profile"]
     if not isinstance(models, Mapping) or not isinstance(profile, str) or profile not in models:
         raise ValueError("OWASP reviewer_profile must name a configured models profile")
+    first_pass = value["first_pass_profile"]
+    if not isinstance(first_pass, str) or first_pass and first_pass not in models:
+        raise ValueError("OWASP first_pass_profile must be empty or name a configured models profile")
     # Unselected profiles remain visible to the repository's model preflight.
-    for model in (value["model"], models[profile]):
+    for model in (value["model"], models[profile], *([models[first_pass]] if first_pass else [])):
         fields = {"enabled", "provider", "model", "reasoning", "max_input_tokens", "max_output_tokens",
                   "timeout_seconds", "retries"}
         if not isinstance(model, Mapping) or set(model) != fields:
@@ -145,7 +151,8 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "max_text_chars", "max_list_items", "max_citations", "max_hypotheses",
         "max_obligations_per_batch", "max_obligations_per_part", "high_reasoning_tokens_per_subject", "standard_tokens_per_subject",
         "max_discovery_files", "max_discovery_bytes", "max_tag_records", "max_assessor_rounds")},
-        source_dispositions=dispositions, review_flow=flow, cannot_verify_review_share=float(share))
+        source_dispositions=dispositions, review_flow=flow, cannot_verify_review_share=float(share),
+        first_pass_profile=first_pass)
 
 
 def parse_resolved_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:

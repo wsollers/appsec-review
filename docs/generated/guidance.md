@@ -65,7 +65,7 @@ Jobs: `job_inference_security_review`.
 
 ## roles applicability_router
 
-Jobs: No dispatched job declaration.
+Jobs: `job_owasp_control_assessment`.
 
 ```json
 {

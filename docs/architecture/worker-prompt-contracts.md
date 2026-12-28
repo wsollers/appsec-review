@@ -61,8 +61,9 @@ or inject deployment/threat-model artifacts whose producers have not yet supplie
 `independent_scorer`, `finding_adjudicator`, `completeness_reviewer`, Independent Review Club
 `club_manager` (`ClubManager` coordinating `club_board.sqlite3`, sealing, turn-boundary inboxes,
 and autonomous depth-1 follow-ups; see [`independent-review-club.md`](independent-review-club.md)),
-and workbench `component_classifier`, `applicability_router`, `evidence_verifier`,
-`result_adjudicator` describe deterministic responsibilities, not additional model dispatches. `poc_designer` and `poc_verifier`
+and workbench `component_classifier`, `evidence_verifier`,
+`result_adjudicator` describe deterministic responsibilities, not additional model dispatches. The workbench
+dispatches `applicability_router` only when `first_pass_profile` is set (off by default). `poc_designer` and `poc_verifier`
 are registered in guidance but not dispatched by the current PoC writer. No scorer rubric, tools, new
 worker pool, or development skill was added.
 

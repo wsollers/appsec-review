@@ -672,6 +672,15 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_owasp_control_assessment', ('settings', 'standard_tokens_per_subject'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_assessor_rounds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'cannot_verify_review_share'), category='coverage', value_type='share'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'first_pass_profile'), category='coverage', value_type='identifier_or_empty'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'enabled'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'model'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'provider'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'reasoning'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'retries'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'min_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'max_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'max_window_lines'), category='coverage', value_type='positive_integer'),
@@ -835,6 +844,7 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str] = {
     ('jobs', 'job_owasp_control_assessment', 'settings', 'standard_tokens_per_subject'): 250,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'max_assessor_rounds'): 16,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'cannot_verify_review_share'): 1.0,
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'first_pass_profile'): '',
     # 0: a run frozen before the stall limit had only the total cap.
     ('jobs', 'job_independent_review_club', 'settings', 'deadlines', 'stage_stall_seconds'): 0,
     ('jobs', 'job_inference_security_review', 'settings', 'budgets', 'stage_stall_seconds'): 0,
@@ -986,6 +996,17 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "max_turns": 1,
             "timeout_seconds": TimeoutSettings().quick_model_seconds,
             "thinking_min_output_tokens": 4096,
+        },
+        # The optional cheaper model of the OWASP workbench; a run without it has none.
+        ("jobs", "job_owasp_control_assessment", "settings", "models", "quick"): {
+            "enabled": False,
+            "provider": "claude-cli",
+            "model": "claude-haiku-5-5",
+            "reasoning": "low",
+            "max_input_tokens": 100_000,
+            "max_output_tokens": 8_000,
+            "timeout_seconds": 120,
+            "retries": 1,
         },
         # A run frozen before this job existed: the same as the job switched off.
         ("jobs", "job_library_reachability"): {

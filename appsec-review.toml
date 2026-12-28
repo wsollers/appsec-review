@@ -3015,6 +3015,10 @@ max_turns = 4
 max_assessor_rounds = 2
 # Share (0-1) of the assessor's cannot_verify answers that the independent reviewer also answers.
 cannot_verify_review_share = 0.0
+# Name of a models profile that first says which questions have nothing to look at in their function; those are
+# recorded as not assessed and are not sent to the assessor. Empty = off. Its miss rate has not been measured.
+# To use it, add settings.models.quick with the same keys as models.reviewer (the preflight then requires that model).
+first_pass_profile = ""
 max_queries = 12
 asvs_level = 2
 masvs_profile = "L2"

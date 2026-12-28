@@ -61,7 +61,8 @@ def assign(registry: Mapping[str, Any], *, role: str, domain: str | None) -> dic
 
 
 def compose(repository_root: Path, *, role: str, persona: str | None,
-            task: Mapping[str, Any], review_flow: ReviewFlow = ReviewFlow.DIRECT) -> dict[str, Any]:
+            task: Mapping[str, Any], review_flow: ReviewFlow = ReviewFlow.DIRECT,
+            response_schema: str = "appsec-review/owasp-assessment-turn/1") -> dict[str, Any]:
     registry = load_registry(repository_root)
     if role not in ROLES or (persona is not None and persona not in PERSONAS):
         raise ValueError("guidance composition uses an unknown role or persona")
@@ -90,7 +91,7 @@ def compose(repository_root: Path, *, role: str, persona: str | None,
         sections.append({"name": "persona", **specialist,
                          "source_sha256": shared.text_sha256(specialist["text"]),
                          "fragment_sha256": specialist["source_sha256"]})
-    final_schema = "appsec-review/owasp-assessment-turn/1"
+    final_schema = response_schema
     staged = review_flow is ReviewFlow.STAGED
     sections.extend([
         {"name": "task", "id": task["task_id"], "text": task["question"] + (

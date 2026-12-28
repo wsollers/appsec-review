@@ -160,7 +160,7 @@ values. `max_discovery_files`, `max_discovery_bytes`, `max_tag_records`,
 `min_requests_per_turn`, `max_requests_per_turn`, `max_text_chars`, `max_list_items`,
 `max_citations`, `max_hypotheses`, `max_obligations_per_batch`,
 `high_reasoning_tokens_per_subject`, `standard_tokens_per_subject`, `max_assessor_rounds`,
-`cannot_verify_review_share` and `source_dispositions` are optional and receive their typed defaults (`min_requests_per_turn`
+`cannot_verify_review_share`, `first_pass_profile` and `source_dispositions` are optional and receive their typed defaults (`min_requests_per_turn`
 and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the job section).
 
 | Key | Default | Allowed | Meaning |
@@ -185,6 +185,7 @@ and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the j
 | `max_turns` | 4 | 4–16 staged assessment; 1–16 otherwise | Model-turn ceiling per role and part, excluding bounded same-turn retries |
 | `max_assessor_rounds` | 2 | 1?16 | Rounds the assessor of the direct flow gets for a part (an answer, or a request for more source); a repair or retry is not a round. The effective limit is the smaller of this and `max_turns`. The model is still told `max_turns`, so the first rounds send the same requests whatever this limit is and recorded answers are reused. A part that asks for source in its last round ends as `round_limit` without a verdict: its rows stay `cannot_verify`, no other model is tried, and the row gap says so. No effect on the reviewer or on the staged flow, whose four turns are its stages. A run resolved before this setting existed counts as 16 |
 | `cannot_verify_review_share` | 0.0 | 0?1 | Share of the obligations without a verdict (the assessor answered `cannot_verify` or gave no answer) that the independent reviewer answers too. `satisfied` and `not_satisfied` are always reviewed. The sample is drawn from the row and obligation identity, so it does not depend on order, batch or host. An obligation left out stays `cannot_verify`; the row gap, the `unreviewed_cannot_verify` batch metric and the published `coverage.unreviewed_cannot_verify_obligations` count them. A run resolved before this setting existed counts as 1 |
+| `first_pass_profile` | empty (off) | empty or a configured `models` key | A cheaper model that says first which questions have nothing the control applies to; those are recorded as not assessed and are not sent to the assessor. Any doubt or failure asks the assessor. The base configuration has no such profile: add `settings.models.quick` with the keys of `models.reviewer`. An enabled profile is checked by the preflight like every other one. `coverage.questions_set_aside_by_first_pass` counts what was set aside, and `worker.first_pass` of a batch names the questions and reasons. Its miss rate is unmeasured |
 | `max_queries` | 12 (`24` in `copilot-prod-hybrid`) | 1–100 | Model-requested retrieval budget per investigation |
 | `min_requests_per_turn` | 1 (`[turn_limits]`) | 1–100 (`<= max_requests_per_turn`) | Minimum retrieval requests required on a `retrieve` turn (clamped to `min(min_requests_per_turn, remaining_queries)` when remaining queries are smaller); disclosed in `contract`, `capability_limits`, and `Capability & Artifact Cards` |
 | `max_requests_per_turn` | 24 (`[turn_limits]`) | 1–100 (`>= min_requests_per_turn`) | Maximum retrieval requests accepted on a `retrieve` turn; disclosed in `contract`, `capability_limits`, `remaining_budget`, and `Capability & Artifact Cards` |
@@ -343,6 +344,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `[global] turn_limits.max_requests_per_turn` | `24` | coverage | 1..100; >=min_requests_per_turn |
 | `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.cannot_verify_review_share` | `0.0` | coverage | 0..1 |
+| `settings.first_pass_profile` | `""` | coverage | empty or a configured `settings.models` key; `settings.models.quick` may be added with it |
 | `settings.high_reasoning_tokens_per_subject` | `1250` | coverage | 50..20000; exact parser/cross-field bounds† |
 | `settings.max_assessor_rounds` | `2` | coverage | 1..16 |
 | `settings.max_batch_size` | `12` | coverage | positive integer; exact parser/cross-field bounds† |

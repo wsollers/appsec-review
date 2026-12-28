@@ -71,9 +71,9 @@ REVIEW_DISPATCHED = frozenset({
     "bounded_comparator",
     "club_team_lead", "club_outside_in_reviewer", "club_inside_out_reviewer", "club_blue_challenger",
 })
-WORKBENCH_DISPATCHED = frozenset({"control_assessor", "independent_reviewer"})
+WORKBENCH_DISPATCHED = frozenset({"applicability_router", "control_assessor", "independent_reviewer"})
 DETERMINISTIC_ROLES = frozenset({
-    "independent_scorer", "finding_adjudicator", "component_classifier", "applicability_router",
+    "independent_scorer", "finding_adjudicator", "component_classifier",
     "evidence_verifier", "result_adjudicator", "completeness_reviewer",
 })
 NON_DISPATCHED_ROLES = frozenset({"poc_designer", "poc_verifier"})

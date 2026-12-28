@@ -67,6 +67,7 @@ from .batching import (
 from .call_context import exact_link
 from .containment import PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .evidence import EvidenceResolver, prerequisite_binding, redact
+from .first_pass import mark_set_aside, run_first_pass
 from .guidance import compose, pin_bundle
 from .obligations import VERSION, procedure_for, subjects
 from .read_budget import (
@@ -561,7 +562,8 @@ def _receipt_key(
         "guidance": guidance["bundle_sha256"],
         "model_policy": dict(profile),
         "rules": RESULT_RULE,
-        "limits": asdict(settings),
+        # The first pass only leaves questions out, and the package identity already says which are asked.
+        "limits": {key: value for key, value in asdict(settings).items() if key != "first_pass_profile"},
     }
     if primary_profile is not None:
         payload["primary_model_policy"] = dict(primary_profile)
@@ -2456,10 +2458,20 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
               review_result: tuple[Mapping[str, Any], Mapping[str, set[str]]] | None = None,
               validation_retrieval: Mapping[str, int] | None = None,
               fallback_profile: Mapping[str, Any] | None = None,
+              first_pass_profile: Mapping[str, Any] | None = None,
               part_pool: PublicationThreadPoolExecutor | None = None,
               max_part_workers: int | None = None,
               attempt_id: str = "-", unit_id: str = "validation.assessment",
               response_remediation_attempts: int | None = None) -> dict[str, Any]:
+    first_pass = worker_result.get("first_pass") if worker_result is not None else None
+    if worker_result is None and first_pass_profile is not None and resolver is not None:
+        step_id, _, task_id = unit_id.partition(".")
+        first_pass = run_first_pass(
+            repository_root=repository_root, run_root=run_root, batch=batch, packages=packages,
+            profile=first_pass_profile, infer=infer, correlation={
+                "run_id": resolver.scope.run_id, "job_id": "job_owasp_control_assessment",
+                "attempt_id": attempt_id, "step_id": step_id, "task_id": task_id or "-"})
+    packages = mark_set_aside(packages, first_pass)
     ready = [asked_package(package) for package in packages
              if any(item.get("supported") for item in package["proof_obligations"])]
     if ready and resolver is None:
@@ -2480,6 +2492,13 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         max_part_workers=max_part_workers,
         attempt_id=attempt_id, unit_id=unit_id,
         response_remediation_attempts=response_remediation_attempts) if ready else empty
+    if worker_result is None and first_pass is not None:
+        if not ready and first_pass["set_aside"]:
+            worker = {**empty, "status": "succeeded", "row_status": {}, "parts": [],
+                      "proposal": {"schema": TURN_SCHEMA, "action": "final", "results": []}}
+        worker = {"guidance": first_pass.get("guidance"), **worker,
+                  "first_pass": {key: value for key, value in first_pass.items() if key != "attempts"},
+                  "attempts": [*first_pass["attempts"], *worker["attempts"]]}
     # A new request context with the original evidence, no worker answer or transcript.
     reviewer = empty
     left_out: Mapping[str, set[str]] = {}
@@ -2636,6 +2655,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                         result.get("retrieval_requests", 0) for result in (worker, reviewer)),
                     "retrieval": retrieval, "cost_usd": None,
                     "unreviewed_cannot_verify": sum(map(len, left_out.values())),
+                    "set_aside_by_first_pass": sum(map(len, (first_pass or {}).get("set_aside", {}).values())),
                     "reused_model_results": sum(item["status"] == "reused" for item in (worker, reviewer)),
                     "input_tokens_reported": sum(known_input) if calls and len(known_input) == len(calls) else None,
                     "output_tokens_reported": sum(known_output) if calls and len(known_output) == len(calls) else None,
