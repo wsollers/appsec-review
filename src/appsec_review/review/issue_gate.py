@@ -15,17 +15,19 @@ import json
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from appsec_review.config.vetting import VettingSettings
-from appsec_review.reachability.published import PublishedStores
+from appsec_review.reachability.published import PublishedStores, published_stores
 from appsec_review.storage import atomic_json
 from appsec_review.storage.shared import publication_scope_for_owner
 
-from .issue_stream import REACHABILITY_STATES, IssueGateWriter, IssueRecord, Rating, Reachability, decide
+from .issue_stream import (
+    REACHABILITY_STATES, IssueGateWriter, IssueRecord, Rating, Reachability, decide, record_reachability_limits,
+)
 from .lead_first_check import OUTAGE_LEADS, REACHED, UNAVAILABLE, LeadCheckOutageError
 from .lead_triage import OVERLOADED
 from .reach_outside_evidence import C_FAMILY, NOT_INPUT
@@ -54,6 +56,49 @@ SILENT_QUESTIONS = 3
 SINGLE = ("items", "items_in_no_build", "items_without_a_function", "calls", "reused_answers", "second_looks",
           "second_look_disagreements", "citations_not_found")
 GROUPS = ("states", "outside", "in_no_build_by_reason", "kept_in_by_reason", "answers", "unanswered", "tokens")
+
+
+def reachability_limits(vetting: VettingSettings, stores: PublishedStores, *, parsed: bool) -> tuple[str, ...]:
+    """In plain words, why reachability can't set aside any issue, or any C++ finding. Empty: nothing stands in its way.
+
+    Such a review vets everything that is severe enough and costs accordingly, so its summary and the plan of a run say
+    this first. ``parsed``: the run has tree-sitter output, without which no line's function can be confirmed.
+    """
+    if not vetting.reachable_only:
+        return ()
+    reasons = [gap.removeprefix("reachability: ") for gap in stores.gaps]
+    if not stores.paths:
+        return tuple(f"reachability filters nothing, every issue that is severe enough goes on: {reason}"
+                     for reason in reasons or ["the run has no C++ database"])
+    if not parsed:
+        reasons.append("the run has no tree-sitter output to check the lines with")
+    return tuple(f"reachability can't set any C++ finding aside: {reason}" for reason in reasons)
+
+
+def planned_vetting(vetting: VettingSettings, run_root: Path, metadata_root: Path, *,
+                    again: Collection[str]) -> dict[str, Any]:
+    """What the plan of a run says about vetting: the setting that will apply, the program stores that will be used, and
+    ``reachability_limits``.
+
+    ``again``: the jobs that run again. Their present output is about to be replaced, so it doesn't count.
+    """
+    from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY, TREE_SITTER_AST
+    from appsec_review.runtime.artifacts import resolve_artifact_inputs
+
+    if CODEQL_PLAN_AND_SUMMARY.job in again:
+        stores = PublishedStores(gaps=(f"reachability: {CODEQL_PLAN_AND_SUMMARY.job} runs again, and a new C++ database "
+                                       "has no program store until one is published for it",))
+    else:
+        stores = published_stores(run_root, metadata_root)
+    parsed = TREE_SITTER_AST.job in again
+    if not parsed:
+        try:
+            parsed = any(item.path.suffix == ".sqlite" for item in resolve_artifact_inputs(run_root, TREE_SITTER_AST))
+        except FileNotFoundError:
+            pass
+    return {"severities": list(vetting.severities), "reachable_only": vetting.reachable_only,
+            "program_stores": [dict(row) for row in stores.rows],
+            "reachability_limits": list(reachability_limits(vetting, stores, parsed=parsed))}
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,13 +135,17 @@ class IssueGate:
     """Decides which scored issues are vetted. Safe to use from many threads.
 
     Without ``judge``, or without a program store, reachability stays unknown and every issue that is severe enough goes on.
+    ``limits`` says so, also in the summary of the attempt.
     """
 
     def __init__(self, attempt_root: Path, *, vetting: VettingSettings, stores: PublishedStores,
-                 judge: Judge | None, record: Callable[..., Any] | None = None,
+                 judge: Judge | None, parsed: bool = True, record: Callable[..., Any] | None = None,
                  close: Callable[[], None] | None = None, pause: Callable[[float], Any] = time.sleep) -> None:
         self.vetting, self.stores = vetting, stores
+        self.limits = reachability_limits(vetting, stores, parsed=parsed)
         self._root = Path(attempt_root)
+        if self.limits:
+            record_reachability_limits(self._root, self.limits)
         self._judge, self._record, self._close, self._pause = judge, record, close, pause
         self._turn = threading.Condition()
         self._waiting: list[_Ticket] = []
@@ -186,8 +235,8 @@ class IssueGate:
             silent = _silent(summary)
             if self._record is not None:
                 self._record("INFERENCE_REVIEW_REACHABILITY_CHECKED", places=len(items), folder=folder.name, attempt=number,
-                             **{key: summary[key] for key in ("states", "items_in_no_build", "calls", "reused_answers",
-                                                              "unanswered", "stopped", "seconds")})
+                             **{key: summary[key] for key in ("states", "kept_in_by_reason", "items_in_no_build", "calls",
+                                                              "reused_answers", "unanswered", "stopped", "seconds")})
             if not silent or summary["stopped"] in _GONE or pause is None:
                 break
             self._pause(pause)

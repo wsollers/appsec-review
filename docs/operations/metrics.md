@@ -174,6 +174,7 @@ reachability step let through, and how many they set aside. It has the numbers o
 
 - `status`: `published`, `not_in_this_run` (the review ran without the filter) or `review_not_published`.
 - `severities`: the severities that were vetted.
+- `reachability_limits`: why reachability couldn't set any issue, or any C++ finding, aside. Empty if nothing stood in its way.
 - `lanes`: one entry each for `lead` and `hunt` (SAST) and for `club`. `sast` has both SAST lanes together, and
   `total` has all. An issue that two lanes found counts in both of them, but once in `sast` and in `total`.
 - Each entry has `in` = `passed` + `below_severity` + `not_reachable` + `set_aside_by_model`, and `marks` for

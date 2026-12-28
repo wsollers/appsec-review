@@ -6,10 +6,10 @@ from pathlib import Path
 from typing import Any
 
 from appsec_review.observability.issue_gate import issue_gate_metrics
-from appsec_review.reporting.model import Box, Fields, Table
+from appsec_review.reporting.model import Box, BoxKind, Fields, Table
 from appsec_review.reporting.telemetry import TelemetryInputs
 from appsec_review.reporting.telemetry.overview import overview_sections
-from appsec_review.review.issue_stream import Rating
+from appsec_review.review.issue_stream import Rating, record_reachability_limits
 from tests.issue_stream_support import KEPT, USUALLY_CRITICAL, AcceptedReview, every_case, gate_record, lead_record
 
 
@@ -40,6 +40,13 @@ def test_each_step_is_counted_for_the_leads_the_hunt_and_the_club(tmp_path: Path
         "no input path found (model-judged)": (1, 0, 1, 0, 1),
         "Went on to vetting": (5, 0, 5, 3, 7),
         "rated below the setting, kept for its weakness type": (0, 0, 0, 0, 0)}
+
+
+def test_a_review_whose_reachability_filters_nothing_says_so_first(tmp_path: Path) -> None:
+    review = every_case(tmp_path / "2026-11-02-0001")
+    record_reachability_limits(review.attempt, ["reachability filters nothing: no store"])
+    (box,) = boxes(json.loads(json.dumps(issue_gate_metrics(review.publish()))))
+    assert box.kind is BoxKind.GAP and box.items[0].text == "Reachability filters nothing: no store."
 
 
 def test_usually_critical_types_have_their_own_numbers(tmp_path: Path) -> None:

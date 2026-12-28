@@ -12,7 +12,7 @@ from typing import Any
 
 ISSUE_GATE_SCHEMA = "appsec-review/issue-gate-metrics/1"
 PUBLISHED, NOT_IN_THIS_RUN, REVIEW_NOT_PUBLISHED = "published", "not_in_this_run", "review_not_published"
-NUMBERS = ("severities", "lanes", "sast", "total", "lead_scoring", "proposals")
+NUMBERS = ("severities", "reachability_limits", "lanes", "sast", "total", "lead_scoring", "proposals")
 
 
 def issue_gate_metrics(run_root: Path) -> dict[str, Any]:

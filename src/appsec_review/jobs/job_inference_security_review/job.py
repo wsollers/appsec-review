@@ -77,6 +77,7 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
+from appsec_review.retrieval.cfg_index import SYNTAX_JOB
 from appsec_review.retrieval.core import (
     RetrievalCore, RetrievalGap, RetrievalLimits, resolve_context_manifest, retrieval_caller,
 )
@@ -680,7 +681,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             cache=Path(unit.job.attempt_root) / "issue-gate" / "sweeps", open_sources=open_sources,
             pin=lambda guidance: pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text}),
             calls_settle=not stores.gaps)
-        return IssueGate(unit.job.attempt_root, vetting=vetting, stores=stores, judge=step,
+        parsed = bool(scope.select(lambda shard: shard.get("producer", {}).get("job") == SYNTAX_JOB))
+        return IssueGate(unit.job.attempt_root, vetting=vetting, stores=stores, judge=step, parsed=parsed,
                          record=unit.job.events.write, close=step.close)
 
     def _function_sources(core: RetrievalCore, collection) -> AcceptedFunctionSources:
@@ -781,7 +783,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         flight.
         """
         settings, gate = _settings(unit), _attempt_issue_gate(unit)
-        gaps = list(gate.stores.gaps) if gate is not None else []
+        gaps = list(gate.limits) if gate is not None else []
         if not settings.triage.enabled and not settings.first_check.enabled:
             document = disabled_document(settings.triage)
             return {"artifact": _write(unit, "lead-triage.json", document, artifact=LEAD_TRIAGE), "enabled": False,
@@ -1987,6 +1989,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                    vetting=unit.job.config.vetting)
         if issue_gate is not None:
             unit.job.events.write("INFERENCE_REVIEW_ISSUES_FILTERED", total=issue_gate["total"],
+                                  reachability_limits=issue_gate["reachability_limits"],
                                   **{lane: issue_gate["lanes"][lane] for lane in ISSUE_LANES})
         sast_terminal_doc = build_sast_alert_accounting(
             manifest=_read(unit.job.run_root, lead_packages["package_manifest"]),

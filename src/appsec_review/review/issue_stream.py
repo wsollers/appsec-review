@@ -429,6 +429,16 @@ class _Counts:
                                  "open_questions": dict(sorted(self.open.items()))}}}
 
 
+def _limits_file(attempt_root: Path) -> Path:
+    return Path(attempt_root) / "issue-gate" / "reachability-limits.json"
+
+
+def record_reachability_limits(attempt_root: Path, limits: Iterable[str]) -> None:
+    """Keep for the summary why reachability can't set issues aside in this attempt."""
+    _limits_file(attempt_root).parent.mkdir(parents=True, exist_ok=True)
+    atomic_json(_limits_file(attempt_root), list(limits))
+
+
 def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings) -> dict[str, Any] | None:
     """Write ``records.jsonl`` (one row per issue, sorted by its id) and ``summary.json``; returns the summary.
 
@@ -488,8 +498,10 @@ def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings
     finally:
         connection.close()
         database.unlink(missing_ok=True)
+    limits = _limits_file(attempt_root)
     summary = {
         "schema": SUMMARY_SCHEMA, **vetting.view(), "labels": {key.value: text for key, text in LABELS.items()},
+        "reachability_limits": json.loads(limits.read_bytes()) if limits.is_file() else [],
         "lanes": {lane: counts[lane].view() for lane in LANES}, "sast": counts["sast"].view(),
         "total": counts["total"].view(), "lead_scoring": counts["lead_scoring"].view()["steps"]["severity"],
         "proposals": {key: proposals[key] for key in ("in", "set_aside_but_passed_elsewhere")}}

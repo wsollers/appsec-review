@@ -8,10 +8,13 @@ import sys
 
 import pytest
 
-from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY
+from appsec_review.config.vetting import VettingSettings
+from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY, TREE_SITTER_AST
 from appsec_review.reachability import Builder, Function, Root, StoreError
 from appsec_review.reachability.published import FOLDER, MANIFEST, publish_stores, published_stores
-from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
+from appsec_review.reachability.store import FORMAT
+from appsec_review.review.issue_gate import planned_vetting
+from appsec_review.runtime.artifacts import Artifact, INSTANCE_STATUS_SCHEMA
 
 SERVER, CLIENT = "a" * 64, "b" * 64
 
@@ -26,17 +29,22 @@ def _store(path: Path, origin: str = SERVER, *, build: str = "server", function:
 
 def _run(folder: Path, *scopes: tuple[str, str, str | None, str]) -> Path:
     """A run whose CodeQL job recorded these databases: (scope, language, identity, status)."""
-    instance = folder / "jobs" / CODEQL_PLAN_AND_SUMMARY.job / "default"
-    attempt = instance / "attempt_0001"
-    output = attempt / "out" / CODEQL_PLAN_AND_SUMMARY.name
-    output.mkdir(parents=True)
     rows = [{"scope_id": scope, "language": language, "database_identity": identity, "terminal_status": status}
             for scope, language, identity, status in scopes for _ in range(2)]  # one row per query profile
-    (output / "summary.json").write_text(json.dumps({"scopes": rows}))
+    (_completed(folder, CODEQL_PLAN_AND_SUMMARY) / "summary.json").write_text(json.dumps({"scopes": rows}))
+    return folder
+
+
+def _completed(folder: Path, artifact: Artifact) -> Path:
+    """The output folder of ``artifact`` in a run whose producer completed."""
+    instance = folder / "jobs" / artifact.job / "default"
+    attempt = instance / "attempt_0001"
+    output = attempt / "out" / artifact.name
+    output.mkdir(parents=True)
     (attempt / "status.json").write_text(json.dumps({
         "schema": INSTANCE_STATUS_SCHEMA, "terminal_status": "SUCCEEDED"}))
     (instance / "current").symlink_to("attempt_0001")
-    return folder
+    return output
 
 
 def _cpp(scope: str, identity: str | None, status: str = "SUCCEEDED") -> tuple[str, str, str | None, str]:
@@ -129,3 +137,37 @@ def test_a_run_without_a_codeql_result_says_so(tmp_path: Path) -> None:
     found = published_stores(tmp_path / "run", tmp_path / "metadata")
     assert (found.paths, found.rows) == ((), ())
     assert found.gaps == ("reachability: the run has no CodeQL result, so no C++ database",)
+
+
+NOTHING = "reachability filters nothing, every issue that is severe enough goes on: "
+NO_CPP = "reachability can't set any C++ finding aside: "
+
+
+@pytest.mark.parametrize(("change", "again", "limits"), [
+    ("none", (), []),
+    ("not-published", (), [f"{NOTHING}no program store for the C++ database {SERVER[:12]} of unit-1"]),
+    ("other-format", (), [f"{NOTHING}no usable program store (the store has format old and this version of the code reads "
+                          f"{FORMAT}: load the export again with this version, or use the version that made the store) for the "
+                          f"C++ database {SERVER[:12]} of unit-1"]),
+    ("not-parsed", (), [f"{NO_CPP}the run has no tree-sitter output to check the lines with"]),
+    ("not-parsed", (TREE_SITTER_AST.job,), []),
+    ("none", (CODEQL_PLAN_AND_SUMMARY.job,), [f"{NOTHING}{CODEQL_PLAN_AND_SUMMARY.job} runs again, and a new C++ database "
+                                              "has no program store until one is published for it"]),
+], ids=["ready", "not-published", "other-format", "not-parsed", "parsed-again", "database-again"])
+def test_the_plan_of_a_run_says_when_reachability_will_filter_nothing(tmp_path, monkeypatch, change, again, limits) -> None:
+    metadata, run = tmp_path / "metadata", _run(tmp_path / "run", _cpp("unit-1", SERVER))
+    if change != "not-published":
+        with monkeypatch.context() as version:
+            if change == "other-format":
+                version.setattr("appsec_review.reachability.store.FORMAT", "old")
+            publish_stores([_store(tmp_path / "s")], database_identity=SERVER, metadata_root=metadata)
+    if change != "not-parsed":
+        (_completed(run, TREE_SITTER_AST) / "part-0.sqlite").touch()
+
+    planned = planned_vetting(VettingSettings(), run, metadata, again=again)
+    assert planned["reachability_limits"] == limits
+    assert (planned["severities"], planned["reachable_only"]) == (["critical", "high"], True)
+    assert [row["build"] for row in planned["program_stores"]] == ([] if limits and limits[0].startswith(NOTHING) else ["server"])
+
+    severity_only = planned_vetting(VettingSettings(reachable_only=False), run, metadata, again=again)
+    assert severity_only["reachability_limits"] == []

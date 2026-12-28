@@ -134,6 +134,27 @@ def test_a_database_without_a_store_lets_nothing_be_ruled_out(tmp_path) -> None:
         "live": ("passed", "reachable", ())}
 
 
+NO_DATABASE = "reachability: the run has no CodeQL result, so no C++ database"
+OLD_FORMAT = "reachability: no usable program store (the store has format 1) for the C++ database b"
+
+
+@pytest.mark.parametrize(("stores", "parsed", "limits"), [
+    (STORE, True, []),
+    (PublishedStores(gaps=(NO_DATABASE,)), True, [f"filters nothing, every issue that is severe enough goes on: {NO_DATABASE[14:]}"]),
+    (PublishedStores(gaps=(OLD_FORMAT,)), True, [f"filters nothing, every issue that is severe enough goes on: {OLD_FORMAT[14:]}"]),
+    (PublishedStores(), True, ["filters nothing, every issue that is severe enough goes on: the run has no C++ database"]),
+    (PublishedStores(STORE.paths, STORE.rows, (OLD_FORMAT,)), False, [
+        f"can't set any C++ finding aside: {OLD_FORMAT[14:]}",
+        "can't set any C++ finding aside: the run has no tree-sitter output to check the lines with"]),
+], ids=["complete", "no-database", "old-format", "no-cpp", "one-store-missing-and-not-parsed"])
+def test_the_summary_says_why_reachability_filters_nothing(tmp_path, stores, parsed, limits) -> None:
+    for name, vetting, expected in (("on", VettingSettings(), limits), ("off", VettingSettings(reachable_only=False), [])):
+        root = tmp_path / name
+        gate(root, Judge(), stores=stores, parsed=parsed, vetting=vetting).settle("hunt", "p", [issue("low", "x", rating=LOW)])
+        summary = merge_records(root, root / "out", vetting=vetting)
+        assert summary["reachability_limits"] == [f"reachability {text}" for text in expected]
+
+
 def test_the_real_core_rules_out_only_what_nothing_calls(tmp_path) -> None:
     store = build(tmp_path / "s.sqlite", [("main", "startup"), ("reader", "parse"), ("dead", "dead2")])
 

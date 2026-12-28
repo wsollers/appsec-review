@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import replace
+import hashlib
 import json
 import os
+from importlib import import_module
 from pathlib import Path
 import shutil
 from types import MappingProxyType, SimpleNamespace
@@ -26,12 +28,14 @@ from appsec_review.review.lead_filters import LeadFilters, StylisticRuleClass
 from appsec_review.review.lead_first_check import RESULT_SCHEMA as FIRST_CHECK_RESULT, ROLE as FIRST_CHECKER, LeadCheckOutageError
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.models import IntegrityError, Role
+from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, bounded_file_lock, file_sha256
 from appsec_review.storage.shared import publication_scope
 from appsec_review.storage.validation import validation_scope
 from tests.fixtures.inference_review.acceptance import ROOT
+from tests.fixtures.inference_review.builder import FILES
 from tests.fixtures.inference_review.fake_infer import ScriptedInfer
 from tests.review.test_attack_chain_job import ChainInfer
 from tests.review.test_team_handler import (
@@ -65,6 +69,7 @@ LATE_UNITS = (
     "publication.compare_approved_questions",
     "publication.publish_handoff",
 )
+from tests.unit.review.test_line_owners import DEFINITION, node, shard
 
 
 @pytest.fixture(autouse=True)
@@ -505,8 +510,27 @@ def test_first_check_admits_what_looks_real_and_records_the_rest(_index_template
     assert triage["terminal_status"] == "COMPLETED_WITH_GAPS" and triage["first_check"] == block["counts"]
 
 
+def _parse_output(run_root, monkeypatch, *, first: int = 2) -> None:
+    """Tree-sitter output for ``native/src/parse.c`` with a function from line ``first`` to 4."""
+    module = "appsec_review.jobs.job_inference_security_review.job"
+    given = shard(run_root, {"native/src/parse.c": ([node(DEFINITION, first, 4)], None)},
+                  hashlib.sha256(FILES["native/src/parse.c"][1].encode()).hexdigest())
+    accept = import_module(module).accept_manifest
+
+    def accept_manifest(*args, **options):
+        scope = accept(*args, **options)
+        return replace(scope, shards=(*scope.shards, given))
+
+    monkeypatch.setattr(f"{module}.accept_manifest", accept_manifest)
+    monkeypatch.setattr("appsec_review.review.reach_judgment_sources.syntax_shards", lambda _core: [given])
+    # This run has no code graph, which names a function's file. Its path finds it, too.
+    find = AcceptedFunctionSources._code_file
+    monkeypatch.setattr(AcceptedFunctionSources, "_code_file", lambda sources, path, _name: find(sources, path, ""))
+
+
 def test_the_program_store_decides_which_rated_leads_get_a_package(_index_template, tmp_path, monkeypatch) -> None:
-    """The gate in the running job: a lead in a function that no input reaches is recorded, not packaged."""
+    """The gate in the running job: a lead in a function that no input reaches is recorded, not packaged, if the parser
+    confirms that its line is in that function."""
     monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.open_worker_core", open_retrieval_core)
     config_path, run_root = _clone_workspace(_index_template.base, _index_template.run_id, tmp_path)
     ids = _index_template.ids
@@ -526,7 +550,7 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
     def admitted(*functions, attempt):
         store = tmp_path / f"{attempt}.sqlite"
         with Builder(store, build="server", producer="test") as builder:
-            builder.add_functions(Function(name, name, path, 1, 100_000, True, False) for name, path in functions)
+            builder.add_functions(Function(*function, True, False) for function in functions)
             builder.add_roots([Root("main", "main")])
             builder.finish(complete=True)
         monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.published_stores",
@@ -539,13 +563,21 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
         manifest = _read(job_ctx.run_root, outputs["packages.assemble_lead_packages"]["artifact"])
         packaged = {ids["sast_critical"] for package in manifest["packages"] if package["lane"] == "lead"
                     and ids["sast_critical"] in json.dumps(_read(job_ctx.run_root, package))}
-        return next(row for row in manifest["admission"] if row["lead_id"] == ids["sast_critical"]), packaged
+        limits = [gap for gap in outputs["triage.lead_severity"]["gaps"] if gap.startswith("reachability")]
+        return next(row for row in manifest["admission"] if row["lead_id"] == ids["sast_critical"]), packaged, limits
 
-    lead, packaged = admitted(("main", "server.cpp"), attempt="attempt-other")
+    main, unused = ("main", "main", "server.cpp", 1, 9), ("unused", "unused", "native/src/parse.c", 2, 4)
+    lead, packaged, limits = admitted(main, unused, attempt="attempt-not-parsed")
     assert lead["status"] == "admitted" and packaged
+    assert limits == ["reachability can't set any C++ finding aside: the run has no tree-sitter output to check the lines with"]
 
-    lead, packaged = admitted(("main", "server.cpp"), ("unused", "native/src/parse.c"), attempt="attempt-unused")
+    _parse_output(run_root, monkeypatch)
+    lead, packaged, limits = admitted(main, attempt="attempt-other")
+    assert lead["status"] == "admitted" and packaged and limits == []
+
+    lead, packaged, limits = admitted(main, unused, attempt="attempt-unused")
     assert (lead["status"], lead["residual_coverage"]) == ("not_admitted", "first_check_not_reachable") and not packaged
+    assert limits == []
 
 
 @pytest.mark.usefixtures("lookups_in_process")
@@ -562,9 +594,10 @@ def test_the_issue_gate_decides_which_claims_a_lane_vets(_packages_template, tmp
         reach_judgments=replace(base.reach_judgments, enabled=False),
     )
     store = tmp_path / "store.sqlite"
+    # The scripted claim names the file, so its line is 1.
     with Builder(store, build="server", producer="test") as builder:
-        builder.add_functions([Function("main", "main", "server.cpp", 1, 100_000, True, False),
-                               Function("unused", "unused", "native/src/parse.c", 1, 100_000, True, False)])
+        builder.add_functions([Function("main", "main", "server.cpp", 1, 9, True, False),
+                               Function("unused", "unused", "native/src/parse.c", 1, 4, True, False)])
         builder.add_roots([Root("main", "main")])
         builder.finish(complete=True)
     monkeypatch.setattr(f"{module}.published_stores", lambda *_roots: PublishedStores((store,), ({"path": store.name},)))
@@ -581,6 +614,7 @@ def test_the_issue_gate_decides_which_claims_a_lane_vets(_packages_template, tmp
         job_ctx = _make_job_ctx(run_root, config_path, _packages_template.run_id, job, typed_settings=settings, attempt_id=attempt)
         return _run_unit(job, job_ctx, "lead_review.teams", dict(_packages_template.outputs)), roles
 
+    _parse_output(run_root, monkeypatch, first=1)
     lane, roles = review("attempt-dead")
     document = _read(run_root, lane["artifact"])
     assert [(row["decision"], row["reason"]) for rows in document["triage"].values() for row in rows] == [

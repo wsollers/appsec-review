@@ -88,6 +88,18 @@ separate states and are counted separately.
 None of these states shows that input arrives unchanged. A missing decision, or one that can't be read, counts
 as `unknown` and says so in `reasons`.
 
+Reachability can be switched on and still set nothing aside. Such a review vets everything that is severe enough and costs
+accordingly, so it says this in `reachability_limits` of its summary, as a named gap, in the metrics, and in the
+telemetry report above the numbers:
+
+- **No program store at all:** nothing is set aside. The reason is given: the run has no C++ database, the database's
+  store wasn't published, or the store has a format that this version doesn't read.
+- **One of several C++ databases has no store:** no C++ finding is set aside, because its callers could be in the missing one.
+- **No tree-sitter output:** no C++ finding is set aside, because nothing confirms that a line belongs to its function.
+
+`plan-resume` and `plan-repair` print the same sentences before a run starts, under `vetting` with the severities that
+will apply and the program stores that will be used. They do so whenever `job_inference_security_review` runs again.
+
 ### Severity after vetting
 
 Vetting can change the severity. A finding whose final severity doesn't reach the setting stays an ordinary
@@ -130,7 +142,8 @@ When the review is published, `merge_records` joins these rows into the output `
 - **`records.jsonl`** has one row per issue, sorted by `issue_id`: lane, package, tools, weaknesses, statement,
   places in the source, `rating`, `reachability`, `outcome`, `marks` and `proposals`. The issues that went on are
   in it too.
-- **`summary.json`** has the totals. Reports count from this file and read the rows one at a time.
+- **`summary.json`** has the totals, and `reachability_limits` if reachability couldn't set anything aside. Reports count
+  from this file and read the rows one at a time.
 
 An issue that several packages or lanes proposed goes on if one of its proposals does. The one row then has the
 best outcome, and `proposals` lists all of them. If a claim names a lead that was set aside, both are one issue
