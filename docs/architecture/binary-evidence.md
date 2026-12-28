@@ -42,10 +42,11 @@ Function keys are read from the store and never built from the binary's names. F
 **Joined functions.** A linker can give several equal functions one address. A call to it is a candidate for all of them, never
 proven. In optimised builds the debug data may give such functions no file and line. They can then only be found by linkage name.
 
-**Lambdas** have no name in the source, and PDB files don't hold their column. If both sides know the column, it decides.
-Otherwise the lambdas of one line in one function are a group and are never paired by order. A fact counts for all of them if both
-sides have equally many lambdas there *and* it holds for each one. If not, it's an incomplete candidate, and nothing is said about
-callers or absence. The summary counts such groups as `not_settled`.
+**Lambdas** have no name in the source, and PDB files don't hold their column. If both sides know the column and it gives every
+lambda of the binary on that line a function of its own, it decides. Otherwise the lambdas of one line in one function are a group
+and are never paired by order. A fact counts for all of them if both sides have equally many lambdas there *and* it holds for each
+one. If not, it's an incomplete candidate, and nothing is said about callers or absence. The summary counts such groups as
+`not_settled`.
 
 ## What the rows say
 

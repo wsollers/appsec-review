@@ -268,7 +268,7 @@ class _Converter:
                 self.matches[number], reasons[number] = None, "ambiguous"
 
     def _match_lambdas(self, there: dict[tuple[int, int], set[Symbol]]) -> dict[Symbol, _Match]:
-        """Lambdas have no name in the source. Those of one line are one group, unless both sides know the column.
+        """Lambdas have no name in the source. Those of one line are one group, unless their columns tell them apart.
 
         The binary has a different name for each lambda. It holds for this binary only, and says nothing about their order.
         """
@@ -282,11 +282,8 @@ class _Converter:
             # The debug data has the line of the body. The body of a lambda around these could begin on this line too.
             accounted = all(any((file, before) in there for before in range(function.start, start))
                             for function in around if function.start < start)
-            if all(symbol.column for symbol in symbols) and all(function.column for function in inner):
-                for symbol in symbols:
-                    same = [function for function in inner if function.column == symbol.column]
-                    if len(same) == 1:
-                        found[symbol] = _Match((same[0].id,), True)
+            if by_column := _by_column(symbols, inner):
+                found |= by_column
                 continue
             scopes = {_scope(function.name) for function in inner}
             apart = all((scope := _scope(_normal(symbol.name))) and scope in scopes for symbol in symbols)
@@ -608,6 +605,20 @@ class _Converter:
             "lambda_groups": {"several_lambdas": len(self.groups), "not_settled": len(self._unsettled)},
             "calls": dict(sorted(self.calls.items())), "open_calls": self.open_calls, "rows": dict(sorted(self.rows.items())),
             "functions_without_a_body_here": self.not_found}
+
+
+def _by_column(symbols: set[Symbol], functions: list[_Function]) -> dict[Symbol, _Match] | None:
+    """The lambdas of one line by their column, if that gives each lambda of the binary a function of its own.
+
+    Otherwise the two sides may mean different places, such as the bracket and the body."""
+    found: dict[Symbol, _Match] = {}
+    names: dict[int, str] = {}
+    for symbol in symbols:
+        same = [function.id for function in functions if symbol.column and function.column == symbol.column]
+        if len(same) != 1 or names.setdefault(same[0], symbol.name) != symbol.name:
+            return None
+        found[symbol] = _Match((same[0],), True)
+    return found
 
 
 def _shared(lists: Iterable[tuple[int, ...]]) -> dict[int, int]:

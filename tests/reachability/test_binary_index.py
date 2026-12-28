@@ -248,6 +248,17 @@ def test_lambdas_with_columns_are_joined_exactly(tmp_path):
     assert case.counts["lambda_groups"] == {"several_lambdas": 0, "not_settled": 0}
 
 
+@pytest.mark.parametrize("columns", [(7, 32), (5, 32), (5, 5), (5, 0)], ids=("other-places", "one-fits", "same", "one-unknown"))
+def test_columns_that_do_not_fit_leave_the_lambdas_in_a_group(tmp_path, columns):
+    """The export may give the place of a lambda's body, and the debug data that of its bracket."""
+    case = Case(tmp_path, [*PAIR[:3], *((LAMBDA, 9, {"label": label, "column": column})
+                                        for label, column in zip(("left", "right"), (5, 30), strict=True))])
+    first, second = (symbol._replace(column=column) for symbol, column in zip((FIRST, SECOND), columns, strict=True))
+    index = Fake({1: [[RUN]], 2: [[STEP]], 3: [[at("rest", 3)]], 10: [[first]], 11: [[second]]}, [(first, 9, 2), (second, 9, 2)])
+    assert case.convert(index) == [(name, 9, ["step"], "proven", True, DIRECT) for name in ("left", "right")]
+    assert case.counts["lambda_groups"] == {"several_lambdas": 1, "not_settled": 0}
+
+
 @pytest.mark.parametrize(("lambdas", "references", "expected"), [
     ((FIRST, SECOND), (0, 0), ["left", "right"]), ((FIRST, SECOND), (0, 1), []), ((FIRST, SECOND, THIRD), (0, 0, 0), []), ((), (), []),
 ], ids=("equal", "different", "unequal-counts", "none-in-binary"))
