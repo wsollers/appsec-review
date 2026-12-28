@@ -151,10 +151,17 @@ def record_repeats(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
         for package in packages:
             shared = {item["obligation_id"]: (item["not_asked"]["row_id"], item["not_asked"]["obligation_id"])
                       for item in package["proof_obligations"] if is_repeat(item)}
+            missing = [original[key[0]] for key in dict.fromkeys(shared.values())
+                       if key not in written and key[0] in original]
             shared = {identity: key for identity, key in shared.items() if key in written}
-            if not shared or package["row_id"] not in original:
+            if package["row_id"] not in original:
                 continue
             row_id, before = package["row_id"], original[package["row_id"]]
+            unanswered = {gap for row in missing for gap in _row_only_gaps(row) if not gap.startswith("reviewer: ")}
+            if not shared:
+                if unanswered:
+                    rows[row_id]["gaps"] = sorted({*before.get("gaps", ()), *unanswered})
+                continue
             questions = [{**{key: value for key, value in item.items() if key not in {"not_asked", "reason"}},
                           "supported": True} if item["obligation_id"] in shared else item
                          for item in package["proof_obligations"]]
@@ -171,6 +178,9 @@ def record_repeats(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
                     states.append({"status": own.get("row_status", {}).get(row_id, own["status"])})
                 if role == "independent_review":
                     states = [state for state in states if state["status"] != "not_dispatched"]
+                elif states:
+                    # A question that its own row never got answered leaves this row just as incomplete.
+                    states.extend({"status": row["execution_completion"]} for row in missing)
                 outcomes[role] = {
                     "status": _merge_status(states), "row_status": {row_id: _merge_status(states)}, "attempts": [],
                     "review_flow": run["settings"].review_flow.value,
@@ -188,12 +198,14 @@ def record_repeats(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
                 infer=_never, worker_result=outcomes["worker"], review_result=(
                     outcomes["independent_review"],
                     {row_id: {identity for identity, key in sources.items() if key in left_out}}))["results"]
-            told = _row_only_gaps(before) if asks else set()
+            told = unanswered | (_row_only_gaps(before) if asks else set())
             for key in set(shared.values()) - checked.keys() - left_out:
                 told |= {gap for gap in _row_only_gaps(original.get(key[0]) or {}) if gap.startswith("reviewer: ")}
             rows[row_id] = {
                 **decided, "gaps": sorted({*decided["gaps"], *told}),
-                **{key: before[key] for key in ("worker_attempt_count", "reviewer_attempt_count")},
+                # A row whose batch was never launched carries no counts.
+                **{key: before.get(key, 0) for key in ("worker_attempt_count", "reviewer_attempt_count")},
+                "shared_answer_count": len(shared),
                 "limitations": sorted({*decided["limitations"],
                                        f"{len(shared)} answer(s) are those given for another component that holds "
                                        "the same source; they were not asked again"})}

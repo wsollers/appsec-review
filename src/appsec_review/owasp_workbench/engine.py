@@ -1108,6 +1108,8 @@ def deterministic_join(rows: Sequence[Mapping[str, Any]], verified_results: Sequ
             "execution_completion": result.get("execution_completion", "completed") if result else "not_dispatched",
             "worker_attempt_count": result.get("worker_attempt_count", 0) if result else 0,
             "reviewer_attempt_count": result.get("reviewer_attempt_count", 0) if result else 0,
+            **({"shared_answer_count": result["shared_answer_count"]}
+               if result and result.get("shared_answer_count") else {}),
             "coverage_completeness": result.get("coverage_completeness", "unresolved") if result else
                                      "not_applicable" if row["outcome"] == "not_applicable" else "unresolved",
             "control_status": result["status"] if result else "not_assessed",

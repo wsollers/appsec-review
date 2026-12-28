@@ -1630,6 +1630,7 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
         "execution_completion": record.get("execution_completion"),
         "worker_attempt_count": record.get("worker_attempt_count"),
         "reviewer_attempt_count": record.get("reviewer_attempt_count"),
+        "shared_answer_count": record.get("shared_answer_count", 0),
         "coverage_completeness": record.get("coverage_completeness"),
         "evidence": evidence, "obligations": obligations, "observations": observations,
         "disagreements": clean(record.get("disagreements") or []),
@@ -1712,7 +1713,8 @@ def control_evidence_candidate(record: Mapping[str, Any]) -> bool:
     """Coverage-only rows stay in the workbench ledger, not assessed-subject context."""
     return (record.get("applicability") in {"applicable", "conditional"}
             and record.get("control_status") in {"satisfied", "not_satisfied", "cannot_verify"}
-            and (bool(record.get("worker_attempt_count")) or record.get("execution_completion") == "reused")
+            and (bool(record.get("worker_attempt_count")) or bool(record.get("shared_answer_count"))
+                 or record.get("execution_completion") == "reused")
             and any(item.get("obligation", {}).get("supported") is True
                     and item["obligation"].get("subject_id")
                     for item in record.get("obligations") or ()))

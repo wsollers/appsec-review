@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from appsec_review.indexing.products import control_evidence_candidate
 from appsec_review.owasp_workbench import assessment
 from appsec_review.owasp_workbench.evidence import component_evidence
 from appsec_review.owasp_workbench.repeats import ask_once, record_repeats
@@ -172,6 +173,58 @@ def test_a_row_whose_own_question_ran_out_of_rounds_still_takes_the_shared_answe
     assert sorted(outcomes.values()) == ["cannot_verify", "cannot_verify", "satisfied"]
     assert row["execution_completion"] == "round_limit"
     assert any("worker: round_limit" in gap for gap in row["gaps"])
+
+
+def one_question_in_a_second_batch(packages):
+    """`api` asks its last question in a batch of its own; `tool` still repeats all four."""
+    ask_once(packages)
+    row, last = packages["two"][0], supported(packages["two"][0])[-1]["obligation_id"]
+    later = {**row, "row_id": "row-late", "proof_obligations": [
+        item for item in row["proof_obligations"] if item["obligation_id"] == last]}
+    row["proof_obligations"] = [item for item in row["proof_obligations"] if item["obligation_id"] != last]
+    for item in packages["one"][0]["proof_obligations"]:
+        if (item.get("not_asked") or {}).get("obligation_id") == last:
+            item["not_asked"]["row_id"] = "row-late"
+    packages["late"] = [later]
+
+
+CAPPED = "batch not launched: max_batches cap; row remains accounted and unresolved"
+
+
+def capped(row_id):
+    """The row the job writes for a batch it never launched: no answers and no counts."""
+    return {"row_id": row_id, "status": "cannot_verify", "execution_completion": "not_dispatched",
+            "verification_status": "pending", "coverage_completeness": "unresolved", "gaps": [CAPPED],
+            "observations": [], "disagreements": [], "evidence_used": [], "lead_eligible": False}
+
+
+@pytest.mark.parametrize(("late", "completion", "gap"), [
+    ("capped", "not_dispatched", CAPPED), ("round_limit", "round_limit", "worker: round_limit"),
+    ("answered", "reused", None)])
+def test_a_row_that_was_never_launched_says_which_shared_answers_are_missing(
+        shared, tmp_path, late, completion, gap):
+    boundary, packages, settings = shared
+    one_question_in_a_second_batch(packages)
+    common = {"repository_root": ROOT, "run_root": tmp_path, "worker_profile": PROFILE, "reviewer_profile": REVIEWER,
+              "settings": replace(settings, max_turns=4, max_assessor_rounds=2), "resolver": boundary.resolver}
+    satisfied = {role: ["satisfied"] * 4 for role in ASSESSOR}
+    scripts = {"two": judged((None, packages["two"][0], None), satisfied)}
+    if late != "capped":
+        scripts["late"] = (always_reading([]) if late == "round_limit"
+                           else judged((None, packages["late"][0], None), satisfied))
+    batches = [assessment.run_batch(**common, batch={**BATCH, "batch_id": name}, packages=packages[name], infer=infer)
+               for name, infer in scripts.items()]
+    results = [capped("row-tool"), *(row for batch in batches for row in batch["results"])]
+    if late == "capped":
+        results.append(capped("row-late"))
+    row = record_repeats(packages, batches, results, **common)[0]
+    assert (row["worker_attempt_count"], row["reviewer_attempt_count"]) == (0, 0)
+    assert row["shared_answer_count"] == (4 if late == "answered" else 3)
+    assert control_evidence_candidate({**row, "applicability": "applicable", "control_status": row["status"]})
+    assert row["execution_completion"] == completion
+    outcomes = [item["outcome"] for item in row["obligations"] if item["obligation"]["supported"]]
+    assert outcomes == ["satisfied"] * (4 if late == "answered" else 3)
+    assert any(text.startswith(gap) for text in row["gaps"]) if gap else CAPPED not in row["gaps"]
 
 
 def test_a_source_the_other_component_cannot_read_is_not_taken_over(shared, tmp_path, monkeypatch):
