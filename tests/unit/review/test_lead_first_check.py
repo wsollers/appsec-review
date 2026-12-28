@@ -23,8 +23,9 @@ from appsec_review.inference.errors import ModelTimeout, ProviderError
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.retrieval import RetrievalCore
 from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity
+from appsec_review.retrieval.short_rows import GRAPH_MISSES
 from appsec_review.retrieval.workers import open_worker_core
-from appsec_review.review import lead_first_check, lead_triage
+from appsec_review.review import lead_first_check, lead_first_check_sources, lead_triage
 from appsec_review.review.advisories import context_for
 from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore
 from appsec_review.review.lead_families import FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, Lead
@@ -641,7 +642,8 @@ class _Core:
                                      and name in (None, row["name"]) and identity in (None, row["identity"])],
                             limit, cursor, about=path or name or identity)
 
-    def query_code_graph(self, *, mode: str, subject: str, limit: int, cursor: str | None):
+    def query_code_graph(self, *, mode: str, subject: str, limit: int, cursor: str | None, _cell_rows: int):
+        assert _cell_rows == limit
         rows = [{"identity": f"{path}#{line}-{callee}", "location": {"path": path, "start_line": line},
                  "payload": {"result": {"callee": {"display": callee}, "caller": {"display": "caller"}}}}
                 if not callee.startswith("Class::") else
@@ -688,7 +690,7 @@ def test_second_look_does_not_show_a_declaration_as_a_caller() -> None:
     look = _second_look(_Core(files, [("copy", "src/a.c", 1)],
                               callers=[("Class::copy", "src/a.c", 1), ("Class::copy", "src/a.h", 2)]))
     assert not [block for block in look.blocks if block.kind == "caller"]
-    assert "call sites of the enclosing function: none in the accepted code graph" in look.not_shown
+    assert f"call sites of the enclosing function: none in the accepted code graph; {GRAPH_MISSES}" in look.not_shown
 
 
 @pytest.fixture
@@ -720,6 +722,20 @@ def test_second_look_in_lookup_workers_equals_the_one_in_this_process(graph_run)
         ["main", "handle"], ["handle", "parse", "helper", "main"], ["parse", "helper", "main"], ["helper", "main"]]
 
 
+def test_second_look_counts_the_calls_with_an_unknown_target_without_reading_them(graph_run, monkeypatch) -> None:
+    runs, ids = graph_run
+    monkeypatch.setattr(lead_first_check_sources, "PAGE", 1)            # one tied call fills all that is read
+    monkeypatch.setattr(lead_first_check_sources, "CALLER_PAGES", 1)
+    unknown = "1 indirect calls with an unknown target may reach it too"
+    with RetrievalCore(runs, graph_fixture.RUN_ID) as core:
+        sources = AcceptedLookSources(core, settings=FirstCheckSettings(True), job_id="test")
+        main, handle = (sources.second_look(_lead(ids["obs_bridged"], path="src/net.c", line=line)) for line in (1, 2))
+
+    note = f"call sites of the enclosing function: none in the accepted code graph; {GRAPH_MISSES}; {unknown}"
+    assert note in main.not_shown and len(note) < 300
+    assert f"call sites of the enclosing function: {unknown}" in handle.not_shown
+
+
 def test_a_caller_lookup_out_of_time_is_not_reported_as_no_callers() -> None:
     files = {"src/a.c": ["void copy(char *to) {", "    to[0] = 1;", "    to[9] = 1;", "}"]}
     core = _Core(files, [("copy", "src/a.c", 1)], timeout="callers")
@@ -728,7 +744,7 @@ def test_a_caller_lookup_out_of_time_is_not_reported_as_no_callers() -> None:
         "call sites of the enclosing function: the list is incomplete, the lookup ran out of time",)
     assert core.asked["callers"] == 2
     assert _second_look(_Core(files, [("copy", "src/a.c", 1)])).not_shown == (
-        "call sites of the enclosing function: none in the accepted code graph",)
+        f"call sites of the enclosing function: none in the accepted code graph; {GRAPH_MISSES}",)
 
 
 def test_a_name_with_several_candidates_is_named_as_unclear_and_not_as_missing() -> None:
@@ -742,7 +758,7 @@ def test_a_name_with_several_candidates_is_named_as_unclear_and_not_as_missing()
     assert {block.kind for block in look.blocks} == {"enclosing_function"}
     assert look.not_shown == (
         "called functions: 1 with several candidates, unclear which one applies (step)",
-        "call sites of the enclosing function: none in the accepted code graph",
+        f"call sites of the enclosing function: none in the accepted code graph; {GRAPH_MISSES}",
         "types: 1 with several candidates, unclear which one applies (Known)")
 
 
