@@ -15,11 +15,12 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote
 
 from appsec_review import osv_matching
+from appsec_review.jobs.job_dependency_intelligence.archives import MATCH_CANDIDATE, identity_is_candidate
 from appsec_review.jobs.job_dependency_intelligence.resolution import _ABSENT_VERSION_GRADE, _version_claim
 from appsec_review.jobs.job_dependency_intelligence.native_advisories import purl_parts
 from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_text
 from appsec_review.storage import file_sha256
-from appsec_review.storage.shared import safe_path
+from appsec_review.storage.shared import REQUESTS, safe_path
 
 
 REACHABILITY_SCHEMA = "appsec-review/sca-reachability/1"
@@ -705,13 +706,56 @@ def _extract_osv_symbols_and_modules(
     return sorted(symbols), sorted(modules), sorted(cves), severity_label
 
 
+def _osv_feed_root(repository_root: Path, run_root: Path) -> Path | None:
+    from appsec_review.graph.settings import run_configuration
+    document = run_configuration(run_root)
+    if document is None:
+        return None
+    configured = Path(document["jobs"]["job_third_party_data_sync"]["steps"]["osv_sync"]["settings"]["feed_root"])
+    root = configured if configured.is_absolute() else repository_root / configured
+    relative = root.relative_to(repository_root).as_posix()
+    if not relative.startswith("data/"):
+        raise ValueError("OSV snapshot root is outside repository data")
+    return safe_path(repository_root, relative)
+
+
+def _run_osv_identity(repository_root: Path, run_root: Path) -> dict[str, str] | None:
+    """The one OSV snapshot in the run's receipts, else the current one; the caller verifies its bytes."""
+    def identity(row: Any) -> dict[str, str] | None:
+        if not isinstance(row, Mapping) or row.get("feed_id") != "osv" or not row.get("snapshot_id"):
+            return None
+        return {"feed_id": "osv", "snapshot_id": str(row.get("snapshot_id", "")),
+                "manifest_sha256": str(row.get("manifest_sha256", ""))}
+
+    try:
+        root = _osv_feed_root(repository_root, run_root)
+    except KeyError:
+        return None
+    if root is None:
+        return None
+    recorded: dict[str, dict[str, str]] = {}
+    for path in sorted((Path(run_root) / REQUESTS / "feed-snapshot").glob("*.json")):
+        found = identity(json.loads(path.read_text(encoding="utf-8")).get("computation"))
+        if found is not None:
+            recorded[found["snapshot_id"]] = found
+    if len(recorded) == 1:
+        return next(iter(recorded.values()))
+    pointer = root / "current.json"
+    return identity(json.loads(pointer.read_text(encoding="utf-8"))) if pointer.is_file() else None
+
+
 def _resolve_osv_source(
     repository_root: Path,
     run_root: Path,
     osv_snapshot: OsvSnapshotSource,
     external_input_selection: Mapping[str, Any] | None = None,
 ) -> tuple[Path | None, Mapping[str, str] | None, str | None]:
-    """Consume the claim-selected public feed, never select from a mutable feed pointer."""
+    """The claim-selected public feed, else the snapshot this run already recorded.
+
+    The feed sync runs outside a review, so a claim often selects nothing. The run's own shared-artifact receipt
+    then names the snapshot its other jobs used. A run without exactly one takes the current snapshot, as the
+    CVE lookup of this job does, and ``consume_pin`` records it for the rest of the run.
+    """
     from appsec_review.jobs.artifacts import FEED_SYNC_WORK
     from appsec_review.runtime.artifacts import resolve_artifact_inputs
     from appsec_review.storage.feed_provenance import consume_pin
@@ -743,22 +787,18 @@ def _resolve_osv_source(
                         },
                     })
         if not selections:
-            return None, None, "osv_snapshot_not_admitted"
+            recorded = _run_osv_identity(repository_root, run_root)
+            if recorded is None:
+                return None, None, "osv_snapshot_not_admitted"
+            selections = [{"status": "available", "identity": recorded}]
         if len(selections) != 1:
             raise ValueError("conflicting admitted OSV snapshots")
         selected = selections[0]
         if selected["status"] != "available":
             return None, None, f"osv_snapshot_unavailable:{selected['reason']}"
-        from appsec_review.graph.settings import run_configuration
-        document = run_configuration(run_root)
-        if document is None:
+        root = _osv_feed_root(repository_root, run_root)
+        if root is None:
             raise ValueError("OSV snapshot has no verified run configuration")
-        configured = Path(document["jobs"]["job_third_party_data_sync"]["steps"]["osv_sync"]["settings"]["feed_root"])
-        root = configured if configured.is_absolute() else repository_root / configured
-        relative = root.relative_to(repository_root).as_posix()
-        if not relative.startswith("data/"):
-            raise ValueError("OSV snapshot root is outside repository data")
-        root = safe_path(repository_root, relative)
         pin = {**selected["identity"], "directory": str(
             safe_path(root, f"snapshots/{selected['identity']['snapshot_id']}"))}
     if not isinstance(pin, Mapping) or pin.get("feed_id") != "osv":
@@ -1362,6 +1402,7 @@ def _match_osv_indexed(
                 gaps.extend(f"osv:{dep_id}:{gap}" for gap in sorted(set([*persistent_gaps, *unresolved_gaps])))
             else:
                 gaps.extend(f"osv:{dep_id}:{gap}" for gap in result["gaps"])
+            candidate = identity_is_candidate(dep)
             for match in effective_matches:
                 if exact and match["evidence"]["kind"] != "versions":
                     gaps.append(f"osv_exact_range_not_evaluated:{dep_id}:{match['advisory_id']}")
@@ -1384,7 +1425,7 @@ def _match_osv_indexed(
                     "ecosystem": eco,
                     "severity": sev,
                     "direct": direct,
-                    "match_source": "osv-exact" if exact else "osv-index",
+                    "match_source": MATCH_CANDIDATE if candidate else "osv-exact" if exact else "osv-index",
                     "affected_symbols": symbols,
                     "affected_modules": modules,
                     "dependency_ids": [str(dep["dependency_id"])] if dep.get("dependency_id") else [],
@@ -2105,13 +2146,22 @@ def evaluate_sca_reachability(
         })
 
     for nat in native_advisory_matches:
+        if nat.get("ecosystem"):
+            # An archive library is looked up in both sources; one CVE stays one advisory.
+            known = [item for item in merged.values() if item["_binding_resolved"]
+                     and nat.get("cve_id") in item["cve_ids"]
+                     and set(nat.get("dependency_ids") or ()) & set(item["dependency_ids"])]
+            if known:
+                for item in known:
+                    item["match_sources"].add("native-advisory-lookup")
+                continue
         _merge_candidate({
             "advisory_id": nat.get("cve_id"),
             "cve_ids": [str(nat["cve_id"])] if nat.get("cve_id") else [],
             "package_name": nat.get("name"),
             "package_version": nat.get("version"),
             "purl": nat.get("purl"),
-            "ecosystem": "native",
+            "ecosystem": nat.get("ecosystem") or "native",
             "severity": nat.get("severity"),
             "direct": True,
             "match_source": "native-advisory-lookup",

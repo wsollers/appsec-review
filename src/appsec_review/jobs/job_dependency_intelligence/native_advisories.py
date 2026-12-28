@@ -38,6 +38,8 @@ from urllib.parse import unquote
 
 from appsec_review.storage import canonical_json
 
+from .archives import archive_evidence
+
 
 TOOL_ID = "native-advisory-lookup"
 SCANNER_IDENTITY = "native-advisory-lookup/1"
@@ -107,6 +109,11 @@ class Component:
     version: str | None
     purl: str | None
     dependency_ids: tuple[str, ...]
+    # Set for a library an archive names itself: NVD products to query instead of ``name``, and the vendors
+    # its own coordinate or manifest supports. An artifact name such as ``core`` is too common on its own.
+    ecosystem: str | None = None
+    products: tuple[str, ...] = ()
+    vendors: tuple[str, ...] = ()
 
     @property
     def subject(self) -> str:
@@ -145,7 +152,10 @@ def select_components(dependencies: Sequence[Mapping[str, Any]], bounds: LookupB
     (native linker, header or model-inferred rows). Rows with the same name and version collapse into
     one component that keeps every dependency id. A component without a version is a named gap per
     component: it is never looked up (a CPE range needs a version) and never silently dropped.
+
+    A library that a prebuilt archive names itself also enters, whatever its purl type: no scanner covers it.
     """
+    archived: list[Component] = []
     grouped: dict[tuple[str, str | None], dict[str, Any]] = {}
     gaps: list[dict[str, Any]] = []
     lookup_gaps: list[str] = []
@@ -153,6 +163,14 @@ def select_components(dependencies: Sequence[Mapping[str, Any]], bounds: LookupB
         if not isinstance(row, Mapping):
             continue
         dependency_id = str(row.get("dependency_id") or "")
+        evidence = archive_evidence(row)
+        if evidence and not row.get("native_candidates"):
+            archived.append(Component(
+                str(row.get("name") or "")[:_NAME_BOUND], str(row.get("version") or "")[:_VERSION_BOUND] or None,
+                row.get("purl"), (dependency_id,) if dependency_id else (), row.get("ecosystem"),
+                tuple(sorted({name for item in evidence for name in item.get("advisory_products") or ()})),
+                tuple(sorted({name for item in evidence for name in item.get("advisory_vendors") or ()}))))
+            continue
         parsed = purl_parts(row.get("purl"))
         if parsed is not None and parsed[0] in SCANNER_COVERED_PURL_TYPES:
             continue
@@ -182,6 +200,14 @@ def select_components(dependencies: Sequence[Mapping[str, Any]], bounds: LookupB
                                    "did not run for it and reports no advisory (not a clean result)"})
             continue
         components.append(component)
+    for component in sorted(archived, key=lambda item: (item.name, item.version or "", item.dependency_ids)):
+        if component.version is None:
+            gaps.append({"dependency_id": component.dependency_ids[0] if component.dependency_ids else None,
+                         "kind": "advisory_version_unresolved", "component": component.name,
+                         "detail": f"archive library {component.name} has no stated version; the CPE range lookup "
+                                   "did not run for it and reports no advisory (not a clean result)"})
+        else:
+            components.append(component)
     if len(components) > bounds.component_limit:
         dropped = components[bounds.component_limit:]
         components = components[:bounds.component_limit]
@@ -342,6 +368,10 @@ def _cpe_products(connection: sqlite3.Connection, purl: str) -> list[tuple[str, 
     return found
 
 
+def _vendor_tied(vendor: str, supported: Sequence[str]) -> bool:
+    return vendor.strip().casefold().removesuffix("_project") in supported
+
+
 def lookup(connection: sqlite3.Connection, components: Sequence[Component], bounds: LookupBounds) -> dict[str, Any]:
     """Decide every ``cve_range`` row of each component's product name, across all vendors, in one scan."""
     started = time.monotonic()
@@ -350,7 +380,8 @@ def lookup(connection: sqlite3.Connection, components: Sequence[Component], boun
     products: dict[str, list[Component]] = {}
     cpe_hints: dict[str, set[str]] = {}
     for component in components:
-        products.setdefault(component.name, []).append(component)
+        for product in component.products or (component.name,):
+            products.setdefault(product, []).append(component)
         if component.purl:
             query_count += 1
             for vendor, product in _cpe_products(connection, component.purl):
@@ -374,6 +405,11 @@ def lookup(connection: sqlite3.Connection, components: Sequence[Component], boun
     for component in components:
         own_products = sorted(name for name, members in products.items() if component in members)
         rows = [row for name in own_products for row in rows_by_product.get(name, ())]
+        other_vendors: set[str] = set()
+        if component.vendors:
+            tied = [row for row in rows if _vendor_tied(str(row["vendor"]), component.vendors)]
+            other_vendors = {str(row["cve_number"]) for row in rows} - {str(row["cve_number"]) for row in tied}
+            rows = tied
         truncated = len(rows) > bounds.rows_per_component
         rows = rows[:bounds.rows_per_component]
         unknown: dict[str, list[str]] = {}
@@ -397,6 +433,7 @@ def lookup(connection: sqlite3.Connection, components: Sequence[Component], boun
                 "purl": component.purl, "dependency_ids": list(component.dependency_ids),
                 "matched_row": {column: row[column] or None for column in ("version", *RANGE_COLUMNS)},
                 "data_source": row["data_source"],
+                **({"ecosystem": component.ecosystem} if component.ecosystem else {}),
             }
         kept = sorted(affected.values(), key=lambda item: (item["cve_id"], item["confidence"], item["vendor"]))
         if len(matches) + len(kept) > bounds.match_limit:
@@ -405,6 +442,9 @@ def lookup(connection: sqlite3.Connection, components: Sequence[Component], boun
             kept = kept[:keep]
         matches.extend(kept)
         component_gaps: list[str] = []
+        if other_vendors:
+            component_gaps.append(f"vendor_unrelated: {component.subject}: {len(other_vendors)} CVE(s) for the same "
+                                  "product name from vendors its own metadata does not support were not evaluated")
         if truncated:
             component_gaps.append(f"truncated: {component.subject}: more than {bounds.rows_per_component} CPE "
                                   "rows name this product; rows beyond the bound were not evaluated")
@@ -485,7 +525,9 @@ def result_fingerprint(components: Sequence[Component], provenance: Mapping[str,
     return hashlib.sha256(canonical_json({
         "schema": RESULT_SCHEMA, "identity": SCANNER_IDENTITY, "bounds": bounds.as_dict(), "provenance": provenance,
         "components": [{"name": item.name, "version": item.version, "purl": item.purl,
-                        "dependency_ids": list(item.dependency_ids)} for item in components]})).hexdigest()
+                        "dependency_ids": list(item.dependency_ids),
+                        **({"products": list(item.products), "vendors": list(item.vendors)} if item.products else {}),
+                        } for item in components]})).hexdigest()
 
 
 def observation_records(result: Mapping[str, Any], provenance: Mapping[str, Any]) -> list[dict[str, Any]]:

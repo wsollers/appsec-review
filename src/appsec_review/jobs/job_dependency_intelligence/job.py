@@ -79,6 +79,7 @@ from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import safe_path, verify_reference
 
+from .archives import ArchiveInventory, identity_is_candidate, is_archive, published_names, read_archives
 from .inference import ResolutionBudget, resolve_with_inference
 from .integration import (
     Converter,
@@ -115,6 +116,7 @@ from .reachability import (
     DependencyIntelligenceSettings,
     OsvSnapshotSource,
     _normalize_declared_ecosystem,
+    _resolve_osv_source,
     evaluate_sca_reachability,
 )
 from .resolution import deduplicate_repositories, normalize_dependencies
@@ -518,6 +520,23 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
               osv_snapshot: OsvSnapshotSource = None) -> Job:
     """``advisory_snapshot`` resolves the verified cve-bin-tool snapshot; tests inject a fixture, production
     uses :func:`native_advisories.verified_snapshot` (pointer, manifest, file hashes, build record)."""
+    def _archive_inventory(unit: UnitContext, native_inputs: Mapping[str, Any]) -> ArchiveInventory:
+        rows = [item for item in native_inputs["native_artifacts"]
+                if item.get("domain") == "target" and is_archive(item.get("target_relative_path"))]
+        database = None
+        if rows:
+            database, _, _ = _resolve_osv_source(
+                unit.job.repository_root, unit.job.run_root, osv_snapshot,
+                getattr(unit.job, "external_input_selection", None))
+        inventory = read_archives(unit.job.run_root, rows,
+                                  published=published_names(database) if database is not None else None,
+                                  uncatalogued=native_inputs.get("uncatalogued_archives", ()))
+        if inventory.archives:
+            path = (unit.job.output_file(DEPENDENCY_AUXILIARY_IO, "archive-inventory.json")
+                    if hasattr(unit.job, "output_file") else unit.unit_root / "archive-inventory.json")
+            atomic_json(path, inventory.document(unit.job.source_fingerprint))
+        return inventory
+
     def load(unit: UnitContext) -> Mapping[str, Any]:
         declared, catalog_sha = _target_dependencies(unit.job.run_root)
         language = load_accepted_language_build(unit.job.run_root)
@@ -536,6 +555,7 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
             raise ValueError("dependency-intelligence target differs from accepted language builds")
         receipts = [dict(item) for item in language.get("receipts", ())]
         native_inputs = collect_inputs(unit, receipts)
+        archives = _archive_inventory(unit, native_inputs)
         upstream_handoffs = {
             "job_target_catalog": catalog_sha,
             "job_language_build": language_sha,
@@ -550,7 +570,8 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
         )
         if cpp_compiled_sha is not None:
             upstream_handoffs["job_cpp_compiled_analysis"] = cpp_compiled_sha
-        return {**native_inputs, "declared": declared, "packages": packages,
+        return {**native_inputs, "declared": declared, "packages": [*packages, *archives.packages],
+                "archive_gaps": archives.gaps,
                 "receipts": receipts,
                 "upstream_handoffs": upstream_handoffs,
                 "gaps": normalize_upstream_producer_gaps(language.get("gaps", ()), unit_id=unit.unit_id),
@@ -585,7 +606,12 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
             loaded["declared"], loaded["packages"], discovery["candidates"],
             supported_hosts=tuple(unit.job.config.settings["repository_hosts"]),
             max_dependencies=int(unit.job.config.settings["dependency_limit"]))
-        gaps = [*discovery["gaps"], *normalization_gaps]
+        gaps = [*discovery["gaps"], *normalization_gaps,
+                *(_gap("", item["kind"], item["detail"]) for item in loaded["archive_gaps"]),
+                *(_gap(item["dependency_id"], "archive_identity_candidate",
+                       f"{item['name']} {item['version']} rests on an archive manifest and one matching published "
+                       "package name, not on a stated coordinate; its advisories are leads")
+                  for item in dependencies if identity_is_candidate(item))]
         return {"dependencies": dependencies, "gaps": gaps,
                 "native_discovery": _artifact(unit.job.run_root, path),
                 "native_discovery_document": discovery,

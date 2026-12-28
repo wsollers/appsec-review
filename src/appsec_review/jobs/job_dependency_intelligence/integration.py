@@ -33,6 +33,7 @@ from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256, protected_json
 from appsec_review.storage.shared import put_bytes, reference, safe_path, verify_reference
 
+from .archives import is_archive
 from .discovery import _locality
 from .native_sbom_contracts import (
     DISCOVERY_IDENTITY, GAP_KINDS, MERGE_IDENTITY, METRIC_COUNTERS, METRICS_SCHEMA,
@@ -813,6 +814,12 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
         "native_workspace_roots": workspace_roots, "native_input_identities": inputs,
         "native_gaps": inherited, "native_exclusions": exclusions,
         "native_catalog_gaps": [format_gap_reason(item) for item in partition.get("gaps", ())],
+        # Archives the catalog names without admitting them as artifacts: too large, or not a binary file.
+        "uncatalogued_archives": [
+            *(dict(item) for item in partition.get("gaps", ())
+              if isinstance(item, Mapping) and is_archive(item.get("path"))),
+            *({"path": item["path"], "reason": "not a binary archive (for example a storage pointer file)"}
+              for item in partition_files if is_archive(item.get("path")))],
         "native_created": created.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "source_syft": source,
         "unity_inventory": unity_inventory, "unity_inventory_artifact": unity_ref,
