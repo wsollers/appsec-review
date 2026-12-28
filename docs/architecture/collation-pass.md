@@ -141,8 +141,8 @@ rule fires the component gets no `target:*` tag and the pass records the gap
 
 A raw socket server that is not HTTP (the smoke-cpp request server) is `target:cli` and
 `target:network-service` with `exposure:client-facing` and `trust:user-tainted` on its request
-handler: ASVS admits the transport-agnostic chapters only (V1, V2, V5, V7, V8, V16; the OWASP workbench
-decides this per control), MASVS does not apply, and the memory-safety and injection hunts still
+handler: ASVS admits the transport-agnostic chapters only (V1, V2, V5 to V8, V11, V12, V16; the OWASP
+workbench decides this per control), MASVS does not apply, and the memory-safety and injection hunts still
 route on the facets.
 
 ## 3. Derivation
@@ -579,8 +579,8 @@ the live run against this table (the live run is not part of this change).
 | component | facets above rolled up; `target:cli`, `target:network-service` | `mechanism:cli` on `main.cpp`, `mechanism:networked-listener` on `request.cpp`, no `mechanism:http` or `mechanism:rpc` |
 
 The expected class outcome is `target:cli` and `target:network-service`: ASVS is
-`partially_applicable` for the transport-agnostic chapters V1, V2, V5, V7, V8 and V16; the web-only
-chapters and MASVS are `not_applicable` with the class citation, and the other chapters are
+`partially_applicable` for the transport-agnostic chapters V1, V2, V5 to V8, V11, V12 and V16; the
+web-only chapters and MASVS are `not_applicable` with the class citation, and the other chapters are
 `unsupported_missing_evidence`. T-5013 now supplies narrow C/C++
 recognizers for supported controls, so eligible source subjects can dispatch assessment;
 unsupported controls remain named coverage, not a blanket no-model outcome. The historical

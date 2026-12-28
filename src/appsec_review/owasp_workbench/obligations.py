@@ -24,7 +24,7 @@ from pathlib import PurePosixPath
 import textwrap
 from typing import Any, Mapping, Sequence
 
-from . import c_subjects, request_code, session_code
+from . import c_subjects, session_code
 from .c_procedures import C_PROCEDURE_FIELDS
 from .preprocessor import compiled_definitions, without_lines
 from .standards import digest
@@ -521,8 +521,8 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
         if (rule.recognizer == c_subjects.SIGN_IN
                 and not session_code.SIGN_IN_PHASES[rule.control] & item.sign_in_phases):
             continue
-        if (rule.recognizer == c_subjects.REMOTE_REQUEST
-                and request_code.CONTROL_PHASE[rule.control] not in item.request_phases):
+        apart = c_subjects.APART.get(rule.recognizer)
+        if apart and apart.CONTROL_PHASE[rule.control] not in item.apart_phases[rule.recognizer]:
             continue
         pieces = original_lines[item.first - 1:item.last]
         site_locator = {"kind": "source", "path": path, "file_sha256": sha,
@@ -697,8 +697,8 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
             gaps.append("no accepted source function was recognised as "
                         f"{session_code.SIGN_IN_LABELS[rule.control]}; the control is not assessed and nothing is "
                         "concluded about it")
-        elif rule.recognizer == c_subjects.REMOTE_REQUEST:
-            action = request_code.PHASE_LABELS[request_code.CONTROL_PHASE[rule.control]]
+        elif apart := c_subjects.APART.get(rule.recognizer):
+            action = apart.PHASE_LABELS[apart.CONTROL_PHASE[rule.control]]
             gaps.append(f"no accepted source function was recognised as {action}; the control is not assessed and "
                         "nothing is concluded about it")
     elif len(rules) > 1:

@@ -31,9 +31,9 @@ from . import c_subjects, request_code
 from .build_files import NOT_COMPILED
 
 # Controls whose reviewed procedure asks for the callers of the asked function.
-CALLER_CONTROLS = frozenset({"V16.3.4", "V16.5.1", "V16.5.3"})
+CALLER_CONTROLS = frozenset({"V16.3.4", "V16.5.1", "V16.5.3", "V11.3.2", "V11.5.1"})
 # Controls whose reviewed procedure asks for the checks around the asked function, in its callers and in what it calls.
-CALLEE_CONTROLS = frozenset(request_code.CONTROL_PHASE)
+CALLEE_CONTROLS = frozenset({*request_code.CONTROL_PHASE, "V6.3.1", "V6.3.4", "V6.8.2"})
 MAX_FUNCTIONS = 3  # per question
 MAX_CALLEES = 4  # per question
 _NAME_ONLY = 3  # rank of a link that rests on the name alone
@@ -227,7 +227,7 @@ class CallContext:
                 opened.append(database)
         self._files = {_spelling(item.path): item for item in self._resolver.scope.source_files}
         self._records = {(item.get("component_id"), item["evidence_id"]): item for item in self._evidence
-                         if item.get("evidence_id") and not c_subjects.only_remote_request(item)}
+                         if item.get("evidence_id") and not c_subjects.only_apart(item)}
         # Files left out of the evidence can still hold callers; those keep their label.
         self._membership = {**dict.fromkeys(self._not_in_builds, NOT_COMPILED),
                             **{item["reference"]["locator"]["path"]: item["build_membership"]

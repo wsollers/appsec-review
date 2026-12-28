@@ -60,9 +60,9 @@ class SourceSubject:
     entries: tuple[int, ...] = ()
     # C/C++ only: lines that merely resemble a family; recorded with it, never a reason to select the subject.
     mentions: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
-    # C/C++ only: lines where the function acts on a remote sender's request. They have places of their own in the
-    # evidence (``evidence.component_evidence``), so they neither select the subject nor change its record.
-    requests: tuple[int, ...] = ()
+    # C/C++ only: the lines of the families of ``c_subjects.APART``. They have places of their own in the evidence
+    # (``evidence.component_evidence``), so they neither select the subject nor change its record.
+    apart: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
 
     def record(self) -> dict[str, Any]:
         value = {"rule": SELECTION_RULE, "kind": self.kind, "name": self.name,
@@ -94,11 +94,12 @@ def _parse_c(text: str) -> tuple[SourceSubject, ...]:
     scan = c_subjects.scan(text)
     result = []
     for item in scan.functions:
-        families = {family: lines for family, lines in item.families.items() if family != c_subjects.REMOTE_REQUEST}
+        families = {family: lines for family, lines in item.families.items() if family not in c_subjects.APART}
         result.append(SourceSubject(item.kind, item.name, item.first, item.last,
                                     digest({"c": c_subjects.normalized(text, item)}), bool(families),
                                     C_CPP, families, item.entries, dict(item.mentions),
-                                    item.families.get(c_subjects.REMOTE_REQUEST, ())))
+                                    {family: lines for family, lines in item.families.items()
+                                     if family in c_subjects.APART}))
     return tuple(sorted(result, key=lambda item: (item.first, item.last, item.kind, item.name)))
 
 

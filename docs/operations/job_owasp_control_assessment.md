@@ -470,7 +470,10 @@ The [handler](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py) 
    - A tag or index record marked `shared`, `ambiguous` or `unowned` takes the owners of its first-party source.
      It stays rejected when the source was excluded by disposition or is not in the accepted inventory.
 4. Read each component's sources in this order: supported language, build membership, indexed subject, accepted
-   review-priority rank, path. Files left unread at `max_discovery_bytes` (per component) are counted in one limitation. An index
+   review-priority rank, path. Files that a recorded build
+   compiled are always read, whatever their number; `max_discovery_bytes` (per component) limits the others, and those
+   left unread are counted in one limitation. Functions in files read after that many bytes get the evidence places
+   that the earlier files leave, except for a kind of place found nowhere else. An index
    location that ends after its hash-verified source is omitted and counted; one that names other source bytes
    fails the job, because it means mixed or altered publications.
    - Build membership comes from the plan and trace summary of the accepted CodeQL analysis. The order is:

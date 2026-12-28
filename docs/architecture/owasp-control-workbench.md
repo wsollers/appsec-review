@@ -189,6 +189,8 @@ parenthesis); macro bodies, K&R definitions and unbalanced braces are named scan
 | `c_session_state/1` | functions that create, refresh, validate, expire or destroy an authenticated session, by their own name, a call they make or the session state they write or test; types that hold a session's lifetime or tie it to a user (`session_code.py`) | `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2`, `V7.4.1` |
 | `c_sign_in/1` | functions that sign a user in, take over the session token of a sign-in answer, or check a token, ticket, password or the credential of a new connection (`session_code.py`) | `V7.2.1`, `V7.2.4`, `V16.3.1` |
 | `c_remote_request/1` | functions that act on a request or message of a remote sender (`request_code.py`) | `V8.2.1`, `V8.2.2`, `V8.3.1` |
+| `c_login_check/1` | functions that decide who somebody is: a password or code check, a built-in account, a way around the sign-in, a user named by an identity provider, a ticket or token that is read or checked (`login_code.py`) | `V6.3.1`, `V6.3.2`, `V6.3.4`, `V6.8.1`, `V6.8.2` |
+| `c_cryptography/1` | functions that protect something with cryptography, or turn a certificate check off (`crypto_code.py`) | `V11.2.1`, `V11.2.4`, `V11.3.1`, `V11.3.2`, `V11.3.3`, `V11.4.1`, `V11.4.2`, `V11.4.4`, `V11.5.1`, `V11.6.1`, `V12.3.2` |
 | `c_log_sink/1` | `syslog`, `fprintf(stderr, ...)`, `std::cerr`, output calls in `log*`/`audit*` functions and calls to them (not `login`, `logout`, `logical` or `log2`) | `V16.2.1`, `V16.2.5`, `V16.4.1` |
 | `c_error_path/1` | error returns (`-1`, `NULL`, `false`, `EXIT_FAILURE`), `exit`/`abort`, `throw`, `errno`/`perror` | `V16.3.4`, `V16.5.1`, `V16.5.3` |
 
@@ -245,7 +247,7 @@ Unsupported languages, unrecognized constructs and other controls stay named
 T-146 selects complete original Python subjects rather than the first 120 lines of each file.
 Supported sources precede unsupported files; accepted syntax/graph locations prioritize bounded
 discovery. `max_discovery_files = 100000` and `max_discovery_bytes = 8388608` bound discovery per
-component, while the `copilot-prod-neon*`, `copilot-prod-hybrid` and `copilot-prod-opus-5.6` profiles raise
+component (files that a recorded build compiled are read past the byte bound), while the `copilot-prod-neon*`, `copilot-prod-hybrid` and `copilot-prod-opus-5.6` profiles raise
 `max_source_lines = 800`, `max_queries = 24`, `max_evidence_per_component = 400`, and `max_subjects_per_control = 32` over
 slimmed package context and right-sized Gemini slices, execute split request parts in parallel,
 rescue timed-out Gemini batches onto `gpt-6.3-astra`, dispatch `validation` cells over a dynamic
@@ -366,9 +368,9 @@ cannot hide the class (run `2026-11-16-0005` lost `target:cli` that way). A comp
 cap drops is a **gap** ("target class not read: routing cap omitted tag records"), never a
 limitation. A control family applies only to a component whose class admits it
 (`applicability-rules/4`): ASVS fully for `target:web-api`, and for `target:network-service` (a
-non-HTTP listener) only the transport-agnostic ASVS 5.0 chapters V1, V2, V5, V7, V8 and V16 (V1.4 holds
-the memory-safety controls, V8 access control). The web-only chapters (V3, V4, V10 and V17) stay
-`not_applicable` citing the class. The others (V6, V9 and V11 to V15) can apply to such a program but have no
+non-HTTP listener) only the transport-agnostic ASVS 5.0 chapters V1, V2, V5 to V8, V11, V12 and V16 (V1.4
+holds the memory-safety controls, V6 authentication, V8 access control, V11 cryptography). The web-only chapters (V3, V4, V10 and V17) stay
+`not_applicable` citing the class. The others (V9 and V13 to V15) can apply to such a program but have no
 question for it, so they are `unsupported_missing_evidence`: missing coverage, not "not applicable". The
 ledger verdict is `partially_applicable` with `admitted_chapters`. MASVS needs `target:mobile`; any
 other class is a not-applicable ledger line, not a gap. A component whose accepted sources no
@@ -389,6 +391,18 @@ values the sender claims (an owner, a price, a role). These records serve only t
 evidence, batches and request text of other controls do not depend on them. They have bounds of their own: up to
 256 functions per component beside `max_evidence_per_component`, and up to four times `max_subjects_per_control`
 questions per control. A handler over these bounds or over the subject line limit is a counted gap.
+
+The C/C++ questions on authentication (V6), cryptography (V11) and certificate checks (V12.3.2) work the same way,
+each family with 256 functions of its own per component. A function is asked about a control only when it shows
+the thing the control is about, so a control for which no function was found is not assessed, and says so:
+
+- `login_code.py` looks for the decision about an identity. Signing in, session tokens and the logging of a sign-in
+  are asked elsewhere (V7.2.1, V7.2.4, V16.3.1). V6.3.4 asks about a sign-in that names a way around the normal check.
+- `crypto_code.py` knows the calls of widely used libraries and system interfaces. A checksum, a file hash, a random
+  delay and a parser's token are left out. A random source counts only when a secret gets its value from it
+  (V11.5.1), a comparison only when a secret is compared (V11.2.4, a level 3 control).
+- A key written into the source is usually hidden by the secret redaction, and redacted source is no proof. Such a
+  function gives no question here; the scanners for secrets report it.
 
 Collation derives a class from what a component's own files do, so a library that only offers functions gets
 none. `owasp_workbench/linked_classes.py` gives such a first-party library the classes of the programs that contain
@@ -508,6 +522,7 @@ The access control questions (V8.2.1, V8.2.2 and V8.3.1) get the same callers an
 calls (`relation: callee`), because the check is often one call away. Up to 4 called functions go with a question,
 in turns: one that by its name checks or decides something, then one that changes something. Calls matched by name
 only are not sent. The caller bounds, labels and gap causes apply; the gaps are counted apart as `callee context`.
+V6.3.1, V6.3.4 and V6.8.2 get callers and called functions in the same way, V11.3.2 and V11.5.1 callers only.
 
 ### The same question in several components
 
@@ -711,9 +726,9 @@ membership, binding and duplicate-row ambiguity checks remain enforced.
 ### Control-area persona, role and runtime-skill assignment
 
 `owasp_workbench.guidance.assign` selects the registered persona from each applicability row's
-control domain. `partition_work` batches only compatible domains, personas, evidence modes and
-tool requirements, within the configured limits. It does not send every control to a generic
-reviewer or create a separate framework per control.
+control domain. `partition_work` batches only compatible domains, admitted chapter sets, personas,
+evidence modes and tool requirements, within the configured limits. It does not send every control
+to a generic reviewer or create a separate framework per control.
 
 | Control domain | Assigned persona | Loaded specialist fragment |
 |---|---|---|

@@ -7022,8 +7022,8 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 - **State:** open
 - **Area:** review
-- **Why:** A native network service gets access control questions for `V8.2.1`, `V8.2.2` and `V8.3.1` only. `V8.1.x` (documented rules), `V8.2.3` (access per field) and `V8.4.1` (tenants) have no question, and neither do V6, V9 and V11 to V15 for C and C++. The rows say `unsupported_missing_evidence`, but nobody looks at the code.
-- **Scope:** Add recognisers and reviewed procedures for the controls of these chapters that a native service can break: credential and token checks, cryptography, transport protection, uploads, secrets in configuration. Also recognise a handler that gets its sender from a member or a global instead of a parameter.
+- **Why:** A native network service gets access control questions for `V8.2.1`, `V8.2.2` and `V8.3.1` only. `V8.1.x` (documented rules), `V8.2.3` (access per field) and `V8.4.1` (tenants) have no question, and neither do V9 and V13 to V15 for C and C++. Of V6, V11 and V12 only the controls that `login_code.py` and `crypto_code.py` name are asked. The rows say `unsupported_missing_evidence`, but nobody looks at the code.
+- **Scope:** Add recognisers and reviewed procedures for the remaining controls that a native service can break: the content of self-contained tokens, key management, the protocol version and encryption of a connection, uploads, secrets in configuration. A key written into the source is hidden by the redaction and needs a deterministic check instead of a question. Also recognise a handler that gets its sender from a member or a global instead of a parameter.
 - **Done when:** each added control gives a native service questions with their own source, a component without such code gets none and says why, and the questions of other controls stay the same.
 - **Refs:** T-5013, T-5312, `src/appsec_review/owasp_workbench/request_code.py`, `src/appsec_review/owasp_workbench/c_procedures.py`, `src/appsec_review/owasp_workbench/engine.py`, `docs/architecture/owasp-control-workbench.md`
 
