@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import Counter, deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_EXCEPTION, wait
 from contextvars import copy_context
 import copy
 from dataclasses import dataclass, field
@@ -27,7 +27,10 @@ from appsec_review.retrieval.core import RetrievalCore, resolve_context_manifest
 from appsec_review.retrieval.index import IndexSelection
 from appsec_review.runtime import DispatchClass, Job, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.capacity import CapacityExecutor, model_slots
-from appsec_review.runtime.oom_guard import is_fail_closed_exception
+from appsec_review.runtime.oom_guard import (
+    is_fail_closed_exception, is_memory_retry, is_reduced_concurrency_enabled,
+)
+from appsec_review.start_refusal import SteadyThreadPoolExecutor
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.atomic import timed_fsync
 from appsec_review.owasp_workbench import (
@@ -262,11 +265,17 @@ def _same_lane(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
     return all(first.get(key) == second.get(key) for key in ("provider", "model"))
 
 
-def _reduced_concurrency() -> bool:
-    return os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1"
+def _retry_limit(limit: int | None) -> int | None:
+    """Model-call parts at one time in a retry: one after a memory fault, half after any other.
+
+    ``None`` stays: the shared capacity already halves what all calls together start with.
+    """
+    if is_memory_retry():
+        return 1
+    return limit if limit is None or not is_reduced_concurrency_enabled() else max(1, limit // 2)
 
 
-def _submit_without_worker_scope(pool: ThreadPoolExecutor, fn: Any, *args: Any, **kwargs: Any):
+def _submit_without_worker_scope(pool: SteadyThreadPoolExecutor, fn: Any, *args: Any, **kwargs: Any):
     from appsec_review.fault_context import activity, fault_context_fields
     from appsec_review.runtime.execution_safety import operation
     from appsec_review.storage.validation import (
@@ -901,7 +910,7 @@ class _EarlyReviews:
         self._lock = threading.Lock()
         self._held: set[int] = set()
         self._futures: list[Any] = []
-        self._threads: ThreadPoolExecutor | None = None
+        self._threads: SteadyThreadPoolExecutor | None = None
         self._parts: CapacityExecutor | None = None
         self._own_parts: CapacityExecutor | None = None
         self._resolver: Any = None
@@ -916,7 +925,7 @@ class _EarlyReviews:
             self._parts = part_pool  # queued behind the first passes that wait there
         else:
             self._parts = self._own_parts = _part_pool(limit, "owasp-rev-part")
-        self._threads = ThreadPoolExecutor(
+        self._threads = SteadyThreadPoolExecutor(
             max_workers=MAX_OPEN_BATCHES if limit is None else limit, thread_name_prefix="owasp-early-review")
 
     def _claim_path(self, pos: int) -> Path:
@@ -1657,7 +1666,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 claims_dir: Path | None = None, key_sha: str = "", multiprocess: bool = False,
                 reviews: "_EarlyReviews | None" = None,
             ) -> dict[int, dict[str, Any]]:
-                limit = 1 if _reduced_concurrency() else call_limit
+                limit = _retry_limit(call_limit)
                 outcomes: dict[int, dict[str, Any]] = {}
                 remaining_positions: list[int] = []
                 for pos in positions:
@@ -1733,7 +1742,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                 if rec is not None:
                                     local[pos] = rec
 
-                        with ThreadPoolExecutor(
+                        with SteadyThreadPoolExecutor(
                             max_workers=worker_count, thread_name_prefix="owasp-validation"
                         ) as pool:
                             futures = [_submit_without_worker_scope(pool, _worker_loop) for _ in range(worker_count)]
@@ -1807,7 +1816,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     range(len(batches)), batches, packages_by_batch
                 )
                 if is_multiprocess:
-                    reviews = None if _reduced_concurrency() or typed.mode is not AssessmentMode.ASSESSMENT else (
+                    reviews = None if is_memory_retry() or typed.mode is not AssessmentMode.ASSESSMENT else (
                         _EarlyReviews(
                             unit, settings=settings, typed=typed, infer=transport(), batches=batches,
                             packages_by_batch=packages_by_batch, key_sha=key_sha,
@@ -2252,7 +2261,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
 
                         pool_size = min(max(1, len(all_work_batches) - len(outcomes)),
                                         MAX_OPEN_BATCHES if verify_workers is None else verify_workers)
-                        with ThreadPoolExecutor(
+                        with SteadyThreadPoolExecutor(
                             max_workers=pool_size, thread_name_prefix="owasp-verify"
                         ) as pool:
                             futures = [
@@ -2349,7 +2358,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             own_val_batches = list(unit.output(f"validation.{cell_id}")["batch_results"])
             orchestration = getattr(unit.job, "orchestration", None) or {}
             is_multiprocess = orchestration.get("system") == "dagster"
-            if _reduced_concurrency():
+            if is_memory_retry():
                 cell_verify_cap = REDUCED_VERIFY_CELL_MAX_WORKERS if is_multiprocess else 1
             else:
                 cell_verify_cap = None
@@ -2435,7 +2444,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 (cell_out.get("verified_results", ()), cell_out.get("gaps", ())) for cell_out in cell_outputs])
         else:
             batches = [batch for cell in CELLS for batch in unit.output(f"validation.{cell}")["batch_results"]]
-            verify_cap = REDUCED_VERIFY_MAX_WORKERS if _reduced_concurrency() else None
+            verify_cap = REDUCED_VERIFY_MAX_WORKERS if is_memory_retry() else None
             reviewed_batches, verified = _verify_batch_slice(
                 unit,
                 batches,

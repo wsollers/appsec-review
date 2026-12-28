@@ -9,7 +9,6 @@ from dataclasses import asdict, fields, replace
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -30,6 +29,7 @@ from appsec_review.inference.errors import (
     failure_category,
 )
 from appsec_review.runtime import execution_safety as safety
+from appsec_review.runtime.oom_guard import is_memory_retry, is_reduced_concurrency_enabled
 from appsec_review.inference.execution import (
     CallContext,
     Execution,
@@ -106,17 +106,18 @@ DYNAMIC_POOL_MAX_WORKERS = 10
 COPILOT_MAX_PART_WORKERS = DYNAMIC_POOL_MAX_WORKERS
 
 
-def _reduced_concurrency() -> bool:
-    return os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1"
-
-
 def _effective_part_workers(
     profile: Mapping[str, Any],
     *,
     max_part_workers: int | None = None,
 ) -> int:
-    if _reduced_concurrency():
+    if is_memory_retry():
         return 1
+    workers = _part_workers(profile, max_part_workers)
+    return max(1, workers // 2) if is_reduced_concurrency_enabled() else workers
+
+
+def _part_workers(profile: Mapping[str, Any], max_part_workers: int | None) -> int:
     if max_part_workers is not None:
         if isinstance(max_part_workers, bool) or not isinstance(max_part_workers, int) or max_part_workers < 1:
             raise ValueError("max_part_workers must be a positive integer")

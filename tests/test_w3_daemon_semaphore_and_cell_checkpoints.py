@@ -935,8 +935,8 @@ def test_wsl_slices_compose_and_readme_20g_services_partition_consistency(tmp_pa
     act_slice = (unit_dir / "appsecreview-actions.slice").read_text(encoding="utf-8")
     eng_slice = (unit_dir / "appsecreview-engine.slice").read_text(encoding="utf-8")
 
-    assert "MemoryMax=28G" in root_slice and "CPUQuota=2400%" in root_slice and "TasksMax=12288" in root_slice
-    assert "MemoryMax=20G" in svc_slice and "CPUQuota=1600%" in svc_slice and "TasksMax=6400" in svc_slice
+    assert "MemoryMax=28G" in root_slice and "CPUQuota=2400%" in root_slice and "TasksMax=20480" in root_slice
+    assert "MemoryMax=20G" in svc_slice and "CPUQuota=1600%" in svc_slice and "TasksMax=16384" in svc_slice
     assert "MemoryMax=10G" in act_slice and "CPUQuota=800%" in act_slice
     assert "MemoryMax=2G" in eng_slice and "CPUQuota=200%" in eng_slice
 

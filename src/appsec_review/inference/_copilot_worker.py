@@ -30,7 +30,10 @@ from typing import Any
 
 from appsec_review.config.limits import AUTO
 
-from .errors import ExecutionContractError, ExecutionLimit, FailureCategory, ModelTimeout, ProviderError, failure_category
+from .errors import (
+    PROCESS_LIMIT, ExecutionContractError, ExecutionLimit, FailureCategory, ModelTimeout, ProviderError,
+    failure_category, is_start_refusal, process_limit_error,
+)
 
 
 _CLEANUP_SECONDS = 5
@@ -334,6 +337,12 @@ async def _managed(manager, label: str):
     except BaseException as error:
         if not entered or error is body_error:
             raise
+        if label.startswith("session") and is_start_refusal(error):
+            # Nothing is left running: the worker's process is ended after this call, and that is confirmed.
+            taint_current_worker(PROCESS_LIMIT)
+            if body_error is not None:
+                raise body_error
+            return
         failure = _cleanup_failure(f"Copilot {label} teardown failed")
         cancellation = next((item for item in (body_error, error) if item is not None and
                              failure_category(item) is FailureCategory.CANCELLED), None)
@@ -713,7 +722,9 @@ async def _client():
         async with _managed(_stopping(client), "client"):
             try:
                 await client.start()
-            except RuntimeError as exc:
+            except Exception as exc:
+                if is_start_refusal(exc):
+                    raise process_limit_error() from None
                 if type(exc) is RuntimeError:
                     msg = str(exc)
                     if msg == "Timeout waiting for CLI server to start":
@@ -736,6 +747,18 @@ async def _client():
 async def _private_directory(prefix):
     with tempfile.TemporaryDirectory(prefix=prefix) as path:
         yield path
+
+
+def _all_ended(processes: Sequence[object]) -> bool:
+    """Whether every process of a client is known to have ended; true as well when none was ever started."""
+    for process in processes:
+        poll = getattr(process, "poll", None)
+        if callable(poll):
+            if poll() is None:
+                return False
+        elif getattr(process, "pid", None) is not None:
+            return False
+    return True
 
 
 @asynccontextmanager
@@ -770,6 +793,8 @@ async def _stopping(client):
             reaped = _kill_client_processes(client, tracked=tracked)
             if timed_out and (force_stopped or reaped):
                 stop_error = None
+            if is_start_refusal(stop_error) and _all_ended((*tracked, *_collect_client_processes_and_transports(client))):
+                stop_error = None
         if stop_error is not None:
             raise stop_error
 
@@ -796,9 +821,11 @@ def _cleanup_over(original: BaseException | None, cleanup: BaseException):
     raise cleanup from original
 
 
-def _cancel_tasks(loop, tasks, deadline):
+def _cancel_tasks(loop, tasks, deadline) -> bool:
+    """Cancel what is left; true if one of the tasks ended because a thread was refused."""
+    refused = False
     if not tasks:
-        return
+        return refused
     for task in tasks:
         task.cancel()
     done, pending = loop.run_until_complete(asyncio.wait(tasks, timeout=max(0, deadline - time.monotonic())))
@@ -813,7 +840,10 @@ def _cancel_tasks(loop, tasks, deadline):
         except _UnconfirmedTeardown:
             raise
         except BaseException as error:
-            raise _cleanup_failure("Copilot cancellation cleanup failed") from error
+            if not is_start_refusal(error):
+                raise _cleanup_failure("Copilot cancellation cleanup failed") from error
+            refused = True
+    return refused
 
 
 @dataclass
@@ -984,6 +1014,8 @@ def _classify_jsonrpc_error(error: BaseException) -> ProviderError | ExecutionLi
 
 
 def _classify_sdk_error(error: BaseException) -> BaseException:
+    if is_start_refusal(error):
+        return process_limit_error()
     if isinstance(error, (ConnectionError, EOFError)):
         return ProviderError("Copilot connection failed", code="network", retryable=True)
     cls = type(error)
@@ -1161,7 +1193,8 @@ class _Worker:
         try:
             # Startup RPC readers belong to the client, not the session. Leave them running
             # until stop; never let an unfinished request/abort task escape into another turn.
-            _cancel_tasks(self.loop, asyncio.all_tasks(self.loop) - self.transport_tasks, cleanup_deadline)
+            if _cancel_tasks(self.loop, asyncio.all_tasks(self.loop) - self.transport_tasks, cleanup_deadline):
+                self.taint(PROCESS_LIMIT)
         except BaseException as cleanup:
             self.poisoned = True
             try:

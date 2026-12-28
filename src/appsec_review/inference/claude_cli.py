@@ -14,8 +14,11 @@ from typing import Any, Mapping, Sequence
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection
 from .request import ModelRequest, ModelResult, ReviewModelRequest, review_user_text
 from .untrusted_boundary import sanitize_transport_request
+from appsec_review.start_refusal import names_start_refusal
+
 from .errors import (
     ExecutionContractError, FailureCategory, ModelOutputError, ModelTimeout, ProviderError, failure_category,
+    is_start_refusal, process_limit_error,
 )
 from .usage import Usage, reported_cache_write, token_count
 
@@ -271,6 +274,8 @@ def _run(executable: str, prompt: str, schema: str, *, model: str, reasoning: st
                     raw_message=combined_err,
                 ),
             )
+        if names_start_refusal(completed.stderr or ""):
+            raise process_limit_error()
         raise ProviderError("Claude CLI exited with a nonzero status", code="cli_exit")
     try:
         proposal = parse_model_payload(completed.stdout, schema)
@@ -366,7 +371,9 @@ def _invoke(argv: list[str], *, input: str, environment: Mapping[str, str],
         raise ModelTimeout("Claude CLI call timed out") from None
     except UnicodeError:
         raise ModelOutputError("Claude CLI returned invalid text") from None
-    except OSError:
+    except OSError as error:
+        if is_start_refusal(error):
+            raise process_limit_error() from None
         raise ProviderError("Claude CLI could not be started or read", code="cli_io") from None
     safety.check_running()
     return result

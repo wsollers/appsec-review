@@ -13,10 +13,13 @@ usage() {
 usage: scripts/configure-wsl-slices.sh [--unit-dir DIR] [--env-file FILE] [--no-reload] [--check]
 
 Provision or verify the appsecreview systemd slice hierarchy (defaults shown):
-  appsecreview.slice           CPUQuota=2400%  MemoryMax=28G  MemorySwapMax=0  TasksMax=12288
-  appsecreview-services.slice  CPUQuota=1600%  MemoryMax=20G  MemorySwapMax=0  TasksMax=6400
+  appsecreview.slice           CPUQuota=2400%  MemoryMax=28G  MemorySwapMax=0  TasksMax=20480
+  appsecreview-services.slice  CPUQuota=1600%  MemoryMax=20G  MemorySwapMax=0  TasksMax=16384
   appsecreview-actions.slice   CPUQuota=800%   MemoryMax=10G  MemorySwapMax=0  TasksMax=2048
   appsecreview-engine.slice    CPUQuota=200%   MemoryMax=2G   MemorySwapMax=0  TasksMax=2048
+
+The services TasksMax stays above the sum of the pids_limit values in deploy/dagster/compose.yaml:
+a container sees only its own limit, so that one has to be the first it reaches.
 
 Options:
   --unit-dir DIR  Target directory for .slice files (default: /etc/systemd/system)
@@ -110,7 +113,7 @@ Description=Aggregate application security review budget
 CPUQuota=2400%
 MemoryMax=${ROOT_MEMORY}
 MemorySwapMax=0
-TasksMax=12288
+TasksMax=20480
 EOF
       ;;
     appsecreview-services.slice)
@@ -122,7 +125,7 @@ Description=Application security review service budget
 CPUQuota=1600%
 MemoryMax=${SERVICES_MEMORY}
 MemorySwapMax=0
-TasksMax=6400
+TasksMax=16384
 EOF
       ;;
     appsecreview-actions.slice)
