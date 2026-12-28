@@ -358,8 +358,16 @@ module Program {
     text = common(f, c) and exists(f.getBlock())
   }
 
+  /** `f` has no body, and `result` has one and the same text. */
+  private Function sameText(Function f) {
+    exists(string text, string c |
+      text = common(f, c) and not exists(f.getBlock()) and commonWithBody(result, text, c)
+    )
+  }
+
   /** The full mangled names say that these are two functions, such as those of two templates with the same text. */
   private predicate namedApart(Function f, Function g) {
+    g = sameText(f) and
     exists(@mangledname n | mangled_name(unresolveElement(f), n, true)) and
     exists(@mangledname n | mangled_name(unresolveElement(g), n, true)) and
     not exists(@mangledname n |
@@ -375,13 +383,9 @@ module Program {
    */
   cached
   Function defined(Function f) {
-    exists(string text, string c |
-      text = common(f, c) and
-      not exists(f.getBlock()) and
-      commonWithBody(result, text, c) and
-      not namedApart(f, result) and
-      strictcount(string key | exists(Function g | commonWithBody(g, text, c) and key = key(g))) = 1
-    )
+    result = sameText(f) and
+    not namedApart(f, result) and
+    strictcount(string key | key = key(sameText(f))) = 1
   }
 
   /** `f` with its body, if that is another entity: the one that has a row of its own. */
