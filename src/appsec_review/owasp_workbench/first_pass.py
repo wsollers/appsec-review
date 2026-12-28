@@ -145,6 +145,8 @@ def run_first_pass(*, repository_root: Path, run_root: Path, batch: Mapping[str,
         engine = Execution(timeout_seconds=int(profile["timeout_seconds"]) * tries, max_calls=tries,
                            context=CallContext(run_root, **correlation, batch_id=str(batch["batch_id"])))
         retry_reason = None
+        step = f"owasp:{batch['batch_id']}:{ROLE}"
+        answers = recorded(infer, cell=step, conversation=f"{step}:part{number}")
         for retry in range(tries):
             sent = request(items, number, retry)
             attempt: dict[str, Any] = {
@@ -155,7 +157,7 @@ def run_first_pass(*, repository_root: Path, run_root: Path, batch: Mapping[str,
                 "questions": len(items), "estimated_input_tokens": estimate_tokens(sent)}
             started, before, answered = time.monotonic(), len(engine.receipts), None
             try:
-                proposal = engine.call(recorded(infer), sent, timeout_seconds=int(profile["timeout_seconds"]),
+                proposal = engine.call(answers, sent, timeout_seconds=int(profile["timeout_seconds"]),
                                        retry_count=retry, retry_reason=retry_reason).proposal
                 if is_json_embedded_cyber_refusal(proposal):
                     raise ModelOutputError("the first pass was refused")

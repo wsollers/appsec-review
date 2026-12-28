@@ -1713,7 +1713,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 raise ValueError('OWASP model returned an unsupported action; expected "retrieve" or "final"')
 
             try:
-                result = engine.call(recorded(infer), request,
+                step = f"owasp:{batch['batch_id']}:{role}:{turn}" + (":rescue" if is_rescue else "")
+                result = engine.call(recorded(infer, cell=step, conversation=f"{step}:part{part_tag}"), request,
                     timeout_seconds=int(profile["timeout_seconds"]), retry_count=retry,
                     retry_reason=retry_reason)
                 attempt.update({

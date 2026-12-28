@@ -863,6 +863,10 @@ def _fit_repair_request_budget(request: ModelRequest) -> ModelRequest:
     return best
 
 
+# Where and how long an attempt ran says nothing about the repair, and differs each time the job runs.
+_NOT_FOR_REPAIR_MODEL = frozenset({"refusal_fallback", "attempt_identity", "duration_ms", "streams"})
+
+
 def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mapping[str, Any],
                   dockerfile: bytes, diagnostics: Mapping[str, Any], attempts: list[Mapping[str, Any]],
                   repair_number: int, infer: Infer,
@@ -908,7 +912,7 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
         },
         "dockerfile": dockerfile.decode("utf-8", "replace"),
         "failure": diagnostics,
-        "prior_attempts": [{key: value for key, value in item.items() if key != "refusal_fallback"}
+        "prior_attempts": [{key: value for key, value in item.items() if key not in _NOT_FOR_REPAIR_MODEL}
                            for item in attempts[-10:]],
         "guidance_bundle_sha256": guidance_sha,
     }

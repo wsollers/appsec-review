@@ -84,7 +84,9 @@ still quote target source. No job publishes this folder, and it isn't part of th
 **What goes to the provider again:**
 
 - A request that differs in any way: prompt, model, reasoning, guidance, limits, lookup answers or cell. A change in
-  the code that renders the request counts too.
+  the code that renders the request counts too. So does different evidence behind the lookups: the request holds the
+  hash of the retrieval copy, though not where the copy is stored. In `job_owasp_control_assessment` the number of the
+  request in its batch and the number of the try don't count, so a batch whose other questions changed keeps the rest.
 - A call that failed, timed out or was refused, and an answer that broke a limit.
 - A conversation that ended without a valid answer because its repairs were used up: from its first invalid answer on.
 - An answer that secret redaction changed on disk, and a damaged, truncated or edited file.
@@ -113,10 +115,14 @@ If the validation code has changed, the repair request differs and is asked live
 - An answer that can't be recorded, for example because the disk is full, never fails the call. The log shows
   `MODEL_RECORDING_FAULT`, and that answer is asked again after a restart.
 - An answer belongs to its job and unit. The validation and verification cells of `job_owasp_control_assessment`
-  use each other's answers, because the cell that starts first asks for all of them. A run started with `appsec-review` and one started with Dagster don't share
+  use each other's answers, because the cell that starts first asks for all of them. An attempt without a
+  `max_batches` cap reuses everything that a capped one of the same run paid for. A run started with `appsec-review` and one started with Dagster don't share
   answers for jobs with units.
-- `job_independent_review_club` reuses almost nothing, because its requests contain IDs that are new in every attempt.
-  Once it has finished, it is kept as a whole like any other job.
+- A restarted `job_independent_review_club` reuses its answers for an area even if another team takes it this time.
+  Which areas are still free, and which team's question has arrived, depends on timing, so the choice of an area or an
+  answer with other questions in it can be asked again, and what follows from it too.
+- `job_project_build` builds again in every attempt, and its repair request holds the end of the build log. A repair
+  is reused only if the log is the same to the byte, so a log with times or parallel output is asked again.
 
 Dagster graph assembly and deployment-only asset verification stay separate from job execution
 contracts (`Job.produces` and `Job.consumes` in `src/appsec_review/jobs/artifacts.py`). Actual
@@ -132,9 +138,9 @@ fingerprint changes cause whole-job recomputation, never partial or fallback out
   `SUCCEEDED`, `COMPLETED_WITH_GAPS`, or `NOT_APPLICABLE`) is reused as a whole (`REUSE`), while any
   failed, interrupted, or topologically restarted execution reruns from scratch in a fresh
   `jobs/job_independent_review_club/default/attempt_NNNN/` directory without importing prior area
-  claims, sealed `outside_in`/`inside_out` observations, or partial propositions. Its requests contain
-  assignment IDs of the attempt, so [paid answers](#reusing-paid-answers-after-a-restart) are
-  almost never reused either: a restarted club costs the full amount again.
+  claims, sealed `outside_in`/`inside_out` observations, or partial propositions. Its requests don't
+  name the attempt, team or assignment, so [paid answers](#reusing-paid-answers-after-a-restart)
+  are reused.
 - **Attempt-scoped `club_board.sqlite3`:** the SQLite coordination database and its
   `team_inbox` / `cross_team_inbox` mailbox rows are attempt-local operational state, never
   published under `out/` and never reused across attempts or read by downstream jobs.

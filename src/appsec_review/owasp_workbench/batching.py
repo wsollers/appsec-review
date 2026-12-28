@@ -55,6 +55,14 @@ def estimate_tokens(value: Any) -> int:
     return 256 + (size * 115 + 279) // 280
 
 
+def without_location(manifest: Any) -> Any:
+    """A manifest reference by content alone: its path names the attempt that holds the copy, so it
+    would make the same question a new one in every attempt."""
+    if isinstance(manifest, Mapping) and manifest.get("sha256"):
+        return {name: value for name, value in manifest.items() if name != "path"}
+    return manifest
+
+
 def _common(values: Sequence[Sequence[str]]) -> list[str]:
     if not values:
         return []
@@ -100,7 +108,7 @@ def assemble(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 "graph_context": _merge_component_records(group, "graph_context"),
                 "limitations": limitations_by_cid[cid],
             }
-        manifest = package.get("retrieval_manifest")
+        manifest = without_location(package.get("retrieval_manifest"))
         if manifest is not None and manifest not in manifests:
             manifests.append(manifest)
         evidence_ids: list[str] = []

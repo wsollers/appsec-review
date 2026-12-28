@@ -1828,11 +1828,13 @@ def build_job(
                            "actions": actions, "artifacts": records, "deterministic_results": deterministic_value["checks"],
                            **({"peelf_binary_dissection": case_dissection} if case_dissection is not None else {}),
                            "guidance_bundle_sha256": guidance_sha,
+                           # Hash the rows, not the stage documents: those name this attempt's own files,
+                           # which would make the request differ in every attempt.
                            "artifact_admission": {"datasets": [
                                {"name": name, "producer": "job_post_build_security_assessment",
-                                "accepted_sha256": value["artifact"]["sha256"]}
-                               for name, value in (("actions", provenance_value), ("artifacts", inspection_value),
-                                                   ("deterministic_results", deterministic_value))]},
+                                "accepted_sha256": hashlib.sha256(canonical_json(rows)).hexdigest()}
+                               for name, rows in (("actions", actions), ("artifacts", records),
+                                                  ("deterministic_results", deterministic_value["checks"]))]},
                            "coverage_gaps": list(dict.fromkeys([
                                *provenance_value.get("gaps", ()), *inspection_value.get("gaps", ()),
                                *deterministic_value.get("gaps", ())]))}

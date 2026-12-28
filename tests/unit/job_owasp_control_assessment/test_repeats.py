@@ -175,13 +175,17 @@ def test_one_component_alone_changes_nothing(shared):
     assert assessment.asked_package(packages["two"][0]) is packages["two"][0]
 
 
-def test_the_job_asks_shared_source_once_and_publishes_the_count(tmp_path):
-    fixture = accepted_fixture(tmp_path, facets="native-network-service", extra_files={
+def one_store_in_two_components(tmp_path):
+    return accepted_fixture(tmp_path, facets="native-network-service", extra_files={
         "native/CMakeLists.txt": ("CMake", "add_executable(server src/main.cpp)\n"
                                            "target_link_libraries(server store)\n"),
         "native/src/main.cpp": ("C++", SERVER), "store/store.cpp": ("C++", STORE),
         "store/CMakeLists.txt": ("CMake", "add_library(store store.cpp)\n")}, extra_components={
             "component:0003": ("store", "store/CMakeLists.txt"), "component:0004": ("store", "store/CMakeLists.txt")})
+
+
+def test_the_job_asks_shared_source_once_and_publishes_the_count(tmp_path):
+    fixture = one_store_in_two_components(tmp_path)
     transport = ScriptedAssessment()
     outputs = execute(fixture, transport)
     published = json.loads((fixture.run_root / outputs["publication.publish_handoff"]["artifact"]["path"]).read_text(
@@ -196,3 +200,19 @@ def test_the_job_asks_shared_source_once_and_publishes_the_count(tmp_path):
     assert first["lead_eligible"] and second["lead_eligible"]
     assert not any(package["component"]["component_id"] == "component:0004"
                    for call in transport.calls for package in call.task_input["packages"])
+
+
+def test_a_repeat_whose_question_was_left_out_by_the_cap_is_not_assessed(tmp_path):
+    fixture = one_store_in_two_components(tmp_path)
+    transport = ScriptedAssessment()
+    outputs = execute(fixture, transport, changes={"max_batches": 2})
+    joined = outputs["join.deterministic_join"]["joined"]["results"]
+    rows = {row["component_id"]: row for row in joined if row["control_identity"] == "ASVS:5.0.0:V1.2.4"}
+    asked = {package["component"]["component_id"] for call in transport.calls for package in call.task_input["packages"]}
+    # The cap takes one batch of each component before a second one, and the shared store comes last.
+    assert asked == {"component:0001", "component:0002"}
+    for name in ("component:0003", "component:0004"):
+        row = rows[name]
+        assert (row["control_status"], row["execution_completion"]) == ("cannot_verify", "not_dispatched")
+        assert not row["evidence_used"] and not row["lead_eligible"]
+    assert any("no answer to that question was accepted" in gap for gap in rows["component:0004"]["gaps"])

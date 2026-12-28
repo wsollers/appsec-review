@@ -114,7 +114,9 @@ from appsec_review.owasp_workbench.engine import (
     DEFAULT_MAX_WORKERS,
     MAX_OPEN_BATCHES,
     UNRESOLVED_OUTCOMES,
+    admit_batches,
     batch_requires_independent_review,
+    package_identity,
     review_batches,
 )
 from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_inputs
@@ -1405,8 +1407,7 @@ def scope_package_context(
         return dict(package)
     updated = {**package, "routing_context": scoped_rc, "graph_context": scoped_gc}
     if "package_id" in updated:
-        id_basis = {k: v for k, v in updated.items() if k not in {"package_id", "guidance", "guidance_by_role"}}
-        updated["package_id"] = f"package-{hashlib.sha256(canonical_json(id_basis)).hexdigest()[:24]}"
+        updated["package_id"] = package_identity(updated)
     return updated
 
 
@@ -1567,7 +1568,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     for obligation in package["proof_obligations"])
             }
             ready_batches = [batches[pos] for pos in range(len(batches)) if pos in ready_positions]
-            admitted = {batch["batch_id"] for batch in ready_batches[:typed.max_batches]}
+            admitted = admit_batches(ready_batches, packages_by_batch, typed.max_batches)
 
             def _is_launched(pos: int) -> bool:
                 return (pos in ready_positions and batches[pos]["batch_id"] in admitted

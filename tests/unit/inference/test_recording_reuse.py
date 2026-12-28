@@ -133,6 +133,49 @@ def test_an_identical_request_of_a_later_attempt_costs_nothing(tmp_path):
     assert "request" not in stored and stored["attempt_id"] == "attempt_0001"
 
 
+def _part(provider, number: int, note: str) -> ModelResult:
+    """Asks as a job does whose `cell_id` also numbers the requests of a batch."""
+    return recorded(provider, cell="batch", conversation=f"batch:{number}")(
+        _request(note, cell_id=f"batch:{number}"), timeout_seconds=5)
+
+
+def test_the_place_of_a_question_in_its_batch_does_not_change_it(tmp_path):
+    first, later = Provider(), Provider()
+    with _attempt(tmp_path, 1):
+        for number, note in enumerate(("dropped", "kept", "kept")):
+            _part(first, number, note)
+    with _attempt(tmp_path, 2):
+        answers = [_part(later, number, "kept") for number in range(3)]
+    # Two equal questions have an answer each; a third one is new.
+    assert [answer.usage_source for answer in answers] == ["replay", "replay", "provider"]
+    assert answers[0].proposal != answers[1].proposal
+
+
+def test_an_answer_that_needed_a_retry_and_a_repair_is_reused_with_its_repair(tmp_path):
+    def ask(provider):
+        infer, sources, repair = recorded(provider, cell="batch", conversation="batch:1"), [], {}
+        conversation_started()
+        for retry in range(3):
+            try:
+                answer = infer(_request(cell_id=f"batch:1:retry{retry}", **repair), timeout_seconds=5)
+            except ProviderError:
+                continue
+            sources.append(answer.usage_source)
+            if answer.proposal["valid"]:
+                break
+            answer_rejected()
+            repair = {"repair_errors": ("field missing",), "remediation_attempt": 1}
+        conversation_ended(True)
+        return sources
+
+    with _attempt(tmp_path, 1):
+        ask(Provider(ProviderError("busy"), False, True))
+    later = Provider()
+    with _attempt(tmp_path, 2):
+        assert ask(later) == ["replay", "replay"]
+    assert not later.paid
+
+
 @pytest.mark.parametrize("changes", [
     {"task_input": {"note": "changed"}}, {"model": "model-b"}, {"guidance_text": "changed"},
     {"guidance_bundle_sha256": "5" * 64}, {"reasoning": "low"}, {"persona": "changed"}, {"cell_id": "cell-2"},

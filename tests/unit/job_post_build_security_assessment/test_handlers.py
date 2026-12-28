@@ -1265,3 +1265,34 @@ def test_protected_compile_commands_v1_end_to_end_provenance_and_checks(tmp_path
     assert ("main.cpp", "COMPILES_TO", "main.cpp.o") in edges
     assert ("main.cpp.o", "LINKS_INTO", "libsmoke.a") in edges
     assert ("libsmoke.a", "LINKS_INTO", "smoke_server") in edges
+
+
+def test_a_later_attempt_sends_the_same_inference_request(tmp_path: Path) -> None:
+    run_root, target = tmp_path / "runs" / RUN_ID, tmp_path / "target"
+    target.mkdir()
+    case_root = run_root / "data" / "cpp" / "projects" / "unit-a"
+    (case_root / "build").mkdir(parents=True)
+    exe = case_root / "build" / "app"
+    _write_elf64_with_dep(exe)
+    (case_root / "build" / "compile_commands.json").write_text(json.dumps([
+        {"directory": str(case_root / "build"), "file": "a.c", "arguments": ["clang", "-c", "a.c", "-o", "app"]},
+    ]), encoding="utf-8")
+    pins = {
+        "job_cpp_compiled_analysis": _publish_cpp_handoff(run_root, target, {"unit-a": {
+            "terminal_status": "SUCCEEDED", "mapping": {"root": "pkg/a", "build_system": "cmake"},
+            "outputs": [{"path": "build/app", "kind": "executable", "sha256": file_sha256(exe),
+                         "size_bytes": exe.stat().st_size}]}}),
+        "job_language_build": _publish_language_build_handoff(run_root, []),
+    }
+    requests: list[ModelRequest] = []
+
+    def infer(request: ModelRequest, *, timeout_seconds: int) -> ModelResult:
+        requests.append(request)
+        return ModelResult({"schema": job_mod.INFERENCE_PROPOSAL_SCHEMA, "observations": []},
+                           input_tokens=1, output_tokens=1, cache_tokens=0)
+
+    for attempt in ("attempt_0001", "attempt_0002"):
+        build_job(infer=infer).handler(_make_ctx(run_root, target, pins, attempt_id=attempt,
+                                                 config=_job_config(model_enabled=True)))
+    assert requests[0].summary["actions"]
+    assert requests[0] == requests[1]

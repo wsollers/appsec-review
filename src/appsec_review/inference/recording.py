@@ -23,6 +23,10 @@ A refusal, a timeout, a provider failure, an answer over a limit (`answer_reject
 redaction changed, a damaged file, another run ID and a request whose rendered text differs always go
 to the provider.
 
+The key covers the whole request; only its `cell_id` may be replaced by the caller, with
+`recorded(..., cell=...)`, when that also gives the place of the request among others. The rendered
+text is compared on its own as well. So a request must not carry a path or an ID of its own attempt.
+
 Outside `replay` recording never fails a model call: a fault is logged and counted, and the call goes
 on. The one exception is a `renew` that cannot be written down, which stops the unit before it calls.
 
@@ -379,11 +383,14 @@ def _encoded(value: Any, *, ordered: bool = False) -> bytes:
     return raw
 
 
-def _identified(request: ModelRequest | ReviewModelRequest,
-                literals: tuple[tuple[str, str], ...]) -> tuple[str, dict[str, Any]]:
+def _identified(request: ModelRequest | ReviewModelRequest, literals: tuple[tuple[str, str], ...],
+                cell: str | None = None) -> tuple[str, dict[str, Any]]:
     if type(request) not in (ModelRequest, ReviewModelRequest):
         raise ExecutionContractError("unsupported model recording request")
-    masked = {"type": type(request).__name__, **_masked(asdict(request), literals)}
+    content = asdict(request)
+    if cell is not None and isinstance(request, ReviewModelRequest):
+        content["cell_id"] = cell
+    masked = {"type": type(request).__name__, **_masked(content, literals)}
     return hashlib.sha256(_encoded(masked)).hexdigest(), masked
 
 
@@ -393,9 +400,9 @@ def _redacted(masked: dict[str, Any]) -> dict[str, Any]:
     return redacted
 
 
-def request_key(request: ModelRequest | ReviewModelRequest,
-                literals: tuple[tuple[str, str], ...] = ()) -> tuple[str, dict[str, Any]]:
-    key, masked = _identified(request, literals)
+def request_key(request: ModelRequest | ReviewModelRequest, literals: tuple[tuple[str, str], ...] = (),
+                cell: str | None = None) -> tuple[str, dict[str, Any]]:
+    key, masked = _identified(request, literals, cell)
     return key, _redacted(masked)
 
 
@@ -1100,8 +1107,12 @@ def _as_replay(result: ModelResult) -> ModelResult:
     )
 
 
-def recorded(infer: Infer) -> Infer:
-    """Wrap a provider call. Outside `replay` no recording fault reaches the caller."""
+def recorded(infer: Infer, *, cell: str | None = None, conversation: str | None = None) -> Infer:
+    """Wrap a provider call. Outside `replay` no recording fault reaches the caller.
+
+    A caller whose `cell_id` also numbers retries or the place of a request in its batch names the
+    `cell` for the key and the `conversation` that a repair belongs to; both default to `cell_id`.
+    """
     def wrapper(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
         _answer.last = None
         mode = os.environ.get(MODE_ENVIRONMENT, "")
@@ -1113,7 +1124,7 @@ def recorded(infer: Infer) -> Infer:
         if mode == "replay":
             if scope is None:
                 raise ExecutionContractError("a model call outside a job unit cannot be replayed")
-            key, masked = request_key(request, scope.literals)
+            key, masked = request_key(request, scope.literals, cell)
             path, sequence, origin = _admit(scope, key)
             return _replay(scope, path, key, sequence, origin, masked)
         if scope is None:
@@ -1121,10 +1132,10 @@ def recorded(infer: Infer) -> Infer:
             return infer(request, timeout_seconds=timeout_seconds)
         name, after, store, earlier = "", None, None, None
         try:
-            name = _conversation(request)
+            name = f"cell:{conversation}" if conversation else _conversation(request)
             after = _next_step(scope, name, request)
             store = _store(scope)
-            key, masked = _identified(request, scope.literals)
+            key, masked = _identified(request, scope.literals, cell)
             wire = _wire_sha256(request)
             earlier = _earlier_outcome(scope, store, key, wire, after)
             if earlier is None:
