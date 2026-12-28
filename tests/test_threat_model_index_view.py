@@ -927,6 +927,64 @@ def test_archived_source_text_counts_only_with_the_digest_of_the_plan(tmp_path: 
     assert IndexEvidenceView(root).captured_sources("scope-other", ("src/net.h",)).unread == 1
 
 
+def test_each_captured_build_says_whether_its_settings_keep_the_lines(tmp_path: Path) -> None:
+    root = _captured_run(tmp_path)
+    base = root / "jobs" / BUILD_JOB
+    codeql = root / "jobs" / CODEQL_JOB
+    plan_path = codeql / "default" / "current" / "out" / "codeql_plan_and_summary" / "plan.json"
+    summary_path, receipts = plan_path.with_name("summary.json"), next(base.rglob("accepted-language-builds.json"))
+    text = ("int always();\n#ifdef SERVER_BUILD\nint served();\n#else\nint shown();\n#endif\n"
+            "#if VENDOR_SWITCH(2)\nint maybe();\n#endif\n#define SET_ELSEWHERE\n")
+    header = ("#ifndef NET_H\n#define NET_H\nint n;\n#endif\n#ifndef SET_ELSEWHERE\nint m;\n#endif\n"
+              "#define SET_HERE\n#ifndef SET_HERE\nint k;\n#endif\n")
+    plan, summary, rows, held = json.loads(plan_path.read_text()), [], [], {"src/net.cpp": text, "src/net.h": header}
+    first = plan["scopes"][0]
+    for item in first["files"]:
+        item["sha256"] = hashlib.sha256(held.get(item["path"].lower(), "").encode()).hexdigest()
+    plan["scopes"] = []
+    for scope, unit, options in (("scope-cpp", "script_app", "-DSERVER_BUILD=1"), ("scope-two", "script_two", "")):
+        plan["scopes"].append({**first, "scope_id": scope, "external_database_id": unit})
+        rows.append({"build_unit_id": unit, "captured_codeql_database": {"id": unit, "language": "cpp"}})
+        summary.append({"scope_id": scope, "source_coverage": {
+            "scope_files_in_database": 2, "outside_target_files_in_database": 0,
+            "extraction": {"status": "complete", "logs_read": 1}}})
+        out = codeql / scope / "attempt_0001" / "out" if scope == "scope-cpp" else _publish_instance(root, CODEQL_JOB, scope)
+        database = out / "codeql_database" / "database"
+        logs = database / "log" / "extractor"
+        logs.mkdir(parents=True)
+        (database / "codeql-database.yml").write_text('sourceLocationPrefix: "D:\\\\work\\\\tree"\n')
+        (logs / "0.log").write_text("\r\n".join((
+            "[E 0] Current directory: D:\\work\\tree", "[E 0] Command: extractor --mimic cl",
+            "[E 0] Processed command line: extractor --microsoft --microsoft_version 1938 -D_WIN32 "
+            f"{options} -- D:\\work\\tree\\src\\Net.cpp", "")), newline="")
+        with zipfile.ZipFile(database / "src.zip", "w") as archive:
+            for name, body in held.items():
+                archive.writestr(f"D_/work/tree/{name}", body)
+    atomic_json(plan_path, plan)
+    atomic_json(summary_path, {"scopes": summary})
+    atomic_json(receipts, {"receipts": rows})
+
+    lines = {name: ("src/Net.cpp", line, line) for name, line in (("both", 1), ("server", 3), ("client", 5), ("open", 8))}
+    found = IndexEvidenceView(root).build_presence((*lines.values(), ("src/unused.cpp", 1, 1), ("docs/a.md", 1, 1)))
+    assert set(found) == set(lines.values()), "no build read the other files"
+    assert found[lines["both"]].contained == ("scope-cpp", "scope-two")
+    assert (found[lines["server"]].contained, found[lines["server"]].excluded) == (("scope-cpp",), ("scope-two",))
+    assert (found[lines["client"]].contained, found[lines["client"]].excluded) == (("scope-two",), ("scope-cpp",))
+    assert set(found[lines["open"]].unknown) == {"scope-cpp", "scope-two"} and not found[lines["open"]].contained
+
+    # A guard only this file defines lets the first read in; a macro set before or elsewhere stays open.
+    guarded, elsewhere, earlier = (("src/net.h", line, line) for line in (3, 6, 10))
+    found = IndexEvidenceView(root).build_presence((guarded, elsewhere, earlier))
+    assert found[guarded].contained == ("scope-cpp", "scope-two")
+    assert not found[elsewhere].contained and not found[earlier].contained
+
+    # Compiler logs that are not all there prove nothing about either build.
+    summary[0]["source_coverage"]["extraction"]["logs_read"] = 2
+    atomic_json(summary_path, {"scopes": summary})
+    partial = IndexEvidenceView(root).build_presence(tuple(lines.values()))
+    assert set(partial[lines["server"]].unknown) == {"scope-cpp"} and partial[lines["server"]].excluded == ("scope-two",)
+
+
 def test_build_projects_are_read_from_the_accepted_catalog_document(tmp_path: Path) -> None:
     root = tmp_path / "run"
     documents = _publish_instance(root, "job_target_catalog", "default") / "catalog_documents"

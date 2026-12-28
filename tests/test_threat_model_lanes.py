@@ -13,6 +13,7 @@ from appsec_review.threat_model.contract import (
     Limits,
     MitigationState,
     Stride,
+    Stride,
     canonical,
 )
 from appsec_review.threat_model.lanes import extract_interactions, interactions
@@ -106,6 +107,20 @@ def test_extract_interactions_handles_six_expanded_interactions_via_syntax_calls
         assert len(mit_facts) == 1
         assert mit_facts[0].attributes["mitigation_kind"] == "auth_verification"
         assert mit_facts[0].attributes["state_hint"] == MitigationState.EVIDENCE_FOUND.value
+        assert "proves" not in fact.attributes
+
+
+def test_a_shared_key_callback_is_an_auth_check_that_does_not_name_the_user() -> None:
+    callee = "SSL_CTX_set_psk_server_callback"
+    view = FakeEvidenceView().add_call(
+        callee, _call_node("call:psk", callee, path="src/tls.cpp", line=25, language="cpp"))
+    facts = extract_interactions(view, load_reference(ROOT), Limits()).facts
+    check = next(fact for fact in facts if fact.kind is FactKind.INTERACTION)
+    assert (check.attributes["interaction"], check.attributes["proves"]) == ("auth_verify", "shared_key")
+    mitigation = next(fact for fact in facts if fact.kind is FactKind.MITIGATION_HINT)
+    assert "holds the shared key, not who the user is" in mitigation.attributes["summary"]
+    assert mitigation.attributes["mitigation_kind"] == "shared_key_check"
+    assert tuple(mitigation.attributes["stride_hints"]) == (Stride.SPOOFING.value,)
 
 
 def test_extract_interactions_handles_six_expanded_interactions_via_graph_sink_entry_and_flow() -> None:

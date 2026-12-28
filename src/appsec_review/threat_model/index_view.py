@@ -52,13 +52,15 @@ from pathlib import Path
 import re
 import sqlite3
 from types import MappingProxyType
-from typing import Any, Iterable, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping
 
 from appsec_review.generic_key_hits import native_results
+from appsec_review.indexing.compile_facts import C_FAMILY_SOURCES
 from appsec_review.indexing.inventory import compile_glob
 from appsec_review.indexing.matrix import canonical_language
 from appsec_review.indexing.store import accepted_handoff_outline, handoff_manifests, open_shard
 from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB, OWASP_DOCUMENTS
+from appsec_review.owasp_workbench.build_files import HEADER_SUFFIXES
 from appsec_review.runtime.artifacts import Artifact, completed_instances, sanitize_instance_slug
 from appsec_review.runtime.selection import resolved_job_is_enabled
 from appsec_review.storage import file_sha256
@@ -69,8 +71,11 @@ from appsec_review.threat_model.contract import (
 )
 from appsec_review.threat_model.msbuild_projects import read_build_projects
 from appsec_review.threat_model.view import (
-    BuildProject, CallArgument, CapturedBuild, CapturedText, InputStatus, Page,
+    BuildPresence, BuildProject, CallArgument, CapturedBuild, CapturedText, InputStatus, LineRange, Page,
 )
+
+if TYPE_CHECKING:
+    from appsec_review.owasp_workbench.preprocessor import Build
 
 
 class UpstreamIntegrityError(ValueError):
@@ -125,11 +130,13 @@ DECLARATION_INPUTS: tuple[tuple[str, str], ...] = (
 )
 DECLARED_INPUTS: tuple[tuple[str, str], ...] = BASE_DECLARED_INPUTS + DECLARATION_INPUTS
 SYNTAX_INPUT = ("job_tree_sitter_ast", "tree_sitter_ast")
+GRAPH_INPUT = ("job_code_graph_index", "code_graph_facts")
 OWASP_INPUT = ("job_owasp_control_assessment", "owasp_workbench")
 OWASP_GAPS_INPUT = ("job_owasp_control_assessment", "owasp_control_gaps")
 OWASP_SHARD_SCHEMA = "appsec-review/owasp-index-shard/1"
 OWASP_CONTROL_GAP_SCHEMA = "appsec-review/owasp-control-gap/1"
 
+_C_FAMILY_FILES = C_FAMILY_SOURCES | HEADER_SUFFIXES
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _ASCII_TOKEN = re.compile(r"[A-Za-z0-9]")
 _CONTROL = re.compile(r"[\x00-\x1f]")
@@ -149,6 +156,13 @@ _ARGUMENT_BATCH = 400
 _SYMBOL_BINARIES = """
 SELECT DISTINCT l.path, r.artifact_identity FROM locations AS l
 CROSS JOIN debug_symbol_records AS r ON r.identity = l.entity_id WHERE l.path IN ({})
+"""
+# The CodeQL scopes whose published facts lie in these files. A fact another producer matched to a
+# CodeQL scope is no proof that the scope's build has the lines.
+_CODEQL_FACT_LINES = """
+SELECT DISTINCT l.path, l.start_line, l.end_line, json_extract(e.payload_json, '$.scope.scope_id')
+FROM locations AS l CROSS JOIN entities AS e ON e.identity = l.entity_id
+WHERE l.path IN ({}) AND json_extract(e.payload_json, '$.producer.name') = 'codeql-export'
 """
 _CALL_ARGUMENTS = """
 SELECT listed.source_id AS call, json_extract(item.payload_json, '$.child_index') AS position,
@@ -1019,6 +1033,84 @@ class IndexEvidenceView:
                    if item.get("path") in asked and isinstance(item.get("sha256"), str)}
         texts = archived_texts(found[0], digests, source_prefix=found[1])
         return CapturedText(texts, len(asked) - len(texts))
+
+    def build_presence(self, ranges: tuple[LineRange, ...]) -> dict[LineRange, BuildPresence]:
+        """Which captured builds compiled these lines, from CodeQL facts and each build's compiler settings.
+
+        One build's records are held at a time. They are what its CodeQL extractor logged and
+        archived, which has no published digest: the log count must be the accepted one, and a file's
+        text counts only with the digest the plan recorded. A scope whose records cannot be used
+        settles nothing.
+        """
+        from appsec_review.threat_model import build_presence as presence
+
+        builds = [item for item in self.captured_builds() if item.scope_id is not None]
+        read = {item.scope_id: set(item.paths) for item in builds}
+        compiled = set().union(*read.values())
+        asked: dict[str, set[LineRange]] = {}
+        for item in ranges:
+            if item[0] in compiled and Path(item[0]).suffix.lower() in _C_FAMILY_FILES:
+                asked.setdefault(item[0], set()).add(item)
+        if not asked:
+            return {}
+        paths = tuple(sorted(asked))
+        states: dict[LineRange, dict[str, str]] = {item: {} for found in asked.values() for item in found}
+        for captured in builds:
+            scope = str(captured.scope_id)
+            build = None if captured.problem else self._recorded_build(scope)
+            texts = {} if build is None else self.captured_sources(
+                scope, tuple(path for path in paths if path in read[scope])).texts
+            for path in paths:
+                if build is None:
+                    found: Any = presence.NO_RECORDS
+                elif path in read[scope]:
+                    found = presence.arms(build, path, texts[path]) if path in texts else presence.NOT_ACCEPTED_TEXT
+                else:
+                    found = presence.OUT
+                for item in asked[path]:
+                    states[item][scope] = presence.state(found, item[1], item[2])
+            del build
+        proven = self._codeql_fact_scopes(asked)
+        return {item: presence.combined(states[item], sorted(proven.get(item, ()))) for item in sorted(states)}
+
+    def _recorded_build(self, scope_id: str) -> Build | None:
+        """What the scope's build recorded of its compiler runs; ``None`` when that is not accepted as complete."""
+        from appsec_review.jobs.job_owasp_control_assessment.recorded_builds import NotRecorded, recorded_build
+
+        codeql = self._producer(CODEQL_PLAN_INPUT[0])
+        plan = None if codeql is None else self._document(codeql, CODEQL_PLAN_INPUT, "plan.json")
+        summary = None if codeql is None else self._document(codeql, CODEQL_PLAN_INPUT, "summary.json")
+        if codeql is None or plan is None or summary is None:
+            return None
+        scope = next((item for item in _maps(plan[0], "scopes") if item.get("scope_id") == scope_id), None)
+        found = None if scope is None else self._scope_database(codeql, scope)
+        extractions = [coverage.get("extraction") for row in _maps(summary[0], "scopes")
+                       if row.get("scope_id") == scope_id
+                       and isinstance(coverage := row.get("source_coverage"), Mapping)]
+        if found is None or not extractions or not isinstance(extractions[0], Mapping) \
+                or any(item != extractions[0] for item in extractions):
+            return None
+        try:
+            return recorded_build(found[0], source_prefix=found[1], extraction=extractions[0])
+        except (NotRecorded, OSError):
+            return None
+
+    def _codeql_fact_scopes(self, asked: Mapping[str, set[LineRange]]) -> dict[LineRange, set[str]]:
+        """The CodeQL scopes that published a graph fact inside each range."""
+        if GRAPH_INPUT not in self._inputs:
+            return {}
+        graph = self._producer(GRAPH_INPUT[0])
+        paths, scopes = sorted(asked), {}
+        for shard in () if graph is None else graph.owned.get(GRAPH_INPUT[1], ()):
+            with closing(self._open(graph, shard)) as database:
+                for start in range(0, len(paths), _ARGUMENT_BATCH):
+                    batch = paths[start:start + _ARGUMENT_BATCH]
+                    for path, first, last, scope in database.execute(
+                            _CODEQL_FACT_LINES.format(",".join("?" * len(batch))), batch):
+                        for item in asked[str(path)] if isinstance(scope, str) else ():
+                            if item[1] <= first and last <= item[2]:
+                                scopes.setdefault(item, set()).add(scope)
+        return scopes
 
     @staticmethod
     def _scope_database(codeql: _Producer, scope: Mapping[str, Any]) -> tuple[Path, str | None] | None:

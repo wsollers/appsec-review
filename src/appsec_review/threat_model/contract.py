@@ -183,6 +183,13 @@ class AssetSensitivity(StrEnum):
     UNCLASSIFIED = "unclassified"
 
 
+class AuthProof(StrEnum):
+    """What a place that checks the other side shows about it. Only ``IDENTITY`` says who the user is."""
+    IDENTITY = "identity"
+    SHARED_KEY = "shared_key"
+    PEER_CERTIFICATE = "peer_certificate"
+
+
 class SecurityProperty(StrEnum):
     CONFIDENTIALITY = "confidentiality"
     INTEGRITY = "integrity"
@@ -422,7 +429,13 @@ class Fact:
       ``import_table``, or the weaker ``named_at_run_time``.
     - interaction: ``interaction`` (an ``Interaction`` value), ``path``, ``source_class``,
       ``sink_class``, ``callee``, ``enclosing_symbol``, ``build_unit_id``, ``component_id`` (each
-      ``None`` when the evidence does not say).
+      ``None`` when the evidence does not say). ``build_presence`` is present when a captured build
+      compiled the file: the CodeQL scope ids of the builds whose code has these lines
+      (``contained``), does not have them (``excluded``) or may have them (``unknown``, scope id to
+      reason). ``proven`` is the part of ``contained`` a CodeQL fact shows.
+      ``proves`` (an ``AuthProof``) is present on an ``auth_verify`` that does not check who the user is.
+    - asset hint: ``build_presence`` is a tuple of the same records, one per distinct answer for the
+      cited places, each with its ``path``.
     """
     kind: FactKind
     native_identity: Any
