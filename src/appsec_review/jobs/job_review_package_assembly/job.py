@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import functools
 import json
 from pathlib import Path
@@ -290,7 +291,9 @@ def publish_review_packages_with_manifest(
     bounds: ReviewPackageBounds | None = None,
     output_dir: Path | None = None,
     source_dispositions: SourceDispositions | Mapping[str, Any] | None = None,
+    gap_packages: Counter[str] | None = None,
 ) -> tuple[Path, dict[str, Any]]:
+    """Publish the packages; ``gap_packages`` receives, by gap ID, how many packages carry each gap."""
     resolved_bounds = bounds if bounds is not None else ReviewPackageBounds()
     resolved_dispositions = (
         source_dispositions
@@ -311,6 +314,8 @@ def publish_review_packages_with_manifest(
         raw_manifest,
         resolved_dispositions,
     )
+    if gap_packages is not None:
+        gap_packages.update(gap["gap_id"] for item in packages for gap in item["coverage_gaps"])
     base_dir = (
         safe_path(core.run_root, Path(output_dir).relative_to(core.run_root).as_posix())
         if output_dir is not None
@@ -442,12 +447,14 @@ def build_job() -> Job:
                 job_ctx=unit.job,
             )
             out_dir = unit.job.output_dir(ASSEMBLED_REVIEW_PACKAGES)
+            gap_packages: Counter[str] = Counter()
             directory, manifest = publish_review_packages_with_manifest(
                 core,
                 max_page_size=unit.job.config.settings["max_page_size"],
                 bounds=bounds,
                 output_dir=out_dir,
                 source_dispositions=dispositions,
+                gap_packages=gap_packages,
             )
         finally:
             core.close()
@@ -476,7 +483,9 @@ def build_job() -> Job:
                 # manifest gap id stays readable in the reason so the two accounts line up.
                 "gaps": [producer_gap(GapCode.PRODUCER_REPORTED_GAP,
                                       f"{item['producer']}: {item['scope']} ({item['state']}): {item['reason']} "
-                                      f"[{item['gap_id']}]",
+                                      + (f"({gap_packages[item['gap_id']]} packages) "
+                                         if gap_packages[item["gap_id"]] > 1 else "")
+                                      + f"[{item['gap_id']}]",
                                       unit_id=unit.unit_id, scope_id=str(item["scope"]))
                          for item in gaps],
                 "terminal_status": "COMPLETED_WITH_GAPS" if gaps else "SUCCEEDED"}

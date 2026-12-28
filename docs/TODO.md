@@ -526,6 +526,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5308 | [Read more kinds of binaries in the library analysis](#t-5308-read-more-kinds-of-binaries-in-the-library-analysis) | binary | open |
 | T-5309 | [Find the vulnerable function of more library CVEs](#t-5309-find-the-vulnerable-function-of-more-library-cves) | data | open |
 | T-5310 | [Report a library CVE once and export it without a dependency bundle](#t-5310-report-a-library-cve-once-and-export-it-without-a-dependency-bundle) | evidence | open |
+| T-5311 | [Record the compiler's own options in a Windows project build](#t-5311-record-the-compilers-own-options-in-a-windows-project-build) | windows | open |
 
 ## Active entries
 
@@ -6986,6 +6987,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Join the two leads on CVE, library and version and keep the evidence of both. Let the companion be made from the library result alone.
 - **Done when:** a run with both jobs has one lead per CVE and library version, and a run with only the library job has a companion with its CVEs.
 - **Refs:** `src/appsec_review/jobs/job_library_reachability/observations.py`, `src/appsec_review/jobs/job_openvex_export/dependencies.py`
+
+### T-5311 — Record the compiler's own options in a Windows project build
+
+- **State:** open
+- **Area:** windows
+- **Why:** A captured Windows build publishes a CodeQL database, a protected MSBuild binary log and the built binaries. When the build tool passes its arguments to `cl.exe` through standard input or a response file, none of these outputs has a readable copy, so `/GS`, `/guard:cf`, `/sdl`, `/W` and `/O` are unknown for most source files. Defines, include paths and the language standard are known from the extractor's log.
+- **Scope:** Make the Windows build runner publish the arguments it can see for each compiler process: the MSBuild tracking logs (`*.command.*.tlog`, UTF-16), response files, and standard input when the build uses it. Publish them as a protected compile database with the source prefix of the build, and let `indexing/compile_facts.py` map its drive paths. The runner is part of the Windows CodeQL image, so this needs an image build.
+- **Done when:** a fresh Windows build that passes its arguments by standard input has `compile_flags` facts with `native_options_recorded: true`, and the counted gap for those files is gone.
+- **Refs:** `containers/tools/codeql/windows_codeql_runner.ps1`, `src/appsec_review/jobs/job_language_build/windows.py`, `src/appsec_review/indexing/compile_facts.py`
 
 ## Legacy backlog
 

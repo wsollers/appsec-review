@@ -62,7 +62,14 @@ Catalog scanner packages grant the produced artifact IDs already in their own
 still requires the actual typed, admitted producer inputs and exact shard hashes; neither an
 artifact name in a fact, a manifest ancestor nor an available `current` output of another job grants a new
 input.
-Missing optional build context adds a named gap and no artifact grant.
+Missing optional build context adds a named gap and no artifact grant. The gap names the kind of file
+(`c-family-source-files`, `header-files` or `other-source-files`), so the packages of one kind share one
+manifest gap; the job's gap record adds how many packages carry it.
+
+A `build_provenance/compile_flags` fact applies to every source it names. The package copies its compiler,
+standard, optimization, warning, hardening and other flags; search paths and defines stay in the referenced
+fact and are counted in `omitted_tokens`. When a file has both kinds of fact, its commands come from the
+`compile_flags` fact.
 
 ## Source of each field
 
@@ -257,7 +264,9 @@ by *location and function scope*, to `max_call_depth`, as follows:
   unknown, never excluded;
 - `corroboration`: other observations on the same line (strongest first, at most 16);
 - `build`: compiler, ordered flags and hardening flags from the accepted `build_provenance` command facts that
-  compile the file (`package-build-summary/1`), or a `build_provenance` gap;
+  compile the file (`package-build-summary/1`), or a `build_provenance` gap. `native_options` is present, and
+  `complete` false, when the build did not record the compiler's own options, so that an empty `hardening` list is
+  not read as missing hardening;
 - `omitted`: per-section counts of rows removed by the bounds.
 
 Each row is an identity, a line and a one-line summary (`fact-summary/1`, `review/fact_summary.py`). A guard summary

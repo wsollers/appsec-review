@@ -493,6 +493,10 @@
               },
               "normalization_rule": {
                 "type": "string"
+              },
+              "omitted_tokens": {
+                "type": "integer",
+                "minimum": 0
               }
             }
           }
@@ -2861,6 +2865,9 @@
                 },
                 "complete": {
                   "type": "boolean"
+                },
+                "native_options": {
+                  "const": "not recorded; compile-time hardening is unknown, not absent"
                 }
               }
             }

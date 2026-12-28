@@ -383,7 +383,7 @@ admissibility, job topology and implementation plan.
 
 | Query set | Reused inputs | Suggested bounded fact | Essential gap |
 |---|---|---|---|
-| `build_provenance` | capture, plans, compiled and artifact indices | source/build action/compiler flags class/artifact chain | missing capture, non-replayable build, redacted exact argv |
+| `build_provenance` | capture, plans, compiled and artifact indices, compile databases, CodeQL extractor logs | source/build action/compiler flags class/artifact chain; one `compile_flags` fact per distinct flag set with every source it compiled | missing capture, non-replayable build, redacted exact argv, sources without a recorded command (counted), native compiler options that were not recorded (counted) |
 | `artifact_inventory` | build and artifact indices, SBOM | package/member/binary inventory by build unit | unrecognized format or truncated extraction |
 | `dependency_advisories` | SBOM, scanner output, pinned OSV, NVD, KEV and EPSS snapshots (`dependency-advisories/4`) | package/version→advisory matches with evidence and fix range; CVE ids from the advisory id or OSV aliases joined to NVD (CVSS, CWEs, description, status, dates), KEV (listed, date added, due date, ransomware use) and EPSS (score, percentile, date), each with its feed reference | per feed and per join: feed unavailable, identity mismatch, stale feed, rejected CVE, no CVE identity; uncertain package identity, missing version. Joins are bounded (4 CVEs per advisory); a failed join publishes `partial`, never a complete empty fact |
 | `scanner_correlation` | SAST, artifact scanners, CodeQL, suppression and tags | deduplicated leads with independent supporting observations, each filed under its file's component owner | first-party leads without an owner (counted), unusable owner lists, conflicting locations or rules, unavailable scanners |
@@ -628,7 +628,16 @@ publishes the accepted inventory before `job_review_package_assembly`. Implement
   ([`indexing/history_coverage.py`](../../src/appsec_review/indexing/history_coverage.py)).
   `threat_boundaries` still uses a generated threat model that ended degraded. Its status is then
   `degraded`, and the gap that says so comes before the model's own gaps.
-  `build_provenance` adds safe ordered command and environment facts per build action.
+  `build_provenance` adds safe ordered command and environment facts per build action. It also adds
+  `compile_flags` facts ([`indexing/compile_facts.py`](../../src/appsec_review/indexing/compile_facts.py)) from
+  records that accepted language builds already published: a unit's native compile database, its protected
+  compile commands, and the extractor logs of the CodeQL database captured during a Windows build. Sources
+  with the same flags share one fact; more than 400 sources are split over several facts, never dropped. Drive
+  paths and letter case are mapped to the catalogued path, response files are named but not guessed, and tokens
+  pass the same redaction as build commands. When a Windows build passes its arguments to the compiler through
+  standard input or a response file, the log has only the extractor's translation: defines, include paths and
+  language standard, and sometimes not even the compiler's name. Such a fact says `native_options_recorded: false`, and a counted gap says that `/GS`,
+  `/guard:cf`, `/sdl` and similar options are unknown for those files. That isn't evidence that they are absent.
 - **Language and build-unit matrices** are published as coverage cells: source and Tree-sitter per
   catalogued language; compiled/clangd only for C/C++ with accepted shards (partial extraction);
   broader CPG graph coverage remains distinct from any bounded seeded CPG records;
