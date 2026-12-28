@@ -68,6 +68,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_codeql_analysis', ('settings', 'database_timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'query_timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'minimum_codeql_query_level'), category='coverage', value_type='codeql_query_level'),
+    OperationalSetting('job_codeql_analysis', ('settings', 'csharp_source_fallback'), category='coverage', value_type='boolean'),
     OperationalSetting('job_codeql_analysis', ('settings', 'export_queries', 'compile_threads'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'export_queries', 'compile_ram_mb'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_codeql_analysis', ('settings', 'export_queries', 'compile_timeout_seconds'), category='execution', value_type='positive_integer'),
@@ -834,6 +835,7 @@ RETIRED_OPERATIONAL_SETTINGS: tuple[OperationalSetting, ...] = (
 # Existing operational settings whose default values were newly materialized in resolved_document.
 _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str] = {
     ('jobs', 'job_codeql_analysis', 'settings', 'minimum_codeql_query_level'): "HIGH",
+    ('jobs', 'job_codeql_analysis', 'settings', 'csharp_source_fallback'): True,
     ('jobs', 'job_artifact_security_analysis', 'settings', 'blint_memory'): "4g",
     ('jobs', 'job_debug_symbol_indexing', 'settings', 'reader', 'max_dump_bytes'): 2147483648,
     ('jobs', 'job_debug_symbol_indexing', 'settings', 'reader', 'max_records_total'): 4000000,

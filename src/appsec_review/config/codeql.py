@@ -434,6 +434,8 @@ class CodeQLAnalysisSettings:
     windows_analysis: CodeQLWindowsAnalysisSettings | None = None
     # Rules rated below this level are not run; the same default as query_policy.DEFAULT_LEVEL.
     minimum_codeql_query_level: str = "HIGH"
+    # C# files without a usable build get one explicit source-only (build-mode none) scope.
+    csharp_source_fallback: bool = True
 
     @property
     def export_timeout_seconds(self) -> int:
@@ -523,6 +525,7 @@ class CodeQLAnalysisSettings:
         from appsec_review.codeql.query_policy import parse_level
         if parse_level(self.minimum_codeql_query_level) != self.minimum_codeql_query_level:
             raise ValueError("CodeQL minimum_codeql_query_level must be upper case once parsed")
+        _strict_bool(self.csharp_source_fallback, "CodeQL csharp_source_fallback")
         seen_external_databases: set[tuple[str, str]] = set()
         for item in self.external_databases:
             ext_key = (item.language, item.id)
@@ -542,7 +545,7 @@ def parse_codeql_settings(value: Mapping[str, Any]) -> CodeQLAnalysisSettings:
         "sarif_bytes_limit", "result_limit", "threads", "ram_mb", "max_paths", "languages",
         "export_queries", "preinstalled_runtimes", "preinstalled_undeclared", "source_dispositions",
         "external_databases",
-        "windows_analysis", "minimum_codeql_query_level",
+        "windows_analysis", "minimum_codeql_query_level", "csharp_source_fallback",
     }
     unknown = set(value) - allowed
     if unknown:
@@ -645,6 +648,8 @@ def parse_codeql_settings(value: Mapping[str, Any]) -> CodeQLAnalysisSettings:
         external_databases=_external_databases(value.get("external_databases", [])),
         windows_analysis=parse_windows_analysis(value.get("windows_analysis")),
         minimum_codeql_query_level=_minimum_query_level(value.get("minimum_codeql_query_level")),
+        csharp_source_fallback=_strict_bool(value.get("csharp_source_fallback", True),
+                                            "CodeQL csharp_source_fallback"),
     )
 
 
