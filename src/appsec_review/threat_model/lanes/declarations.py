@@ -17,7 +17,7 @@ carries ``supplied_document`` in ``attributes``, and never emits ``MITIGATION_HI
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from typing import Any, Callable, Mapping, Sequence
 
@@ -46,6 +46,7 @@ from appsec_review.threat_model.contract import (
     SecurityProperty,
     Stride,
     TrustLevel,
+    canonical,
     canonical_sha256,
     cite,
     cite_artifact,
@@ -53,7 +54,7 @@ from appsec_review.threat_model.contract import (
     strongest,
 )
 from appsec_review.threat_model.reference import Reference
-from appsec_review.threat_model.view import EvidenceView
+from appsec_review.threat_model.view import EvidenceView, LineRange
 
 SYMBOLS_INPUT = ("job_target_catalog", "declaration_symbols")
 DOCUMENTS_INPUT = ("job_target_catalog", "target_documents")
@@ -69,6 +70,7 @@ INFER_OBS_INPUT = ("job_cpp_compiled_analysis", "infer_observations")
 OWASP_WORKBENCH_INPUT = ("job_owasp_control_assessment", "owasp_workbench")
 OWASP_GAPS_INPUT = ("job_owasp_control_assessment", "owasp_control_gaps")
 
+_LOCATOR = re.compile(r"([^:]+):(\d+)-(\d+)(?=[#@])")  # ``SourceSpan.locator``
 DECLARATION_BOUND = "declarations.max_declaration_records"
 OWASP_FAMILIES = ("control-result", "finding-package", "component-classification")
 
@@ -481,8 +483,9 @@ def _compact(items: Sequence[_PendingFact], limits: Limits) -> list[_PendingFact
         grouped.setdefault((item.kind.value, canonical_sha256(item.native_identity)), []).append(item)
     kept: list[_PendingFact] = []
     for group in grouped.values():
+        # One more than the merge cites, so that it still sees that there were more.
         cited = {ref.ref for ref in merge_evidence(tuple(item.reference for item in group),
-                                                   limit=limits.max_evidence_refs_per_element)}
+                                                   limit=limits.max_evidence_refs_per_element + 1)}
         first: dict[str, _PendingFact] = {}
         for item in sorted(group, key=lambda cand: cand.rank):
             if not first or item.reference.ref in cited:
@@ -499,20 +502,57 @@ def _merge_pending(items: Sequence[_PendingFact], limits: Limits) -> list[Fact]:
     merged: list[Fact] = []
     for group in grouped.values():
         lead = min(group, key=lambda cand: cand.rank)
-        evidence = merge_evidence(tuple(cand.reference for cand in group), limit=limits.max_evidence_refs_per_element)
+        limit = limits.max_evidence_refs_per_element
+        found = merge_evidence(tuple(cand.reference for cand in group), limit=limit + 1)
+        more = {"more_places": True} if lead.kind is FactKind.ASSET_HINT and len(found) > limit else {}
         merged.append(Fact(
             kind=lead.kind,
             native_identity=lead.native_identity,
             name=lead.name,
             basis=strongest(*(cand.basis for cand in group)),
-            evidence=evidence,
-            attributes=lead.attributes,
+            evidence=found[:limit],
+            attributes={**lead.attributes, **more, **{
+                key: tuple(sorted({value for cand in group for value in cand.attributes.get(key, ())}))
+                for key in ("ecosystems", "manifests") if key in lead.attributes}},
         ))
     return merged
 
 
+def _with_build_presence(view: EvidenceView, facts: list[Fact]) -> list[Fact]:
+    """The facts, each asset with what the captured builds' own records say about the places it cites."""
+    places: dict[int, set[LineRange]] = {}
+    for number, fact in enumerate(facts):
+        if fact.kind is FactKind.ASSET_HINT:
+            places[number] = {(found[1], int(found[2]), int(found[3])) for ref in fact.evidence
+                              if ref.kind == "index_entity" and (found := _LOCATOR.match(ref.locator or ""))}
+    known = view.build_presence(tuple(sorted(set().union(*places.values()))))
+    found_facts = list(facts)
+    for number, cited in places.items():
+        said = {canonical(entry): entry for at in cited if at in known
+                for entry in ({"path": at[0], **known[at].attributes()},)}
+        if said:
+            found_facts[number] = replace(facts[number], attributes={
+                **facts[number].attributes, "build_presence": tuple(said[key] for key in sorted(said))})
+    return found_facts
+
+
+def _ecosystem(purl: str | None, declared: str | None = None) -> str | None:
+    """The package ecosystem: the type of the package URL, else the declared one."""
+    if purl is not None and purl.startswith("pkg:"):
+        return purl[4:].split("/", 1)[0].lower() or None
+    return declared.lower() if declared is not None else None
+
+
+def _manifest_paths(source_info: str | None) -> tuple[str, ...]:
+    """The manifests an SPDX ``sourceInfo`` names after its introduction, relative to the target."""
+    listed = (source_info or "").partition(": ")[2].split(", ")
+    return tuple(sorted({path.strip().lstrip("/") for path in listed if path.strip().startswith("/")}))
+
+
 def _extract_package_facts(pkg_name: str, component_id: str | None, ref: EvidenceRef,
-                           risk_text: str | None, out: list[_PendingFact]) -> None:
+                           risk_text: str | None, out: list[_PendingFact], *, ecosystem: str | None = None,
+                           manifests: tuple[str, ...] = ()) -> None:
+    origin = {"ecosystems": () if ecosystem is None else (ecosystem,), "manifests": manifests}
     store_type = _classify_datastore_pkg(pkg_name)
     if store_type is not None:
         norm = _normalize_pkg(pkg_name)
@@ -527,6 +567,7 @@ def _extract_package_facts(pkg_name: str, component_id: str | None, ref: Evidenc
                 "store_type": store_type,
                 "package": pkg_name,
                 "component_id": component_id,
+                **origin,
             },
         ))
         out.append(_PendingFact(
@@ -556,6 +597,7 @@ def _extract_package_facts(pkg_name: str, component_id: str | None, ref: Evidenc
                 "entity_type": ext_type,
                 "package": pkg_name,
                 "component_id": component_id,
+                **origin,
             },
         ))
         out.append(_PendingFact(
@@ -635,7 +677,9 @@ def _extract_dependency_records(records: Sequence[EvidenceRecord], out: list[_Pe
         score = scorecard.get("score")
         if isinstance(score, (int, float)) and score < 4.0:
             risk_parts.append(f"Low OpenSSF Scorecard score ({score}) for {pkg_name}")
-        _extract_package_facts(pkg_name, component_id, ref, "; ".join(risk_parts) if risk_parts else None, out)
+        _extract_package_facts(pkg_name, component_id, ref, "; ".join(risk_parts) if risk_parts else None, out,
+                               ecosystem=_ecosystem(_text(payload.get("purl")) or pkg_name,
+                                                    _text(payload.get("ecosystem"))))
 
 
 def _extract_spdx_artifacts(records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
@@ -650,7 +694,8 @@ def _extract_spdx_artifacts(records: Sequence[EvidenceRecord], out: list[_Pendin
             purl = next((_text(er.get("referenceLocator")) for er in external_refs
                          if _text(er.get("referenceType")) == "purl"), None)
             ref = cite_artifact(rec, Basis.DECLARED, "declarations.native_spdx.package", locator=pkg_id)
-            _extract_package_facts(purl or pkg_name, _text(pkg.get("component_id")), ref, None, out)
+            _extract_package_facts(purl or pkg_name, _text(pkg.get("component_id")), ref, None, out,
+                                   ecosystem=_ecosystem(purl), manifests=_manifest_paths(_text(pkg.get("sourceInfo"))))
 
 
 def _extract_target_documents(records: Sequence[EvidenceRecord], out: list[_PendingFact]) -> None:
@@ -1662,4 +1707,4 @@ def extract_declarations(
                                         dropped=len(facts) - limits.max_declaration_records))
         facts = facts[:limits.max_declaration_records]
     facts.sort(key=lambda fact: (fact.kind.value, canonical_sha256(fact.native_identity)))
-    return LaneResult(tuple(facts), tuple(gaps), tuple(ledger))
+    return LaneResult(tuple(_with_build_presence(view, facts)), tuple(gaps), tuple(ledger))

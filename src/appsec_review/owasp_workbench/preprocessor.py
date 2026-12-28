@@ -30,7 +30,7 @@ _OPAQUE = re.compile(
 _DIRECTIVE = re.compile(r"^[ \t\f\v]*(?:#|%:|\?\?=)[ \t]*"
                         r"(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif|define|undef)\b"
                         r"((?:[^\n\\]|\\\r?\n|\\(?!\r?\n))*)", re.M)
-_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*["<]([^">\n]+)[">]', re.M)
+_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(?:["<]([^">\n]+)[">]|([A-Za-z_][^\n]*))', re.M)
 _JOINED = re.compile(r"\\\r?\n")
 _DEFINE = re.compile(r"\s*([A-Za-z_]\w*)(\()?(.*)", re.S)
 _NAME = re.compile(r"[A-Za-z_]\w*")
@@ -219,6 +219,7 @@ class Build:
             if name in self._values:
                 continue
             self._values[name] = set()
+            pending += _names(item.defines[name] for item in self._compilations if name in item.defines)
             for number in self._sites.get(name, ()):
                 found, arms, inside = self._file(number)
                 owner = number if number in self._own else -1
@@ -353,19 +354,41 @@ def compiled_definitions(every: Iterable[Definition], compiled: Iterable[Definit
     return kept
 
 
-def pack(text: str) -> tuple[bytes, frozenset[str], frozenset[str]]:
-    """A file's directives in a small form, the macros it defines or removes, and the names of the files it includes."""
+def pack(text: str) -> tuple[bytes, frozenset[str], frozenset[str], frozenset[str]]:
+    """A file's directives in a small form, the macros it defines or removes, and what it includes.
+
+    That is the names of the files, and the text of every ``#include`` that leaves the name to a macro.
+    """
     found = directives(text)
     names = frozenset(match[1] for item in found if item.kind in {"define", "undef"}
                       if (match := _DEFINE.match(item.text)))
     rows = "\n".join(f"{item.line} {item.kind} {' '.join(item.text.split())}" for item in found)
-    included = frozenset(re.split(r"[\\/]", match[1])[-1] for match in _INCLUDE.finditer(text))
-    return zlib.compress(rows.encode("utf-8", "replace"), 1), names, included
+    included, computed = set(), set()
+    for match in _INCLUDE.finditer(text):
+        if match[1]:
+            included.add(re.split(r"[\\/]", match[1])[-1])
+        else:
+            computed.add(match[2])
+    return zlib.compress(rows.encode("utf-8", "replace"), 1), names, frozenset(included), frozenset(computed)
 
 
 def unpack(data: bytes) -> tuple[Directive, ...]:
     rows = (row.split(" ", 2) for row in zlib.decompress(data).decode("utf-8").split("\n") if row)
     return tuple(Directive(int(line), int(line), kind, text) for line, kind, text in rows)
+
+
+def replacements(computed: Iterable[str], compilations: Sequence[Compilation], files: Sequence[ReadFile],
+                 sites: Mapping[str, Sequence[int]]) -> Iterator[str]:
+    """These texts and every text the macros in them can stand for, whatever the conditions around a definition."""
+    pending, seen = list(computed), set()
+    while pending:
+        text = pending.pop()
+        yield text
+        for name in _names([text]) - seen:
+            seen.add(name)
+            pending += [item.defines[name] for item in compilations if name in item.defines]
+            pending += [match[3] for number in sites.get(name, ()) for item in unpack(files[number].packed)
+                        if item.kind == "define" and (match := _DEFINE.match(item.text)) and match[1] == name]
 
 
 def evaluate(text: str, possible: Callable[[str], Possible]) -> frozenset[int] | None:

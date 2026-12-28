@@ -1132,6 +1132,7 @@ def deterministic_join(rows: Sequence[Mapping[str, Any]], verified_results: Sequ
             "reviewer_attempt_count": result.get("reviewer_attempt_count", 0) if result else 0,
             **({"shared_answer_count": result["shared_answer_count"]}
                if result and result.get("shared_answer_count") else {}),
+            **({"shared_answers": result["shared_answers"]} if result and result.get("shared_answers") else {}),
             "coverage_completeness": result.get("coverage_completeness", "unresolved") if result else
                                      "not_applicable" if row["outcome"] == "not_applicable" else "unresolved",
             "control_status": result["status"] if result else "not_assessed",

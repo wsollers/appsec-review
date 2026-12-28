@@ -36,6 +36,13 @@ def test_filtered_rows_equal_the_full_scan() -> None:
     assert [row[0] for row in sorted(rows)] == ["f4.c", "f5.c", "f6.c"]
 
 
+def test_an_ordinary_source_identity_is_not_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
+    parsed: list[str] = []
+    monkeypatch.setattr("appsec_review.retrieval.custody_rows.source_native", lambda row: parsed.append(row) or {})
+    assert list(selected_custody_rows(_database('{"source_identity":"x","tool":"cpg"}'))) == []
+    assert parsed == []
+
+
 @pytest.mark.parametrize("raw", ['{"tool":', "[]", "null", " 3", '{"source_domain":4}',
                                  '{"source_domain":"other","source_backing":{}}'])
 def test_a_location_the_full_scan_refuses_is_still_refused(raw: str) -> None:

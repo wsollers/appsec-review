@@ -257,6 +257,13 @@ REDUCED_VERIFY_MAX_WORKERS = 4
 DEFAULT_DYNAMIC_POOL_WORKERS = DYNAMIC_POOL_MAX_WORKERS  # the most an explicit `max_workers` gives
 # Upper bound for the threads of one part pool, whatever the shared capacity allows.
 MAX_PART_THREADS = 96
+# Rows that only later units of this job read. The publication and catalog units stay in the attempt result.
+INTERNAL_UNITS = (
+    "characterization.load_inputs", "characterization.classify_components", "applicability.build_matrix",
+    "batching.partition_work", "batching.build_packages",
+    *(f"{step}.{cell}" for step in ("validation", "verification") for cell in CELLS),
+    "verification.independent_review", "join.deterministic_join",
+)
 # A Dagster cell also works through the batches of the others, so any of them may have asked.
 ANSWER_UNITS = frozenset(f"{step}.{cell}" for step in ("validation", "verification") for cell in CELLS)
 # Where, below the attempt's metadata, the cells keep the number of model calls they make together.
@@ -2746,4 +2753,5 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         validation_identity=identity,
         units=units,
         strict_gaps=True,
+        internal_units=INTERNAL_UNITS,
     )

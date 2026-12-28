@@ -161,8 +161,10 @@ def _audit_immutable_attempt(
     verify_hashes: bool,
 ) -> list[AuditFinding]:
     from appsec_review.runtime.artifacts import resolve_current_attempt
+    from appsec_review.runtime.unit_results import unit_output
 
     findings: list[AuditFinding] = []
+    digests: dict[Path, str] = {}
     instance = attempt_root.parent.name
     current_link = attempt_root.parent / "current"
     resolved_current = resolve_current_attempt(run_root, job_id, instance)
@@ -181,6 +183,11 @@ def _audit_immutable_attempt(
     except (OSError, ValueError):
         result_doc = {}
 
+    def digest_of(path: Path) -> str:
+        if path not in digests:
+            digests[path] = _sha256(path)
+        return digests[path]
+
     def check_refs(value: object) -> None:
         if isinstance(value, Mapping):
             rel = value.get("path")
@@ -194,7 +201,7 @@ def _audit_immutable_attempt(
                 elif os.access(path, os.R_OK):
                     if value.get("size_bytes") is not None and path.stat().st_size != value["size_bytes"]:
                         findings.append(AuditFinding("artifact-mismatch", str(path), "size differs from result"))
-                    elif verify_hashes and _sha256(path) != digest:
+                    elif verify_hashes and digest_of(path) != digest:
                         findings.append(AuditFinding("artifact-mismatch", str(path), "sha256 differs from result"))
             for child in value.values():
                 check_refs(child)
@@ -202,7 +209,22 @@ def _audit_immutable_attempt(
             for child in value:
                 check_refs(child)
 
+    def check_unit_rows(unit_id: str, output: Mapping[str, Any]) -> None:
+        """Check the rows an internal unit left in its own file; they are released on return."""
+        try:
+            rows = unit_output(run_root.resolve(), output)
+        except (OSError, ValueError) as exc:
+            findings.append(AuditFinding(
+                "unreadable", str(attempt_root / "result.json"), f"rows of unit {unit_id} not checked: {exc}"))
+            return
+        if rows is not output:
+            check_refs(rows)
+
     check_refs(result_doc)
+    outputs = result_doc.get("outputs") if isinstance(result_doc, Mapping) else None
+    if isinstance(outputs, Mapping):
+        for unit_id, output in outputs.items():
+            check_unit_rows(unit_id, output)
     return findings
 
 

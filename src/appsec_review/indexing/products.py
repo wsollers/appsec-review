@@ -26,6 +26,7 @@ from appsec_review.indexing.links import (
     LinkContext,
 )
 from appsec_review.indexing.store import ShardSet, digest
+from appsec_review.retrieval.boundary_members import BOUNDARY_SCHEMA, member_pages
 from appsec_review.retrieval.model import (
     EntityKind, EntityRecord, LogicalIdentity, RelationKind, RelationRecord, normalize_relative_path,
 )
@@ -408,6 +409,25 @@ def _feed_database(context: ProductContext, feed: str, logical: str) -> tuple[sq
     database = sqlite3.connect(f"file:{path.as_posix()}?mode=ro&immutable=1", uri=True)
     database.row_factory = sqlite3.Row
     return database, None
+
+
+def published_maven_packages(context: ProductContext) -> tuple[Callable[[str], str | None] | None, str | None]:
+    """Looks up whether the pinned OSV index lists a Maven ``group:artifact``, or says why it cannot be asked.
+
+    Reports of malicious packages do not count: an attacker can publish under the name of an in-house library.
+    """
+    database, problem = _feed_database(context, "osv", REFERENCE_FEED_FILES["osv"])
+    if database is None:
+        return None, problem
+    snapshot = _feed_reference(context, "osv")["snapshot_id"]
+
+    def published(coordinate: str) -> str | None:
+        row = database.execute(
+            "SELECT min(advisory_id) FROM package WHERE ecosystem = 'Maven' AND name = ? "
+            "AND advisory_id NOT LIKE 'MAL-%'", (coordinate,)).fetchone()
+        return f"listed as a published package by {row[0]} in OSV snapshot {snapshot}" if row[0] else None
+
+    return published, None
 
 
 def _feed_reference(context: ProductContext, feed: str) -> dict[str, Any]:
@@ -1631,6 +1651,7 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
         "worker_attempt_count": record.get("worker_attempt_count"),
         "reviewer_attempt_count": record.get("reviewer_attempt_count"),
         "shared_answer_count": record.get("shared_answer_count", 0),
+        **({"shared_answers": clean(record["shared_answers"])} if record.get("shared_answers") else {}),
         "coverage_completeness": record.get("coverage_completeness"),
         "evidence": evidence, "obligations": obligations, "observations": observations,
         "disagreements": clean(record.get("disagreements") or []),
@@ -2502,16 +2523,16 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             upstream=upstream[:16],
             fact_type="threat_boundary",
             result={
-                "schema": "appsec-review/threat-boundary-index/1",
+                "schema": BOUNDARY_SCHEMA,
                 "boundary_id": bid,
                 "name": b_entry["name"],
                 "trust_level": b_entry["trust_level"],
                 "origin": b_entry["origin"],
                 "element_ids": sorted(b_entry["element_ids"])[:32],
-                "component_ids": comp_ids,
-                "source_paths": src_paths,
+                **member_pages("component_ids", comp_ids),
+                **member_pages("source_paths", src_paths),
                 "source_path_count": len(b_entry["source_paths"]),
-                "evidence_paths": ev_paths,
+                **member_pages("evidence_paths", ev_paths),
                 "entry_points": b_entry["entry_points"][:16],
                 "cross_boundary_flows": b_entry["cross_boundary_flows"][:16],
                 "threats": b_entry["threats"][:16],
@@ -2769,19 +2790,19 @@ PRODUCT_RULES: tuple[ProductRule, ...] = (
     ProductRule("artifact_inventory", "artifact-inventory/1", _select_artifact_inventory, _build_artifact_inventory),
     ProductRule("dependency_advisories", "dependency-advisories/5", _select_dependency_advisories,
                 _build_dependency_advisories, links=("package_advisory",), feeds=REFERENCE_FEEDS),
-    ProductRule("scanner_correlation", "scanner-correlation/2", _select_scanner_correlation,
-                _build_scanner_correlation),
+    ProductRule("scanner_correlation", "scanner-correlation/3", _select_scanner_correlation,
+                _build_scanner_correlation, feeds=("osv",)),
     ProductRule("ci_trust", "ci-trust/1", _select_ci_trust, _build_ci_trust),
     ProductRule("history_context", "history-context/2", _select_history_context, _build_history_context,
                 links=("history_code",)),
-    ProductRule("control_evidence", "control-evidence/6", _select_control_evidence, _build_control_evidence,
+    ProductRule("control_evidence", "control-evidence/7", _select_control_evidence, _build_control_evidence,
                 owasp=True),
     ProductRule("reference_intelligence", "reference-intelligence/3", _select_reference,
                 _build_reference_intelligence, feeds=("mitre",)),
     ProductRule("symbol_links", "symbol-links/1", _select_symbol_links, _build_symbol_links,
                 links=("symbol_syntax",)),
     ProductRule("document_context", "document-context/2", _select_document_context, _build_document_context),
-    ProductRule("threat_boundaries", "threat-boundaries/5", _select_threat_boundaries, _build_threat_boundaries,
+    ProductRule("threat_boundaries", "threat-boundaries/6", _select_threat_boundaries, _build_threat_boundaries,
                 threat_model=True),
 )
 assert tuple(rule.query_set for rule in PRODUCT_RULES) == FIRST_STAGE_SETS

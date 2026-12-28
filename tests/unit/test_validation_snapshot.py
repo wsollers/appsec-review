@@ -503,6 +503,32 @@ def test_handoff_body_stays_out_of_the_snapshot_and_is_checked_when_it_is_needed
             verify(BIG_JOB)
 
 
+def test_a_unit_file_that_a_result_refers_to_is_bound_by_the_snapshot(tmp_path: Path) -> None:
+    from appsec_review.runtime.unit_results import unit_result_reference
+
+    _runs_dir, run_root, _ent_id = _seed_gather_point_run(tmp_path)
+    unit_file = run_root / "jobs" / BIG_JOB / "units" / "result.json"
+    unit_file.parent.mkdir(parents=True)
+    unit_file.write_bytes(b'{"terminal_status": "SUCCEEDED", "rows": [1]}')
+    reference = unit_result_reference(run_root, unit_file, json.loads(unit_file.read_bytes()),
+                                      sha256=file_sha256(unit_file), size_bytes=unit_file.stat().st_size)
+    _seed_job(run_root, BIG_JOB, {"rows.collect": reference})
+    clear_handoff_memo()
+    snapshot, _path, _sha = _build(run_root, run_root / "data" / "s.json", (BIG_JOB,))
+
+    assert (unit_file.relative_to(run_root).as_posix(), file_sha256(unit_file)) in (
+        snapshot.handoffs[BIG_JOB].bound_files)
+    assert snapshot.verify_handoff_sha256(BIG_JOB) == accepted_handoff(run_root, BIG_JOB).sha256
+    unit_file.write_bytes(b'{"terminal_status": "SUCCEEDED", "rows": [2]}')
+    for verify in (snapshot.verify_handoff, snapshot.verify_handoff_sha256):
+        with pytest.raises(ValueError, match="mismatch|changed"):
+            verify(BIG_JOB)
+    unit_file.unlink()
+    for verify in (snapshot.verify_handoff, snapshot.verify_handoff_sha256):
+        with pytest.raises((FileNotFoundError, ValueError)):
+            verify(BIG_JOB)
+
+
 def test_a_rebuilt_handoff_must_have_the_recorded_digest(tmp_path: Path) -> None:
     _runs_dir, run_root, _ent_id = _seed_gather_point_run(tmp_path)
     _seed_job(run_root, BIG_JOB, BIG_OUTPUTS)

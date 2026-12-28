@@ -311,6 +311,12 @@ def _verified_or_observed_file(
     )
     ret_bytes = raw_bytes if need_bytes else None
 
+    def observed_sha256() -> str:
+        # The bytes the caller will decode are the ones to hash; reading a large file twice is waste.
+        if raw_bytes is not None and file_sha256 is _ORIG_FILE_SHA256:
+            return inline_sha or hashlib.sha256(raw_bytes).hexdigest()
+        return file_sha256(path)
+
     if val is not None:
         rkey = ("handoff-file-sha256", before[0], "")
         with val.lock:
@@ -348,7 +354,7 @@ def _verified_or_observed_file(
             if alias_hit is not None:
                 _invalidate_validation_alias(val, before)
 
-        sha = file_sha256(path)
+        sha = observed_sha256()
         after = _file_stat_stamp(path)
         guard = _TrackedFileGuard(after, sha, None)
         if after == before:
@@ -360,7 +366,7 @@ def _verified_or_observed_file(
                 val.records[rkey] = (guard, sha)
         return sha, guard, ret_bytes
 
-    sha = file_sha256(path)
+    sha = observed_sha256()
     after = _file_stat_stamp(path)
     return sha, _TrackedFileGuard(after, sha, None), ret_bytes
 
@@ -401,6 +407,7 @@ class AcceptedHandoff:
 def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHandoff | None:
     from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB
     from appsec_review.runtime.artifacts import completed_instances
+    from appsec_review.runtime.unit_results import unit_result_of, unit_result_path
     from appsec_review.storage.validation import current_validation
 
     resolved_run_root = Path(run_root).resolve()
@@ -497,6 +504,17 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
                 if isinstance(raw_outputs, Mapping):
                     for unit_key, unit_val in raw_outputs.items():
                         if isinstance(unit_val, Mapping):
+                            if (unit_ref := unit_result_of(unit_val)) is not None:
+                                unit_file = unit_result_path(resolved_run_root, unit_ref)
+                                unit_st = unit_file.stat()
+                                unit_sha, unit_guard, _ = _verified_or_observed_file(
+                                    resolved_run_root, unit_file, val, st=unit_st)
+                                if unit_sha != unit_ref["sha256"]:
+                                    raise ValueError(
+                                        f"completed unit result hash mismatch: {unit_ref['path']}")
+                                referenced.append(unit_guard)
+                                artifacts.append({"path": str(unit_ref["path"]), "sha256": unit_sha,
+                                                  "size_bytes": unit_st.st_size})
                             prefix = "" if inst == "default" else f"{inst}."
                             outputs.setdefault(f"{prefix}{unit_key}", dict(unit_val))
         else:
@@ -580,13 +598,15 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
             absent_paths.append(str(out_root))
 
     known_paths = {str(item["path"]) for item in artifacts if isinstance(item.get("path"), str)}
+    # Rows name the same target files again and again; each path is looked up in the run only once.
+    not_in_run: set[str] = set()
 
     def _collect_output_refs(node: Any, *, allow_missing_file: bool = False) -> None:
         if isinstance(node, Mapping):
             raw_p = node.get("path")
             raw_sha = node.get("sha256")
             if isinstance(raw_p, str) and raw_p and isinstance(raw_sha, str) and len(raw_sha) == 64:
-                if raw_p not in known_paths:
+                if raw_p not in known_paths and (allow_missing_file or raw_p not in not_in_run):
                     cand_file = (resolved_run_root / raw_p).resolve()
                     in_run = resolved_run_root in cand_file.parents and cand_file.is_file()
                     if in_run or allow_missing_file:
@@ -599,6 +619,8 @@ def _synthetic_handoff_from_instances(run_root: Path, job_id: str) -> AcceptedHa
                             entry["size_bytes"] = node["size_bytes"]
                         artifacts.append(entry)
                         known_paths.add(raw_p)
+                    else:
+                        not_in_run.add(raw_p)
             for child in node.values():
                 _collect_output_refs(child)
         elif isinstance(node, (list, tuple)):

@@ -80,10 +80,20 @@ producer gap accounting ([`interchange.py`](../../src/appsec_review/interchange.
 | Run metadata | `appsec-review/run-metadata/1` | `runs/<run_id>/run.json` | Target root, source fingerprint and git SHA (`null` without a commit), `resolved_config_sha256`, profile, pinned image digests |
 | Attempt claim | `appsec-review/attempt-claim/2` | `attempt_<NNNN>/claim.json` | Binds `resolved_config_sha256`, `job_config_sha256`, `source_fingerprint`, `input_identity`, and `upstream_attempts` (`{job_id: {instance: attempt_<NNNN>}}`) |
 | Task receipt | `appsec-review/task-receipt/1` | `attempt_<NNNN>/<task>/<step>/status.json` | Closed keys; `status` in `RUNNING`/`SUCCEEDED`/`FAILED`/`SKIPPED`; binds `result_sha256` and `duration_ms` |
-| Attempt result | `appsec-review/job-result/1` | `attempt_<NNNN>/result.json` | Aggregated unit execution receipts (`units`) and bounded control outputs |
+| Attempt result | `appsec-review/job-result/1` | `attempt_<NNNN>/result.json` | Aggregated unit execution receipts (`units`) and bounded control outputs; for units the job names in `internal_units`, a reference to their own `result.json` instead of the rows |
 | Instance status | `appsec-review/instance-status/1` | `attempt_<NNNN>/status.json` | Hard-bounded `<16 KB` summary written and `fsync`ed before flipping `current` |
 | Producer status | `interchange.ProducerStatus` | `status.json` `terminal_status` and unit control outputs | **Closed** vocabulary (`SUCCEEDED`, `COMPLETED_WITH_GAPS`, `NOT_APPLICABLE`, `SKIPPED_NA`, `SKIPPED_POLICY`, `FAILED`, `GAP`, `BLOCKED_BY_COMPILE`, `INVALID_COMPILE_DATABASE`, etc.) |
 | Producer gap | `appsec-review/producer-gap/1` | `attempt_<NNNN>/gaps.jsonl` | One JSON line per gap (`GapStreamWriter`), `O(1)` memory, unbounded record count |
+
+A job whose units exchange large rows names those units in `Job.internal_units` (today only
+`job_owasp_control_assessment`). In the attempt result such a unit keeps its `terminal_status` and
+top-level counts, `unit_result` (`appsec-review/unit-result-reference/1`: `path`, `sha256`,
+`size_bytes` of the unit's `result.json`) and `references`, the run's files that its rows name.
+[`runtime/unit_results.py`](../../src/appsec_review/runtime/unit_results.py) writes and resolves these:
+a reader that needs the rows calls `unit_output`, which checks the digest and also accepts an older
+attempt with the rows inline. Building the accepted handoff refuses a missing or changed unit file.
+The acceptance audits check the path-and-hash references in those rows too, and report a missing or
+changed unit file.
 
 Consumers read upstream outputs exclusively through [`JobContext`](../../src/appsec_review/runtime/job.py)
 helpers (`inputs`, `require_inputs`, `read_json_inputs`, `read_first_json`, `iter_jsonl_inputs`,

@@ -1,12 +1,16 @@
 """Redaction keeps source paths and code symbols readable and still hides a secret inside them."""
 from __future__ import annotations
 
+import random
+import string
+
 import pytest
 
-from appsec_review.reporting.detailed_finding_report import sanitize_report_path
+from appsec_review.reporting.detailed_finding_report import sanitize_report_path, sanitize_report_text
 from appsec_review.reporting.threat_model_report import _clean_locator
 from appsec_review.review.secret_redaction import (
     redact_code_secrets,
+    redact_keeping_technology_names,
     redact_message,
     redact_path_field,
     redact_prose_secrets,
@@ -93,3 +97,77 @@ def test_path_field_skips_the_prose_rules():
     assert _clean_locator("src/platform/win32/net_socket.cpp:12#b5-90@" + "a" * 64) == (
         "src/platform/win32/net_socket.cpp:12"
     )
+
+
+TECHNOLOGY_PATHS = (
+    "src/audio/KTMixer_XAudio2.cpp",
+    "src/net/BQWebChannel_Win32.cpp",
+    "src/crypto/DtlsPskWithAes128GcmSha256.cpp",
+    "src/render/GLQueueBuilder_D3D12.hpp",
+    "db/migration/V12.0.0__Add_Parcel_Weight.sql",
+    "tests/KQHandshakeRfc4347Retry.cs",
+)
+
+
+@pytest.mark.parametrize("separator", ["/", "\\"], ids=["posix", "windows"])
+@pytest.mark.parametrize("form", ["{}", "Copy at {}:270, unchecked", "'{}'", '"{}"', "`{}:12-15`", "({})"])
+def test_technology_words_in_a_file_name_stay_readable_in_a_report(separator, form):
+    for path in TECHNOLOGY_PATHS:
+        path = path.replace("/", separator)
+        text = form.format(path)
+        assert sanitize_report_text(text) == text
+        assert sanitize_report_text(text, code=True) == text
+        assert sanitize_report_path(path) == path
+        name = form.format(path.rpartition(separator)[2])
+        assert sanitize_report_text(name) == name
+
+
+@pytest.mark.parametrize(
+    "stem",
+    [
+        "Win32_Q9zX7mK2pL8vR4nW1tY6",
+        "Q9zX7mK2pL8vR4nW1tY6_Aes128",
+        "Sha256KqXvZtRwPzLmNjGh",
+        "win32-uSi8i0JAIM",
+        "x64-9f8e7d6c5b4a39281706",
+        "TemporaryFile_3FA85F64-5717-4562-B3FC-2C963F66AFA6_Win32",
+        GITHUB_TOKEN + "_Win32",
+    ],
+)
+def test_a_technology_word_does_not_uncover_random_text(stem):
+    for text in (f"src/net/{stem}.cpp:12", f"see src\\{stem}\\main.cpp", f"{stem}.key"):
+        for shown in (sanitize_report_text(text), sanitize_report_text(text, code=True), sanitize_report_path(text)):
+            assert stem not in shown
+            assert "[REDACTED]" in shown
+            assert "x7Q" not in shown and "report_file_name" not in shown
+
+
+def test_a_technology_name_given_as_a_credential_stays_hidden():
+    for text in (
+        "password: KTMixer_XAudio2_River.cpp",
+        "https://svc_user:KTMixer_XAudio2.cpp@host.example/a",
+        "mysql -pKTMixer_XAudio2.cpp",
+    ):
+        assert "KTMixer" not in sanitize_report_text(text)
+
+
+def test_technology_names_do_not_change_text_a_model_is_sent():
+    text = "src/net/BQWebChannel_Win32.cpp:12"
+    assert redact_prose_secrets(text) == "src/net/<redacted:18 chars>.cpp:12"
+    assert redact_keeping_technology_names(text, redact_prose_secrets) == text
+
+
+def test_random_secrets_beside_technology_words_leak_no_more_than_without_the_rule():
+    draw = random.Random(20261227)
+    everything = string.ascii_letters + string.digits
+    words = ("win32", "Win32", "Aes256", "sha256", "GCM", "Psk", "D3D12", "XAudio2", "rfc6520", "PS4", "x64", "Key")
+    forms = ("{}", "src/net/{}.cpp:12", "src\\{}\\main.cs", "{}.json", "api_key = {}", 'password: "{}"', "src/Client_{}.h")
+    before = after = 0
+    for _ in range(1500):
+        body = "".join(draw.choices(draw.choice((everything, string.ascii_letters)), k=draw.randint(10, 24)))
+        secret = draw.choice(("{0}_{1}", "{0}{1}", "{1}_{0}", "{0}_{1}_{0}", "{1}")).format(draw.choice(words), body)
+        for form in forms:
+            text = form.format(secret)
+            before += secret in redact_prose_secrets(text)
+            after += secret in redact_keeping_technology_names(text, redact_prose_secrets)
+    assert 0 < after <= before

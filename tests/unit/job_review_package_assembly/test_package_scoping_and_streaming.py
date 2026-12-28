@@ -28,6 +28,7 @@ from appsec_review.retrieval import (
     index_fingerprint,
     write_manifest,
 )
+from appsec_review.retrieval.boundary_members import member_pages
 from appsec_review.retrieval.precomputed import FACT_SCHEMA
 import appsec_review.review_packages as review_packages_module
 from appsec_review.review_packages import (
@@ -425,8 +426,8 @@ def _build_run(
                             "fact_type": "threat_boundary",
                             "result": {
                                 "boundary_id": spec["key"],
-                                "source_paths": list(spec["source_paths"]),
-                                "component_ids": list(spec.get("component_ids", [])),
+                                **member_pages("source_paths", spec["source_paths"]),
+                                **member_pages("component_ids", spec.get("component_ids", [])),
                             },
                         },
                         None,
@@ -866,6 +867,9 @@ def test_a_document_subject_in_a_file_without_a_component_is_unassigned(tmp_path
             {**boundary, "key": "tools_only", "source_paths": ["tools/routes.py"], "component_ids": []},
             {**boundary, "key": "tools_and_b", "source_paths": ["tools/routes.py", "svc_b/routes.py"],
              "component_ids": ["component:0002"]},
+            # The only file with code in this review comes after more files than one stored list holds.
+            {**boundary, "key": "wide", "component_ids": [],
+             "source_paths": [*(f"gone/part{i:03}.c" for i in range(600)), "svc_b/routes.py"]},
         ],
     )
     core = RetrievalCore(run_root.parent, run_root.name, manifest_path=manifest_path, manifest_sha256=manifest_sha)
@@ -874,7 +878,7 @@ def test_a_document_subject_in_a_file_without_a_component_is_unassigned(tmp_path
     components = {pkg["scope"]["partition_key"]: pkg["scope"]["component_id"]
                   for pkg in packages if pkg["kind"] == "document_hunt"}
     assert components == {"route:GET /api/tools": "unassigned", "boundary:tools_only": "unassigned",
-                          "boundary:tools_and_b": "component:0002"}
+                          "boundary:tools_and_b": "component:0002", "boundary:wide": "component:0002"}
 
 
 def test_function_scope_falls_back_to_ast_and_symbols_and_handles_module_level(tmp_path: Path) -> None:

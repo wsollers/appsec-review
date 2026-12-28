@@ -49,9 +49,10 @@ name inside a signal's ``function_id`` (else the whole ``function_id``).
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, replace
 import json
-from typing import Any, Iterable, Iterator, Mapping, Protocol
+from typing import Any, Iterable, Iterator, Mapping, Protocol, Sequence
 
 from appsec_review.config.declared_entry_points import SENDERS
 from appsec_review.graph.bounds import BOUNDS_RULE, guard_bounds_destination
@@ -60,8 +61,8 @@ from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.threat_model import view as views
 from appsec_review.threat_model.contract import (
-    BASIS_PRECEDENCE, Basis, EvidenceRecord, EvidenceRef, Fact, FactKind, InputLedgerRow, Interaction, LaneResult,
-    Limits, MitigationState, Stride, canonical, cite, merge_evidence, strongest,
+    BASIS_PRECEDENCE, AuthProof, Basis, EvidenceRecord, EvidenceRef, Fact, FactKind, InputLedgerRow, Interaction, LaneResult,
+    Limits, MitigationState, Stride, canonical, canonical_sha256, cite, merge_evidence, strongest,
 )
 from appsec_review.threat_model.reference import language_matches
 from appsec_review.threat_model.view import CallArgument, EvidenceView
@@ -72,6 +73,7 @@ SYNTAX_INPUT = ("job_tree_sitter_ast", "tree_sitter_ast")
 SIGNAL_INPUT = ("job_review_prioritization", "priority_items")
 CLANGD_SYMBOLS_INPUT = ("job_cpp_symbol_index", "clangd_symbols")
 SVF_ALIAS_INPUT = ("job_svf_alias_analysis", "svf_alias_sets")
+MAX_GAP_FILES = 200  # files one repeated gap names
 BINARY_FUNCTIONS_INPUT = ("job_binary_evidence_indexing", "binary_functions")
 INTERACTION_INPUTS = (
     GRAPH_INPUT,
@@ -137,6 +139,8 @@ class InteractionRules(Protocol):
     def interaction_for_callee(self, name: str) -> Interaction | None: ...
 
     def languages_for_callee(self, name: str) -> tuple[str, ...]: ...
+
+    def proof_for_callee(self, name: str) -> AuthProof: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -756,6 +760,25 @@ def _graph_mitigation(
     )
 
 
+_PROOF_SUMMARIES: Mapping[AuthProof, str] = {
+    AuthProof.IDENTITY: "Authentication/token verification ({callee}) observed at {place}",
+    # the subject comes first: readers may see only the start of the text
+    AuthProof.SHARED_KEY: "Shows that the client holds the shared key, not who the user is: {callee} at {place}",
+    AuthProof.PEER_CERTIFICATE: "Own certificate check, its outcome and who the user is not established: {callee} at "
+                                "{place}",
+}
+
+
+def _with_proof(candidate: _Candidate, rules: InteractionRules) -> _Candidate:
+    """The candidate, marked when the call it stands for checks something other than who the user is."""
+    if candidate.interaction is not Interaction.AUTH_VERIFY:
+        return candidate
+    called = _callee_interaction(_text(candidate.attributes.get("callee")), None, rules)
+    proof = rules.proof_for_callee(called[1]) if called is not None else AuthProof.IDENTITY
+    return candidate if proof is AuthProof.IDENTITY else replace(
+        candidate, attributes={**candidate.attributes, "proves": proof.value})
+
+
 def _auth_mitigation(candidate: _Candidate) -> _MitigationCandidate:
     attrs = candidate.attributes
     path = _text(attrs.get("path"))
@@ -765,6 +788,7 @@ def _auth_mitigation(candidate: _Candidate) -> _MitigationCandidate:
     symbol = _text(attrs.get("enclosing_symbol")) or callee
     owner = component_id or path or candidate.reference.entity_id
     locator_or_id = candidate.reference.locator or candidate.reference.entity_id
+    proof = AuthProof(attrs.get("proves", AuthProof.IDENTITY))
     return _MitigationCandidate(
         native_identity=("code_guard", owner, callee, locator_or_id),
         name=f"auth_verification {path or owner}:{candidate.start_line}",
@@ -772,13 +796,14 @@ def _auth_mitigation(candidate: _Candidate) -> _MitigationCandidate:
         attributes={
             "source": "code_analysis",
             "state_hint": MitigationState.EVIDENCE_FOUND.value,
-            "mitigation_kind": "auth_verification",
+            "mitigation_kind": "auth_verification" if proof is AuthProof.IDENTITY else f"{proof.value}_check",
             "component_id": component_id,
             "build_unit_id": build_unit_id,
             "path": path,
             "symbol": symbol,
-            "stride_hints": (Stride.SPOOFING.value, Stride.ELEVATION_OF_PRIVILEGE.value),
-            "summary": f"Authentication/token verification ({callee}) observed at {path or owner}:{candidate.start_line}",
+            "stride_hints": ((Stride.SPOOFING.value, Stride.ELEVATION_OF_PRIVILEGE.value)
+                             if proof is AuthProof.IDENTITY else (Stride.SPOOFING.value,)),
+            "summary": _PROOF_SUMMARIES[proof].format(callee=callee, place=f"{path or owner}:{candidate.start_line}"),
         },
     )
 
@@ -789,6 +814,28 @@ def _fact(group: list[_Candidate], limits: Limits) -> Fact:
     evidence = merge_evidence(tuple(item.reference for item in group), limit=limits.max_evidence_refs_per_element)
     return Fact(FactKind.INTERACTION, lead.identity, f"{lead.interaction.value} {lead.path}:{lead.start_line}",
                 strongest(*(item.reference.basis for item in group)), evidence, lead.attributes)
+
+
+def _repeated_gaps(found: Mapping[tuple[str, str], Sequence[tuple[str, str]]], *,
+                   unit_id: str) -> Iterator[Mapping[str, Any]]:
+    """One gap per reason that says how many sites it holds for and in which files; a single site is its scope."""
+    for (scope, reason), sites in sorted(found.items()):
+        files = sorted(Counter(path for path, _ in sites).items())
+        listed = ", ".join(f"{path} ({count})" for path, count in files[:MAX_GAP_FILES])
+        rest = files[MAX_GAP_FILES:]
+        more = f", and {sum(count for _, count in rest)} more in {len(rest)} other files" if rest else ""
+        yield producer_gap(
+            GapCode.PRODUCER_REPORTED_GAP,
+            f"{reason}; sites: {len(sites)}, files: {len(files)}: {listed}{more}", unit_id=unit_id,
+            scope_id=sites[0][1] if len(sites) == 1 else f"{scope}.{canonical_sha256(reason)[:8]}")
+
+
+def _with_build_presence(view: EvidenceView, facts: list[Fact]) -> list[Fact]:
+    """The facts with what each captured build's own records say about their lines, where one read the file."""
+    lines = [(at["path"], at["start_line"], at["end_line"]) for at in (fact.native_identity for fact in facts)]
+    known = view.build_presence(tuple(sorted(set(lines))))
+    return [fact if (found := known.get(at)) is None else replace(fact, attributes={
+        **fact.attributes, "build_presence": found.attributes()}) for fact, at in zip(facts, lines, strict=True)]
 
 
 def interactions(
@@ -809,6 +856,7 @@ def interactions(
     unproven_sockets = unproven_signals = 0
     bounded_guards: dict[tuple[str, str, str], tuple[EvidenceRef, str]] = {}
     gaps: list[Mapping[str, Any]] = []
+    not_established: dict[tuple[str, str], list[tuple[str, str]]] = {}  # scope and reason -> (path, record)
     ledger: list[InputLedgerRow] = []
     read_any = False
 
@@ -857,11 +905,9 @@ def interactions(
             if reasons:
                 if candidate is not None:
                     producer = _mapping(payload, "producer").get("name")
-                    gaps.append(producer_gap(
-                        GapCode.PRODUCER_REPORTED_GAP,
-                        f"graph interaction from {producer or 'unknown producer'} was not established: "
-                        f"{', '.join(reasons)}",
-                        unit_id=unit_id, scope_id=record.entity_id))
+                    not_established.setdefault(
+                        ("graph.not_established", f"graph interaction from {producer or 'unknown producer'} was "
+                         f"not established: {', '.join(reasons)}"), []).append((candidate.path, record.entity_id))
                 return None
             if (kind == "dataflow_path" and candidate is not None
                     and candidate.interaction is Interaction.NETWORK_RECEIVE):
@@ -904,9 +950,9 @@ def interactions(
             return None
         language = _text(record.payload.get("language"))
         if language is None:
-            gaps.append(producer_gap(
-                GapCode.PRODUCER_REPORTED_GAP, "call language is missing; catalog interaction was not established",
-                unit_id=unit_id, scope_id=record.entity_id))
+            not_established.setdefault(
+                ("syntax.call_language", "call language is missing; catalog interaction was not established"),
+                []).append((_record_path(record) or "a file that is not recorded", record.entity_id))
             return None
         if not language_matches(language, rules.languages_for_callee(name)):
             return None
@@ -1117,7 +1163,8 @@ def interactions(
             "handlers called only from a framework or generated code can be missing",
             unit_id=unit_id, scope_id="graph.declared_entry"))
 
-    candidates = _join_same_call(candidates)
+    gaps.extend(_repeated_gaps(not_established, unit_id=unit_id))
+    candidates = [_with_proof(item, rules) for item in _join_same_call(candidates)]
     for candidate in candidates:
         if candidate.interaction is Interaction.AUTH_VERIFY:
             mitigation_candidates.append(_auth_mitigation(candidate))
@@ -1131,6 +1178,7 @@ def interactions(
         gaps.append(views.truncated_gap(ENTRY_POINT_BOUND, limits.max_entry_points, unit_id=unit_id,
                                         dropped=len(interaction_facts) - limits.max_entry_points))
         interaction_facts = interaction_facts[:limits.max_entry_points]
+    interaction_facts = _with_build_presence(view, interaction_facts)
 
     mit_groups: dict[bytes, list[_MitigationCandidate]] = {}
     for item in mitigation_candidates:

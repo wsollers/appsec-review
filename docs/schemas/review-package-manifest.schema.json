@@ -610,7 +610,7 @@
           }
         },
         "dispositions": {
-          "description": "Accepted source files per disposition, and leads kept in scope (first_party) or excluded per reason (a disposition or stylistic).",
+          "description": "Accepted source files per disposition, and leads kept in scope (first_party, and undecided for a lead without a source path whose origin no evidence decides) or excluded per reason (a disposition or stylistic).",
           "type": "object",
           "additionalProperties": false,
           "required": [

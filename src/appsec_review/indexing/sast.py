@@ -12,13 +12,16 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
-from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
+from appsec_review.review.dispositions import (
+    FIRST_PARTY, IN_SCOPE_DISPOSITIONS, UNDECIDED, SourceDispositions,
+)
 from appsec_review.retrieval.observations import (
     SEVERITY_ORDER, SEVERITY_RULE, classify, normalize_reported_severity, rule_of, scanner_of,
 )
 
+from appsec_review.indexing.bytecode_origin import UNLOCATED, Origin
 from appsec_review.indexing.products_base import AcceptedShards, Fact, Product
 
 if TYPE_CHECKING:
@@ -30,7 +33,9 @@ if TYPE_CHECKING:
 # category as class ``other``); a scanner whose inline suppression directive the syntax facts do not track now
 # reports suppression state ``unknown`` instead of an unfounded ``not_suppressed``.
 # scanner-correlation/3: a first-party lead belongs to the component that security tagging decided for its file.
-RULE_VERSION = "appsec-review/scanner-correlation/3"
+# scanner-correlation/4: a lead without a source path is no longer first-party by default. Its class and archive
+# decide its disposition, or it is ``undecided``: in review, and counted apart from first-party leads.
+RULE_VERSION = "appsec-review/scanner-correlation/4"
 SUPPRESSION_RULE = "appsec-review/inline-suppression-match/1"
 DUPLICATE_RULE = "appsec-review/same-location-lead-correlation/1"
 # Scanners that run the same rule pack: the same rule at the same exact line is one lead with two
@@ -137,8 +142,14 @@ def build_scanner_correlation(shards: AcceptedShards, syntax: Mapping[str, Any] 
                               dispositions: list[Mapping[str, Any]], settings: Mapping[str, Any],
                               rule_version: str = RULE_VERSION, *, scanner_gaps: tuple[str, ...] = (),
                               source_dispositions: SourceDispositions | Mapping[str, Any] | None = None,
-                              component_owners: OwnerLookup | None = None) -> Product:
-    """Without ``component_owners`` a lead keeps the component that its producer or the syntax facts name."""
+                              component_owners: OwnerLookup | None = None,
+                              origins: Callable[[Mapping[str, Mapping[str, Any]]], Mapping[str, Origin]] | None = None,
+                              ) -> Product:
+    """Without ``component_owners`` a lead keeps the component that its producer or the syntax facts name.
+
+    ``origins`` decides, per observation identity, where leads without a source path come from; without it they
+    are ``undecided``.
+    """
     resolved_dispositions = (
         source_dispositions
         if isinstance(source_dispositions, SourceDispositions)
@@ -189,12 +200,17 @@ def build_scanner_correlation(shards: AcceptedShards, syntax: Mapping[str, Any] 
 
     leads: list[dict[str, Any]] = []
     other_counts: dict[str, int] = defaultdict(int)
+    rows = []
     for row in shards.entities(observation_shards, ("tool_observation",)):
-        payload = row.payload
-        observation_class = classify(payload)
-        if observation_class != "source_sast":
+        observation_class = classify(row.payload)
+        if observation_class == "source_sast":
+            rows.append(row)
+        else:
             other_counts[observation_class] += 1
-            continue
+    unlocated = {row.identity: row.payload for row in rows if row.location is None}
+    origin_of = origins(unlocated) if origins is not None and unlocated else {}
+    for row in rows:
+        payload = row.payload
         severity = normalize_reported_severity(payload)
         location: dict[str, Any] = {"exact": False, "mapping_method": "unresolved"}
         if row.location is not None:
@@ -207,8 +223,9 @@ def build_scanner_correlation(shards: AcceptedShards, syntax: Mapping[str, Any] 
                       {str(entry) for key, value in mapping.items() if "cwe" in key.lower() and isinstance(value, list)
                        for entry in value})
         path = location.get("source_path")
-        source_disposition = resolved_dispositions.classify(path) if isinstance(path, str) else FIRST_PARTY
-        in_review_scope = source_disposition == FIRST_PARTY
+        origin = None if isinstance(path, str) else origin_of.get(row.identity, UNLOCATED)
+        source_disposition = resolved_dispositions.classify(path) if origin is None else origin.disposition
+        in_review_scope = source_disposition in IN_SCOPE_DISPOSITIONS
         owners, basis = component_owners(path) if component_owners is not None and path else ((), "")
         if owners:
             raw_component = owners[0]
@@ -227,6 +244,8 @@ def build_scanner_correlation(shards: AcceptedShards, syntax: Mapping[str, Any] 
             "shard_sha256": row.shard_sha256, "language": payload.get("language") or (
                 files.get(path, {}).get("language") if path else None),
         }
+        if origin is not None:
+            lead["origin"] = origin.record()
         if len(owners) > 1:
             lead["component_ids"] = list(owners)
         if not in_review_scope and raw_component is not None:
@@ -241,11 +260,19 @@ def build_scanner_correlation(shards: AcceptedShards, syntax: Mapping[str, Any] 
         lead["_row"] = row
         leads.append(lead)
 
-    unowned = [lead for lead in leads if lead["in_review_scope"] and lead["component_id"] == UNASSIGNED]
+    def severe_of(found: list[dict[str, Any]]) -> int:
+        return sum(lead["normalized_reported_severity"] in {"critical", "high"} for lead in found)
+
+    first_party = [lead for lead in leads if lead["source_disposition"] == FIRST_PARTY]
+    undecided = [lead for lead in leads if lead["source_disposition"] == UNDECIDED]
+    if undecided:
+        product.partial(f"origin undecided: {len(undecided)} scanner lead(s) without a source path, "
+                        f"{severe_of(undecided)} of them high or critical, may be project or library code; "
+                        "they stay in review")
+    unowned = [lead for lead in first_party if lead["component_id"] == UNASSIGNED]
     if unowned:
-        severe = sum(lead["normalized_reported_severity"] in {"critical", "high"} for lead in unowned)
-        product.partial(f"unassigned component: {len(unowned)} first-party scanner lead(s), {severe} of them high or "
-                        "critical, have no component owner")
+        product.partial(f"unassigned component: {len(unowned)} first-party scanner lead(s), {severe_of(unowned)} of "
+                        "them high or critical, have no component owner")
 
     # Duplicate correlation keeps every member; only the canonical lead lacks ``duplicate_of``.
     groups: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
@@ -307,13 +334,13 @@ def build_scanner_correlation(shards: AcceptedShards, syntax: Mapping[str, Any] 
         partitions = [ordered[offset:offset + partition_size] for offset in range(0, len(ordered), partition_size)]
         for number, chunk in enumerate(partitions):
             listed[kind].update(item["observation_id"] for item in chunk)
-            menu_disposition = (
-                str(component).split(":", 1)[1] if str(component).startswith("disposition:") else FIRST_PARTY
-            )
+            dispositions_here = {item["source_disposition"] for item in chunk}
+            menu_disposition = FIRST_PARTY if FIRST_PARTY in dispositions_here else sorted(dispositions_here)[0]
             product.facts.append(Fact(
                 "menu", f"{kind}:{component}:{number:05d}",
                 {"menu": kind, "component_id": component, "source_disposition": menu_disposition,
-                 "in_review_scope": menu_disposition == FIRST_PARTY,
+                 "in_review_scope": menu_disposition in IN_SCOPE_DISPOSITIONS,
+                 "undecided_member_count": sum(item["source_disposition"] == UNDECIDED for item in chunk),
                  "partition": number, "partition_count": len(partitions),
                  "next_partition": f"{kind}:{component}:{number + 1:05d}" if number + 1 < len(partitions) else None,
                  "member_count": len(chunk), "menu_total": len(ordered),
@@ -325,20 +352,21 @@ def build_scanner_correlation(shards: AcceptedShards, syntax: Mapping[str, Any] 
     missing = {kind: sorted(expected[kind] - listed[kind]) for kind in MENU_KINDS}
     accepted_sast = len(leads)
     counts = {"source_sast_observations": accepted_sast, "lead_facts": accepted_sast,
-              "first_party_lead_facts": sum(1 for lead in leads if lead["in_review_scope"]),
+              "first_party_lead_facts": len(first_party),
+              "undecided_lead_facts": len(undecided),
               "high_critical": len(expected["high_critical"]),
-              "first_party_high_critical": sum(1 for lead in leads
-                                               if lead["observation_id"] in expected["high_critical"]
-                                               and lead["in_review_scope"]),
+              "first_party_high_critical": severe_of(first_party),
+              "undecided_high_critical": severe_of(undecided),
               "unknown_severity": len(expected["unknown"]),
               "high_critical_suppressed": sum(1 for lead in leads if lead["observation_id"] in expected["high_critical"]
                                               and lead["suppressed"]),
               "high_critical_duplicates": sum(1 for lead in leads if lead["observation_id"] in expected["high_critical"]
                                               and lead["duplicate_of"]),
               **{f"component_basis:{name}": value for name, value in sorted(
-                  Counter(lead["component_basis"] for lead in leads if lead["in_review_scope"]).items())},
-              "first_party_shared_owner_leads": sum(1 for lead in leads if lead["in_review_scope"]
-                                                    and "component_ids" in lead),
+                  Counter(lead["component_basis"] for lead in first_party).items())},
+              **{f"lead_origin:{name}": value for name, value in sorted(
+                  Counter(lead["origin"]["basis"] for lead in leads if "origin" in lead).items())},
+              "first_party_shared_owner_leads": sum(1 for lead in first_party if "component_ids" in lead),
               **{f"other_{name}": value for name, value in sorted(other_counts.items())}}
     for lead in leads:
         key = f"lead_language:{str(lead.get('language') or 'unknown').lower()}"

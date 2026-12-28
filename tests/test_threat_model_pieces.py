@@ -1,6 +1,8 @@
 """Functional system-piece decomposition, threat linkage and piece projection tests (T-107)."""
 from __future__ import annotations
 
+from dataclasses import replace
+
 from appsec_review.interchange import GapCode
 from appsec_review.threat_model.assemble import Assembly, assemble
 from appsec_review.threat_model.contract import (
@@ -195,7 +197,13 @@ def test_authentication_piece_without_an_authentication_site_says_so() -> None:
     server = process("server", unit="u-1", roots=("src/",))
     piece, gaps = pieces_of(built(server, site(Interaction.SECRET_READ, "src/auth/keys.cpp", 11)))
     assert len(gaps) == 1 and gaps[0]["code"] == GapCode.LOCATION_UNRESOLVED.value
-    assert piece.summary.startswith("No place that checks who is signing in was found.")
+    assert piece.summary.startswith("No sign-in check was recognised; this lists only calls the catalog knows")
 
     piece, gaps = pieces_of(built(server, site(Interaction.AUTH_VERIFY, "src/auth/login.cpp", 11)))
-    assert not gaps and not piece.summary.startswith("No place")
+    assert not gaps and not piece.summary.startswith("No sign-in check")
+
+    shared_key = site(Interaction.AUTH_VERIFY, "src/auth/tls.cpp", 11)
+    shared_key = replace(shared_key, attributes={**shared_key.attributes, "proves": "shared_key"})
+    piece, gaps = pieces_of(built(server, shared_key))
+    assert len(gaps) == 1 and "holds a shared key, not who the user is" in piece.summary
+    assert "No sign-in check" not in piece.summary
