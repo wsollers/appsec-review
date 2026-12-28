@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from appsec_review.indexing.derive import Derived
+from appsec_review.indexing.derive import Derived, bounded_gaps
 from appsec_review.indexing.store import ShardSet
 from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity, RelationKind
 
@@ -207,7 +207,7 @@ def _build_representation(context: LinkContext, selected: tuple[Mapping[str, Any
                     "file-access inventories are protected and not normalized")
     status = "unavailable" if not catalog_shards and not derived.relations else ("partial" if derived.gaps else "complete")
     derived.coverage.append(("representation-links", status,
-                             "; ".join(derived.gaps[:5]) or None))
+                             "; ".join(bounded_gaps(derived.gaps, limit=5)) or None))
     return derived.finish()
 
 
@@ -267,7 +267,7 @@ def _build_findings(context: LinkContext, selected: tuple[Mapping[str, Any], ...
         derived.coverage.append(("finding-source-links", "unavailable", "no accepted observation shards"))
     else:
         derived.coverage.append(("finding-source-links", "partial" if derived.gaps else "complete",
-                                 "; ".join(derived.gaps[:5]) or None))
+                                 "; ".join(bounded_gaps(derived.gaps, limit=5)) or None))
     return derived.finish()
 
 
@@ -359,7 +359,7 @@ def _build_advisories(context: LinkContext, selected: tuple[Mapping[str, Any], .
         for text in incomplete[:10]:
             derived.gap(f"scanner coverage: {text[:240]}")
         derived.coverage.append(("package-advisory-links", "partial" if derived.gaps else "complete",
-                                 "; ".join(derived.gaps[:5]) or None))
+                                 "; ".join(bounded_gaps(derived.gaps, limit=5)) or None))
     return derived.finish()
 
 
@@ -515,7 +515,7 @@ def _build_symbols(context: LinkContext, selected: tuple[Mapping[str, Any], ...]
         derived.coverage.append(("symbol-syntax-links", "unavailable", "no accepted Tree-sitter syntax shards"))
     else:
         derived.coverage.append(("symbol-syntax-links", "partial" if derived.gaps else "complete",
-                                 "; ".join(derived.gaps[:5]) or None))
+                                 "; ".join(bounded_gaps(derived.gaps, limit=5)) or None))
     return derived.finish()
 
 
@@ -583,7 +583,7 @@ def _build_history(context: LinkContext, selected: tuple[Mapping[str, Any], ...]
         derived.coverage.append(("history-code-links", "unavailable", "no accepted history or priority records"))
     else:
         derived.coverage.append(("history-code-links", "partial" if derived.gaps else "complete",
-                                 "; ".join(derived.gaps[:5]) or None))
+                                 "; ".join(bounded_gaps(derived.gaps, limit=5)) or None))
     return derived.finish()
 
 

@@ -114,7 +114,9 @@ An exact shared publication and entity citation links a modeled flow; the same f
 component does not. For a PII path, the classified source alone cannot attach the behavior to
 a DFD flow. Summaries count primary sites and linked function, component and path identities,
 not supporting citations or inherited rows. Input and publication bounds surface as coverage
-gaps; membership and summaries are routing context, not independent evidence. See the
+gaps. A gap list that is too long to show keeps the total, one example of each kind of gap with the
+number left out, and first of all every gap that says nothing was mapped. Membership and summaries
+are routing context, not independent evidence. See the
 [operator and review-cell query examples](retrieval-surfaces.md#reading-the-behavior-cloud).
 
 Identifiable-data terms use this same product and bounds. A `behavior_term` for
