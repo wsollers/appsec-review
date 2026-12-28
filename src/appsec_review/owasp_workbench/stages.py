@@ -76,6 +76,8 @@ def stage_contract(stage: Stage, expected: Mapping[str, list[str]], settings: Ow
     if stage is Stage.ASSESS:
         contract["citation_rule"] = ("Use only evidence_ids for this row in the gather_evidence work product. "
                                      "A decisive assessment needs evidence. Missing evidence is cannot_verify.")
+        contract["last_round"] = ("No more source can be asked for. Judge every obligation from the evidence gathered, "
+                                  "and use cannot_verify only where that evidence does not decide the question.")
         contract["not_applicable"] = NOT_APPLICABLE_RULE
     return contract
 

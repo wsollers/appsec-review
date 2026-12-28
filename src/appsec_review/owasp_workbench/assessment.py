@@ -659,7 +659,7 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
         if stage is Stage.CONCLUDE:
             contract = task["contract"]
             contract.pop("retrieve", None)
-            contract.update(actions=["final"], citation=CONCLUSION_CITATION_RULE, top_level_rule=(
+            contract.update(actions=["final"], last_round=LAST_ROUND, citation=CONCLUSION_CITATION_RULE, top_level_rule=(
                 "Return only the final object's schema, action and results keys, without a wrapper. "
                 "Retain its assessed outcome or narrow to cannot_verify."))
         else:
@@ -1764,8 +1764,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     if staged:
                         stripped = staged.check_conclusion(stripped)
                     return stripped
-                if not staged and candidate.get("action") == "retrieve":
-                    if final_required:
+                if candidate.get("action") == "retrieve":
+                    if staged or final_required:
                         raise _NoVerdict("OWASP model asked for source in its last round")
                     remaining_for_turn = max(0, settings.max_queries - queries + refunded)
                     effective_min = min(min_requests, max(1, remaining_for_turn))
@@ -1984,7 +1984,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     break
                 return _run_halves(sub_parts)
             if retry_error is not None and isinstance(retry_error.__cause__, _NoVerdict):
-                terminal = ("retrieval_budget" if turn + 1 < round_limit else
+                terminal = ("retrieval_budget" if not staged and turn + 1 < round_limit else
                             ROUND_LIMIT if role == "control_assessor" else "turn_limit")
                 if asked_for_verdict or safety.active():
                     break

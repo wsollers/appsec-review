@@ -591,7 +591,7 @@ the worker concluded from it, asked for in vain or cited.
 It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of those without a verdict it
 answers the share set by `cannot_verify_review_share` (none by default); the others stay `cannot_verify` and
 are counted as not reviewed. `max_assessor_rounds` limits the worker's rounds in the direct flow;
-the last round of either role accepts only verdicts.
+the last round of either role, and the last stage of the staged flow, accepts only verdicts.
 A `cannot_verify` answer in the direct flow is not taken at once when it names a function, a file or the callers of
 the asked function, and that source is in the files the request may read but was not sent (`missing_source.py`). The
 application then reads it, at most six places, and asks for all verdicts again. This happens once per request and

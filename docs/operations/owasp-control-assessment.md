@@ -131,6 +131,8 @@ row and obligation can be used. The application restores publication metadata fr
 the delivered record before recording the final proposal, without another read.
 The run, snapshot, component, build, source, locator (including custody) and content
 must still match. The resolver and subject checks still apply before acceptance.
+A request for source at conclusion gets one more turn that asks for the verdicts. If that fails too, the
+assessor's part ends as `round_limit` and the batch as `incomplete`.
 
 Only elaboration can request expansion; `[]` uses supplied evidence alone. A nonempty
 batch obeys the configured request, remaining-query and source bounds. Invalid work
