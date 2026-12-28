@@ -252,6 +252,7 @@ class _Judge(_Check):
 
     def request(self, entries: Sequence[_Entry], stage: str, batch_id: str, *, repair_errors: Sequence[str] = (),
                 prior: str | None = None, rejected_output: str | None = None, remediation_attempt: int = 0) -> Any:
+        """The same questions make the same request, wherever ``batch_id`` counts them: a restart can then reuse the answer."""
         from appsec_review.inference import ReviewModelRequest
         labels = _labels(entries)
         task_input = {
@@ -270,7 +271,8 @@ class _Judge(_Check):
             transcript=({"from": "worker", "content": prior[:8000]},) if prior is not None else (),
             provider=profile.provider, model=profile.model, reasoning=profile.reasoning,
             max_input_tokens=profile.max_input_tokens, max_output_tokens=profile.max_output_tokens,
-            repair_errors=tuple(repair_errors), cell_id=batch_id,
+            repair_errors=tuple(repair_errors), cell_id=f"{self.task}-" + sha256_hex(
+                {"task": self.task, "evidence": [entry.evidence_sha256 for entry in entries]})[:32],
             rejected_output=rejected_output if rejected_output is not None else prior,
             remediation_attempt=remediation_attempt)
 

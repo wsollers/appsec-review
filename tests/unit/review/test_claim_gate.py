@@ -90,10 +90,12 @@ def _final(result: Mapping[str, Any]) -> dict[str, Any]:
 class Review:
     """Two hunt packages with one claim each, placed at ``SQL`` and ``ISOLATED``."""
 
-    def __init__(self, root: Path, fixture: Mapping[str, Any], assets: Mapping[str, Any]) -> None:
+    def __init__(self, root: Path, fixture: Mapping[str, Any], assets: Mapping[str, Any], *, model: Any = None,
+                 hunters: int = 1) -> None:
         ids = fixture["ids"]
-        self.root, self.model = root, Model(ids)
-        self.context = _build_ctx(root, fixture, assets, _configure_settings(assets["base_settings"]), self.model)
+        self.root, self.model = root, model or Model(ids)
+        self.context = _build_ctx(root, fixture, assets, _configure_settings(
+            assets["base_settings"], red_per_team=hunters), self.model)
         self.packages = [
             _make_hunt_work(fixture, "hunt_pkg-sql", rel_path="src/sql_sink.cpp", fn_id=ids["sym_sink"], fn_name=FUNCTIONS["sql"],
                             entry_id=ids["entry_router"], rank_idx=0),
@@ -176,6 +178,47 @@ def test_a_claim_rated_below_the_setting_is_not_asked_about(review, monkeypatch)
     assert document["counts"]["claims"] == 1
     assert review.vetted() == {"hunt_pkg-isolated"}
     assert review.decisions(document)["hunt_pkg-sql"] == [("set_aside", "below_severity")]
+
+
+class TwoHunters(Model):
+    """Both hunters report the same defect, each in its own words and with one of ``predicates``."""
+
+    def __init__(self, ids: Mapping[str, str], predicates: tuple[str, str]) -> None:
+        super().__init__(ids)
+        self.predicates, self.hunters, self.lock = predicates, {}, threading.Lock()
+
+    def _answer(self, request) -> dict[str, Any]:
+        answer = super()._answer(request)
+        if request.role == Role.HYPOTHESIS_HUNTER.value:
+            with self.lock:
+                hunter = self.hunters.setdefault(request.cell_id, len(self.hunters))
+            answer["result"]["claims"][0].update(
+                cwe="CWE-862", security_predicate=self.predicates[hunter], statement=f"Statement {hunter}.",
+                mechanism=f"Mechanism {hunter}.")
+        return answer
+
+
+@pytest.mark.parametrize("predicates", [("authz_bypass", "authz_bypass"), ("authz_bypass", "authn_bypass")])
+def test_the_rating_request_does_not_depend_on_which_hunter_answered_first(
+        predicates, tmp_path, monkeypatch, multi_hop_fixture, shared_review_assets) -> None:  # noqa: F811
+    asked = []
+
+    def score(_context, _settings, *, issues, **_options):
+        asked.append(list(issues))
+        return {issue.issue_id: PreVettingScore(issue.issue_id, SCORED, "low", "low", "m", "because") for issue in issues}
+
+    monkeypatch.setattr(claim_gate, "score_issues", score)
+    model = TwoHunters(multi_hop_fixture["ids"], predicates)
+    for name, order in (("first", 1), ("second", -1)):
+        review = Review(tmp_path / name, multi_hop_fixture, shared_review_assets, model=model, hunters=2)
+        review.context.accepted_cwe_ids = frozenset({"CWE-862"})
+        del review.packages[1:]
+        monkeypatch.setattr(teams, "as_completed", lambda futures, order=order: list(futures)[::order])
+        review.run(gate(review.root / "attempt", PathJudge({})))
+
+    assert len(model.hunters) == 2 and len(asked[0]) == 1
+    assert {f"Mechanism: Mechanism {hunter}." for hunter in (0, 1)} == set(asked[0][0].reasoning.splitlines())
+    assert asked[0] == asked[1]
 
 
 def test_an_outage_stops_the_lane_instead_of_vetting_everything(review) -> None:

@@ -7178,10 +7178,14 @@ def _ingest_completed_red_cell(
                     pkg_state.semantic_claims[sem_key] = cs
                 else:
                     old_claim_id = cs.claim.claim_id
+                    preference, current = _claim_preference_key(raw_claim), _claim_preference_key(cs.claim)
+                    # Equal claims: the hunter that comes first in the plan decides, not the one that answered first.
+                    comes_first = raw_claim.claim_id != old_claim_id and red_idx < min(
+                        (row[0] for row in cs.pass0_red_raw if row[2].claim_id == old_claim_id), default=red_idx)
                     can_upgrade = (
                         not cs.admitted
                         and not cs.rejected
-                        and _claim_preference_key(raw_claim) > _claim_preference_key(cs.claim)
+                        and (preference > current or (preference == current and comes_first))
                     )
                     merged_origins = tuple(sorted({*cs.claim.origin_cell_ids, *raw_claim.origin_cell_ids}))
                     merged_pre = (
@@ -7488,7 +7492,7 @@ def _gate_package_claims(
     try:
         with pkg_state.lock:
             waiting = [pkg_state.claims_by_id[claim_id] for claim_id in sorted(pkg_state.buffered_claim_ids)]
-            candidates = [(cs.claim, [(proposal, red) for _i, _cell, proposal, red, _seen in cs.pass0_red_items])
+            candidates = [(cs.claim, [(proposal, red) for _cell, proposal, red, _seen in cs.canonical_red_items_up_to(0)])
                           for cs in waiting]
             built = [] if waiting else _build_sca_tier_claims_under_lock(pkg_state)
         candidates += [(cs.claim, []) for cs, _tier, _leads in built]

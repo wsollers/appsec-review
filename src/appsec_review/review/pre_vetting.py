@@ -392,6 +392,13 @@ class _Accounting(_TriageCallAccounting):
         return super().reserve(request)
 
 
+def _open_groups(entries: Sequence[_Entry], size: int) -> list[list[_Entry]]:
+    """The batches still to ask, cut with the stored answers in: a restarted attempt sends the open ones unchanged."""
+    groups = ([entry for entry in entries[start:start + size] if entry.found is None]
+              for start in range(0, len(entries), size))
+    return [group for group in groups if group]
+
+
 @dataclass(slots=True)
 class _Questions:
     context: Any
@@ -410,10 +417,8 @@ class _Questions:
 
     def ask(self, entries: Sequence[_Entry]) -> None:
         """Every entry ends with an answer or a cause."""
-        size = self.settings.pre_vetting.batch_size
-        entries = [entry for entry in entries if entry.found is None]
-        groups = [entries[start:start + size] for start in range(0, len(entries), size)]
-        run_queue(self._group, groups, slots=model_slots, name="pre-vetting")
+        run_queue(self._group, _open_groups(entries, self.settings.pre_vetting.batch_size), slots=model_slots,
+                  name="pre-vetting")
 
     def _identity(self, entry: _Entry, index: int) -> str:
         """A stored answer fits an issue when the request about this issue alone would be the same."""
@@ -644,7 +649,7 @@ def _estimate(settings: Any, issues: int, entries: Sequence[_Entry]) -> dict[str
     size = settings.pre_vetting.batch_size
     waiting = sum(entry.found is None for entry in entries)
     seconds = sum(needs_second_opinion(entry.issue.reported, entry.usual_impact) for entry in entries)
-    calls, more = -(-waiting // size), -(-seconds // size)
+    calls, more = len(_open_groups(entries, size)), -(-seconds // size)
     return {"issues": issues, "stored_answers": len(entries) - waiting, "second_opinions_at_most": seconds,
             "questions_at_most": waiting + seconds, "calls": calls, "calls_at_most": calls + more}
 

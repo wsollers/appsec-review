@@ -17,6 +17,7 @@ from appsec_review.config.inference_review import parse_inference_review_setting
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
 from appsec_review.inference import ModelResult
 from appsec_review.inference.errors import ModelTimeout, ProviderError
+from appsec_review.inference.recording import request_key
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.review import pre_vetting
 from appsec_review.review.budget import JobBudget
@@ -171,6 +172,20 @@ def test_a_later_attempt_asks_only_about_new_and_changed_issues(tmp_path, settin
     assert asked == [(MAIN, [0, 3])]            # not the second opinion on issue 1 either
     assert [after[key] for key in ("claim-001", "claim-002")] == [before[key] for key in ("claim-001", "claim-002")]
     assert _events(tmp_path, "PRE_VETTING_ESTIMATED")[-1]["stored_answers"] == 2
+
+
+def test_a_restart_sends_the_open_batches_of_a_partly_answered_package_unchanged(tmp_path, settings) -> None:
+    settings = replace(settings, pre_vetting=replace(settings.pre_vetting, batch_size=2))
+    asked = []
+    for attempt in ("attempt_0001", "attempt_0002"):
+        model = _Model(lambda number: None if number in (2, 4) else "high")
+        _score(_context(tmp_path, settings, model, attempt), settings, range(1, 5))
+        asked.append({(request_key(request)[0], tuple(_numbers(request))) for request in model.requests})
+
+    first, again = asked
+    assert {numbers for _key, numbers in first} == {(1, 2), (2,), (3, 4), (4,)}
+    assert {numbers for _key, numbers in again} == {(2,), (4,)} and again < first
+    assert [row["calls"] for row in _events(tmp_path, "PRE_VETTING_ESTIMATED")] == [2, 2]
 
 
 @pytest.mark.parametrize("wrong", [None, {"severity": "severe"}, {"reason": "  "},

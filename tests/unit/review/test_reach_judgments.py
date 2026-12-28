@@ -12,6 +12,7 @@ import pytest
 from appsec_review.config.inference_review import BudgetSettings, ModelProfileSettings
 from appsec_review.inference import ModelResult
 from appsec_review.inference.errors import ProviderError
+from appsec_review.inference.recording import request_key
 from appsec_review.inference.response_contract import compile_request_response_contract
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.reachability import Builder, Edge, Function, Gap, Root, Unresolved
@@ -170,6 +171,18 @@ def test_the_second_request_does_not_tell_that_there_was_a_first_answer(tmp_path
     judge(build(tmp_path / "a.sqlite"), model, "parse0")
     first, second = model.requests[:2]
     assert first.task_input == second.task_input and not second.transcript and first.cell_id != second.cell_id
+
+
+def test_the_same_question_makes_the_same_request_in_any_batch(tmp_path):
+    """Which issues wait together, and so the number of a batch, depends on the timing."""
+    store, one_each = build(tmp_path / "a.sqlite"), ReachJudgmentSettings(enabled=True, batch_size=1)
+    together, alone = Model(lambda *_: "no"), Model(lambda *_: "no")
+    judge(store, together, *PARSERS, settings=one_each)
+    for item in PARSERS:
+        judge(store, alone, item, settings=one_each)
+
+    keys = [request_key(request)[0] for request in together.requests]
+    assert len(set(keys)) == len(keys) == 8 and {request_key(request)[0] for request in alone.requests} == set(keys)
 
 
 @pytest.mark.parametrize("line", [9, 10, 4000])     # a bare brace, and lines that are not shown
