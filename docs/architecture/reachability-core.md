@@ -378,7 +378,9 @@ even a list of harmless errors doesn't show that there are no others.
 
 Code that isn't in the database can also call these, whether or not a file names them: every function with C linkage, also one
 that has a caller in the database, because that caller may be unused; and an override whose base method a library calls and
-whose class has no known constructor. Each gets
+whose class has no known constructor. The database also has no call for some uses of a constructor, a destructor or an
+assignment that does nothing: `CItem aItems[4];` runs `CItem() = default` four times without one. So each of these that calls
+nothing counts as well (`special_members_that_call_nothing` in the manifest). Each gets
 `callers_not_recorded` with its key. Nobody has to call the start of a program, so roots never get this gap. Exports are
 roots, also those that only a `.def` file (Windows) or `#pragma comment(linker, "/EXPORT:...")` names.
 
