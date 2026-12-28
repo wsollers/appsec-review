@@ -508,6 +508,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "architecture",
+      "path": "docs/architecture/binary-evidence.md",
+      "reason": "How the index of a linked binary becomes evidence for the reachability store: matching, certainty and limits.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
       "path": "docs/architecture/bounded-acceptance.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "testing and operations"

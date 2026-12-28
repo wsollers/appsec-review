@@ -14,6 +14,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | --- | --- | --- |
 | [SEI CERT coverage](../SEI-CERT.md) | scanners and evidence collection | current |
 | [Third-party binary decompilation with Ghidra](binary-decompilation.md) | scanners and evidence collection | current |
+| [Binary evidence](binary-evidence.md) | scanners and evidence collection | current |
 | [Bounded acceptance architecture](bounded-acceptance.md) | testing and operations | current |
 | [Shared bounded model execution](bounded-worker-execution.md) | review inference and guidance | current |
 | [Build environments, execution capture, and secret scanning](build-environments-and-execution-capture.md) | target acquisition and build | current |

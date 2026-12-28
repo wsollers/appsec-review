@@ -405,7 +405,8 @@ list, and `declared_problems` in the output has the entries that didn't work out
 ### Evidence from binaries
 
 Another tool can read the linked binaries of a build with their debug symbols, and find calls and callers that the source
-analysis couldn't. `load` puts these facts into the same store, so every answer uses them. No such tool is part of this package.
+analysis couldn't. `load` puts these facts into the same store, so every answer uses them.
+[`binary-evidence`](binary-evidence.md) writes such a file from the index of a Windows binary.
 
 ```text
 python -m appsec_review.reachability load --export EXPORT --build server --output STORE \

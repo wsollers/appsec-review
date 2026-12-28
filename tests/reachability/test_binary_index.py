@@ -1,0 +1,517 @@
+"""Evidence from the index of a linked binary, on made-up programs."""
+from __future__ import annotations
+
+import json
+import sqlite3
+
+import pytest
+
+from appsec_review.reachability import Program
+from appsec_review.reachability.__main__ import main
+from appsec_review.reachability.binary_index import LAMBDAS, SHARED, WEAK, write_evidence
+from appsec_review.reachability.evidence import EVERY
+from appsec_review.reachability.export import load_export
+from appsec_review.reachability.peelf_index import (
+    DIRECT, NO_TARGET, SIGNATURE, STORED, VIRTUAL, Absent, Callers, Code, PeelfIndex, Result, Site, Symbol, class_name,
+)
+
+ONE, TWO, OTHER = "1" * 64, "2" * 64, "3" * 64
+FILE, BUILT = "src/a.cpp", "D:\\Work\\Src\\a.cpp"
+LAMBDA = "run::lambda_9"
+
+
+def key(name, line):
+    return f"k2|{FILE}:{line}:1:{name}()"
+
+
+class Case:
+    """An export of the source with these functions: name and line, and more if needed."""
+
+    def __init__(self, folder, functions, opened=(), gaps=()):
+        self.folder = folder
+        self.export, self.store = folder / "export", folder / "store.sqlite"
+        self.export.mkdir()
+        self.keys = {}
+        rows = []
+        for at, (name, line, *more) in enumerate(functions):
+            extra = dict(more[0]) if more else {}
+            label = extra.pop("label", name)
+            self.keys[label] = key(name, line) if label == name else f"{key(name, line)}#{at}"
+            rows.append({"key": self.keys[label], "name": name, "path": FILE, "start_line": line, "end_line": line, "has_body": True,
+                         "is_virtual": False, "parameters": 0, "variadic": False, "signature": name, "generated": False, **extra})
+        calls = [[self.keys[caller], "", kind, FILE, line, "hook", 0] for caller, line, kind in opened]
+        for table, content in {"functions": rows, "calls": calls, "roots": [[rows[0]["key"], "main", FILE, 1]]}.items():
+            self.write(self.export / f"{table}.jsonl", content)
+        self.write(self.export / "gaps.jsonl", [["callers_not_recorded", FILE, "why", "", self.keys[name], 0] for name in gaps])
+        for table in ("inputs", "input_returned", "input_parameters"):
+            self.write(self.export / f"{table}.jsonl", ())
+        (self.export / "manifest.json").write_text(json.dumps({
+            "schema": "x", "key_version": "k2", "database_sha256": "d" * 64, "complete": True,
+            "finished": ["inputs", "input_returned", "input_parameters", "pointer_targets"]}), encoding="utf-8")
+        load_export(self.export, self.store, build="b")
+
+    @staticmethod
+    def write(path, rows):
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    def convert(self, index, **options):
+        """The counts and rows. The loader has to accept the file too, and ``loaded`` is what it says."""
+        output = self.folder / f"evidence{index.binary_sha256[0]}.jsonl"
+        self.counts = write_evidence(index, self.store, output, export=self.export, windows_paths=True, **options)
+        return self.read(output)
+
+    def load(self, evidence, binaries):
+        """What the loader did with these files for a build of these binaries."""
+        loaded = self.folder / "loaded.sqlite"
+        loaded.unlink(missing_ok=True)
+        load_export(self.export, loaded, build="b", evidence=evidence, binaries=binaries)
+        with Program(loaded) as program:
+            return program.meta["evidence"]
+
+    def read(self, output):
+        self.loaded = self.load([output], [json.loads(output.read_text(encoding="utf-8").splitlines()[0])["binary_sha256"]])
+        self.header, *rows, self.end = map(json.loads, output.read_text(encoding="utf-8").splitlines())
+        names = {found: name for name, found in self.keys.items()}
+        self.sets = sets = {row["set"]: row["targets"] for row in rows if row["kind"] == "target_set"}
+        self.calls = [(names[row["caller"]], row["line"], [names[target] for target in row.get("targets", sets.get(row.get("target_set")))],
+                       row["certainty"], row["complete"], row["basis"]) for row in rows if row["kind"] == "call_targets"]
+        self.others = [{**row, "function": names[row["function"]]} for row in rows if "function" in row]
+        return self.calls
+
+
+class Fake:
+    """An index with this code: the functions at each address, and the linkage names there."""
+
+    tool, tool_version, binary, symbols_sha256 = "reader", "1", "bin/app", TWO
+
+    def __init__(self, code, sites=(), others=(), sha256=ONE):
+        self.binary_sha256 = sha256
+        self.symbols = sorted({symbol for symbols, *_ in code.values() for symbol in symbols} | set(others))
+        self.code = {address: Code(tuple(map(self.symbols.index, symbols)), tuple(linkage))
+                     for address, (symbols, *linkage) in code.items()}
+        self._sites, self._callers, self._absent = sites, (), ()
+
+    def sites(self):
+        return [site if isinstance(site, Site) else self.direct(*site) for site in self._sites]
+
+    def direct(self, caller, line, target):
+        return Site("direct", ((BUILT, line),), (self.symbols.index(caller),), (Result(frozenset((target,)), DIRECT, True),), True)
+
+    def pointer(self, caller, line, targets, basis, proven=False):
+        return Site("indirect", ((BUILT, line),), (self.symbols.index(caller),), (Result(frozenset(targets), basis, proven),), True)
+
+    def closed_callers(self):
+        return self._callers
+
+    def absent(self):
+        return self._absent
+
+    def gone(self, *symbols, references=(), inlined_at=()):
+        """These functions provably aren't here."""
+        self._absent = [Absent(self.symbols.index(symbol), tuple(map(self.symbols.index, references)),
+                               None if inlined_at is None else tuple(map(self.symbols.index, inlined_at)), 0, 0, "linker map")
+                        for symbol in symbols]
+        return self
+
+
+def at(name, line, linkage="", column=0):
+    return Symbol(name, BUILT, line, linkage, column)
+
+
+RUN, STEP = at("run", 1), at("step", 2)
+
+
+# -- functions and direct calls -----------------------------------------------------------------------------
+def test_a_direct_call_is_proven(tmp_path):
+    case = Case(tmp_path, [("run", 1), ("step", 2)])
+    assert case.convert(Fake({1: [[RUN]], 2: [[STEP]]}, [(RUN, 1, 2)])) == [("run", 1, ["step"], "proven", True, DIRECT)]
+    assert case.header["binary_sha256"] == ONE and case.end == {"kind": "end", "rows": 1}
+    assert case.counts["functions_of_binary"]["matched"] == 2 and case.counts["rows"] == {"call_targets": 1}
+
+
+def test_a_direct_call_does_not_complete_an_open_call_of_its_line(tmp_path):
+    case = Case(tmp_path, [("run", 1), ("step", 2)], [("run", 1, "unresolved_pointer")])
+    assert case.convert(Fake({1: [[RUN]], 2: [[STEP]]}, [(RUN, 1, 2)])) == [("run", 1, ["step"], "proven", False, DIRECT)]
+    assert case.loaded["open_calls_closed"] == 0
+
+
+def test_a_target_outside_the_store_makes_the_list_incomplete(tmp_path):
+    case = Case(tmp_path, [("run", 1), ("step", 2)])
+    index = Fake({1: [[RUN]], 2: [[STEP]], 3: [[at("foreign", 7)]]}, [(RUN, 1, 2), (RUN, 1, 3)])
+    assert case.convert(index) == [("run", 1, ["step"], "proven", False, DIRECT)]
+
+
+def test_joined_code_gives_only_candidates(tmp_path):
+    case = Case(tmp_path, [("run", 1), ("one", 2), ("two", 3)])
+    index = Fake({1: [[RUN]], 2: [[at("one", 2), at("two", 3)]]}, [(RUN, 1, 2)])
+    assert case.convert(index) == [("run", 1, ["one", "two"], "candidate", False, DIRECT + SHARED)]
+
+
+def test_joined_code_without_lines_is_found_by_its_linkage_names(tmp_path):
+    case = Case(tmp_path, [("run", 1), ("one", 2, {"linkage_name": "?one@@YAXXZ"}), ("two", 3, {"linkage_name": "?two@@YAXXZ"})])
+    index = Fake({1: [[RUN]], 2: [[Symbol("one"), Symbol("two")], "?one@@YAXXZ", "?two@@YAXXZ"]}, [(RUN, 1, 2)])
+    assert case.convert(index) == [("run", 1, ["one", "two"], "candidate", False, DIRECT + SHARED)]
+
+
+def test_a_linkage_name_of_another_function_means_joined_code(tmp_path):
+    case = Case(tmp_path, [("run", 1), ("step", 2)])
+    index = Fake({1: [[RUN]], 2: [[STEP], "?other@@YAXXZ"]}, [(RUN, 1, 2)])
+    assert case.convert(index) == [("run", 1, ["step"], "candidate", False, DIRECT + SHARED)]
+
+
+def test_a_partly_known_name_gives_only_candidates(tmp_path):
+    case = Case(tmp_path, [("run", 1), ("shop::Cart::step", 2)])
+    index = Fake({1: [[RUN]], 2: [[at("Cart::step", 2)]]}, [(RUN, 1, 2)])
+    assert case.convert(index) == [("run", 1, ["shop::Cart::step"], "candidate", False, DIRECT + WEAK)]
+    assert case.counts["functions_of_binary"]["matched_by_part_of_the_name"] == 1
+
+
+def test_an_ambiguous_function_has_no_row(tmp_path):
+    case = Case(tmp_path, [("run", 1), ("step", 2, {"label": "a"}), ("step", 2, {"label": "b"})])
+    assert case.convert(Fake({1: [[RUN]], 2: [[STEP]]}, [(RUN, 1, 2), (STEP, 2, 1)])) == []
+    assert case.counts["functions_of_binary"]["ambiguous"] == 1
+    assert case.counts["calls"]["left_out_caller_not_in_store"] == 1
+
+
+def test_two_functions_of_the_binary_are_not_one_of_the_store(tmp_path):
+    case = Case(tmp_path, [("run", 1), ("Box<T>::step", 2)])
+    index = Fake({1: [[RUN]], 2: [[at("Box<int>::step", 2)]], 3: [[at("Box<short>::step", 2)]]}, [(RUN, 1, 2)])
+    assert case.convert(index) == []
+
+
+def test_the_linkage_name_decides_before_the_place(tmp_path):
+    functions = [("run", 1), ("step", 2, {"label": "int", "linkage_name": "?step@@YAXH@Z"}),
+                 ("step", 2, {"label": "char", "linkage_name": "?step@@YAXD@Z"})]
+    case = Case(tmp_path, functions)
+    index = Fake({1: [[RUN]], 2: [[at("step", 2, "?step@@YAXD@Z")], "?step@@YAXD@Z"]}, [(RUN, 1, 2)])
+    assert case.convert(index) == [("run", 1, ["char"], "proven", True, DIRECT)]
+
+
+@pytest.mark.parametrize(("symbol", "reason"), [
+    (Symbol("step"), "without_source_line"), (Symbol("step", "D:\\Work\\Src\\b.cpp", 2), "file_not_in_store"),
+    (at("other", 2), "no_function_there"), (at("step", 5), "no_function_there"), (at("Shop::step", 3), "other_name_there"),
+    (at("step", 2, "?step@@YAXH@Z"), "names_disagree"),
+], ids=("line", "file", "name", "place", "scope", "linkage"))
+def test_functions_without_a_match_are_counted_by_reason(tmp_path, symbol, reason):
+    case = Case(tmp_path, [("run", 1), ("step", 2, {"linkage_name": "?step@@YAXD@Z"}), ("Cart::step", 3)])
+    assert case.convert(Fake({1: [[RUN]], 2: [[symbol]]}, [(RUN, 1, 2)])) == []
+    assert case.counts["functions_of_binary"]["unmatched"] == {reason: 1}
+
+
+# -- lambdas of one line ------------------------------------------------------------------------------------
+FIRST, SECOND, THIRD = (at(f"run::<lambda_{digit * 4}>::operator()", 9) for digit in "abc")
+PAIR = [("run", 1), ("step", 2), ("rest", 3), (LAMBDA, 9, {"label": "left"}), (LAMBDA, 9, {"label": "right"})]
+
+
+@pytest.mark.parametrize(("lambdas", "calls", "expected", "unsettled"), [
+    ((FIRST, SECOND), ((FIRST, 2), (SECOND, 2)), (["step"], "proven", True, DIRECT), 0),
+    ((FIRST, SECOND), ((FIRST, 2), (SECOND, 3)), (["step", "rest"], "candidate", False, DIRECT + LAMBDAS), 1),
+    ((FIRST, SECOND), ((FIRST, 2),), (["step"], "candidate", False, DIRECT + LAMBDAS), 1),
+    ((FIRST, SECOND, THIRD), ((FIRST, 2), (SECOND, 2), (THIRD, 2)), (["step"], "candidate", False, DIRECT + LAMBDAS), 1),
+    ((FIRST,), ((FIRST, 2),), (["step"], "candidate", False, DIRECT + LAMBDAS), 1),
+], ids=("equal", "different", "one-without", "more-in-binary", "more-in-store"))
+def test_two_lambdas_on_one_line_as_callers(tmp_path, lambdas, calls, expected, unsettled):
+    case = Case(tmp_path, PAIR)
+    code = {1: [[RUN]], 2: [[STEP]], 3: [[at("rest", 3)]], **{10 + number: [[symbol]] for number, symbol in enumerate(lambdas)}}
+    found = case.convert(Fake(code, [(caller, 9, target) for caller, target in calls]))
+    targets, *rest = expected
+    by_caller = {caller: {target for name, _, some, *_ in found if name == caller for target in some} for caller in ("left", "right")}
+    assert by_caller == {"left": set(targets), "right": set(targets)}
+    assert {(line, *more) for _, line, _, *more in found} == {(9, *rest)}
+    assert case.counts["lambda_groups"] == {"several_lambdas": 1, "not_settled": unsettled}
+
+
+@pytest.mark.parametrize(("called", "certainty"), [((10, 11), "proven"), ((10,), "candidate")], ids=("both", "one"))
+def test_two_lambdas_on_one_line_as_targets(tmp_path, called, certainty):
+    case = Case(tmp_path, PAIR)
+    found = case.convert(Fake({1: [[RUN]], 10: [[FIRST]], 11: [[SECOND]]}, [(RUN, 1, target) for target in called]))
+    assert [(caller, targets, sure) for caller, _, targets, sure, *_ in found] == [("run", ["left", "right"], certainty)]
+
+
+def test_lambdas_with_columns_are_joined_exactly(tmp_path):
+    functions = [*PAIR[:3], (LAMBDA, 9, {"label": "left", "column": 5}), (LAMBDA, 9, {"label": "right", "column": 30})]
+    case = Case(tmp_path, functions)
+    late, early = FIRST._replace(column=30), SECOND._replace(column=5)
+    index = Fake({1: [[RUN]], 2: [[STEP]], 3: [[at("rest", 3)]], 10: [[late]], 11: [[early]]}, [(late, 9, 2), (early, 9, 3)])
+    assert case.convert(index) == [("left", 9, ["rest"], "proven", True, DIRECT), ("right", 9, ["step"], "proven", True, DIRECT)]
+    assert case.counts["lambda_groups"] == {"several_lambdas": 0, "not_settled": 0}
+
+
+@pytest.mark.parametrize(("lambdas", "references", "expected"), [
+    ((FIRST, SECOND), (0, 0), ["left", "right"]), ((FIRST, SECOND), (0, 1), []), ((FIRST, SECOND, THIRD), (0, 0, 0), []), ((), (), []),
+], ids=("equal", "different", "unequal-counts", "none-in-binary"))
+def test_known_callers_of_lambdas_on_one_line(tmp_path, lambdas, references, expected):
+    case = Case(tmp_path, PAIR)
+    code = {1: [[RUN]], 2: [[STEP]], 3: [[at("rest", 3)]], **{10 + number: [[symbol]] for number, symbol in enumerate(lambdas)}}
+    index = Fake(code)
+    users = [index.symbols.index(RUN), index.symbols.index(STEP)]
+    index._callers = [Callers(10 + number, (users[which],), (), 0, 0, "all references") for number, which in enumerate(references)]
+    case.convert(index)
+    assert [(row["kind"], row["function"]) for row in case.others] == [("no_other_callers", name) for name in expected]
+
+
+# -- what a later schema can say ----------------------------------------------------------------------------
+@pytest.mark.parametrize(("basis", "proven", "closes"), [("constant pointer", True, True), (EVERY, False, True), (SIGNATURE, False, False)],
+                         ids=("proven", "every-of-type", "signature"))
+def test_a_closed_call_is_complete_only_if_every_target_has_a_key(tmp_path, basis, proven, closes):
+    case = Case(tmp_path, [("run", 1), ("step", 2)], [("run", 1, "unresolved_pointer")])
+    index = Fake({1: [[RUN]], 2: [[STEP]], 3: [[at("foreign", 7)]]})
+    index._sites = [index.pointer(RUN, 1, (2, 3), basis, proven)]
+    assert case.convert(index) == [("run", 1, ["step"], "candidate", False, basis)]
+    assert case.loaded["open_calls_closed"] == 0
+    index.binary_sha256, index._sites = OTHER, [index.pointer(RUN, 1, (2,), basis, proven)]
+    assert case.convert(index) == [("run", 1, ["step"], "proven" if proven else "candidate", closes, basis)]
+    assert case.loaded["open_calls_closed"] == closes
+
+
+@pytest.mark.parametrize("another", [
+    Site("direct", ((BUILT, 1),), (0,), (Result(frozenset((2,)), DIRECT, True),), True),
+    Site("indirect", ((BUILT, 1),), (), (), False), Site("indirect", (), (0,), (), False),
+], ids=("direct", "without-owner", "without-line"))
+def test_a_closed_call_is_not_complete_if_its_line_may_have_another(tmp_path, another):
+    case = Case(tmp_path, [("run", 1), ("step", 2)], [("run", 1, "unresolved_pointer")])
+    index = Fake({1: [[RUN]], 2: [[STEP]]})
+    index._sites = [index.pointer(RUN, 1, (2,), "constant pointer", True), another]
+    assert {complete for *_, complete, _ in case.convert(index)} == {False}
+    assert case.loaded["open_calls_closed"] == 0
+
+
+def test_calls_with_the_same_targets_share_one_set(tmp_path):
+    case = Case(tmp_path, [("run", 1), ("step", 2), ("rest", 3)])
+    index = Fake({1: [[RUN]], 2: [[STEP]], 3: [[at("rest", 3)]]})
+    index._sites = [index.pointer(caller, line, (2, 3), SIGNATURE) for caller, line in ((RUN, 1), (STEP, 2))]
+    index._sites.append(index.pointer(at("rest", 3), 3, (1, 2), SIGNATURE))
+    assert [(caller, targets) for caller, _, targets, *_ in case.convert(index)] == [
+        ("run", ["step", "rest"]), ("step", ["step", "rest"]), ("rest", ["run", "step"])]
+    assert case.counts["rows"] == {"call_targets": 3, "target_set": 1}
+
+
+def test_known_callers_count_those_without_a_key(tmp_path):
+    case = Case(tmp_path, [("run", 1), ("step", 2)])
+    index = Fake({1: [[RUN]], 2: [[STEP]], 3: [[at("foreign", 7)]]})
+    users = tuple(sorted(index.symbols.index(symbol) for symbol in (RUN, at("foreign", 7))))
+    index._callers = [Callers(2, users, None, 1, 4, "all references")]
+    case.convert(index)
+    assert case.others == [{"kind": "no_other_callers", "function": "step", "references": [key("run", 1)], "inlined_at": None,
+                            "without_key": 2, "image_gaps": 4, "basis": "all references"}]
+
+
+# -- functions that aren't there ----------------------------------------------------------------------------
+GONE = at("gone", 4)
+WITH_GONE = [("run", 1), ("step", 2), ("gone", 4)]
+
+
+def test_a_function_without_a_body_is_only_counted(tmp_path):
+    case = Case(tmp_path, [*WITH_GONE, ("copied", 5)], [("gone", 4, "unresolved_pointer")], ["gone"])
+    assert case.convert(Fake({1: [[RUN]], 2: [[STEP]]}, others=[at("copied", 5)])) == [] and case.others == []
+    assert case.counts["functions_without_a_body_here"] == {"only_inlined_copies": 1, "not_matched": 1}
+    assert (case.loaded["open_calls_closed"], case.loaded["gaps_lifted"]) == (0, 0)
+
+
+@pytest.mark.parametrize(("inlined_at", "keys", "calls"), [
+    ((), [], [("gone", 4, [], "proven", True, "linker map")]), ((RUN,), [key("run", 1)], []), (None, None, []),
+], ids=("no-copy", "copy", "unknown"))
+def test_a_proven_absence_gives_empty_rows(tmp_path, inlined_at, keys, calls):
+    """A copy has the calls of the function in it, so nothing is known about them then."""
+    case = Case(tmp_path, WITH_GONE, [("gone", 4, "unresolved_pointer")], ["gone"])
+    assert case.convert(Fake({1: [[RUN]], 2: [[STEP]]}, others=[GONE]).gone(GONE, inlined_at=inlined_at)) == calls
+    assert case.others == [
+        {"kind": "no_other_callers", "function": "gone", "references": [], "inlined_at": keys, "without_key": 0, "image_gaps": 0,
+         "basis": "linker map"},
+        {"kind": "not_in_binary", "function": "gone", "inlined_at": keys, "basis": "linker map"}]
+    assert case.loaded["open_calls_closed"] == 0        # a call without any target stays open
+
+
+def test_a_function_with_code_is_not_absent(tmp_path):
+    case = Case(tmp_path, WITH_GONE)
+    case.convert(Fake({1: [[RUN]], 2: [[STEP]], 4: [[GONE]]}).gone(GONE))
+    assert case.others == [] and case.counts["calls"]["known_absent_without_certain_function"] == 1
+
+
+@pytest.mark.parametrize(("absent", "expected"), [((FIRST, SECOND), ["left", "left", "right", "right"]), ((FIRST,), [])],
+                         ids=("both", "one"))
+def test_absence_of_lambdas_on_one_line(tmp_path, absent, expected):
+    case = Case(tmp_path, PAIR)
+    code = {10: [[SECOND]]} if len(absent) == 1 else {}
+    case.convert(Fake({1: [[RUN]], **code}, others=[FIRST, SECOND]).gone(*absent))
+    assert [row["function"] for row in case.others] == expected
+
+
+def test_a_call_closes_and_a_gap_lifts_only_with_every_binary(tmp_path):
+    """One binary has the function, and in the other one it provably isn't."""
+    case = Case(tmp_path, WITH_GONE, [("gone", 4, "unresolved_pointer")], ["gone"])
+    here = Fake({1: [[RUN]], 2: [[STEP]], 4: [[GONE]]})
+    here._sites = [here.pointer(GONE, 4, (2,), "constant pointer", True)]
+    here._callers = [Callers(4, (here.symbols.index(RUN),), (), 0, 0, "all references")]
+    case.convert(here)
+    case.convert(Fake({1: [[RUN]]}, others=[GONE], sha256=TWO).gone(GONE))
+    case.convert(Fake({1: [[RUN]]}, sha256=OTHER))
+    one, proven, silent = (tmp_path / f"evidence{number}.jsonl" for number in (1, 2, 3))
+
+    def closed(evidence, binaries):
+        loaded = case.load(evidence, binaries)
+        return loaded["open_calls_closed"], loaded["gaps_lifted"]
+
+    assert closed([one], [ONE]) == closed([one, proven], [ONE, TWO]) == (1, 1)
+    assert closed([one], [ONE, TWO]) == closed([one, silent], [ONE, OTHER]) == (0, 0)
+
+
+# -- the reader of the tool's export ------------------------------------------------------------------------
+TABLES = {
+    "address_use": "image_id,site,target,kind", "call_candidate": "image_id,site,target,kind,evidence_id",
+    "call_inline": "image_id,site,instance_id", "call_line": "image_id,site,line_id", "call_signature": "image_id,site,evidence_id",
+    "call_site": "image_id,site,kind,target,resolution", "class_base": "class_rva,base_rva,object_offset,virtual",
+    "class_descriptor": "descriptor,raw_name",
+    "debug_signature": "evidence_id,kind,instance_id,class_name,member,return_type,parameters,variadic",
+    "definition": "id,source_id,line,col", "instance": "id,definition_id,body_id,start,kind",
+    "line_span": "id,source_id,line", "name": "definition_id,kind,spelling", "slot_record": "image_id,address_point,evidence_id",
+    "source": "id,path", "thunk": "start,target,kind", "transfer": "image_id,site,base_register", "transfer_body": "image_id,site,role,body_id",
+    "vtable": "image_id,address_point,class_rva,object_offset"}
+FAMILIES = ["symbols", "lines", "inline", "transfers", "call", "indirect_call", "address_taken", "vtable", "vtable_slot", "class_base",
+            "function_type", "thunk"]
+
+
+class Export:
+    """A small export in the tool's schema 2, with the columns that the reader uses."""
+
+    def __init__(self, folder, **manifest):
+        self.folder = folder / "index"
+        self.folder.mkdir()
+        (self.folder / "manifest.json").write_text(json.dumps({
+            "schema_version": 2, "version": "1.0", "commit": "c1", "mode": "audit", "finished": True, "families": FAMILIES,
+            "inputs": [{"id": "image-1", "sha256": ONE, "debug_sha256": TWO}], **manifest}), encoding="utf-8")
+        self.db = sqlite3.connect(self.folder / "index.sqlite", isolation_level=None)
+        for name, columns in TABLES.items():
+            self.db.execute(f"CREATE TABLE {name}({columns})")
+        self.add("source", "file", BUILT)
+
+    def add(self, table, *values):
+        values = tuple(f"{value.at:016x}" if isinstance(value, Address) else value for value in values)
+        self.db.execute(f"INSERT INTO {table} VALUES ({','.join('?' * len(values))})", values)
+
+    def function(self, start, name, line, kind="standalone", signature=None):
+        number = f"{kind}:{name}"
+        self.add("definition", number, "file", line, None)
+        self.add("name", number, "original", name)
+        self.add("instance", number, number, f"body:{name}", Address(start), kind)
+        if signature:
+            self.add("debug_signature", f"type:{name}", "function", number, None, 0, "int", signature, 0)
+
+    def call(self, site, caller, line, target=None, base=None, inside=None, signature=None, object_class=None):
+        where = "image-1", Address(site)
+        self.add("call_site", *where, "indirect" if target is None else "direct", target and Address(target),
+                 "candidates" if target is None else "direct_address")
+        self.add("transfer", *where, base)
+        self.add("transfer_body", *where, "caller", f"body:{caller}")
+        self.add("line_span", f"line:{site}", "file", line)
+        self.add("call_line", *where, f"line:{site}")
+        if inside:
+            self.add("call_inline", *where, f"inline:{inside}")
+        if signature or object_class:
+            self.add("debug_signature", f"site:{site}", "site", None, object_class, int(bool(object_class)), "int", signature, 0)
+            self.add("call_signature", *where, f"site:{site}")
+
+
+class Address:
+    def __init__(self, value):
+        self.at = value
+
+
+@pytest.fixture
+def export(tmp_path):
+    built = Export(tmp_path)
+    yield built
+    built.db.close()
+
+
+def results(export):
+    with PeelfIndex(export.folder) as index:
+        return [{result.basis: set(result.targets) for result in site.results} for site in index.sites()]
+
+
+def test_the_command_writes_what_the_loader_reads(tmp_path, export, capsys):
+    case = Case(tmp_path, [("run", 1), ("step", 2), ("hook", 3), ("gone", 4)], [("run", 1, "unresolved_pointer")])
+    for start, name, line in ((0x10, "run", 1), (0x20, "step", 2), (0x30, "hook", 3)):
+        export.function(start, name, line, signature="[]")
+    export.add("thunk", Address(0x90), Address(0x30), "incremental")
+    export.add("address_use", "image-1", Address(0x21), Address(0x90), "code")
+    export.call(0x11, "run", 1, signature="[]", base="rax")
+    export.call(0x22, "step", 2, target=0x90)
+    output = tmp_path / "evidence.jsonl"
+    arguments = ["binary-evidence", "--index", str(export.folder), "--store", str(case.store), "--windows-paths", "--output", str(output)]
+    assert main(arguments) == 0
+    assert json.loads(capsys.readouterr().out)["rows"] == {"call_targets": 2}
+    assert case.read(output) == [("run", 1, ["hook"], "candidate", False, SIGNATURE), ("step", 2, ["hook"], "proven", True, DIRECT)]
+    assert case.others == [] and case.loaded["open_calls_closed"] == 0
+    assert (case.header["tool"], case.header["symbols_sha256"]) == ("peelf-index", TWO)
+    assert main(arguments) != 0     # it doesn't replace a file
+
+
+def test_a_call_in_inlined_code_belongs_to_the_inlined_function(tmp_path, export):
+    case = Case(tmp_path, [("run", 1), ("step", 2), ("small", 3)])
+    export.function(0x10, "run", 1)
+    export.function(0x20, "step", 2)
+    export.function(0x12, "small", 3, "inline")
+    export.function(0x14, "foreign", 7, "inline")
+    export.call(0x13, "run", 3, target=0x20, inside="small")
+    export.call(0x15, "run", 1, target=0x20, inside="foreign")
+    with PeelfIndex(export.folder) as index:
+        assert case.convert(index) == [("small", 3, ["step"], "proven", True, DIRECT)]
+    assert case.counts["calls"]["left_out_caller_not_in_store"] == 1
+
+
+def test_signature_candidates_are_functions_of_the_type_whose_address_is_used(export):
+    for start, name, signature in ((0x10, "run", "[]"), (0x20, "same", "[]"), (0x30, "unused", "[]"), (0x40, "other", '["int"]')):
+        export.function(start, name, start, signature=signature)
+    for target in (0x20, 0x40):
+        export.add("address_use", "image-1", Address(0x11), Address(target), "code")
+    export.add("address_use", "image-1", Address(0x11), Address(0x30), "exception_table")
+    export.call(0x12, "run", 1, signature="[]", base="rsp")
+    assert results(export) == [{SIGNATURE: {0x20}}]
+
+
+@pytest.mark.parametrize(("base", "expected"), [("rax", {VIRTUAL: {0x100, 0x120}}), ("rsp", {NO_TARGET: set()}), ("rbp", {NO_TARGET: set()})])
+def test_virtual_candidates_need_a_table_of_the_object(export, base, expected):
+    """``Late`` has ``Shape`` at offset 16, so its table at offset 0 is for something else. ``Other`` isn't a ``Shape``."""
+    export.function(0x10, "run", 1)
+    for number, name in enumerate(("Shape", "Late", "Other")):
+        export.add("class_descriptor", f"class{number}", f".?AV{name}@@")
+    export.add("class_base", "class1", "class0", 16, 0)
+    for number, (owner, offset) in enumerate((("class0", 0), ("class1", 0), ("class1", 16), ("class2", 0))):
+        export.add("vtable", "image-1", f"table{number}", owner, offset)
+        export.add("slot_record", "image-1", f"table{number}", f"slot{number}")
+        export.add("call_candidate", "image-1", Address(0x11), Address(0x100 + 16 * number), "virtual_slot", f"slot{number}")
+    export.call(0x11, "run", 1, base=base, object_class="class Shape")
+    assert results(export) == [expected]
+
+
+def test_a_guard_function_is_no_target(export):
+    export.function(0x10, "run", 1)
+    export.function(0x20, "_guard_dispatch_icall_nop", 7)
+    export.function(0x30, "step", 2)
+    export.add("call_candidate", "image-1", Address(0x11), Address(0x20), "data_slot", "e1")
+    export.add("call_candidate", "image-1", Address(0x11), Address(0x30), "data_slot", "e2")
+    export.call(0x11, "run", 1)
+    assert results(export) == [{STORED: {0x30}}]
+
+
+@pytest.mark.parametrize(("manifest", "problem"), [
+    ({"schema_version": 3}, "schema 3"), ({"mode": "functions"}, "mode functions"), ({"finished": False}, "didn't finish"),
+    ({"families": FAMILIES[1:]}, "no symbols"), ({"inputs": []}, "one binary"),
+], ids=("schema", "mode", "unfinished", "family", "binaries"))
+def test_other_exports_are_refused(tmp_path, manifest, problem):
+    export = Export(tmp_path, **manifest)
+    export.db.close()
+    with pytest.raises(ValueError, match=problem):
+        PeelfIndex(export.folder)
+
+
+def test_an_export_without_a_table_is_refused(export):
+    export.db.execute("DROP TABLE thunk")
+    with pytest.raises(ValueError, match="no table thunk"):
+        PeelfIndex(export.folder)
+
+
+@pytest.mark.parametrize(("raw", "name"), [(".?AVShape@@", "Shape"), (".?AUInner@Outer@@", "Outer::Inner"), (".?AV?$Box@H@@", ""), (".H", "")])
+def test_class_names_of_type_descriptors(raw, name):
+    assert class_name(raw) == name
