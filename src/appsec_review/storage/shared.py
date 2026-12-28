@@ -1,7 +1,6 @@
 """Run-local immutable file primitives and active execution scope."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
@@ -19,6 +18,7 @@ from typing import Any, Mapping, TYPE_CHECKING
 import weakref
 
 from appsec_review.fault_context import activity, fault_context_fields, fault_scope
+from appsec_review.start_refusal import SteadyThreadPoolExecutor, start_thread
 
 from .atomic import canonical_json, file_sha256, timed_fsync
 from .validation import (
@@ -495,12 +495,14 @@ def _close_worker_scope_entries(
                 name="appsec-worker-scope-reaper",
                 daemon=True,
             )
-            reaper.start()
-            reapers.append(reaper)
+            if start_thread(reaper):
+                reapers.append(reaper)
+            else:
+                _reap_after_join()
     return reapers
 
 
-class PublicationThreadPoolExecutor(ThreadPoolExecutor):
+class PublicationThreadPoolExecutor(SteadyThreadPoolExecutor):
     """Preserve the invoking attempt context across parallel worker threads with isolated validation copies."""
 
     def __init__(

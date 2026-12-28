@@ -177,7 +177,7 @@ that writes and verifies all four systemd slice units (`--check` inspects withou
 host) so host slice ceilings always exceed container limits. The daemon default cgroup parent
 routes tool containers into the actions slice; service drop-ins put Docker/containerd in the engine
 slice. Compose explicitly routes its five services into the services slice, with individual
-CPU/RAM/PID ceilings: code location 12 / 14 GiB / 3072, PostgreSQL 1 / 1 GiB / 1024, result cache
+CPU/RAM/PID ceilings: code location 12 / 14 GiB / 12288, PostgreSQL 1 / 1 GiB / 1024, result cache
 0.5 / 512 MiB / 256, webserver and daemon each 0.5 / 1 GiB / 512. Container memory-plus-swap equals
 memory. The RAM ceilings are per-host settings; see
 [native WSL review-host limits](../../deploy/dagster/README.md#native-wsl-review-host-limits).

@@ -5,12 +5,13 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from contextvars import copy_context
 import hashlib
-import os
 from pathlib import PurePosixPath
 import re
 import threading
 from typing import Any
 
+from appsec_review.runtime.oom_guard import is_memory_retry, is_reduced_concurrency_enabled
+from appsec_review.start_refusal import SteadyThreadPoolExecutor
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
@@ -759,8 +760,10 @@ DEFAULT_MAX_WORKERS = 6
 MAX_OPEN_BATCHES = 24
 
 
-def _reduced_concurrency() -> bool:
-    return os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1"
+def _reviews_at_once(usual: int, after_memory_fault: int) -> int:
+    if is_memory_retry():
+        return after_memory_fault
+    return usual // 2 if is_reduced_concurrency_enabled() else usual
 
 
 def _submit_without_worker_scope(
@@ -825,9 +828,9 @@ def review_batches(
     if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
         raise ValueError("max_workers must be a positive integer")
     if use_worker_scope:
-        effective_workers = min(max_workers, 2 if _reduced_concurrency() else 6)
+        effective_workers = min(max_workers, _reviews_at_once(6, 2))
     else:
-        effective_workers = min(max_workers, 4 if _reduced_concurrency() else MAX_OPEN_BATCHES)
+        effective_workers = min(max_workers, _reviews_at_once(MAX_OPEN_BATCHES, 4))
     items = list(batch_results)
     if not items:
         return []
@@ -860,7 +863,7 @@ def review_batches(
                 idx = queue.popleft()
             local[idx] = dict(reviewer(items[idx]))
 
-    pool_cls = PublicationThreadPoolExecutor if use_worker_scope else ThreadPoolExecutor
+    pool_cls = PublicationThreadPoolExecutor if use_worker_scope else SteadyThreadPoolExecutor
     with pool_cls(
         max_workers=worker_count,
         thread_name_prefix="owasp-independent-review",

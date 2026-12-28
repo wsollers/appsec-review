@@ -35,6 +35,9 @@ if TYPE_CHECKING:
 
 OOM_GUARD_ENV = "APPSEC_REVIEW_OOM_GUARD"
 REDUCED_CONCURRENCY_ENV = "APPSEC_REVIEW_REDUCED_CONCURRENCY"
+# Set beside it for a retry whose fault had nothing to do with memory; model calls are then only halved.
+RETRY_FAULT_ENV = "APPSEC_REVIEW_RETRY_FAULT"
+RETRY_NOT_MEMORY = "not_memory"
 EFFECTIVE_MEMORY_MAX_BYTES_ENV = "APPSEC_REVIEW_EFFECTIVE_MEMORY_MAX_BYTES"
 OOM_WORKER_PID_ENV = "APPSEC_REVIEW_OOM_WORKER_PID"
 OOM_WORKER_START_METHOD_ENV = "APPSEC_REVIEW_OOM_WORKER_START_METHOD"
@@ -147,6 +150,15 @@ class FaultRecord:
     worker_pgid: int | None = None
     traceback_text: str = ""
 
+    @property
+    def may_be_memory(self) -> bool:
+        """False only when the fault names another cause; a worker that just died may have run out of memory."""
+        if self.cgroup_oom_kill_delta:
+            return True
+        if self.fault_type == "resource_oserror":
+            return f"[Errno {errno.ENOMEM}]" in self.error_summary
+        return self.fault_type != "unit_exception"
+
     def telemetry_details(
         self,
         *,
@@ -187,6 +199,12 @@ def is_reduced_concurrency_enabled(env: Mapping[str, str] | None = None) -> bool
     source = os.environ if env is None else env
     raw = str(source.get(REDUCED_CONCURRENCY_ENV, "")).strip().lower()
     return raw in {"1", "true", "yes", "on"}
+
+
+def is_memory_retry(env: Mapping[str, str] | None = None) -> bool:
+    """Whether this is the retry of a unit whose fault was, or may have been, a lack of memory."""
+    source = os.environ if env is None else env
+    return is_reduced_concurrency_enabled(env) and source.get(RETRY_FAULT_ENV) != RETRY_NOT_MEMORY
 
 
 def in_isolated_worker(env: Mapping[str, str] | None = None) -> bool:
@@ -587,7 +605,7 @@ def apply_child_oom_score_adj(
         return False
 
 
-def retry_environment_overrides(sqlite_tmpdir: Path) -> dict[str, str]:
+def retry_environment_overrides(sqlite_tmpdir: Path, *, memory_fault: bool = True) -> dict[str, str]:
     sqlite_tmpdir.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(sqlite_tmpdir, 0o700)
@@ -595,6 +613,7 @@ def retry_environment_overrides(sqlite_tmpdir: Path) -> dict[str, str]:
         pass
     return {
         REDUCED_CONCURRENCY_ENV: "1",
+        **({} if memory_fault else {RETRY_FAULT_ENV: RETRY_NOT_MEMORY}),
         "OMP_NUM_THREADS": "1",
         "OPENBLAS_NUM_THREADS": "1",
         "MKL_NUM_THREADS": "1",
@@ -1216,7 +1235,7 @@ def execute_with_oom_guard(
 
     # Step C ??? Retry at Reduced Concurrency (attempt_number: 2)
     sqlite_tmpdir = scratch_root / "sqlite_tmp"
-    retry_env = retry_environment_overrides(sqlite_tmpdir)
+    retry_env = retry_environment_overrides(sqlite_tmpdir, memory_fault=fault_1.may_be_memory)
     pipeline.write(
         "EXECUTION_RETRY_STARTED",
         run_id=run_id,
@@ -1802,6 +1821,7 @@ __all__ = [
     "in_isolated_worker",
     "is_fail_closed_exception",
     "is_fail_closed_exit_code",
+    "is_memory_retry",
     "is_reduced_concurrency_enabled",
     "quiesce_for_retry",
     "repair_truncated_gaps_stream",

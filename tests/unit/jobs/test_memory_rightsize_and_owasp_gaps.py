@@ -627,7 +627,7 @@ def test_compose_limits_and_wsl_slices_provisioner_idempotence(tmp_path: Path) -
     assert float(code_loc["cpus"]) == 12.0
     assert code_loc["mem_limit"] == "${APPSEC_REVIEW_CODE_LOCATION_MEMORY:-14g}"
     assert code_loc["memswap_limit"] == "${APPSEC_REVIEW_CODE_LOCATION_MEMORY:-14g}"
-    assert code_loc["pids_limit"] == 3072
+    assert code_loc["pids_limit"] == 12288
 
     def _gib(raw: str) -> float:
         s = str(raw).strip().rpartition(":-")[2].rstrip("}").lower()
@@ -642,7 +642,7 @@ def test_compose_limits_and_wsl_slices_provisioner_idempotence(tmp_path: Path) -
     total_pids = sum(int(svc["pids_limit"]) for svc in services.values())
     assert total_ram_gib == 17.5 and total_ram_gib < 20.0
     assert total_cpus == 14.5 and total_cpus < 16.0
-    assert total_pids < 6400
+    assert total_pids < 16384
 
     unit_dir = tmp_path / "systemd-units"
     script = REPO_ROOT / "scripts" / "configure-wsl-slices.sh"
@@ -668,5 +668,5 @@ def test_compose_limits_and_wsl_slices_provisioner_idempotence(tmp_path: Path) -
     )
     root_slice = (unit_dir / "appsecreview.slice").read_text(encoding="utf-8")
     svc_slice = (unit_dir / "appsecreview-services.slice").read_text(encoding="utf-8")
-    assert "MemoryMax=28G" in root_slice and "CPUQuota=2400%" in root_slice and "TasksMax=12288" in root_slice
-    assert "MemoryMax=20G" in svc_slice and "CPUQuota=1600%" in svc_slice and "TasksMax=6400" in svc_slice
+    assert "MemoryMax=28G" in root_slice and "CPUQuota=2400%" in root_slice and "TasksMax=20480" in root_slice
+    assert "MemoryMax=20G" in svc_slice and "CPUQuota=1600%" in svc_slice and "TasksMax=16384" in svc_slice

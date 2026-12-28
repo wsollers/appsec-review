@@ -175,7 +175,9 @@ services:
     # Per-host tunable; keep it below the services slice (scripts/configure-wsl-slices.sh).
     mem_limit: ${APPSEC_REVIEW_CODE_LOCATION_MEMORY:-14g}
     memswap_limit: ${APPSEC_REVIEW_CODE_LOCATION_MEMORY:-14g}
-    pids_limit: 3072
+    # The application reads this limit and starts no model call that does not fit. It cannot see the services
+    # slice, whose TasksMax (scripts/configure-wsl-slices.sh) must exceed the sum of all limits in this file.
+    pids_limit: 12288
     group_add:
       - "${APPSEC_DOCKER_GID:-0}"
     # The in-container gate (appsec_review.signing.container_self_check) requires this container's own

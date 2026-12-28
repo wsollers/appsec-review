@@ -9,6 +9,7 @@ from enum import Enum
 import subprocess
 
 from appsec_review.runtime.execution_safety import ReviewStopped
+from appsec_review.start_refusal import shows_start_refusal
 
 
 class FailureCategory(str, Enum):
@@ -151,6 +152,28 @@ class CopilotRoutingError(ExecutionContractError):
         if self.code == "unrequested_prompt_budget":
             return "MODEL_PROMPT_BUDGET_REJECTED"
         return None
+
+
+PROCESS_LIMIT = "process_limit"
+
+
+def process_limit_error() -> ProviderError:
+    """The call did not fail: this machine had no room for the process or a thread it needed."""
+    return ProviderError("This machine refused to start another process or thread", code=PROCESS_LIMIT,
+                         retryable=True)
+
+
+def is_start_refusal(error: BaseException | None, _seen: frozenset[int] = frozenset()) -> bool:
+    """Whether a refused process or thread start is what ended the call; a contract failure never is one."""
+    if (error is None or id(error) in _seen
+            or isinstance(error, (ExecutionContractError, ReviewStopped, ModelOutputError))):
+        return False
+    if isinstance(error, ProviderError) and error.code == PROCESS_LIMIT:
+        return True
+    seen = _seen | {id(error)}
+    if isinstance(error, BaseExceptionGroup):
+        return all(is_start_refusal(member, seen) for member in error.exceptions)
+    return shows_start_refusal(error) or is_start_refusal(error.__cause__, seen)
 
 
 def failure_category(error: BaseException) -> FailureCategory:

@@ -22,7 +22,10 @@ from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection, raise_for_soft_cyber_refusal
 from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
 from .untrusted_boundary import sanitize_transport_request
-from .errors import CopilotRoutingError, ExecutionLimit, ModelTimeout, PromptLimitExceeded, ProviderError
+from .errors import (
+    PROCESS_LIMIT, CopilotRoutingError, ExecutionLimit, ModelTimeout, PromptLimitExceeded, ProviderError,
+    is_start_refusal,
+)
 from ._copilot_worker import (
     ConnectionObservation,
     _cleanup_failure,
@@ -549,7 +552,7 @@ async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int
                 limit_output = False
                 call_timeout = timeout_seconds - (time.monotonic() - started)
                 continue
-            if exc.code in {"session_error", "network"}:
+            if exc.code in {"session_error", "network", PROCESS_LIMIT}:
                 taint_current_worker(exc.code)
             if observation.policy_refusal is not None:
                 raise observation.policy_refusal from None
@@ -772,7 +775,10 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                     # _run owns the single cleanup deadline; wait_for could itself wait forever
                     # for a cancellation-resistant abort coroutine.
                     await session.abort()
-                except BaseException:
+                except BaseException as error:
+                    if is_start_refusal(error):
+                        taint_current_worker(PROCESS_LIMIT)  # ends the process, and the turn with it
+                        raise original
                     failure = _cleanup_failure("Copilot session abort failed")
                     original.add_note("Copilot session abort failed")
                     raise original from failure
