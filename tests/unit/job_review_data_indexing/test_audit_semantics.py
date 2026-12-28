@@ -672,3 +672,46 @@ def test_inventory_owasp_permission_is_not_granted_by_available_handoff(tmp_path
     result = build_inventory(inputs)
     assert result["audit"]["status"] == "PASSED"
     assert not any(row["store"] == "owasp" and row["disposition"] == "indexed" for row in result["rows"])
+
+
+def test_lead_state_filters_and_pages_beyond_ten_thousand_leads(tmp_path):
+    run = tmp_path / "2026-11-19-5174"
+    target = tmp_path / "target"
+    target.mkdir()
+    observations = [_entity(EntityKind.TOOL_OBSERVATION, f"obs-{i:05}", {
+        "scanner": "tool-semgrep", "rule_id": "r1", "severity": "HIGH" if i % 2 else "LOW"}) for i in range(10_050)]
+    ids = [row.identity.value for row in observations]
+    leads = [fact(SNAPSHOT, "scanner_correlation", "test/1", {"fact_type": "lead", "key": key}, name="lead",
+                  text="lead", basis="inert fixture", upstream=[], fact_type="lead",
+                  result={"observation_id": key, "suppressed": i < 10_030, "component_id": "app",
+                          "suppression_status": "suppressed" if i < 10_030 else "not_suppressed",
+                          "duplicate_of": ids[0] if i % 1_000 == 7 else None})
+             for i, key in enumerate(ids[:-1])]
+    manifest = run / "data/indices/manifests/test.json"
+    write_manifest(manifest, run_id=run.name, target_snapshot=SNAPSHOT, target_root=target, indexes=[as_identity(row) for row in (
+        _shard(run, "observations", "obs", "job_test", observations),
+        _shard(run, "precomputed", "qs-lead", JOB_ID, leads, producer={"query_set": "scanner_correlation"}))])
+    core = RetrievalCore(tmp_path, run.name, manifest_path=manifest, manifest_sha256=file_sha256(manifest),
+                         limits=RetrievalLimits(timeout_ms=30_000))
+
+    def pages(**filters):
+        found, cursor = [], None
+        while True:
+            page = core.query_observations(cursor=cursor, **filters)
+            found += page["results"]
+            cursor = page["pagination"]["next_cursor"]
+            if cursor is None:
+                return found, page["coverage_gaps"]
+
+    first = core.query_observations(limit=100)
+    assert len(first["results"]) == 100 and first["pagination"]["next_cursor"]
+    assert not any("bound" in gap for gap in first["coverage_gaps"])
+    assert sum(row["lead_state"] is None for row in first["results"]) <= 1
+
+    duplicates, _ = pages(duplicate=True, limit=4)
+    assert [row["identity"] for row in duplicates] == sorted(ids[i] for i in range(7, 10_049, 1_000))
+    assert all(row["lead_state"]["duplicate_of"] == ids[0] for row in duplicates)
+    open_leads, gaps = pages(suppressed=False, limit=8)
+    assert {row["identity"] for row in open_leads} == set(ids[10_030:10_049]) and len(open_leads) == 19
+    assert [row["reported_severity"]["value"] for row in open_leads] == ["high"] * 9 + ["low"] * 10
+    assert any(gap.startswith("1 matching observation(s) have no scanner_correlation lead") for gap in gaps)

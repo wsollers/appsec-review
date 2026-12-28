@@ -3789,43 +3789,36 @@ class RetrievalCore:
             self, self.graph_settings, database=database, seed=seed, symbol=symbol, observation=observation,
             direction=direction, depth=depth, limit=limit, include=include, cursor=cursor, graph_scopes=graph_scopes)
 
-    def _lead_states(self, deadline: float) -> tuple[dict[str, Mapping[str, Any]], list[str]]:
-        """Suppression and duplicate state from the accepted scanner_correlation lead facts."""
-        shards = [shard for shard in self.indexes.get("precomputed", ())
-                  if shard.get("producer", {}).get("query_set") == "scanner_correlation"]
-        if not shards:
-            return {}, ["accepted scanner_correlation lead facts are unavailable: suppression and duplicate "
-                        "state is unknown"]
-        candidate_bound = max(1_000, self.limits.max_results * 100)
-        use_router = self._can_use_router_cache()
-        stamps_list: list[tuple[tuple[str, str, str], tuple[int, ...]]] = []
-        if use_router:
-            for shard in shards:
-                with self._routed_read(shard, deadline, read_rows=False) as (facts, _):
-                    stamps_list.append((_shard_key(shard), facts.stamp))
-            cached_ls = self._router.get_lead_states(tuple(stamps_list), candidate_bound)
-            if cached_ls is not None:
-                return cached_ls[0], list(cached_ls[1])
-        states: dict[str, Mapping[str, Any]] = {}
-        for shard in shards:
+    def _lead_state_shards(self) -> list[Mapping[str, Any]]:
+        return [shard for shard in self.indexes.get("precomputed", ())
+                if shard.get("producer", {}).get("query_set") == "scanner_correlation"]
+
+    def _lead_states(self, shards: Sequence[Mapping[str, Any]], observations: Sequence[str],
+                     deadline: float) -> dict[str, dict[str, Any]]:
+        """Suppression and duplicate state of these observations, from their scanner_correlation lead facts.
+
+        A lead fact's identity is derived from its observation, so each one is read by primary key.
+        """
+        snapshot = self.manifest["target_snapshot"]
+        leads = {LogicalIdentity.derive(EntityKind.PRECOMPUTED_FACT, snapshot, {
+            "query_set": "scanner_correlation", "key": {"fact_type": "lead", "key": observation}}).value: observation
+            for observation in dict.fromkeys(observations)}
+        states: dict[str, dict[str, Any]] = {}
+        wanted = list(leads)
+        for shard in shards if wanted else ():
             with closing(self._database(shard, deadline)) as database:
-                for row in database.execute(
-                        "SELECT payload_json FROM entities WHERE kind='precomputed_fact' "
-                        "AND json_extract(payload_json, '$.fact_type') = 'lead'"):
+                for start in range(0, len(wanted), 500):
                     self._check_deadline(deadline)
-                    if len(states) >= candidate_bound:
-                        bound_gaps = ["scanner lead-state candidate bound exceeded; narrow the observation query"]
-                        if use_router:
-                            self._router.put_lead_states(tuple(stamps_list), candidate_bound, {}, bound_gaps)
-                        return {}, bound_gaps
-                    result = json.loads(row["payload_json"]).get("result") or {}
-                    if isinstance(result.get("observation_id"), str):
-                        states[result["observation_id"]] = {key: result.get(key) for key in (
-                            "suppressed", "suppression_status", "suppression_ids", "duplicate_of", "duplicate_method",
-                            "component_id", "flow_ids")}
-        if use_router:
-            self._router.put_lead_states(tuple(stamps_list), candidate_bound, states, ())
-        return states, []
+                    batch = wanted[start:start + 500]
+                    for row in database.execute(
+                            "SELECT identity, payload_json FROM entities WHERE identity IN "
+                            f"({','.join('?' * len(batch))})", batch):
+                        result = json.loads(row["payload_json"]).get("result") or {}
+                        if result.get("observation_id") == leads[row["identity"]]:
+                            states[leads[row["identity"]]] = {key: result.get(key) for key in (
+                                "suppressed", "suppression_status", "suppression_ids", "duplicate_of",
+                                "duplicate_method", "component_id", "flow_ids")}
+        return states
 
     def query_dfd_controls(self, *, subject: str, view: str = "assessment", limit: int = 20,
                            cursor: str | None = None) -> dict[str, Any]:
@@ -3930,21 +3923,25 @@ class RetrievalCore:
         offset = self._offset(cursor, request_hash)
 
         def operation(deadline: float):
-            found: list[tuple[int, str, dict[str, Any]]] = []
+            # Only sort keys are held for the matches; the records themselves are read for the page.
+            found: list[tuple[int, str, str, int]] = []
             gaps: list[str] = []
-            candidate_bound = max(1_000, self.limits.max_results * 100)
+            candidate_bound = max(1_000, self.limits.max_results * 1_000)
             scanned = 0
             candidates = [item for item in self.indexes.get("observations", ())
                           if shard is None or str(item.get("shard_id")) == shard]
             if not candidates:
                 gaps.append("accepted observation indexes are unavailable" if shard is None
                             else f"observation shard is unavailable: {shard}")
-            states, state_gaps = self._lead_states(deadline)
-            gaps.extend(state_gaps)
-            if (suppressed is not None or duplicate is not None) and state_gaps:
-                return [], gaps + ["suppression/duplicate filters cannot be evaluated; no result is a clean answer"], \
-                    False, offset
-            for identity in candidates:
+            lead_shards = self._lead_state_shards()
+            by_state = suppressed is not None or duplicate is not None
+            if not lead_shards:
+                gaps.append("accepted scanner_correlation lead facts are unavailable: suppression and duplicate "
+                            "state is unknown")
+                if by_state:
+                    return [], gaps + ["suppression/duplicate filters cannot be evaluated; no result is a clean "
+                                       "answer"], False, offset
+            for number, identity in enumerate(candidates):
                 self._check_deadline(deadline)
                 shard_id = str(identity.get("shard_id", "default"))
                 clauses, values = ["e.kind = 'tool_observation'"], []
@@ -3962,8 +3959,8 @@ class RetrievalCore:
                         clauses.append("EXISTS (SELECT 1 FROM relations r WHERE r.source_id = e.identity "
                                        "AND r.kind = ? AND r.target_id = ?)")
                         values.extend((relation, target))
-                sql = ("SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity WHERE " +
-                       " AND ".join(clauses) + " ORDER BY e.identity")
+                sql = ("SELECT e.identity, e.kind, e.payload_json, l.path FROM entities e "
+                       "LEFT JOIN locations l ON l.entity_id=e.identity WHERE " + " AND ".join(clauses))
                 if self._can_use_router_cache():
                     with self._routed_read(identity, deadline, read_rows=False) as (facts, _):
                         prof = self._router.get_profile(
@@ -4000,28 +3997,45 @@ class RetrievalCore:
                         reported = normalize_reported_severity(payload)
                         if severity is not None and reported["value"] != severity:
                             continue
-                        kind = classify(payload)
-                        if observation_class is not None and kind != observation_class:
+                        if observation_class is not None and classify(payload) != observation_class:
                             continue
-                        state = states.get(row["identity"])
-                        if suppressed is not None and (state is None or bool(state.get("suppressed")) != suppressed):
-                            continue
-                        if duplicate is not None and (state is None or bool(state.get("duplicate_of")) != duplicate):
-                            continue
-                        item = self._entity(row, "observations")
-                        item.update(shard_id=shard_id, scanner=scanner_of(payload), rule_id=rule_of(payload),
-                                    observation_class=kind, reported_severity=reported,
-                                    lead_state=dict(state) if state is not None else None,
-                                    authority="tool observation; scanner severity orders review and is not an "
-                                              "adjudicated finding severity")
-                        found.append((SEVERITY_ORDER[reported["value"]], row["identity"], item))
+                        found.append((SEVERITY_ORDER[reported["value"]], row["identity"], shard_id, number))
                     gaps.extend(f"observations/{shard_id}: {row['area']}: {row['status']}: {row['gap']}"
                                 for row in database.execute(
                                     "SELECT area, status, gap FROM coverage WHERE status != 'complete' ORDER BY area"))
                 gaps.extend(f"observations/{shard_id}: {gap}" for gap in identity.get("gaps", ()))
-            found.sort(key=lambda item: (item[0], item[1], item[2]["shard_id"]))
-            page = [item[2] for item in found[offset:offset + limit]]
-            return page, gaps, len(found) > offset + limit, offset
+            if by_state:
+                states = self._lead_states(lead_shards, [match[1] for match in found], deadline)
+                unknown = sum(match[1] not in states for match in found)
+                if unknown:
+                    gaps.append(f"{unknown} matching observation(s) have no scanner_correlation lead; their "
+                                "suppression and duplicate state is unknown and they are not listed")
+                found = [match for match in found if (state := states.get(match[1])) is not None
+                         and (suppressed is None or bool(state.get("suppressed")) == suppressed)
+                         and (duplicate is None or bool(state.get("duplicate_of")) == duplicate)]
+            found.sort()
+            shown = found[offset:offset + limit]
+            if not by_state:
+                states = self._lead_states(lead_shards, [match[1] for match in shown], deadline)
+            items: dict[tuple[str, int], dict[str, Any]] = {}
+            for number in dict.fromkeys(match[3] for match in shown):
+                wanted = [match[1] for match in shown if match[3] == number]
+                with closing(self._database(candidates[number], deadline)) as database:
+                    for row in database.execute(
+                            "SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity "
+                            f"WHERE e.identity IN ({','.join('?' * len(wanted))})", wanted):
+                        self._check_deadline(deadline)
+                        payload = json.loads(row["payload_json"])
+                        item = self._entity(row, "observations")
+                        item.update(shard_id=str(candidates[number].get("shard_id", "default")),
+                                    scanner=scanner_of(payload), rule_id=rule_of(payload),
+                                    observation_class=classify(payload),
+                                    reported_severity=normalize_reported_severity(payload),
+                                    lead_state=states.get(row["identity"]),
+                                    authority="tool observation; scanner severity orders review and is not an "
+                                              "adjudicated finding severity")
+                        items[(row["identity"], number)] = item
+            return [items[(match[1], match[3])] for match in shown], gaps, len(found) > offset + limit, offset
         return self._execute("query_observations", parameters, operation)
 
     @staticmethod

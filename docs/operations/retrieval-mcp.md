@@ -357,7 +357,9 @@ suppression and duplicate state, source-file or artifact identity, and exact pat
 line range. Each result carries the native severity, normalized value, normalization basis and
 rule (`appsec-review/reported-severity/1`) and its lead state. Results order by reported severity
 and are tool observations, never confirmed findings. Non-complete scanner coverage is returned as
-gaps; suppression and duplicate filters need the accepted `scanner_correlation` shard.
+gaps; suppression and duplicate filters need the accepted `scanner_correlation` shard. Lead state is
+read by observation identity for the rows a query needs, so the number of leads in a run is not
+limited. With either filter, observations that have no lead are left out and counted in a gap.
 Seeded Clang-Tidy and Static Analyzer observations add four optional filters: `seed` (`path:line`, a
 ledger location the diagnostic was labelled against), `function` (the IR function holding it),
 `fix_it` (boolean; a fix-it is reported, never applied) and `min_trace_length` (analyzer path steps).
