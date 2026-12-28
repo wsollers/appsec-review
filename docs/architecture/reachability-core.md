@@ -97,6 +97,7 @@ An edge goes from the function that calls to the function that is called; `input
 | `address_taken` | possible | the source takes the address, including a lambda that is stored or passed on |
 | `thread_start_possible` | possible | starts a thread; this is one of several possible functions |
 | `data_table` | possible | the source refers to a table or vtable that holds the function |
+| `binary_call` | possible | only a linked binary says so: see [evidence from binaries](#evidence-from-binaries). `load` writes it, not a producer |
 
 Two more names have a special use. `virtual_call_by_site` is for producers that write one row per possible target: the
 builder stores `virtual_call_single` if the call line has one target and `virtual_call` if it has more.
@@ -243,6 +244,12 @@ Ids are the rank of the key, or of the path, so the same facts give the same fil
 | `unresolved` | `function`, `short` (empty for `pointer` and `thread`), `target`, `file`, `line`, `kind` (`pointer`, `virtual`, `thread`, `template`; NULL for not known), `arguments` (-1 for not known) |
 | `roots` | `function`, `kind`, `basis`, `source`, `detail`, `file`, `line` |
 | `gaps` | `kind`, `function` (-1 for none), `file` (0 for none), `name`, `detail`, `line` (0 for not known) |
+| `evidence` | `id`, `binary`, `binary_sha256`, `symbols_sha256`, `tool`, `tool_version`, `file_sha256`; this table and the next five are for [evidence from binaries](#evidence-from-binaries) |
+| `target_sets` | `id`, `targets` (as in `calls`) |
+| `set_calls` | `function`, `target_set`, `file`, `line`, `via`: the function may call every function of the set |
+| `closed_calls` | the columns of `unresolved` without `short`, and `via` |
+| `lifted_gaps` | `function`, `via` |
+| `not_in_binary` | `function`, `inlined_at` (as `targets`; NULL for not known), `via` |
 
 The code reads only stores of its own `format`. It refuses any other one and says so, because the same rows can mean
 something else to another version. The export stays usable: load it again. A run whose published store has another format
@@ -260,7 +267,8 @@ limit. Two steps turn its results into a store:
 ```text
 python -m appsec_review.reachability export --results RESULTS --source-root SOURCE --database-sha256 SHA \
     --compile-list compile_commands.json --source-archive DATABASE/src.zip --output EXPORT
-python -m appsec_review.reachability load --export EXPORT --build NAME --output STORE [--declared ENTRIES.toml]
+python -m appsec_review.reachability load --export EXPORT --build NAME --output STORE [--declared ENTRIES.toml] \
+    [--evidence BINARY.jsonl ... --binary-of-build SHA256 ...]
 ```
 
 `RESULTS` holds one `QUERY.RESULTSET.csv` per result set and one `QUERY.json` with the `exit_code` per query. Add
@@ -394,6 +402,150 @@ So an export should give names with their parameter types: `shop::PlaceOrder::Ex
 `load --declared FILE` does this for one build. `FILE` is a TOML file with the `[declared_entry_points]` table of the private
 list, and `declared_problems` in the output has the entries that didn't work out.
 
+### Evidence from binaries
+
+Another tool can read the linked binaries of a build with their debug symbols, and find calls and callers that the source
+analysis couldn't. `load` puts these facts into the same store, so every answer uses them. No such tool is part of this package.
+
+```text
+python -m appsec_review.reachability load --export EXPORT --build server --output STORE \
+    --evidence server.jsonl --evidence plugin.jsonl \
+    --binary-of-build SHA256_OF_SERVER --binary-of-build SHA256_OF_PLUGIN
+```
+
+**What evidence may do.** It adds possible calls (`binary_call`). It closes an open call or lifts a function's
+`callers_not_recorded` only if every binary of the build proves it. It never removes a call of the export and never makes
+anything `reachable`. If two sources disagree, all their calls stay, the open call or the gap stays too, and the summary counts it.
+The tool is trusted to be honest about what it doesn't know: a row that says `complete` and isn't can't be detected in general.
+
+#### Format
+
+One file per binary, `appsec-review/program-evidence/1`, one JSON object per line. Function keys are those in the export's
+`functions`. An example for a small server:
+
+```jsonl
+{"schema": "appsec-review/program-evidence/1", "build": "server", "key_version": "k2", "database_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "tool": "example-reader", "tool_version": "1.0", "binary": "bin/server", "binary_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "symbols_sha256": "2222222222222222222222222222222222222222222222222222222222222222"}
+{"kind": "target_set", "set": "void (Message *)", "targets": ["k2|src/chat.cpp:10:6:on_chat(Message *)", "k2|src/move.cpp:12:6:on_move(Message *)"]}
+{"kind": "call_targets", "caller": "k2|src/net.cpp:40:6:dispatch(Message *)", "path": "src/net.cpp", "line": 52, "target_set": "void (Message *)", "complete": true, "certainty": "candidate", "basis": "every address-taken function of this type in this binary"}
+{"kind": "call_targets", "caller": "k2|src/timer.cpp:8:6:tick()", "path": "src/timer.cpp", "line": 11, "targets": ["k2|src/timer.cpp:20:6:save()"], "complete": true, "certainty": "proven", "basis": "the pointer has one constant value"}
+{"kind": "call_targets", "caller": "k2|src/timer.cpp:8:6:tick()", "path": "src/timer.cpp", "line": 14, "targets": ["k2|src/timer.cpp:30:6:log()"], "complete": false, "certainty": "candidate", "basis": "values found in one caller"}
+{"kind": "no_other_callers", "function": "k2|src/admin.cpp:5:6:reset(int)", "references": ["k2|src/admin.cpp:30:6:admin_menu()"], "inlined_at": [], "without_key": 0, "image_gaps": 0, "basis": "all references to the function's address"}
+{"kind": "not_in_binary", "function": "k2|src/old.cpp:3:6:unused()", "inlined_at": null, "basis": "no symbol"}
+{"kind": "end", "rows": 6}
+```
+
+Every field is required, and no other field is allowed.
+
+| Row | Meaning |
+|---|---|
+| header, the first line | `build` as given to `load`; `key_version` and `database_sha256` as in the export's manifest; `binary_sha256` and `symbols_sha256` in lower case, `symbols_sha256` may be `null` |
+| `target_set` | a list that several `call_targets` rows share. It must come before them. `set` is a text or a whole number. |
+| `call_targets` | the functions that calls through a pointer or virtual calls at this caller, `path` and `line` may run: `targets`, or `target_set` with the name of a set |
+| `no_other_callers` | `references`: every function in the binary that calls this function or takes its address. `without_key`: how many references belong to no function with a key, such as one in a table or a vtable. `image_gaps`: how many parts of the binary couldn't be read. `inlined_at`: the functions that hold a copy of its code, `null` if that isn't known |
+| `not_in_binary` | the binary has no code of its own for this function. It is recorded and changes no answer. |
+| `end`, the last line | how many rows are between the header and this one, so that a file that was cut off is noticed |
+
+`complete: true` says that the list has every function that *any* call through a pointer on that line of that caller can run,
+in the whole process. If a target has no key, the row must say `complete: false`. `certainty` is `proven` if the targets come
+from the value of the pointer, and `candidate` if they only fit. Candidates are complete only with the `basis`
+`every address-taken function of this type in this binary`, word for word; with any other they count as not complete.
+
+`basis` names the method, not the place: at most 500 characters, and at most 1,000 different texts per file.
+
+#### The binaries of a build
+
+`--binary-of-build` names every binary that the build consists of, by its SHA-256. **Without this list nothing is
+closed or lifted**, because nobody knows whether another binary calls the function. With it:
+
+- each binary needs a file. If one is missing, nothing is closed or lifted, and a warning says which one. A file for a binary
+  that the list doesn't have is refused.
+- each binary needs its own row for the function or the call. A binary that doesn't have the function says so with
+  `"references": []` in a `no_other_callers` row, and one that doesn't have the call with `"targets": []` and `"complete": true`.
+  `not_in_binary` isn't enough: other code of that binary may still refer to the function.
+- a pointer can come from another binary. For a call with candidates, a binary that doesn't have the call must therefore still list
+  its own address-taken functions of the type. If two binaries give lists that differ, the call stays open with the targets of
+  both.
+
+The list is the operator's statement. A plugin that isn't on it, or that is loaded later, isn't covered.
+
+#### What is refused and what is counted
+
+`load` stops with the file and line, and writes no store, if a file could be about something else or could hide a row:
+
+- another schema, build, key version (such as `k1`) or database; an export that doesn't say its key version
+- a line that isn't JSON; an unknown kind of row; a missing, unknown or wrongly typed field
+- a set that is used before it is defined, or defined twice; no `end` row or a wrong number in it
+- two files for one binary; a file for a binary that isn't on the list; the list without any file
+
+It counts the rest and goes on with less:
+
+| Case | Effect | Count |
+|---|---|---|
+| the caller of a call, or the function of a row, isn't in the export | the row is ignored | `rows_ignored` |
+| a target, a reference or a function in `inlined_at` isn't in the export | the others are added; nothing is closed or lifted | `unknown_keys` |
+| the export has no open call at that place | the calls are added | `call_rows_without_open_call` |
+| the function has no such gap | the calls are added | `functions_without_that_gap` |
+| the row or the rows of all binaries don't prove enough | the calls are added; the call or gap stays | `open_calls_left_open` and `gaps_kept`, by the first reason that applies |
+
+| Reason for an open call | Meaning |
+|---|---|
+| `several_open_calls` | more than one open call on the line, so nobody knows which one the row is about |
+| `not_a_pointer_or_virtual_call` | the start of a thread, or a call in a template |
+| `complete_lists_differ` | two complete lists aren't the same. This is a disagreement. |
+| `not_complete`, `unknown_target`, `candidate_basis` | see above |
+| `binaries_not_listed`, `binary_without_row` | see above |
+| `mixed_certainty` | the binaries don't agree on `certainty` |
+| `no_targets` | every list is empty |
+| `source_call_not_listed` | the export has a target for a pointer call on this line that isn't in the list. This is a disagreement. |
+| `other_calls_on_the_line` | the export has a virtual call on this line that it did resolve |
+
+| Reason for a gap | Meaning |
+|---|---|
+| `listed_twice` | a file has two rows for the function |
+| `without_key`, `image_gaps` | the number isn't 0 |
+| `unknown_reference`, `inlined_copies_unknown` | a key isn't in the export; `inlined_at` is `null` |
+| `binaries_not_listed`, `binary_without_row` | see above |
+| `source_call_not_referenced` | the export has a call to the function that no binary refers to. This is a disagreement. A call that the optimizer removed looks the same, so the gap stays then too. |
+| `target_without_reference` | a `call_targets` row lists the function as a target, but nothing refers to it. This is a disagreement. |
+
+#### In the store and in answers
+
+A closed call isn't in `unresolved` any more. It is in `closed_calls`, and its targets are the only functions that it may run.
+Other calls of the same function or type stay as they were. A target set is stored once, and each call that uses it is one row in
+`set_calls`, so calls and targets are never multiplied. The gaps stay in `gaps`, and `lifted_gaps` says which functions they no
+longer count for.
+
+Each of these has a `via` that names its source, such as
+`bin/server sha256 1111... (example-reader 1.0), candidate: every address-taken function of this type in this binary`. After the
+bracket comes `proven`, `candidate`, `reference`, `inlined copy` or `not in the binary`. If the export has a call from the
+same function to the same target, the export's call is kept and the binary's isn't added.
+
+A `binary_call` is possible, never certain, also if it is `proven`. A path has one only if no path of the same strength does
+without, and `binary_edges` in the answer counts them. `callers_known_from` cites the evidence that lifted the
+gap of the function itself. `not_reachable` can also rest on calls and gaps of other functions that evidence closed, so a report
+that cites it should add the store's `evidence` summary.
+
+`summary` prints that as `evidence`: the binaries with their hashes and tool, `binaries_of_build`, `rows_used`, `edges_added`
+(calls that the export doesn't have), `calls_with_target_set`, `open_calls_closed`, `gaps_lifted`, `disagreements`, the counts
+above, `by_source` (what each `via` changed) and `warnings`.
+
+#### What a binary can't prove
+
+- **Folded functions.** A linker may keep one copy of functions with the same code. A reference to that address may
+  mean any of them. The tool must list it for each of them, and for a call give all of their keys.
+- **Inlined copies.** They run without a call and leave no reference. Only debug symbols show them, and not always. Without them
+  `inlined_at` must be `null`.
+- **Tail calls.** A call at the end of a function can be a jump, and the caller is missing from a call stack. Jumps out of a
+  function count as references.
+- **Jump stubs.** Incremental linking, import tables and long branches put a jump in between. The tool must follow it: a
+  reference to the stub is one to the function.
+- **Patched and exported entries.** An exported function, a hook, a hot patch or a lookup by name at run time (`GetProcAddress`,
+  `dlsym`) needs no reference in any binary. An exported function counts in `without_key`. The rest can't be seen.
+- **Data.** An address in a table, a vtable or relocation belongs to no function, so it counts in `without_key`.
+- **Computed addresses and unread parts.** Code that couldn't be told from data, or that is unpacked or generated at run time,
+  counts in `image_gaps`.
+- **Another build.** Other options, versions or platforms can have other calls. The facts are about these files only.
+
 ## Answers: for consumers
 
 ```python
@@ -432,7 +584,9 @@ per item, in the order of the input. No item is ever left out.
         {"key": "k3", "name": "parse", "path": "net/parse.cpp", "line": 40, "edge": "direct_call", "certain": true, "via": null, "call_path": "net/io.cpp", "call_line": 15}
       ],
       "possible_edges": 0,
-      "assumed_returns": 0
+      "assumed_returns": 0,
+      "binary_edges": 0,
+      "callers_known_from": []
     }
   ]
 }
@@ -440,6 +594,8 @@ per item, in the order of the input. No item is ever left out.
 
 - `path` runs from the root to the function. `edge`, `certain`, `via`, `call_path` and `call_line` describe the step into that
   function. For `input_returned_assumed` the line is where the function calls the one before it.
+- `binary_edges` counts the calls on the path that only a linked binary shows; if it is 0, the source shows every step.
+  `callers_known_from` cites the [evidence](#evidence-from-binaries) that every caller of the function is known.
 - **Every `unknown` has its best path** if one exists. For `input_path_not_shown` it starts at a program root, for
   `caller_not_covered` at the function with the gap (root kind `coverage_gap`). `path` and `root` are `null` if nothing leads
   to the function.
@@ -723,6 +879,17 @@ unresolved calls (about 38,000 functions named `operator()`) and 2,500 gaps:
 | Pairs, 5 first functions with 20 pairs each | 22 | 210 MB |
 | `judge_reachability` with a stand-in for the model, 1,000 items, 1,004 questions asked and 451 not (no source, or not everything fits) | 73 | 270 MB |
 
+Loading evidence from a binary, measured once on a made-up program with 1.3 million functions, 3.5 million direct calls,
+200,000 open pointer calls and 600,000 functions with `callers_not_recorded`, also with a load of about 13:
+
+| Evidence | Load | Peak memory | Store | `summary`, no cache |
+|---|---|---|---|---|
+| none | 49 s | 731 MB | 548 MB | 41 s |
+| 803,000 rows with 3.3 million keys (509 MB), 3,000 target sets for the 200,000 calls | 117 s | 779 MB | 598 MB | 53 s |
+| 800,000 rows with 21.8 million keys (2.3 GB), 100 targets written out for each call | 320 s | 777 MB | 1,013 MB | 63 s |
+
+The peak for the evidence depends on functions, not on rows. No evidence from a real binary was measured.
+
 ## Command line
 
 ```bash
@@ -733,5 +900,6 @@ python -m appsec_review.reachability pairs --store server.sqlite --items pairs.j
 ```
 
 They print the metrics as JSON: functions, edges and roots by kind, answers and reasons, functions without coverage,
-seconds and peak memory per phase, and whether the pass was reused. `summary` also has `functions_by_reason`: how many
+seconds and peak memory per phase, and whether the pass was reused. For a store with
+[evidence from binaries](#evidence-from-binaries), `summary` also has its totals under `evidence`. `summary` also has `functions_by_reason`: how many
 functions of the whole build have each reason, whether or not an item asks about them. One function can have several. The stores are opened read-only.

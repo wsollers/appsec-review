@@ -39,6 +39,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | [Finding-seeded ESBMC bounded analysis](esbmc-bounded-analysis.md) | code intelligence | current |
 | [Evidence completion and remediation](evidence-completion-and-remediation.md) | review inference and guidance | current |
 | [Evidence sources, dataflow precomputation, and model-facing retrieval](evidence-sources-and-dataflow-retrieval.md) | runtime interchange | historical |
+| [The filtered issue stream](filtered-issue-stream.md) | review inference and guidance | current |
 | [Finding metrics](finding-metrics.md) | reporting and metrics | current |
 | [Alias, slice, and type-layout graph modes (design)](graph-alias-slice-layout-modes.md) | code intelligence | historical |
 | [Role-selected review procedures](guidance-procedures.md) | review inference and guidance | current |

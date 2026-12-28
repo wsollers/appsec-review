@@ -140,6 +140,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_inference_security_review` | `accepted_scope` | `appsec-review/inference-review-accepted-scope/1` | current_out | required | reject |
 | `job_inference_security_review` | `claim_ledger` | `appsec-review/ledger-event/1` | current_out | required | reject |
 | `job_inference_security_review` | `independent_club_verification` | `appsec-review/independent-club-verification/1` | current_out | optional | gap |
+| `job_inference_security_review` | `scores_and_findings` | `appsec-review/finding-package/2` | current_out | required | reject |
+| `job_inference_security_review` | `issue_gate` | `appsec-review/issue-gate/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -691,6 +693,16 @@ flowchart LR
   input_schema97["appsec-review/independent-club-verification/1"]
   producer97 --> input97 --> job
   input97 -. schema .-> input_schema97
+  producer98["job_inference_security_review"]
+  input98["scores_and_findings"]
+  input_schema98["appsec-review/finding-package/2"]
+  producer98 --> input98 --> job
+  input98 -. schema .-> input_schema98
+  producer99["job_inference_security_review"]
+  input99["issue_gate"]
+  input_schema99["appsec-review/issue-gate/1"]
+  producer99 --> input99 --> job
+  input99 -. schema .-> input_schema99
   output0["source_only_judgment_summary"]
   output_schema0["appsec-review/source-only-judgment-summary/1"]
   job --> output0

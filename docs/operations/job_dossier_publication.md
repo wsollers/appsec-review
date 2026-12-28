@@ -29,9 +29,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dossier_publication/job.py#L631) |
-| `dossiers` | `dossiers.create` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dossier_publication/job.py#L624) |
-| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dossier_publication/job.py#L289) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dossier_publication/job.py#L635) |
+| `dossiers` | `dossiers.create` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dossier_publication/job.py#L628) |
+| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dossier_publication/job.py#L293) |
 
 ### Accepted input declarations
 
@@ -139,6 +139,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_inference_security_review` | `claim_ledger` | `appsec-review/ledger-event/1` | current_out | required | reject |
 | `job_inference_security_review` | `attack_chains` | `appsec-review/attack-chain-manifest/1` | current_out | optional | gap |
 | `job_inference_security_review` | `scores_and_findings` | `appsec-review/finding-package/2` | current_out | required | reject |
+| `job_inference_security_review` | `independent_club_verification` | `appsec-review/independent-club-verification/1` | current_out | optional | gap |
+| `job_inference_security_review` | `issue_gate` | `appsec-review/issue-gate/1` | current_out | optional | gap |
 | `job_inference_security_review` | `review_audit_metadata` | `appsec-review/review-audit-publication/1` | current_out | optional | gap |
 | `job_inference_security_review` | `review_decision_audit` | `appsec-review/review-audit-manifest/1` | current_out | optional | gap |
 | `job_inference_security_review` | `review_decisions` | `appsec-review/review-decision/1` | current_out | required | reject |
@@ -699,85 +701,95 @@ flowchart LR
   producer101 --> input101 --> job
   input101 -. schema .-> input_schema101
   producer102["job_inference_security_review"]
-  input102["review_audit_metadata"]
-  input_schema102["appsec-review/review-audit-publication/1"]
+  input102["independent_club_verification"]
+  input_schema102["appsec-review/independent-club-verification/1"]
   producer102 --> input102 --> job
   input102 -. schema .-> input_schema102
   producer103["job_inference_security_review"]
-  input103["review_decision_audit"]
-  input_schema103["appsec-review/review-audit-manifest/1"]
+  input103["issue_gate"]
+  input_schema103["appsec-review/issue-gate/1"]
   producer103 --> input103 --> job
   input103 -. schema .-> input_schema103
   producer104["job_inference_security_review"]
-  input104["review_decisions"]
-  input_schema104["appsec-review/review-decision/1"]
+  input104["review_audit_metadata"]
+  input_schema104["appsec-review/review-audit-publication/1"]
   producer104 --> input104 --> job
   input104 -. schema .-> input_schema104
   producer105["job_inference_security_review"]
-  input105["review_verification_coverage"]
-  input_schema105["appsec-review/verification-coverage/1"]
+  input105["review_decision_audit"]
+  input_schema105["appsec-review/review-audit-manifest/1"]
   producer105 --> input105 --> job
   input105 -. schema .-> input_schema105
   producer106["job_inference_security_review"]
-  input106["review_decision_bases"]
-  input_schema106["appsec-review/decision-basis/1"]
+  input106["review_decisions"]
+  input_schema106["appsec-review/review-decision/1"]
   producer106 --> input106 --> job
   input106 -. schema .-> input_schema106
   producer107["job_inference_security_review"]
-  input107["review_audit_continuations"]
-  input_schema107["application/x-ndjson"]
+  input107["review_verification_coverage"]
+  input_schema107["appsec-review/verification-coverage/1"]
   producer107 --> input107 --> job
   input107 -. schema .-> input_schema107
-  producer108["job_poc_generation"]
-  input108["poc_generation_summary"]
-  input_schema108["appsec-review/poc-generation-handoff/2"]
+  producer108["job_inference_security_review"]
+  input108["review_decision_bases"]
+  input_schema108["appsec-review/decision-basis/1"]
   producer108 --> input108 --> job
   input108 -. schema .-> input_schema108
-  producer109["job_poc_generation"]
-  input109["poc_writer_cells"]
-  input_schema109["appsec-review/poc-writer-receipt/1"]
+  producer109["job_inference_security_review"]
+  input109["review_audit_continuations"]
+  input_schema109["application/x-ndjson"]
   producer109 --> input109 --> job
   input109 -. schema .-> input_schema109
   producer110["job_poc_generation"]
-  input110["poc_reproducers"]
-  input_schema110["appsec-review/poc-provenance/2"]
+  input110["poc_generation_summary"]
+  input_schema110["appsec-review/poc-generation-handoff/2"]
   producer110 --> input110 --> job
   input110 -. schema .-> input_schema110
-  producer111["job_remediation_planning"]
-  input111["remediation_planning_summary"]
-  input_schema111["appsec-review/remediation-planning/1"]
+  producer111["job_poc_generation"]
+  input111["poc_writer_cells"]
+  input_schema111["appsec-review/poc-writer-receipt/1"]
   producer111 --> input111 --> job
   input111 -. schema .-> input_schema111
-  producer112["job_remediation_planning"]
-  input112["remediation_proposals"]
-  input_schema112["appsec-review/remediation-plan/1"]
+  producer112["job_poc_generation"]
+  input112["poc_reproducers"]
+  input_schema112["appsec-review/poc-provenance/2"]
   producer112 --> input112 --> job
   input112 -. schema .-> input_schema112
-  producer113["job_remediation_validation"]
-  input113["remediation_validation_summary"]
-  input_schema113["appsec-review/remediation-validations/1"]
+  producer113["job_remediation_planning"]
+  input113["remediation_planning_summary"]
+  input_schema113["appsec-review/remediation-planning/1"]
   producer113 --> input113 --> job
   input113 -. schema .-> input_schema113
-  producer114["job_remediation_validation"]
-  input114["remediation_validation_receipts"]
-  input_schema114["appsec-review/remediation-validation/1"]
+  producer114["job_remediation_planning"]
+  input114["remediation_proposals"]
+  input_schema114["appsec-review/remediation-plan/1"]
   producer114 --> input114 --> job
   input114 -. schema .-> input_schema114
-  producer115["job_lean_finding_verification"]
-  input115["lean_finding_verification_summary"]
-  input_schema115["appsec-review/lean-finding-verification-summary/1"]
+  producer115["job_remediation_validation"]
+  input115["remediation_validation_summary"]
+  input_schema115["appsec-review/remediation-validations/1"]
   producer115 --> input115 --> job
   input115 -. schema .-> input_schema115
-  producer116["job_lean_finding_verification"]
-  input116["lean_finding_results"]
-  input_schema116["appsec-review/lean-finding-result/1"]
+  producer116["job_remediation_validation"]
+  input116["remediation_validation_receipts"]
+  input_schema116["appsec-review/remediation-validation/1"]
   producer116 --> input116 --> job
   input116 -. schema .-> input_schema116
   producer117["job_lean_finding_verification"]
-  input117["lean_finding_witnesses"]
-  input_schema117["appsec-review/lean-counterexample-witness/1"]
+  input117["lean_finding_verification_summary"]
+  input_schema117["appsec-review/lean-finding-verification-summary/1"]
   producer117 --> input117 --> job
   input117 -. schema .-> input_schema117
+  producer118["job_lean_finding_verification"]
+  input118["lean_finding_results"]
+  input_schema118["appsec-review/lean-finding-result/1"]
+  producer118 --> input118 --> job
+  input118 -. schema .-> input_schema118
+  producer119["job_lean_finding_verification"]
+  input119["lean_finding_witnesses"]
+  input_schema119["appsec-review/lean-counterexample-witness/1"]
+  producer119 --> input119 --> job
+  input119 -. schema .-> input_schema119
   output0["dossier_publications"]
   output_schema0["appsec-review/dossier-publication/1"]
   job --> output0

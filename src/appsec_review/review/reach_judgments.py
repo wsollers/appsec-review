@@ -83,6 +83,7 @@ RELATION = {
     "address_taken": "the target's address is taken here",
     "thread_start_possible": "a thread is started here that may run the target",
     "data_table": "a table that holds the target is used here",
+    "binary_call": "the compiled program has a call or a reference here that may run the target",
 }
 OPEN_ORDERS = (POSSIBLE, HANDED_BACK)
 TOKENS = ("input_tokens", "output_tokens")
@@ -808,6 +809,8 @@ class _Step:
         shown = _Evidence(content, self._function(at, a, edge["call_line"]), signatures=[self._signature(at, b)])
         if edge["edge"] in ("virtual_call", "call_by_name"):
             return shown
+        if edge["edge"] == "binary_call" and not edge["call_line"]:
+            shown.whole = False         # the source doesn't show the reference that the binary has
         places, more = self._address_taken(at, b)
         own = self.builds[at].view.function(a)
         places = [(path, line) for path, line in places

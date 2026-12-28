@@ -69,6 +69,10 @@ def main(arguments: list[str] | None = None) -> int:
     command.add_argument("--export", type=Path, required=True)
     command.add_argument("--build", required=True, help="name of the build")
     command.add_argument("--declared", type=Path, help="TOML file whose [declared_entry_points] name functions that get outside data")
+    command.add_argument("--evidence", type=Path, action="append", default=[], metavar="FILE",
+                         help="JSON lines with facts from one linked binary of the build; may be repeated")
+    command.add_argument("--binary-of-build", action="append", default=[], metavar="SHA256",
+                         help="one binary of the build; repeat it for each. Without the whole list evidence only adds possible calls")
     command.add_argument("--windows-paths", action="store_true", help="upper and lower case mean the same file")
     command.add_argument("--output", type=Path, required=True, help="new file")
     command = commands.add_parser("publish", help="make all stores of one database available to the runs that use it")
@@ -96,6 +100,7 @@ def main(arguments: list[str] | None = None) -> int:
         elif options.command == "load":
             metrics = load_export(options.export, options.output, build=options.build,
                                   declared=_declared(options.declared) if options.declared else (),
+                                  evidence=options.evidence, binaries=options.binary_of_build,
                                   windows_paths=options.windows_paths, progress=progress)
         elif options.command == "publish":
             metrics = publish_stores(options.store, database_identity=options.database_identity,

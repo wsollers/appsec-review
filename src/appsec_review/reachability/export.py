@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .declared import declared_roots
+from .evidence import Evidence
 from .store import GAPS, UNRESOLVED, Builder, Edge, Function, Gap, Output, Progress, Root, Unresolved
 from .tables import KEY_VERSION
 
@@ -39,13 +40,19 @@ SOURCES = {"network": "network", "remote": "network", "pipe": "ipc", "ipc": "ipc
 
 def load_export(directory: Path | str, store: Path | str, *, build: str, windows_paths: bool = False,
                 untrusted_sources: Collection[str] = ("network", "ipc", "file"),
-                declared: Iterable[DeclaredEntryPoint] = (), progress: Progress | None = None) -> dict[str, Any]:
-    """``declared``: the functions that the operator listed as receivers of outside data."""
+                declared: Iterable[DeclaredEntryPoint] = (), evidence: Collection[Path | str] = (),
+                binaries: Collection[str] = (), progress: Progress | None = None) -> dict[str, Any]:
+    """``declared``: the functions that the operator listed as receivers of outside data. ``evidence``: files with facts from
+    the linked binaries. ``binaries``: the SHA-256 of every binary of the build, if they are all known."""
     folder = Path(directory)
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     if "schema" in manifest and manifest.get("key_version") != KEY_VERSION:
         raise ValueError(f"the export has function keys of version {manifest.get('key_version')} and this version reads "
                          f"{KEY_VERSION}: run the queries and the export again")
+    if evidence and "schema" not in manifest:
+        raise ValueError("the export doesn't say which version its function keys have, so no evidence can be used with it: "
+                         "run the export again")
+    facts = Evidence(evidence, binaries, build=build, database_sha256=manifest["database_sha256"])
 
     def rows(table: str) -> Iterator[dict[str, Any]]:
         columns = COLUMNS[table]
@@ -99,6 +106,8 @@ def load_export(directory: Path | str, store: Path | str, *, build: str, windows
             builder.add_gaps(found.gaps())
             problems = [{"path": entry.path, "function": entry.function, "reason": reason, "matched": matched}
                         for entry, reason, matched in found.problems]
+        if facts.sources:
+            facts.add(builder)
         return {**builder.finish(complete=manifest.get("complete") is True), "declared_problems": problems}
 
 

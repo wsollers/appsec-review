@@ -48,6 +48,11 @@ Answer = dict[str, Any]
 Located = tuple[list[tuple[int, str]], list[str]]
 
 
+def _handed_back(call: Answer) -> Answer:
+    """The step from a function to its caller. If only a binary shows the call, the step says which one."""
+    return {**call, "edge": "input_returned_assumed", "certain": False, "via": call["via"] if call["edge"] == "binary_call" else None}
+
+
 class View:
     """What one pass says about the functions of one build."""
 
@@ -66,7 +71,8 @@ class View:
             "AND g.function<0 AND g.name=''")}
 
     def edge(self, source: int, target: int, calls_only: bool = False) -> Answer | None:
-        """The strongest edge between two functions, or the unresolved call that has the target's name."""
+        """The strongest edge between two functions, else the unresolved call that has the target's name, else the call whose
+        set of targets has it."""
         found = self.program.edge(source, target, calls_only)
         if found is not None:
             return found
@@ -76,8 +82,8 @@ class View:
             "SELECT p.path,u.line FROM unresolved u JOIN files p ON p.id=u.file WHERE u.function=? AND u.short<>'' AND "
             "(u.short=? OR (u.short GLOB '~*' AND ? GLOB '~*')) ORDER BY u.short<>?,p.path,u.line LIMIT 1",
             (source, short, short, short)).fetchone()
-        return None if row is None else {"edge": "call_by_name", "certain": False, "via": None, "call_path": row[0] or None,
-                                         "call_line": row[1] or None}
+        return self.program.set_edge(source, target) if row is None else {
+            "edge": "call_by_name", "certain": False, "via": None, "call_path": row[0] or None, "call_line": row[1] or None}
 
     def _step(self, source: int, target: int) -> Answer:
         if self.judgments is not None:
@@ -87,7 +93,7 @@ class View:
             return found
         call = self.edge(target, source, True)  # nothing is recorded: the core assumed that input is handed back
         assert call is not None
-        return {**call, "edge": "input_returned_assumed", "certain": False, "via": None}
+        return _handed_back(call)
 
     def _judged_step(self, source: int, target: int, judgments: Judgments) -> Answer:
         """The edge that the sweep followed: a certain one, else a confirmed one, else one without an answer."""
@@ -99,7 +105,7 @@ class View:
         if back is not None and (not found or self.marks[source] & HOLDS):
             runs = True if back["certain"] else judgments.calls.get((b, a))
             both = False if False in (returns, runs) else True if returns and runs else None
-            found.append({**back, "edge": "input_returned_assumed", "certain": False, "via": None, "judged": both})
+            found.append({**_handed_back(back), "judged": both})
         return min(found, key=lambda edge: 0 if edge["certain"] else (True, None, False).index(edge["judged"]) + 1)
 
     def chain(self, number: int) -> list[int]:
@@ -125,6 +131,7 @@ class View:
                 before = at
             root = self.root(chain[0], order)
         possible = [step["edge"] for step in path if step["certain"] is False]
+        binary = sum(step["edge"] == "binary_call" or step["edge"] == "input_returned_assumed" and step["via"] is not None for step in path)
         if order in (POSSIBLE, HANDED_BACK):
             still = [step["edge"].startswith("input_returned") for step in path if step["certain"] is False and not step.get("judged")]
             reasons = ["only_through_possible_calls"] * (False in still) + ["input_return_not_proved"] * (True in still)
@@ -133,7 +140,8 @@ class View:
         result = "unknown" if reasons else "reachable" if order in BASES else "not_reachable"
         return {"result": result, "basis": None if reasons else BASES.get(order),
                 "reasons": reasons, "function": self.function(number), "root": root, "path": path or None,
-                "possible_edges": len(possible), "assumed_returns": possible.count("input_returned_assumed")}
+                "possible_edges": len(possible), "assumed_returns": possible.count("input_returned_assumed"),
+                "binary_edges": binary, "callers_known_from": self.program.lifted_by(number)}
 
     def reasons(self, number: int, order: int, root: Answer | None) -> list[str]:
         if order == PROGRAM:
@@ -183,6 +191,8 @@ class View:
         """
         places = number, f"file {function['path']}", f"name {short_name(function['name'])}"
         found = {kind for place in places for kind in self.program.caller_gaps.get(place, ())}
+        if number in self.program.lifted:
+            found.discard("callers_not_recorded")
         return sorted(found - {"source_file_not_compiled"}) or (self.open_calls if self.pair else []) or ["unresolved_calls"]
 
 
@@ -228,7 +238,7 @@ def locate(program: Program, place: Item) -> Located:
 
 def _nothing(reasons: list[str]) -> Answer:
     return {"result": "unknown", "basis": None, "reasons": reasons, "function": None, "matched": dict.fromkeys(RESULTS, 0),
-            "root": None, "path": None, "possible_edges": 0, "assumed_returns": 0}
+            "root": None, "path": None, "possible_edges": 0, "assumed_returns": 0, "binary_edges": 0, "callers_known_from": []}
 
 
 def _judge_all(judge: Callable[[int], Answer], found: list[tuple[int, str]]) -> Answer:
@@ -373,7 +383,7 @@ def _sweep_pairs(graph: Graph, places: list[tuple[Located, Located]], builds: li
         found = Pass(graph, calls_only=True, wanted={number for _, targets in members for number, _ in targets})
         reached = found.certain(found.start(group, CERTAIN), CERTAIN)
         if not found.done():
-            reached += found.spread(found.step(reached, True, POSSIBLE), POSSIBLE)
+            reached += found.spread(found.step(reached, True, POSSIBLE), POSSIBLE, reached)
         if not found.done():
             for number in group:
                 if program.store.execute("SELECT 1 FROM functions WHERE id=? AND has_body=0", (number,)).fetchone():

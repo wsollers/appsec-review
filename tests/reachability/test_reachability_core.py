@@ -554,7 +554,7 @@ def test_changed_or_foreign_store_is_refused(tmp_path):
         Program(tmp_path / "text")
 
 
-@pytest.mark.parametrize("version", [1, 3])
+@pytest.mark.parametrize("version", [2, 4])
 def test_store_of_another_version_is_refused(tmp_path, monkeypatch, version):
     other = FORMAT.rpartition("/")[0] + f"/{version}"
     with monkeypatch.context() as patch:
@@ -581,7 +581,7 @@ def test_names_in_the_page_are_the_names_in_the_code():
     assert {name.strip("`"): meaning for name, meaning in table("### Reasons\n")} == REASONS
     kinds = table("## Edge kinds\n")
     assert [name.strip("`") for name, _ in kinds] == list(KINDS)
-    assert [meaning for _, meaning in kinds] == ["certain"] * 8 + ["possible"] * 7
+    assert [meaning for _, meaning in kinds] == ["certain"] * 8 + ["possible"] * 8
     assert {name for cell, _ in table("### Roots\n") for name in re.findall(r"`(\w+)`", cell)} == set(ROOTS)
     assert {name.strip("`") for name, _ in table("### Gaps\n")} == set(GAPS) <= set(REASONS)
 

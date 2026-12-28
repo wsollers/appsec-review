@@ -11,13 +11,13 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 import hashlib
-from itertools import chain
+from itertools import chain, islice
 import json
 import os
 from pathlib import Path
 from typing import Any
 
-from .store import (ANY, CODES, CORE_VERSION, GAPS, INPUT, OWN, POINTER, RETURNED, RETURNED_POSSIBLE, Meter, Program, Progress,
+from .store import (ANY, BINARY, CODES, CORE_VERSION, GAPS, INPUT, OWN, POINTER, RETURNED, RETURNED_POSSIBLE, Meter, Program, Progress,
                     numbers, packed, publish, short_name)
 
 NOTHING, DATA, CERTAIN, POSSIBLE, HANDED_BACK, PROGRAM, UNCOVERED, JUDGED, CLOSED = range(9)
@@ -29,7 +29,7 @@ RULES = 3           # raise it when the same store gets another pass, so that ke
 STARTS = ("main", "entry_point", "export")   # without one of these nobody knows where the program starts
 BY_NAME = ("virtual", "template")   # unresolved calls that say what they call, but not of which class
 _ADDRESS_TAKEN = frozenset(CODES[kind] for kind in (
-    "thread_start", "thread_start_possible", "pointer_call", "callback", "address_taken", "data_table"))
+    "thread_start", "thread_start_possible", "pointer_call", "callback", "address_taken", "data_table", "binary_call"))
 _CALLBACK = CODES["callback"]
 _WITH_INPUT = frozenset((DATA, CERTAIN, POSSIBLE, HANDED_BACK, UNCOVERED, JUDGED))
 
@@ -59,6 +59,7 @@ class Graph:
         self.targets = array("I")
         self.begin = array("Q", bytes(8 * (count + 1)))   # first target of each function
         self.middle = array("Q", bytes(8 * count))        # its first possible target
+        self.extra = array("Q", bytes(8 * count))         # its first target that only a binary shows; these come last
         self.returned: dict[int, int] = {}                # number of input_returned edges, which come first
         self.returned_possible: dict[int, int] = {}       # the same after ``middle``
         self.indirect = bytearray(count)                  # its address is taken, so a call through a pointer may run it
@@ -79,6 +80,9 @@ class Graph:
         self.named_targets: list[array[int]] = []           # per name: what it may mean, and who calls it
         self.named_callers: list[array[int]] = []
         self._load_unresolved()
+        self.by_set: dict[int, tuple[int, ...]] = {}        # the same as ``by_name`` for sets of targets from a binary
+        self.from_binaries = "evidence" in program.meta or "binary_call" in program.meta["counts"]["edges"]
+        self._load_sets()
 
     def _load_unresolved(self) -> None:
         store = self.program.store
@@ -98,28 +102,44 @@ class Graph:
             for name, targets in self._named_targets(*call):
                 if targets:
                     groups.setdefault(name, (targets, []))[1].append(sources)
+        self._add_groups(self.by_name, ((targets, parts[0] if len(parts) == 1 else array("I", sorted(set().union(*parts))))
+                                        for targets, parts in groups.values()))
+
+    def _load_sets(self) -> None:
+        store = self.program.store
+        callers: dict[int, array[int]] = {}
+        for number, function in store.execute("SELECT DISTINCT target_set,function FROM set_calls ORDER BY target_set,function"):
+            callers.setdefault(number, array("I")).append(function)
+        self._add_groups(self.by_set, ((numbers(targets), callers[number]) for number, targets in store.execute(
+            "SELECT id,targets FROM target_sets ORDER BY id")))
+        for name in {name for names in self.by_set.values() for name in names}:
+            for target in self.named_targets[name]:
+                self.indirect[target] = 1
+
+    def _add_groups(self, callers_of: dict[int, tuple[int, ...]], groups: Iterable[tuple[array[int], array[int]]]) -> None:
+        """Calls that may run any of some functions: these targets, and their callers."""
         alike: dict[tuple[int, ...], tuple[int, ...]] = {}
-        for at, (targets, parts) in enumerate(groups.values()):
-            sources = parts[0] if len(parts) == 1 else array("I", sorted(set().union(*parts)))
+        for at, (targets, sources) in enumerate(groups, len(self.named_targets)):
             self.named_targets.append(targets)
             self.named_callers.append(sources)
-            for of, functions in ((self.by_name, sources), (self.names_of, targets)):
+            for of, functions in ((callers_of, sources), (self.names_of, targets)):
                 for number in functions:
                     names = (*of.get(number, ()), at)
                     of[number] = alike.setdefault(names, names)
 
     def _load_calls(self, meter: Meter) -> None:
-        begin, middle, targets, indirect = self.begin, self.middle, self.targets, self.indirect
+        begin, middle, extra, targets, indirect = self.begin, self.middle, self.extra, self.targets, self.indirect
         following = 0
         for row, (source, certain, blob, kinds) in enumerate(self.program.store.execute(
                 "SELECT source,certain,targets,kinds FROM calls ORDER BY source"), 1):
             at = len(targets)
             for number in range(following, source + 1):
-                begin[number] = middle[number] = at
+                begin[number] = middle[number] = extra[number] = at
             following = source + 1
             found = numbers(blob)
             targets.extend(found)
             middle[source] = at + certain
+            extra[source] = len(targets) - kinds.count(BINARY)
             if kinds[0] == RETURNED:
                 self.returned[source] = kinds.count(RETURNED)
             if certain < len(kinds):
@@ -135,7 +155,7 @@ class Graph:
             if row % 100_000 == 0:
                 meter.report("load", row)
         for number in range(following, self.count):
-            begin[number] = middle[number] = len(targets)
+            begin[number] = middle[number] = extra[number] = len(targets)
         begin[self.count] = len(targets)
 
     def _load_gaps(self) -> None:
@@ -146,6 +166,9 @@ class Graph:
         self.open_calls: set[str] = set()   # why a call may go to any function whose address is taken
         self.input_facts_missing = False
         store = self.program.store
+        # Something in a binary may take the address of these.
+        for number in (lifted := self.program.lifted):
+            self.indirect[number] = 1
         for kind, function, file, name in store.execute("SELECT DISTINCT kind,function,file,name FROM gaps"):
             effect = GAPS[kind]
             if kind == "source_file_not_compiled":
@@ -155,16 +178,16 @@ class Graph:
             elif effect == POINTER:
                 self.open_calls.add(kind)
             elif name:
-                self.own.update(self.named(short_name(name)))
+                self.own.update(set(self.named(short_name(name))).difference(lifted if kind == "callers_not_recorded" else ()))
             elif function >= 0:
                 if effect == OWN:
-                    self.own.add(function)
+                    self.own.update({function} - lifted)
                 else:
                     self.cut.setdefault(function, set()).add(kind)
             elif effect == ANY or not file:
                 self.anywhere.add(kind)
             else:
-                self.own.update(row[0] for row in store.execute("SELECT id FROM functions WHERE file=?", (file,)))
+                self.own.update({row[0] for row in store.execute("SELECT id FROM functions WHERE file=?", (file,))} - lifted)
 
     def _named_targets(self, kind: str, short: str) -> Iterator[tuple[tuple[str, str], array[int]]]:
         """What a call of this name may run: any class counts, because the store doesn't know the classes.
@@ -262,8 +285,9 @@ class Graph:
                 yield from (caller for caller in self.named_callers[name] if self.unjudged[0][caller])
 
     def called_by_name(self, number: int) -> list[int]:
-        """What calls of the function whose target is only known by name may run."""
-        return sorted(set().union(*(self.named_targets[name] for name in self.by_name.get(number, ()))))
+        """What calls of the function may run whose target is only known by name or as one of a set."""
+        return sorted(set().union(*(self.named_targets[name] for name in (*self.by_name.get(number, ()),
+                                                                          *self.by_set.get(number, ())))))
 
     @cached_property
     def _pointed_at(self) -> dict[int, tuple[int, int]]:
@@ -376,27 +400,31 @@ class Pass:
             self.parent[number] = number
         return fresh
 
-    def step(self, sources: Iterable[int], possible: bool, order: int) -> list[int]:
-        """Visit the certain or the possible targets of ``sources``. The first source of a target becomes its parent."""
+    def step(self, sources: Iterable[int], possible: bool, order: int, binary: bool = False) -> list[int]:
+        """Visit the certain or the possible targets of ``sources``. The first source of a target becomes its parent.
+
+        ``binary``: the possible targets that only a binary shows, instead of the others.
+        """
         graph, seen, parent, targets = self.graph, self.order, self.parent, self.graph.targets
-        if possible:
-            begin, end, shift, returned = graph.middle, graph.begin, 1, graph.returned_possible
+        possible_returns = {} if binary else graph.returned_possible
+        if binary:
+            begin, end, shift, by_name = graph.extra, graph.begin, 1, graph.by_set
+        elif possible:
+            begin, end, shift, by_name = graph.middle, graph.extra, 0, graph.by_name
         else:
-            begin, end, shift, returned = graph.begin, graph.middle, 0, graph.returned
-        by_name = graph.by_name if possible else {}
-        if not self.calls_only:
-            returned = {}
+            begin, end, shift, by_name = graph.begin, graph.middle, 0, {}
+        returned = {} if not self.calls_only else possible_returns if possible else graph.returned
         found = []
         for source in sources:
             low, high = begin[source], end[source + shift]
             if returned:
                 low += returned.get(source, 0)
             elif possible and source in self.no_returns:
-                low += graph.returned_possible.get(source, 0)
+                low += possible_returns.get(source, 0)
             closed = self.no_calls.get(source) if possible else None
             if low < high:
                 if closed:
-                    handed = low if source in self.no_returns else low + graph.returned_possible.get(source, 0)
+                    handed = low if source in self.no_returns else low + possible_returns.get(source, 0)
                     closed = closed.difference(targets[low:handed])
                 for target in targets[low:high]:
                     if not seen[target] and not (closed and target in closed):
@@ -430,14 +458,25 @@ class Pass:
             frontier = self.step(frontier, False, order)
         return visited
 
-    def spread(self, frontier: list[int], order: int) -> list[int]:
-        """Everything behind certain and possible edges; the fewest possible edges first."""
+    def spread(self, frontier: list[int], order: int, before: Iterable[int] = ()) -> list[int]:
+        """Everything behind certain and possible edges; the fewest possible edges first.
+
+        Calls that only a binary shows are followed when nothing else is left, also from the functions in ``before``. So a
+        path has such a call only if there is no path of this order without one.
+        """
         visited: list[int] = []
-        while frontier and not self.done():
-            level = self.certain(frontier, order)
-            visited += level
-            frontier = self.step(level, True, order)
-        return visited
+        at = 0
+        while True:
+            while frontier and not self.done():
+                level = self.certain(frontier, order)
+                visited += level
+                frontier = self.step(level, True, order)
+            if not self.graph.from_binaries or self.done():
+                return visited
+            frontier = self.step(chain(before, islice(visited, at, None)), True, order, binary=True)
+            if not frontier:
+                return visited
+            before, at = (), len(visited)
 
     def judged(self, frontier: list[int], facts: Facts) -> list[int]:
         """Everything behind certain edges and steps that a model confirmed; the fewest confirmed steps first."""
@@ -600,7 +639,7 @@ def run(graph: Graph, meter: Meter, judgments: Judgments | None = None) -> Sweep
         reached = found.certain(sorted(holders), CERTAIN)
         if facts is not None:
             reached += found.judged(reached, facts)
-        reached += found.spread(found.step(reached, True, POSSIBLE), POSSIBLE)
+        reached += found.spread(found.step(reached, True, POSSIBLE), POSSIBLE, reached)
     with meter.phase("sweep_handed_back"):
         if holders:
             climbed = found.hand_back(holders + found.receivers(reached), graph.callers() if facts is None else graph.reverse)
