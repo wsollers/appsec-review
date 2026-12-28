@@ -10,7 +10,7 @@ import pytest
 
 from appsec_review.interchange import GAP_SCHEMA, GapCode
 from appsec_review.threat_model.contract import (
-    Basis, EvidenceRecord, FactKind, InputState, Interaction, LaneResult, Limits, canonical,
+    AuthProof, Basis, EvidenceRecord, FactKind, InputState, Interaction, LaneResult, Limits, canonical,
 )
 from appsec_review.threat_model.lanes.interactions import _callee_interaction, interactions
 from appsec_review.threat_model.view import CallArgument
@@ -55,6 +55,9 @@ class FakeRules:
 
     def languages_for_callee(self, name: str) -> tuple[str, ...]:
         return ("c", "cpp")
+
+    def proof_for_callee(self, name: str) -> AuthProof:
+        return AuthProof.IDENTITY
 
 
 def _scope(build_unit_id: str | None = "unit-server", component_id: str | None = "component-net") -> dict[str, Any]:

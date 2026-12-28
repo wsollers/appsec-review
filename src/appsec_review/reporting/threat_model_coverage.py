@@ -86,7 +86,7 @@ _UNKNOWN_KINDS: Mapping[str, tuple[str, str]] = {
     "deployment_not_described": (UNAVAILABLE, "How the system is deployed is not described"),
     "evidence_request_unserved": (UNAVAILABLE, "Evidence that was asked for but not delivered"),
     "no_element_established": (NOT_LOCATED, "No program could be established from the accepted inputs"),
-    "authentication_not_located": (NOT_LOCATED, "Programs for which no authentication code was located"),
+    "authentication_not_located": (NOT_LOCATED, "Programs for which no check of who the user is was recognised"),
     "datastore_unidentified": (NOT_LOCATED, "Data stores that could not be identified"),
     "citation_unresolved": (NOT_LOCATED, "Source references that could not be found"),
     "runtime_role_unknown": (OPEN, "Programs whose role at run time is not known"),

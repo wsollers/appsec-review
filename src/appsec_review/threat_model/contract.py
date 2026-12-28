@@ -183,6 +183,13 @@ class AssetSensitivity(StrEnum):
     UNCLASSIFIED = "unclassified"
 
 
+class AuthProof(StrEnum):
+    """What a place that checks the other side shows about it. Only ``IDENTITY`` says who the user is."""
+    IDENTITY = "identity"
+    SHARED_KEY = "shared_key"
+    PEER_CERTIFICATE = "peer_certificate"
+
+
 class SecurityProperty(StrEnum):
     CONFIDENTIALITY = "confidentiality"
     INTEGRITY = "integrity"
@@ -426,6 +433,7 @@ class Fact:
       compiled the file: the CodeQL scope ids of the builds whose code has these lines
       (``contained``), does not have them (``excluded``) or may have them (``unknown``, scope id to
       reason). ``proven`` is the part of ``contained`` a CodeQL fact shows.
+      ``proves`` (an ``AuthProof``) is present on an ``auth_verify`` that does not check who the user is.
     - asset hint: ``build_presence`` is a tuple of the same records, one per distinct answer for the
       cited places, each with its ``path``.
     """

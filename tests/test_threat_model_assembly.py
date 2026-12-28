@@ -1072,3 +1072,25 @@ def test_the_same_asset_seen_twice_is_one_asset_unless_its_owner_is_unknown() ->
     assert sorted((len(asset.held_by), len(asset.evidence)) for asset in records) == [(0, 1), (0, 2), (1, 2)]
     (held,) = [asset for asset in records if asset.held_by]
     assert held.sensitivity is AssetSensitivity.CONFIDENTIAL
+
+
+def test_a_shared_key_check_is_not_taken_for_a_check_of_the_user() -> None:
+    server = process("server")
+    receive = site(Interaction.NETWORK_RECEIVE, "server/net.c", 40, source_class="remote")
+    login = site(Interaction.AUTH_VERIFY, "server/login.c", 7)
+    shared_key = site(Interaction.AUTH_VERIFY, "server/tls.c", 9)
+    shared_key = replace(shared_key, attributes={**shared_key.attributes, "proves": "shared_key"})
+
+    def outcome(*sites: Fact) -> tuple[Any, list[str], list[str]]:
+        assembly = built(server, receive, *sites)
+        flow = next(item for item in assembly.flows if item.interaction is Interaction.AUTH_VERIFY)
+        return (flow, [item.statement for item in assembly.unknowns
+                       if item.kind is UnknownKind.AUTHENTICATION_NOT_LOCATED],
+                [role.name for role in assembly.roles if role.name.startswith("Authenticated caller")])
+
+    flow, open_questions, authenticated = outcome(shared_key)
+    assert flow.attributes["proves"] == ("shared_key",) and "not who the user is" in flow.data
+    assert len(open_questions) == 1 and "tied to a user account is not located" in open_questions[0]
+    assert not authenticated
+    flow, open_questions, authenticated = outcome(shared_key, login)
+    assert flow.attributes["proves"] == ("identity", "shared_key") and not open_questions and authenticated

@@ -258,7 +258,7 @@ Maps evidence to a closed interaction vocabulary:
 | `environment_read` / `argument_read` | graph `environment`, `argv` sources |
 | `local_ipc` | graph `ipc` sources |
 | `privilege_change` | prioritization `privilege_shift` |
-| `auth_verify` | calls that check somebody's identity, such as `pam_authenticate`, `LogonUser`, `AcceptSecurityContext`, `BeginAuthSession` and `jwt_decode` |
+| `auth_verify` | calls that check somebody's identity, such as `pam_authenticate`, `LogonUser`, `AcceptSecurityContext`, `BeginAuthSession` and `jwt_decode`; and calls that check only a shared key or a certificate (see below) |
 | `secret_read` | calls that read a stored key or credential, such as `CredRead`, `CryptUnprotectData` and `PEM_read_PrivateKey` |
 
 A call that only encrypts, hashes or computes a checksum has no interaction of its own: it is not
@@ -285,8 +285,18 @@ as it is and the unknown says so.
 
 A program that signs in to somebody else's service (`InitializeSecurityContext`, an LDAP bind, a game
 platform login) counts as `network_connect`, not `auth_verify`: it proves its own identity and
-checks nobody's. When the authentication piece has no `auth_verify` site, its summary says so and
-a gap is recorded.
+checks nobody's.
+
+Some `auth_verify` calls do not check who the user is. The catalog marks them with `proves`:
+`shared_key` for the server-side pre-shared-key callbacks of the public TLS libraries (such as
+`SSL_CTX_set_psk_server_callback`), which show only that the client holds the key, and
+`peer_certificate` for a program's own certificate check (`SSL_CTX_set_cert_verify_callback`). The flow
+and the mitigation say which it is. Such a call does not make a caller an "authenticated caller", and
+the question where a connection is tied to a user account stays open. `SSL_CTX_set_verify` is not in
+the catalog: the same call switches the check on or off, and the evidence does not hold its arguments.
+
+When the authentication piece has no place that checks who the user is, its summary says so and a gap
+is recorded. The catalog knows only the calls it lists, so this does not mean there is none.
 
 When a data flow carries input to an operation that has no interaction, the input is placed at the
 flow's entry point, where it arrives, and not at the operation where the flow ends. A flow whose entry

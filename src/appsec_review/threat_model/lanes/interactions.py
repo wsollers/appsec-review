@@ -61,7 +61,7 @@ from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.threat_model import view as views
 from appsec_review.threat_model.contract import (
-    BASIS_PRECEDENCE, Basis, EvidenceRecord, EvidenceRef, Fact, FactKind, InputLedgerRow, Interaction, LaneResult,
+    BASIS_PRECEDENCE, AuthProof, Basis, EvidenceRecord, EvidenceRef, Fact, FactKind, InputLedgerRow, Interaction, LaneResult,
     Limits, MitigationState, Stride, canonical, canonical_sha256, cite, merge_evidence, strongest,
 )
 from appsec_review.threat_model.reference import language_matches
@@ -139,6 +139,8 @@ class InteractionRules(Protocol):
     def interaction_for_callee(self, name: str) -> Interaction | None: ...
 
     def languages_for_callee(self, name: str) -> tuple[str, ...]: ...
+
+    def proof_for_callee(self, name: str) -> AuthProof: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -758,6 +760,25 @@ def _graph_mitigation(
     )
 
 
+_PROOF_SUMMARIES: Mapping[AuthProof, str] = {
+    AuthProof.IDENTITY: "Authentication/token verification ({callee}) observed at {place}",
+    # the subject comes first: readers may see only the start of the text
+    AuthProof.SHARED_KEY: "Shows that the client holds the shared key, not who the user is: {callee} at {place}",
+    AuthProof.PEER_CERTIFICATE: "Own certificate check, its outcome and who the user is not established: {callee} at "
+                                "{place}",
+}
+
+
+def _with_proof(candidate: _Candidate, rules: InteractionRules) -> _Candidate:
+    """The candidate, marked when the call it stands for checks something other than who the user is."""
+    if candidate.interaction is not Interaction.AUTH_VERIFY:
+        return candidate
+    called = _callee_interaction(_text(candidate.attributes.get("callee")), None, rules)
+    proof = rules.proof_for_callee(called[1]) if called is not None else AuthProof.IDENTITY
+    return candidate if proof is AuthProof.IDENTITY else replace(
+        candidate, attributes={**candidate.attributes, "proves": proof.value})
+
+
 def _auth_mitigation(candidate: _Candidate) -> _MitigationCandidate:
     attrs = candidate.attributes
     path = _text(attrs.get("path"))
@@ -767,6 +788,7 @@ def _auth_mitigation(candidate: _Candidate) -> _MitigationCandidate:
     symbol = _text(attrs.get("enclosing_symbol")) or callee
     owner = component_id or path or candidate.reference.entity_id
     locator_or_id = candidate.reference.locator or candidate.reference.entity_id
+    proof = AuthProof(attrs.get("proves", AuthProof.IDENTITY))
     return _MitigationCandidate(
         native_identity=("code_guard", owner, callee, locator_or_id),
         name=f"auth_verification {path or owner}:{candidate.start_line}",
@@ -774,13 +796,14 @@ def _auth_mitigation(candidate: _Candidate) -> _MitigationCandidate:
         attributes={
             "source": "code_analysis",
             "state_hint": MitigationState.EVIDENCE_FOUND.value,
-            "mitigation_kind": "auth_verification",
+            "mitigation_kind": "auth_verification" if proof is AuthProof.IDENTITY else f"{proof.value}_check",
             "component_id": component_id,
             "build_unit_id": build_unit_id,
             "path": path,
             "symbol": symbol,
-            "stride_hints": (Stride.SPOOFING.value, Stride.ELEVATION_OF_PRIVILEGE.value),
-            "summary": f"Authentication/token verification ({callee}) observed at {path or owner}:{candidate.start_line}",
+            "stride_hints": ((Stride.SPOOFING.value, Stride.ELEVATION_OF_PRIVILEGE.value)
+                             if proof is AuthProof.IDENTITY else (Stride.SPOOFING.value,)),
+            "summary": _PROOF_SUMMARIES[proof].format(callee=callee, place=f"{path or owner}:{candidate.start_line}"),
         },
     )
 
@@ -1141,7 +1164,7 @@ def interactions(
             unit_id=unit_id, scope_id="graph.declared_entry"))
 
     gaps.extend(_repeated_gaps(not_established, unit_id=unit_id))
-    candidates = _join_same_call(candidates)
+    candidates = [_with_proof(item, rules) for item in _join_same_call(candidates)]
     for candidate in candidates:
         if candidate.interaction is Interaction.AUTH_VERIFY:
             mitigation_candidates.append(_auth_mitigation(candidate))

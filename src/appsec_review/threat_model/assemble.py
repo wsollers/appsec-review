@@ -65,8 +65,8 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model.contract import (
     BASIS_PRECEDENCE, Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState,
-    Basis, Boundary, BoundaryKind, Element, ElementKind, EntryPoint, EvidenceRef, Fact, FactKind, Flow, Interaction,
-    LaneResult, Limits, NameBasis, Role, RoleKind, SecurityProperty, SystemPiece, TrustLevel, Unknown, UnknownKind,
+    AuthProof, Basis, Boundary, BoundaryKind, Element, ElementKind, EntryPoint, EvidenceRef, Fact, FactKind, Flow,
+    Interaction, LaneResult, Limits, NameBasis, Role, RoleKind, SecurityProperty, SystemPiece, TrustLevel, Unknown, UnknownKind,
     canonical, element_id, merge_evidence, strongest, unknown,
 )
 from appsec_review.threat_model.reference import Reference
@@ -309,6 +309,15 @@ _SUBSYSTEM_TITLES: Mapping[str, str] = {
 }
 _SUBSYSTEM_ORDER: tuple[str, ...] = (*(key for key, _, _ in _SUBSYSTEM_BUCKETS), "core_logic")
 _GLUE_STEMS = frozenset({"main", "init", "app", "bootstrap", "cli", "config", "env", "common", "types"})
+_PROOF_FLOW_DATA: Mapping[AuthProof, str] = {
+    AuthProof.IDENTITY: "Caller credential verification",
+    AuthProof.SHARED_KEY: "Check that the client holds a shared key (not who the user is)",
+    AuthProof.PEER_CERTIFICATE: "Check of the other side's certificate (not who the user is)",
+}
+_PROOF_NAMES: Mapping[AuthProof, str] = {
+    AuthProof.SHARED_KEY: "a key that clients must share",
+    AuthProof.PEER_CERTIFICATE: "the other side's certificate",
+}
 _HIGH_LEVEL_FLOW_DATA: Mapping[Interaction, str] = {
     Interaction.NETWORK_LISTEN: "Inbound listener binding",
     Interaction.NETWORK_RECEIVE: "Inbound network payload",
@@ -316,7 +325,7 @@ _HIGH_LEVEL_FLOW_DATA: Mapping[Interaction, str] = {
     Interaction.RPC_HANDLE: "Inbound RPC request payload",
     Interaction.NETWORK_CONNECT: "Outbound peer connection",
     Interaction.NETWORK_SEND: "Outbound network response",
-    Interaction.AUTH_VERIFY: "Caller credential verification",
+    Interaction.AUTH_VERIFY: _PROOF_FLOW_DATA[AuthProof.IDENTITY],
     Interaction.SECRET_READ: "Secret and key material read",
     Interaction.DESERIALIZE: "Structured payload deserialization",
     Interaction.FILE_READ: "Local file and archive read",
@@ -414,6 +423,7 @@ class _Site:
     basis: Basis
     evidence: tuple[EvidenceRef, ...]
     scope_id: str | None = None
+    proof: AuthProof = AuthProof.IDENTITY  # what an ``auth_verify`` shows about the other side
     presence: Mapping[str, Any] | None = None  # which captured builds have the lines; None: no build read the file
 
 
@@ -562,7 +572,8 @@ def _sites(facts: Sequence[Fact], limit: int) -> list[_Site]:
                            comp, read("source_class"), read("enclosing_symbol"),
                            strongest(*(fact.basis for fact in group)),
                            bounded_evidence((item for fact in group for item in fact.evidence), limit),
-                           scope if isinstance(scope, str) else None, read("build_presence")))
+                           scope if isinstance(scope, str) else None, AuthProof(read("proves", AuthProof.IDENTITY)),
+                           read("build_presence")))
     return sites
 
 
@@ -1310,6 +1321,12 @@ def _store_matches_interaction(peer: _NamedPeer, interaction: Interaction) -> bo
     return False
 
 
+def auth_proofs(flows: Iterable[Flow]) -> frozenset[AuthProof]:
+    """What the ``auth_verify`` places behind these flows show about the other side."""
+    return frozenset(AuthProof(item) for flow in flows if flow.interaction is Interaction.AUTH_VERIFY
+                     for item in flow.attributes.get("proves", (AuthProof.IDENTITY,)))
+
+
 def _ext_matches_interaction(peer: _NamedPeer, interaction: Interaction) -> bool:
     et = peer.subtype
     if interaction is Interaction.AUTH_VERIFY:
@@ -1387,6 +1404,13 @@ def _flow(crossing: _Crossing, limits: Limits) -> Flow:
     identity = element_id("flow", {"process": crossing.process, "peer": crossing.peer,
                                    "interaction": crossing.interaction.value})
     inbound = crossing.direction == INBOUND
+    data, attributes = crossing.flow_data, {"direction": crossing.direction, "site_count": len(crossing.sites),
+                                            "ownership": max(crossing.ownership, key=OWNERSHIP.index)}
+    if crossing.interaction is Interaction.AUTH_VERIFY:
+        proofs = sorted({site.proof for site in crossing.sites})
+        if proofs != [AuthProof.IDENTITY]:
+            data = "; ".join(_PROOF_FLOW_DATA[proof] for proof in proofs)
+            attributes["proves"] = tuple(proof.value for proof in proofs)
     crosses_list: list[str] = []
     if crossing.boundary_id is not None:
         crosses_list.append(crossing.boundary_id)
@@ -1399,9 +1423,7 @@ def _flow(crossing: _Crossing, limits: Limits) -> Flow:
                 crossing.interaction, strongest(*(site.basis for site in crossing.sites)),
                 bounded_evidence((item for site in crossing.sites for item in site.evidence),
                                  limits.max_evidence_refs_per_element),
-                tuple(sorted(set(crosses_list))), crossing.flow_data,
-                {"direction": crossing.direction, "site_count": len(crossing.sites),
-                 "ownership": max(crossing.ownership, key=OWNERSHIP.index)})
+                tuple(sorted(set(crosses_list))), data, attributes)
 
 
 def _bounded(records: list[Any], limit: int, bound: str, unit_id: str, gaps: list[Mapping[str, Any]], *,
@@ -1596,7 +1618,8 @@ def _build_assets(
 
     for proc in sorted((e for e in elements_by_id.values() if e.kind is ElementKind.PROCESS), key=lambda e: e.id):
         touching = flows_by_elem.get(proc.id, ())
-        auth_flows = [f for f in touching if f.interaction in {Interaction.AUTH_VERIFY, Interaction.SECRET_READ}]
+        auth_flows = [f for f in touching if f.interaction is Interaction.SECRET_READ
+                      or auth_proofs((f,)) & {AuthProof.IDENTITY, AuthProof.SHARED_KEY}]
         if auth_flows:
             aid = element_id("asset", {"derived": "credentials", "process": proc.id})
             files[aid] = frozenset().union(*(files[f.id] for f in auth_flows))
@@ -1754,7 +1777,7 @@ def _build_roles(
         if not proc_eps:
             continue
         proc_flows = flows_by_proc.get(proc.id, ())
-        has_auth = any(f.interaction is Interaction.AUTH_VERIFY for f in proc_flows)
+        has_auth = AuthProof.IDENTITY in auth_proofs(proc_flows)
         net_eps = [
             ep for ep in proc_eps
             if ep.interaction in {
@@ -1848,7 +1871,7 @@ def _build_roles(
     for proc in sorted((e for e in elements_by_id.values() if e.kind is ElementKind.PROCESS), key=lambda e: e.id):
         proc_eps = eps_by_proc.get(proc.id, ())
         proc_flows = flows_by_proc.get(proc.id, ())
-        has_auth = any(f.interaction is Interaction.AUTH_VERIFY for f in proc_flows)
+        has_auth = AuthProof.IDENTITY in auth_proofs(proc_flows)
         non_auth_net = [
             ep for ep in proc_eps
             if ep.interaction in {Interaction.NETWORK_RECEIVE, Interaction.HTTP_REQUEST_HANDLE, Interaction.RPC_HANDLE}
@@ -2297,6 +2320,7 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             matched_exts = sorted(
                 (p for p in named_exts.values()
                  if _ext_matches_interaction(p, site.interaction) and _speaks_for(p, site.path)
+                 and (site.proof is AuthProof.IDENTITY or p.subtype != "idp")
                  and _peer_matches_process(p, proc_elem, proc_thing, all_proc_comps)),
                 key=lambda p: p.element.id,
             )
@@ -2606,11 +2630,12 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             unknowns.append(unknown(UnknownKind.PROTOCOL_UNKNOWN,
                                     f"which protocol {name} speaks on the network is not established",
                                     subject_ids=subject, would_resolve=RESOLVE_DEPLOYMENT))
-            if not any(
-                f.interaction is Interaction.AUTH_VERIFY and process.id in (f.source, f.target)
-                for f in flows
-            ):
+            proofs = auth_proofs(f for f in flows if process.id in (f.source, f.target))
+            if AuthProof.IDENTITY not in proofs:
+                checked = " and ".join(_PROOF_NAMES[proof] for proof in sorted(proofs))
                 unknowns.append(unknown(UnknownKind.AUTHENTICATION_NOT_LOCATED,
+                                        f"code of {name} sets up a check of {checked}; where a connection is tied to a "
+                                        "user account is not located" if proofs else
                                         f"where {name} authenticates a network peer is not located",
                                         subject_ids=subject, would_resolve=RESOLVE_INTERACTIONS))
     if not elements:
