@@ -391,6 +391,12 @@ The three view bounds live next to the package bounds:
    replaced by `<redacted:n chars>`, indentation, names and call structure kept (a multi-line span is replaced line
    by line), so the model can reason about where the credential is used but never sees it. Residual: the typed
    retrieval tools (`read_excerpt`, locators) read the file themselves and are not redacted by this rule.
+   Outside a flagged line, in messages, reports and agent text, a source path or a code symbol is not a credential
+   just because it is long and holds digits. A path with a known file suffix keeps its readable segments (either
+   separator, with or without a line number), and only a segment that reads as random characters or matches a known
+   key pattern is hidden. No knowledge of the target is needed. A field that holds a path by contract goes through
+   `redact_path_field`, which skips the prose rules. A random segment shorter than about 16 characters inside a
+   path cannot always be told from a name.
    Without an accepted `scanner_correlation` shard, duplicate state is recomputed with
    `build_scanner_correlation`, suppression is `unknown`, and a `partial` gap is recorded. When
    the shard is present, its lead facts must cover exactly the accepted source-SAST

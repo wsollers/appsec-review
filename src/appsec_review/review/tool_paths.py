@@ -16,7 +16,7 @@ from itertools import zip_longest
 from pathlib import PurePosixPath
 from typing import Any
 
-from appsec_review.review.secret_redaction import redact_message
+from appsec_review.review.secret_redaction import redact_message, redact_path_field
 
 TOOL_PATH_RULE = "appsec-review/package-tool-path/1"
 MAX_PATHS_PER_LEAD = 2
@@ -59,7 +59,7 @@ def _unconfirmed_name(location: Mapping[str, Any]) -> str | None:
         if isinstance(value, str):
             name = PurePosixPath(value.replace("\\", "/")).name
             if name:
-                return redact_message(name, bound=MAX_FILE_NAME)
+                return redact_path_field(name)[:MAX_FILE_NAME]
     return None
 
 

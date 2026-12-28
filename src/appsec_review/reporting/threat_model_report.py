@@ -19,7 +19,10 @@ import re
 from typing import Any, Mapping, Sequence
 
 from appsec_review.jobs.engineering_contracts import THREAT_MODEL_REPORT_SCHEMA
-from appsec_review.reporting.detailed_finding_report import sanitize_report_text as _base_sanitize_report_text
+from appsec_review.reporting.detailed_finding_report import (
+    sanitize_report_path,
+    sanitize_report_text as _base_sanitize_report_text,
+)
 from appsec_review.reporting.html import render_html
 from appsec_review.reporting.latex import (
     DEFAULT_HEAD_LABEL,
@@ -275,7 +278,7 @@ def _clean_locator(raw_loc: Any) -> str:
         return ""
     # Strip trailing @<file_sha256> and #b<start>-<end> byte span for concise human-readable display.
     head = re.sub(r"(?:#b\d+-\d+)?@[a-f0-9]{64}$", "", txt)
-    return sanitize_report_text(head, code=True, max_len=120)
+    return sanitize_report_path(head, max_len=120)
 
 
 def _evidence_locator_map(evidence_doc: Mapping[str, Any]) -> dict[str, str]:
@@ -301,10 +304,10 @@ def _evidence_locator_map(evidence_doc: Mapping[str, Any]) -> dict[str, str]:
             path = _text(locator.get("path") or locator.get("file") or locator.get("uri"))
             line = locator.get("start_line") or locator.get("line")
             if path and isinstance(line, int) and line > 0:
-                locators[ref_id] = sanitize_report_text(f"{path}:{line}", code=True, max_len=120)
+                locators[ref_id] = sanitize_report_path(f"{path}:{line}", max_len=120)
                 continue
             if path:
-                locators[ref_id] = sanitize_report_text(path, code=True, max_len=120)
+                locators[ref_id] = sanitize_report_path(path, max_len=120)
                 continue
         loc_str = _text(item.get("path") or item.get("entity_id") or item.get("detail"))
         if loc_str:
