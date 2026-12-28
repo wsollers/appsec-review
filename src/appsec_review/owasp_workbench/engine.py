@@ -15,6 +15,7 @@ from appsec_review.start_refusal import SteadyThreadPoolExecutor
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
+from .batching import without_location
 from .call_context import CallContext
 from .guidance import assign, load_registry
 from .standards import StandardCatalog, control_records, digest
@@ -36,6 +37,15 @@ APPLICABILITY_OUTCOMES = {
 RESULT_STATUSES = {"satisfied", "not_satisfied", "cannot_verify", "not_assessed"}
 def _hash(value: Any) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
+
+
+def package_identity(package: Mapping[str, Any]) -> str:
+    """The id of a package's content, which is the same whichever attempt built it."""
+    content = {key: value for key, value in package.items()
+               if key not in {"package_id", "guidance", "guidance_by_role"}}
+    if "retrieval_manifest" in content:
+        content["retrieval_manifest"] = without_location(content["retrieval_manifest"])
+    return f"package-{_hash(content)[:24]}"
 
 
 def _citation_valid(citation: Mapping[str, Any]) -> bool:
@@ -710,7 +720,7 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
                     "records are reachable only through expansion by identity")
         if call_context is not None:
             call_context.attach(package)
-        package["package_id"] = f"package-{_hash(package)[:24]}"
+        package["package_id"] = package_identity(package)
         packages.append(package)
     return tuple(packages)
 

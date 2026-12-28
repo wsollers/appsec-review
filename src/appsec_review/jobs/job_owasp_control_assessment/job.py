@@ -115,6 +115,7 @@ from appsec_review.owasp_workbench.engine import (
     MAX_OPEN_BATCHES,
     UNRESOLVED_OUTCOMES,
     batch_requires_independent_review,
+    package_identity,
     review_batches,
 )
 from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_inputs
@@ -1405,8 +1406,7 @@ def scope_package_context(
         return dict(package)
     updated = {**package, "routing_context": scoped_rc, "graph_context": scoped_gc}
     if "package_id" in updated:
-        id_basis = {k: v for k, v in updated.items() if k not in {"package_id", "guidance", "guidance_by_role"}}
-        updated["package_id"] = f"package-{hashlib.sha256(canonical_json(id_basis)).hexdigest()[:24]}"
+        updated["package_id"] = package_identity(updated)
     return updated
 
 
