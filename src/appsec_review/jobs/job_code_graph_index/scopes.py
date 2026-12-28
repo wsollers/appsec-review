@@ -236,6 +236,7 @@ def load_codeql_inputs(run_root: Path, source_fingerprint: str) -> dict[str, Any
                 break
     plan = read_bound(plan_identity, "plan")
     plan_scopes = {str(item["scope_id"]): item for item in plan.get("scopes", ())}
+    plan_scopes.update(_replay_fallback_scopes(index, plan_scopes))
     exported = {str(item.get("scope_id")) for item in index.get("exports", ())
                 if item.get("export_status") == SUCCEEDED}
     built = [item for scope_id, item in plan_scopes.items() if scope_id in exported and _native_scope(item)]
@@ -284,6 +285,26 @@ def load_codeql_inputs(run_root: Path, source_fingerprint: str) -> dict[str, Any
     status_sha = file_sha256(status_file) if status_file.is_file() else accepted.sha256
     return {"handoff": {"path": accepted.path, "sha256": status_sha},
             "scopes": sorted(records, key=lambda item: item["scope_id"])}
+
+
+def _replay_fallback_scopes(index: Mapping[str, Any], planned: Mapping[str, Mapping[str, Any]]
+                            ) -> dict[str, Mapping[str, Any]]:
+    """Source-only C# scopes the CodeQL job added for planned build scopes whose replay failed.
+
+    The plan is written before any build is replayed, so it cannot name them. They may hold only files
+    that a planned C# build scope holds, with the same digest.
+    """
+    built = {(str(item["path"]), str(item["sha256"])) for scope in planned.values()
+             if scope.get("language") == "csharp" and scope.get("mode") == "manual" for item in scope.get("files", ())}
+    added: dict[str, Mapping[str, Any]] = {}
+    for scope in index.get("fallback_scopes", ()):
+        files = {(str(item["path"]), str(item["sha256"])) for item in scope.get("files", ())}
+        scope_id = str(scope.get("scope_id") or "")
+        if (not scope_id or scope_id in planned or scope.get("language") != "csharp" or scope.get("mode") != "none"
+                or not files or not files <= built):
+            raise IntegrityError(f"CodeQL fallback scope {scope_id or '<unnamed>'} does not match the accepted plan")
+        added[scope_id] = scope
+    return added
 
 
 def verify_exports(run_root: Path, record: Mapping[str, Any], settings: GraphSettings) -> dict[str, Any]:

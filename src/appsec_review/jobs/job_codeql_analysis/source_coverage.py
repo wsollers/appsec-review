@@ -30,7 +30,7 @@ COMPILE_COMMANDS = "captured compile commands"
 COMPILER_INPUTS = "captured compiler inputs"
 SOURCE_FILES = "accepted source files"
 
-_ARCHIVE_NAME = "src.zip"
+ARCHIVE_NAME = "src.zip"
 _DATABASE_YML_NAME = "codeql-database.yml"
 _DATABASE_YML_MAX_BYTES = 64 * 1024
 _ARCHIVE_WORKSPACE = "scratch/workspace/"
@@ -153,7 +153,7 @@ def _archive_prefixes(*raw_prefixes: str | None) -> tuple[str, ...]:
 
 
 def _archive_stream(database: Path) -> BinaryIO:
-    descriptor = os.open(database / _ARCHIVE_NAME, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(database / ARCHIVE_NAME, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
                          | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
     return os.fdopen(descriptor, "rb")
 

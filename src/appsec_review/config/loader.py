@@ -1906,12 +1906,14 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                         keys.add(f"jobs.job_source_history_analysis.settings.filters.{cat}")
                 elif job_id == "job_codeql_analysis":
                     allowed_cql = {"external_databases", "export_queries", "windows_analysis",
-                                   "minimum_codeql_query_level", *_CODEQL_TUNING_INT_KEYS}
+                                   "minimum_codeql_query_level", "csharp_source_fallback",
+                                   "csharp_threat_models",
+                                   *_CODEQL_TUNING_INT_KEYS}
                     if not isinstance(jset, Mapping) or not jset or (set(jset) - allowed_cql):
                         raise ValueError(
                             "local exclusions [jobs.job_codeql_analysis.settings] may set only external_databases, "
-                            "export_queries, windows_analysis, minimum_codeql_query_level, and "
-                            "timeout/thread/RAM bounds"
+                            "export_queries, windows_analysis, minimum_codeql_query_level, "
+                            "csharp_source_fallback, csharp_threat_models, and timeout/thread/RAM bounds"
                         )
                     if "external_databases" in jset:
                         _validate_codeql_external_databases(jset["external_databases"])
@@ -1924,6 +1926,15 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                         from appsec_review.codeql.query_policy import parse_level
                         parse_level(jset["minimum_codeql_query_level"])
                         keys.add("jobs.job_codeql_analysis.settings.minimum_codeql_query_level")
+                    if "csharp_source_fallback" in jset:
+                        if type(jset["csharp_source_fallback"]) is not bool:
+                            raise ValueError(
+                                "jobs.job_codeql_analysis.settings.csharp_source_fallback must be a boolean")
+                        keys.add("jobs.job_codeql_analysis.settings.csharp_source_fallback")
+                    if "csharp_threat_models" in jset:
+                        from appsec_review.codeql.query_policy import parse_threat_models
+                        parse_threat_models(jset["csharp_threat_models"])
+                        keys.add("jobs.job_codeql_analysis.settings.csharp_threat_models")
                     for tk in sorted(set(jset) & _CODEQL_TUNING_INT_KEYS):
                         tv = jset[tk]
                         if type(tv) is not int or tv <= 0:
@@ -2098,6 +2109,10 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                         jsettings["windows_analysis"] = copy.deepcopy(dict(job_in["settings"]["windows_analysis"]))
                     if "minimum_codeql_query_level" in job_in["settings"]:
                         jsettings["minimum_codeql_query_level"] = job_in["settings"]["minimum_codeql_query_level"]
+                    if "csharp_source_fallback" in job_in["settings"]:
+                        jsettings["csharp_source_fallback"] = job_in["settings"]["csharp_source_fallback"]
+                    if "csharp_threat_models" in job_in["settings"]:
+                        jsettings["csharp_threat_models"] = list(job_in["settings"]["csharp_threat_models"])
                     for tk in set(job_in["settings"]) & _CODEQL_TUNING_INT_KEYS:
                         jsettings[tk] = job_in["settings"][tk]
                     if "export_queries" in job_in["settings"]:

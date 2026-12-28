@@ -40,6 +40,22 @@ SOURCE_SUFFIXES = frozenset({
     ".cs", ".rb", ".php", ".swift", ".sh",
 })
 SEI_CERT_SOURCE = C_CPP_SOURCE | {".java"}
+# C-family source that neither Semgrep nor OpenGrep is given; its files are counted in a coverage gap.
+C_FAMILY_UNSUPPORTED_SOURCE = MappingProxyType({
+    **dict.fromkeys((".c++", ".cp", ".cppm", ".h++", ".hp", ".inl", ".ipp", ".ixx", ".tcc", ".tpp", ".txx"), "C++"),
+    **dict.fromkeys((".inc", ".def"), "C/C++ include or definition"), **dict.fromkeys((".i", ".ii"), "preprocessed C/C++"),
+    **dict.fromkeys((".cu", ".cuh"), "CUDA"), **dict.fromkeys((".m", ".mm"), "Objective-C"),
+})
+# The same for all program source that Semgrep is not given.
+SEMGREP_UNSUPPORTED_SOURCE = MappingProxyType({
+    **C_FAMILY_UNSUPPORTED_SOURCE, ".pyw": "Python", ".pyx": "Cython",
+    **dict.fromkeys((".mjs", ".cjs"), "JavaScript"), **dict.fromkeys((".mts", ".cts"), "TypeScript"),
+    **dict.fromkeys((".cshtml", ".razor"), "Razor"), **dict.fromkeys((".aspx", ".ascx", ".ashx", ".asmx"), "ASP.NET"),
+    **dict.fromkeys((".ps1", ".psm1"), "PowerShell"), **dict.fromkeys((".bat", ".cmd"), "Windows batch"),
+    **dict.fromkeys((".pl", ".pm"), "Perl"), **dict.fromkeys((".bash", ".ksh", ".zsh"), "Shell"),
+    ".kts": "Kotlin", ".vb": "Visual Basic", ".fs": "F#", ".vue": "Vue", ".svelte": "Svelte", ".jsp": "JSP",
+    ".scala": "Scala", ".groovy": "Groovy", ".phtml": "PHP", ".lua": "Lua", ".dart": "Dart",
+})
 IAC_SUFFIXES = frozenset({".tf", ".tfvars", ".hcl"})
 CHECKOV_CONFIG_SUFFIXES = frozenset({
     *IAC_SUFFIXES, ".json", ".yml", ".yaml", ".template", ".bicep", ".bicepparam",

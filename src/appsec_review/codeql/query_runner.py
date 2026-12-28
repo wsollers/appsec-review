@@ -157,7 +157,8 @@ def _resolve_queries(codeql: str, suite: str, *, cwd: Path, environment: dict[st
 
 def select_queries(argv: Sequence[str], *, cwd: Path, environment: dict[str, str] | None, policy: ModuleType,
                    document: Mapping[str, Any]) -> tuple[list[str], int]:
-    """Narrow a ``database analyze`` command to the rules the policy keeps, and record the others."""
+    """Narrow a ``database analyze`` command to the rules the policy keeps, record the others, and add
+    the policy's threat models."""
     argv = list(argv)
     paths = _resolve_queries(argv[0], argv[4], cwd=cwd, environment=environment)
     if not paths:
@@ -176,13 +177,16 @@ def select_queries(argv: Sequence[str], *, cwd: Path, environment: dict[str, str
     output = Path(argv[argv.index("--output") + 1])
     (output.parent / policy.SELECTION_NAME).write_text(
         json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
+    argv.extend(f"--threat-model={name}" for name in document.get("threat_models", ()))
     return argv, len(keep)
 
 
 def _interpret(argv: Sequence[str], *, finished: Sequence[str], cwd: Path,
                environment: dict[str, str]) -> tuple[list[str], int]:
     """Write SARIF for the finished queries only. ``interpret-results`` never evaluates a query."""
-    codeql, database, suite, options = argv[0], argv[3], argv[4], list(argv[5:])
+    codeql, database, suite = argv[0], argv[3], argv[4]
+    # The threat model matters only while a query is evaluated.
+    options = [option for option in argv[5:] if not option.startswith("--threat-model=")]
     paths = _resolve_queries(codeql, suite, cwd=cwd, environment=environment)
     results = Path(database) / "results"
     written = [key for key in finished if (results / f"{key}.bqrs").is_file()

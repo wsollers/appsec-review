@@ -115,10 +115,11 @@ def test_rules_left_out_are_neither_run_nor_interpreted(tmp_path) -> None:
 
 def test_a_stuck_query_interprets_only_the_selected_rules(tmp_path) -> None:
     packs = _pack(tmp_path)
-    policy = query_policy.build_policy("LOW", "cpp", {"cpp": [{**LOOP["cpp"][0], "id": "cpp/cert/one"}]})
+    policy = query_policy.build_policy("LOW", "cpp", {"cpp": [{**LOOP["cpp"][0], "id": "cpp/cert/one"}]}, ["file"])
     output = _analyze(tmp_path, QUERIES[:2], packs=packs, policy=policy)
     command = json.loads((tmp_path / "interpreted.json").read_text())
     assert command[command.index("--") + 2:] == [f"{packs}/{QUERIES[1]}"]
+    assert "--threat-model=file" not in command, "interpret-results refuses the option"
     record = query_runner.load_unfinished(output.parent / query_runner.UNFINISHED_NAME)
     assert (record["expected_query_count"], record["unfinished"]) == (2, ["rules/C-CPP/Loop"])
 
@@ -162,9 +163,11 @@ def test_the_staged_runner_applies_the_policy_with_either_image_runner(tmp_path,
                                         document=keywords["document"])[0]))
     arguments = ["--stall-seconds", "1", "--stop-after-seconds", "1", "query"]
     assert query_runner.main(arguments) == 2 and not ran, "a missing policy must not run everything"
-    (staged / query_policy.POLICY_NAME).write_text(json.dumps(query_policy.build_policy("HIGH", "cpp", LOOP)))
+    (staged / query_policy.POLICY_NAME).write_text(json.dumps(
+        query_policy.build_policy("HIGH", "cpp", LOOP, ["stdin", "file"])))
     assert query_runner.main(arguments) == 0
     assert [item["query"] for item in json.loads(Path(ran[0][4]).read_text())] == [f"{packs}/{QUERIES[0]}"]
+    assert ran[0][-2:] == ["--threat-model=file", "--threat-model=stdin"]
 
 
 def test_the_time_limit_stops_a_set_before_the_container_is_killed() -> None:

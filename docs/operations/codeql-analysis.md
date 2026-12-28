@@ -73,8 +73,9 @@ the build capability; it selects `source` only for a declared source/no-build ca
 `SKIPPED_NA`, and missing extractors, replayable commands, toolchains, databases, SARIF, or required
 evidence remain `GAP`. The planner reconciles all accepted C/C++, Go, Java/Kotlin and C# source
 identities against receipt-backed scopes and decisions. Files without a matching receipt retain
-an explicit missing-build-inventory decision and gap (or `SKIPPED_POLICY` when disabled), never an
-implicit buildless/autobuild scope.
+an explicit missing-build-inventory decision and gap (or `SKIPPED_POLICY` when disabled). They never
+get an autobuild scope. Only C# has a fallback without a build, and it is an explicit decision (see
+[C# without a build](#c-without-a-build)).
 Any `GAP` decision, retained plan/publication gap, failed scope or incomplete export makes
 `acceptance.publish_handoff` and the job `COMPLETED_WITH_GAPS`, including plan-only Visual Basic,
 F# and Swift coverage gaps. Zero observations or zero runnable scopes do not erase missing coverage.
@@ -93,6 +94,57 @@ Visual Basic and F# are not implied by C# coverage. PHP and raw WebAssembly are 
 the live pinned runtime reports the Ruby extractor and the locked official Ruby query pack; a
 missing extractor or pack is a coverage gap, never clean Ruby coverage.
 
+### C# without a build
+
+`build` stays the first choice for C#. With `settings.csharp_source_fallback = true` (the default), the
+C# files that no usable build covers are put in one source-only scope: executor mode `none`, CodeQL
+`--build-mode=none`. Files of a successful build stay in their build scope, and no file is in two scopes.
+
+- `plan.json` has the decision `source:csharp` and, under `source_fallbacks`, the file count, the reasons
+  (for example no matching build receipt) and the image. The published summary repeats `source_fallbacks`.
+- The database and each query result carry a gap: the results come from source-only extraction, package,
+  framework and generated-code references may be unresolved, and missing results are not evidence of
+  safety. For example, SQL queries through an unresolved database library are not reported.
+- With the [Windows analysis container](#windows-analysis-container) on, the scope runs there. Its image has the
+  .NET runtime, and the library types of .NET, ASP.NET Core and .NET Framework 4.8.
+- On other hosts it runs in the runtime of the `dotnet` build image, because the extractor needs `dotnet`. If that
+  image has no pinned ID, or the declared component releases are missing, the files stay a gap. This image has
+  no .NET Framework types: SQL injection through `System.Data.SqlClient` is then not found.
+- The container has no network. The extractor tries a package restore for each project; a failed restore
+  is not an error, and the references of that project stay unresolved.
+- If the build replay of a C# scope fails, times out or captures no source file, a second source-only scope takes
+  exactly its files, except files that another C# scope has in a finished database. The plan is written before
+  the replay, so this scope is not in `plan.json`: `source_fallbacks` in the published summary has its reason and
+  the replaced scope IDs, and `graph-exports.json` lists it under `fallback_scopes`. With
+  `csharp_source_fallback = false`, a failed C# replay stops the review as for the other languages.
+- A failed extraction is a gap that counts the files as not assessed. It does not stop the other scopes.
+- A failed or timed-out query set, or graph export, on a source-only scope is a gap with the scope and the file
+  count. The results of the other query sets are kept. The same holds for results that are malformed or, after
+  reduction, still over their limits. Every other fault stops the review: a link or a replaced file in the
+  output, an export whose hash differs from its manifest, a changed target snapshot, a fault of the container or
+  its volumes, and any error the job does not know. Every query failure on a built scope also stops it.
+- The same rule holds for the database step and for a build replay with a fallback. Only a non-zero exit, a
+  timeout or an extraction that captured no file is a gap or starts the fallback.
+- A Windows analysis image built before the .NET runtime was added fails with a gap that says to rebuild it. The
+  scope does not move to the Linux image.
+- A review without builds (`no_build`) keeps C# as `SKIPPED_POLICY`, because the package restore evaluates the
+  target's project files.
+
+### Threat models for C#
+
+CodeQL's default threat model covers remote input only. `settings.csharp_threat_models` names the CodeQL threat
+models that the C# queries add to it, for built and source-only scopes. The default is `["file"]`: programs often
+open files that other people made. The command line, environment and registry are not sources, so a
+command-line tool can have no results although it passes its arguments to a shell.
+
+- Allowed values are `local` and its parts `commandargs`, `database`, `environment`, `file`, `stdin` and
+  `windows-registry`. An empty list keeps remote input only.
+- The added models are in the query policy of each C# result and in the identity of its query checkpoint. Other
+  languages keep their arguments and identities.
+- CodeQL 2.27.0 knows `File`, `FileInfo` and `FileStream` as file sources, but not `new StreamReader(path)`.
+- The setting is not written to the frozen configuration of a run unless it is configured, so sealed jobs stay
+  reusable. If `job_codeql_analysis` runs again, only its C# queries are new work.
+
 ## Runtime and checkpoints
 
 The licensed base image is operator-provided. No proprietary payload is committed. The configured
@@ -106,7 +158,7 @@ fail explicitly. Required image layering uses the separately configured
 be replaced by an uncustomized base image. A derived image layers that payload onto each accepted build image and runs as a distinct non-root
 user on Docker's bridge network so manual builds can restore declared dependencies,
 read-only root filesystem, dropped capabilities, bounded memory/CPU/PIDs, and bounded head/tail
-logs. Builds need that egress until a dependency proxy is hosted (see [TODO](../TODO.md)).
+logs. The source-only C# scope has no network. Builds need that egress until a dependency proxy is hosted (see [TODO](../TODO.md)).
 
 The runtime `/tmp` tmpfs is `noexec`, except for a database replay that runs Gradle (a `gradle` or
 `gradlew` launcher, or a recorded `GRADLE_USER_HOME`). The accepted build environment keeps the
@@ -842,6 +894,8 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.export_queries.compile_ram_mb` | `8192` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.compile_threads` | `8` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.compile_timeout_seconds` | `3600` | execution | positive integer; exact parser/cross-field bounds† |
+| `settings.csharp_source_fallback` | `true` (not in the base recipe) | coverage | boolean |
+| `settings.csharp_threat_models` | `["file"]` (not in the base recipe) | coverage | list of CodeQL [threat models](#threat-models-for-c) |
 | `settings.export_queries.max_bytes` | `268435456` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.row_limit` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.timeout_seconds` | `7200` | coverage | positive integer; exact parser/cross-field bounds† |

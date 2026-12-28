@@ -77,6 +77,27 @@ def test_a_record_made_under_another_policy_is_refused(tmp_path) -> None:
             policy.load_selection(path, other)
 
 
+def test_threat_models_reach_the_policy_the_record_and_the_summary_of_a_language_that_has_them(tmp_path) -> None:
+    plain, local = policy.build_policy("HIGH", "csharp", RULES), policy.build_policy("HIGH", "csharp", RULES, ["file"])
+    assert local == {**plain, "threat_models": ["file"]} and "threat_models" not in plain
+    with pytest.raises(ValueError, match="threat models must be a list"):
+        policy.build_policy("HIGH", "csharp", RULES, ["remote"])
+    path = tmp_path / policy.SELECTION_NAME
+    path.write_text(policy.json.dumps(policy.select([], local)[1]))
+    assert policy.scope_summary(policy.load_selection(path, local))["threat_models"] == ["file"]
+    with pytest.raises(ValueError, match="does not match"):
+        policy.load_selection(path, plain)
+
+
+@pytest.mark.parametrize("language", ["cpp", "csharp", "java", "javascript", "python"])
+def test_only_csharp_analysis_gets_the_configured_threat_models(tmp_path, monkeypatch, language) -> None:
+    seen: list[tuple] = []
+    monkeypatch.setattr(codeql_job.query_policy, "build_policy", lambda *a: seen.append(a[1:2] + a[3:]) or {})
+    settings = SimpleNamespace(minimum_codeql_query_level="HIGH", csharp_threat_models=("file",))
+    codeql_job._scope_query_policy(settings, language)
+    assert seen == [(language, ("file",) if language == "csharp" else ())]
+
+
 def test_the_policy_is_part_of_the_query_identity() -> None:
     settings = SimpleNamespace(result_limit=1, sarif_bytes_limit=1, max_paths=1, threads=1, ram_mb=1)
     profile = {"query_id": "q", "kind": "default", "query_pack": "p", "query_pack_version": "1",

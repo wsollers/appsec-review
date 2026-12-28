@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 import hashlib
 import inspect
@@ -11,6 +12,8 @@ from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping
 import xml.etree.ElementTree as ET
 
+import yaml
+
 from appsec_review import blint_report
 from appsec_review.config.cppcheck import CppcheckProfile, parse_cppcheck_profile
 from appsec_review.jobs.job_tree_sitter_ast.model import (
@@ -20,7 +23,7 @@ from appsec_review.jobs.job_tree_sitter_ast.model import (
 from appsec_review.provenance import json_selector, xml_selector
 from appsec_review.storage import canonical_json
 from appsec_review.tool_inputs import (
-    C_CPP_SOURCE, NATIVE_BINARIES, SEI_CERT_SOURCE, SOURCE_SUFFIXES,
+    C_CPP_SOURCE, C_FAMILY_UNSUPPORTED_SOURCE, NATIVE_BINARIES, SEI_CERT_SOURCE, SEMGREP_UNSUPPORTED_SOURCE, SOURCE_SUFFIXES,
     semgrep_skip_not_applicable, shellcheck_unsupported_dialect, supports_path,
 )
 
@@ -173,7 +176,20 @@ def _all_source(catalog: ScanCatalog) -> Applicability:
         and not is_vendor_source_path(path, disposition=item.get("disposition") if isinstance(item, Mapping) else None),
     )
     return Applicability(bool(paths), f"catalog contains {len(paths)} source input(s)" if paths else
-                         "target catalog contains no supported source files", paths, "source_files")
+                         "target catalog contains no supported source files", paths, "source_files",
+                         _unsupported_source_gaps(catalog, "tool-semgrep", SEMGREP_UNSUPPORTED_SOURCE))
+
+
+def _unsupported_source_gaps(catalog: ScanCatalog, tool_id: str, languages: Mapping[str, str]) -> tuple[str, ...]:
+    """One gap per language whose cataloged source files the tool is not given because of their file type."""
+    files: dict[str, Counter[str]] = {}
+    for item in catalog.files:
+        suffix = PurePosixPath(str(item["path"])).suffix.lower()
+        language = languages.get(suffix)
+        if language and not is_vendor_source_path(str(item["path"]), disposition=item.get("disposition")):
+            files.setdefault(language, Counter())[suffix] += 1
+    return tuple(f"{sum(counts.values())} {language} file(s) ({', '.join(sorted(counts))}) were not given to "
+                 f"{tool_id} and were not assessed by it" for language, counts in sorted(files.items()))
 
 
 def _sei_cert_source(catalog: ScanCatalog) -> Applicability:
@@ -190,7 +206,8 @@ def _sei_cert_source(catalog: ScanCatalog) -> Applicability:
     gaps = (f"SEI CERT rule pack has no Kotlin rules; {len(kotlin)} Kotlin file(s) are outside its scope",) if kotlin else ()
     return Applicability(bool(paths), f"catalog contains {len(paths)} C, C++, or Java input(s)" if paths else
                          "target catalog contains no C, C++, or Java source for the SEI CERT rule pack",
-                         paths, "source_files", gaps)
+                         paths, "source_files",
+                         (*gaps, *_unsupported_source_gaps(catalog, "tool-opengrep", C_FAMILY_UNSUPPORTED_SOURCE)))
 
 
 def _gitleaks(catalog: ScanCatalog) -> Applicability:
@@ -1502,6 +1519,52 @@ def semgrep_unscanned_inputs(payload: bytes, given: Iterable[str], rule_language
         return ([f"engine did not scan {len(gaps)} given input(s) whose language has configured rules: {sample}"],
                 skipped)
     return [], skipped
+
+
+def semgrep_scanned_inputs(payload: bytes, relative: Callable[[str], str]) -> frozenset[str]:
+    """Inputs that Semgrep/OpenGrep reports as read (``paths.scanned``)."""
+    document = _json(payload)
+    paths = document.get("paths") if isinstance(document, Mapping) else None
+    scanned = paths.get("scanned") if isinstance(paths, Mapping) else None
+    return frozenset(relative(str(item)) for item in scanned) if isinstance(scanned, list) else frozenset()
+
+
+def semgrep_language_gaps(tool_id: str, given: Mapping[str, str | None], read: Iterable[str],
+                          rule_files: Iterable[Path]) -> list[str]:
+    """One gap per language that no loaded rule above ``INFO`` severity names.
+
+    ``given`` maps each selected input to its cataloged language. Rules for every file type
+    (``generic``, ``regex``) are not rules for a language and are not counted.
+    """
+    files: dict[frozenset[str], list[str]] = {}
+    for path in given:
+        names = SEMGREP_SUFFIX_LANGUAGES.get(PurePosixPath(path).suffix.lower())
+        if names:
+            files.setdefault(names, []).append(path)
+    if not files:
+        return []
+    rules: list[tuple[frozenset[str], bool]] = []
+    try:
+        for rule_file in rule_files:
+            for rule in yaml.safe_load(rule_file.read_text(encoding="utf-8"))["rules"]:
+                rules.append((frozenset(str(name).lower() for name in rule["languages"]),
+                              str(rule["severity"]).upper() == "INFO"))
+    except (OSError, UnicodeError, yaml.YAMLError, KeyError, TypeError) as exc:
+        return [f"{tool_id} rule coverage per language is unknown: a loaded rule file could not be read "
+                f"({type(exc).__name__})"]
+    read = set(read)
+    gaps: list[str] = []
+    for names, paths in sorted(files.items(), key=lambda item: sorted(item[0])):
+        informational = [info for languages, info in rules if languages & names]
+        if not all(informational):
+            continue
+        language = given[paths[0]] or sorted(names)[0]
+        have = (f"only {len(informational)} informational review-signal rule(s) and no security rule"
+                if informational else "no rule")
+        gaps.append(f"{language} was not assessed by {tool_id}: the loaded rule packs have {have} for it; "
+                    f"{len(read.intersection(paths))} of {len(paths)} selected {language} file(s) were read, "
+                    "and the absence of findings in them is not evidence of safety")
+    return gaps
 
 
 def _shellcheck_parser(payload: bytes) -> list[dict[str, Any]]:

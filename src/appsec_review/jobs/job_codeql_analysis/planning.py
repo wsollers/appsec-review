@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 import hashlib
@@ -16,6 +17,9 @@ from appsec_review.swift_policy import SWIFT_ENABLED_GAP, SWIFT_KNOWN_GAP
 
 
 PLAN_SCHEMA = "appsec-review/codeql-plan/1"
+SOURCE_ONLY_LIMITATION = (
+    "results come from CodeQL source-only extraction (build-mode none); package, framework and "
+    "generated-code references may be unresolved, so missing results are not evidence of safety")
 SCOPE_SCHEMA = "appsec-review/codeql-scope/1"
 
 _LANGUAGE_SUFFIXES: Mapping[str, frozenset[str]] = {
@@ -209,6 +213,7 @@ class CodeQLPlan:
     non_applicable: tuple[Mapping[str, str], ...]
     decisions: tuple[Mapping[str, Any], ...] = ()
     subsumed_scopes: tuple[Mapping[str, Any], ...] = ()
+    source_fallbacks: tuple[Mapping[str, Any], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -222,6 +227,8 @@ class CodeQLPlan:
         }
         if self.subsumed_scopes:
             result["subsumed_scopes"] = [dict(item) for item in self.subsumed_scopes]
+        if self.source_fallbacks:
+            result["source_fallbacks"] = [dict(item) for item in self.source_fallbacks]
         return result
 
 
@@ -341,6 +348,14 @@ def _scope(*, language: str, source_languages: Iterable[str], mode: str, root: s
         external_source_prefix=external_source_prefix,
         external_min_compiled_files=external_min_compiled_files,
     )
+
+
+def source_only_csharp_scope(files: Iterable[Mapping[str, Any]], image: Mapping[str, Any]) -> CodeQLScope:
+    """One source-only C# scope. Its id depends only on the files and the image, so a resume finds it again."""
+    ordered = tuple(sorted((dict(item) for item in files), key=lambda item: item["path"]))
+    return _scope(language="csharp", source_languages=_source_labels("csharp", ordered), mode="none", root=".",
+                  files=ordered, receipt=None,
+                  environment_identity=str(image["image_id"]).removeprefix("sha256:"))
 
 
 def _skipped_receipt_reason(receipt: Mapping[str, Any]) -> str:
@@ -564,8 +579,14 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
                       enable_swift: bool = False,
                       build_capture_disabled: bool = False,
                       parent_roots: Iterable[str] = (),
-                      external_databases: Sequence[Any] = ()) -> CodeQLPlan:
-    """Map accepted scopes using the extractor inventory reported by the pinned CLI."""
+                      external_databases: Sequence[Any] = (),
+                      csharp_source_fallback: Mapping[str, Any] | None = None) -> CodeQLPlan:
+    """Map accepted scopes using the extractor inventory reported by the pinned CLI.
+
+    ``csharp_source_fallback`` is ``None`` when the fallback is off. Otherwise it names the runtime
+    for the source-only C# scope as ``{"image": {...}}``, or why there is none as
+    ``{"unavailable": reason}``.
+    """
     inventory = tuple(sorted(set(str(value) for value in supported_extractors)))
     if not source_fingerprint:
         raise ValueError("CodeQL planning requires an accepted snapshot")
@@ -578,6 +599,8 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
     decisions: list[Mapping[str, Any]] = []
     non_applicable: list[Mapping[str, str]] = []
     subsumed_scopes: list[dict[str, Any]] = []
+    unbuilt_csharp: dict[str, str] = {}
+    policy_skipped_csharp: set[str] = set()
     modes = dict(language_modes or {
         "cpp": "build", "go": "build", "java": "build", "csharp": "build",
         "javascript": "source", "python": "source", "ruby": "source", "rust": "source", "actions": "source",
@@ -716,6 +739,8 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
                         configuration_sha256=configuration_sha256)
                     decisions.append(comp_decision.as_dict())
                     covered_paths.update(item["path"] for item in selected_comp)
+                    if language == "csharp":
+                        policy_skipped_csharp.update(item["path"] for item in selected_comp)
                 non_applicable.append({
                     "language": language,
                     "status": "SKIPPED_POLICY",
@@ -810,12 +835,16 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
         covered_paths.update(item["path"] for item in selected)
         if uses_windows_container(receipt):
             gaps.append(f"{build_unit}/{language}: Windows MSVC CodeQL extraction is not commissioned")
+            if language == "csharp":
+                unbuilt_csharp.update((item["path"], "Windows build cannot be replayed") for item in selected)
             continue
         if language not in inventory:
             gaps.append(f"{build_unit}/{language}: pinned runtime did not report the required extractor")
             continue
         if receipt.get("terminal_status") not in _USABLE_BUILD_STATUSES or not receipt.get("workspace"):
             gaps.append(f"{build_unit}/{language}: no successful accepted materialized environment")
+            if language == "csharp":
+                unbuilt_csharp.update((item["path"], "build did not succeed") for item in selected)
             continue
         commands = receipt.get("commands")
         if not isinstance(commands, list):
@@ -823,6 +852,8 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
         selected_mode = decision.selected_capability
         if selected_mode == "build" and replay_commands(receipt) is None:
             gaps.append(f"{build_unit}/{language}: accepted compiled build has no exact replayable command set")
+            if language == "csharp":
+                unbuilt_csharp.update((item["path"], "build has no replayable commands") for item in selected)
             continue
         if language == "rust":
             rust_gaps = _rust_prerequisite_gaps(normalized_files, root)
@@ -836,7 +867,8 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
                              environment_identity=_environment_identity(receipt)))
 
     # A missing receipt is incomplete build inventory, not evidence that compiled inputs are
-    # inapplicable. Record their exact accepted identities without authorizing buildless execution.
+    # inapplicable. Record their exact accepted identities; only the explicit C# fallback below may
+    # analyze such files without a build.
     for family, language in sorted(_COMPILED_FAMILIES.items()):
         remaining = tuple(item for item in _language_files(normalized_files, ".", language)
                           if item["path"] not in covered_paths)
@@ -862,7 +894,43 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
         else:
             gaps.append(f"{language}: {len(remaining)} accepted source file(s) have no matching accepted "
                         "build receipt; exact replay and materialized environment are unavailable")
+            if language == "csharp" and raw_mode != "source":
+                unbuilt_csharp.update((item["path"], "no matching build receipt") for item in remaining)
         covered_paths.update(item["path"] for item in remaining)
+
+    source_fallbacks: list[Mapping[str, Any]] = []
+    if csharp_source_fallback is not None:
+        in_scope = {item["path"] for scope in scopes if scope.language == "csharp" for item in scope.files}
+        fallback_files = tuple(
+            item for item in _language_files(normalized_files, ".", "csharp")
+            if item["path"] in unbuilt_csharp and item["path"] not in in_scope | policy_skipped_csharp)
+        if fallback_files:
+            counts = Counter(unbuilt_csharp[item["path"]] for item in fallback_files)
+            reasons = [{"reason": reason, "files": count} for reason, count in sorted(counts.items())]
+            summary = "; ".join(f"{item['reason']}: {item['files']}" for item in reasons)
+            unavailable = csharp_source_fallback.get("unavailable")
+            if "csharp" not in inventory:
+                unavailable = "pinned runtime did not report the required extractor"
+            if unavailable:
+                gaps.append(f"csharp: {len(fallback_files)} C# file(s) without a usable build ({summary}) were "
+                            f"not assessed by CodeQL; source-only extraction is unavailable: {unavailable}")
+            else:
+                image = csharp_source_fallback["image"]
+                decision = _decide(
+                    project_id="source:csharp", language="csharp", family="csharp", root=".",
+                    files=fallback_files, material=False, capabilities=("codeql-source",),
+                    language_modes={**modes, "csharp": "source"},
+                    configuration_sha256=configuration_sha256)
+                decisions.append(decision.as_dict())
+                scope = source_only_csharp_scope(fallback_files, image)
+                scopes.append(scope)
+                source_fallbacks.append({
+                    "language": "csharp", "scope_id": scope.scope_id, "mode": "none",
+                    "file_count": len(fallback_files), "reasons": reasons, "image": dict(image),
+                    "limitation": SOURCE_ONLY_LIMITATION,
+                })
+                gaps.append(f"csharp: {len(fallback_files)} C# file(s) without a usable build ({summary}) are "
+                            f"planned as one source-only scope; {SOURCE_ONLY_LIMITATION}")
 
     # Source/no-build languages remain applicable even when language_build had no command-bearing
     # receipt. Prefer accepted project roots; Python and loose source fall back to one repository
@@ -1052,7 +1120,7 @@ def build_codeql_plan(*, source_fingerprint: str, files: Sequence[Mapping[str, A
     )
     return CodeQLPlan(PLAN_SCHEMA, source_fingerprint, inventory, ordered,
                       tuple(dict.fromkeys(gaps)), tuple(non_applicable), tuple(decisions),
-                      ordered_subsumed)
+                      ordered_subsumed, tuple(source_fallbacks))
 
 
 EXPORT_PLAN_SCHEMA = "appsec-review/codeql-graph-export-plan/1"

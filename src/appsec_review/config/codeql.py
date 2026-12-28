@@ -434,6 +434,10 @@ class CodeQLAnalysisSettings:
     windows_analysis: CodeQLWindowsAnalysisSettings | None = None
     # Rules rated below this level are not run; the same default as query_policy.DEFAULT_LEVEL.
     minimum_codeql_query_level: str = "HIGH"
+    # C# files without a usable build get one explicit source-only (build-mode none) scope.
+    csharp_source_fallback: bool = True
+    # Local input that C# queries treat as untrusted besides remote input, by CodeQL's names.
+    csharp_threat_models: tuple[str, ...] = ("file",)
 
     @property
     def export_timeout_seconds(self) -> int:
@@ -520,9 +524,12 @@ class CodeQLAnalysisSettings:
         if (self.windows_analysis is not None
                 and not isinstance(self.windows_analysis, CodeQLWindowsAnalysisSettings)):
             raise ValueError("CodeQL windows_analysis must be typed")
-        from appsec_review.codeql.query_policy import parse_level
+        from appsec_review.codeql.query_policy import parse_level, parse_threat_models
         if parse_level(self.minimum_codeql_query_level) != self.minimum_codeql_query_level:
             raise ValueError("CodeQL minimum_codeql_query_level must be upper case once parsed")
+        _strict_bool(self.csharp_source_fallback, "CodeQL csharp_source_fallback")
+        if parse_threat_models(self.csharp_threat_models) != self.csharp_threat_models:
+            raise ValueError("CodeQL csharp_threat_models must be a sorted tuple")
         seen_external_databases: set[tuple[str, str]] = set()
         for item in self.external_databases:
             ext_key = (item.language, item.id)
@@ -542,7 +549,8 @@ def parse_codeql_settings(value: Mapping[str, Any]) -> CodeQLAnalysisSettings:
         "sarif_bytes_limit", "result_limit", "threads", "ram_mb", "max_paths", "languages",
         "export_queries", "preinstalled_runtimes", "preinstalled_undeclared", "source_dispositions",
         "external_databases",
-        "windows_analysis", "minimum_codeql_query_level",
+        "windows_analysis", "minimum_codeql_query_level", "csharp_source_fallback",
+        "csharp_threat_models",
     }
     unknown = set(value) - allowed
     if unknown:
@@ -645,12 +653,20 @@ def parse_codeql_settings(value: Mapping[str, Any]) -> CodeQLAnalysisSettings:
         external_databases=_external_databases(value.get("external_databases", [])),
         windows_analysis=parse_windows_analysis(value.get("windows_analysis")),
         minimum_codeql_query_level=_minimum_query_level(value.get("minimum_codeql_query_level")),
+        csharp_source_fallback=_strict_bool(value.get("csharp_source_fallback", True),
+                                            "CodeQL csharp_source_fallback"),
+        csharp_threat_models=_threat_models(value.get("csharp_threat_models", ["file"])),
     )
 
 
 def _minimum_query_level(value: object) -> str:
     from appsec_review.codeql.query_policy import DEFAULT_LEVEL, parse_level
     return DEFAULT_LEVEL if value is None else parse_level(value)
+
+
+def _threat_models(value: object) -> tuple[str, ...]:
+    from appsec_review.codeql.query_policy import parse_threat_models
+    return parse_threat_models(value)
 
 
 def _preinstalled_undeclared(value: object) -> str:

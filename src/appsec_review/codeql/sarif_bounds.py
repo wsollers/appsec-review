@@ -30,6 +30,10 @@ class SarifBoundsError(ValueError):
     """The SARIF file is over a configured limit, which says nothing about its validity."""
 
 
+class SarifFormatError(ValueError):
+    """CodeQL wrote a file that is not valid SARIF; a missing, linked or changed file is not this error."""
+
+
 Excluder = Callable[[Mapping[str, Any], Any], "str | None"]
 
 
@@ -97,7 +101,7 @@ class _Scanner:
 
     def take(self, expected: str) -> None:
         if self.peek() != expected:
-            raise ValueError(f"CodeQL SARIF is not valid JSON at byte {self.offset}")
+            raise SarifFormatError(f"CodeQL SARIF is not valid JSON at byte {self.offset}")
         self._position += 1
 
     def value(self) -> tuple[Any, int, int]:
@@ -106,12 +110,12 @@ class _Scanner:
             try:
                 value, end = self._decode(self._buffer, self._position)
             except RecursionError as exc:
-                raise ValueError("CodeQL SARIF is nested too deeply") from exc
+                raise SarifFormatError("CodeQL SARIF is nested too deeply") from exc
             except json.JSONDecodeError as exc:
                 if len(self._buffer) - self._position > self._limit:
-                    raise ValueError("one CodeQL SARIF value is invalid or over the byte limit") from exc
+                    raise SarifFormatError("one CodeQL SARIF value is invalid or over the byte limit") from exc
                 if not self._fill():
-                    raise ValueError(f"CodeQL SARIF is not valid JSON at byte {self.offset}") from exc
+                    raise SarifFormatError(f"CodeQL SARIF is not valid JSON at byte {self.offset}") from exc
                 continue
             # A number that touches the end of the buffer may continue in the next chunk.
             if end == len(self._buffer) and self._fill():
@@ -129,7 +133,7 @@ class _Scanner:
                 self.take(",")
             key, _start, _end = self.value()
             if not isinstance(key, str) or key in seen:
-                raise ValueError("CodeQL SARIF has an invalid or repeated object key")
+                raise SarifFormatError("CodeQL SARIF has an invalid or repeated object key")
             seen.add(key)
             self.take(":")
             yield key
@@ -197,7 +201,7 @@ def _scan(stream: BinaryIO, *, bytes_limit: int, max_results: int) -> _Index:
     def result(run: _Run) -> None:
         value, start, end = scanner.value()
         if not isinstance(value, Mapping):
-            raise ValueError("CodeQL SARIF result is not an object")
+            raise SarifFormatError("CodeQL SARIF result is not an object")
         rule = rules.setdefault(_rule_id(value), len(rules))
         artifact = _only_artifact(value)
         location = None
@@ -215,7 +219,7 @@ def _scan(stream: BinaryIO, *, bytes_limit: int, max_results: int) -> _Index:
         has_runs = True
         for _index in scanner.elements():
             if scanner.peek() != "{":
-                raise ValueError("CodeQL SARIF run is invalid")
+                raise SarifFormatError("CodeQL SARIF run is invalid")
             run = _Run()
             runs.append(run)
             for name in scanner.members():
@@ -225,7 +229,7 @@ def _scan(stream: BinaryIO, *, bytes_limit: int, max_results: int) -> _Index:
                         result(run)
                         total += 1
                         if total > max_results:
-                            raise ValueError("CodeQL SARIF has too many results to reduce")
+                            raise SarifBoundsError("CodeQL SARIF has too many results to reduce")
                     run.end = scanner.offset
                     scanner.take("]")
                 elif name == "originalUriBaseIds":
@@ -234,9 +238,9 @@ def _scan(stream: BinaryIO, *, bytes_limit: int, max_results: int) -> _Index:
                     scanner.value()
         scanner.take("]")
     if scanner.peek():
-        raise ValueError("CodeQL SARIF has data after its document")
+        raise SarifFormatError("CodeQL SARIF has data after its document")
     if not has_runs:
-        raise ValueError("CodeQL SARIF contract is unsupported")
+        raise SarifFormatError("CodeQL SARIF contract is unsupported")
     return _Index(runs, [_utf8(rule) for rule in rules], unique, scanner.sha256())
 
 
@@ -267,7 +271,7 @@ def _select(results: Sequence[_Result], *, result_limit: int, bytes_available: i
         if len(chosen) <= result_limit and sum(item.size + 1 for item in chosen) <= bytes_available:
             return chosen
         share *= 2
-    raise ValueError("CodeQL SARIF cannot be reduced to its configured limits")
+    raise SarifBoundsError("CodeQL SARIF cannot be reduced to its configured limits")
 
 
 def _copy(source: BinaryIO, target: BinaryIO, start: int, end: int) -> None:
@@ -291,7 +295,7 @@ def reduce_sarif(source: Path, destination: Path, *, bytes_limit: int, result_li
     """
     size = source.stat().st_size
     if size > bytes_limit * _MAX_SOURCE_FACTOR:
-        raise ValueError("CodeQL SARIF is too large to reduce")
+        raise SarifBoundsError("CodeQL SARIF is too large to reduce")
     with source.open("rb") as stream:
         index = _scan(stream, bytes_limit=bytes_limit, max_results=result_limit * _MAX_RESULT_FACTOR)
     native = [0] * len(index.rules)
@@ -317,7 +321,7 @@ def reduce_sarif(source: Path, destination: Path, *, bytes_limit: int, result_li
                 outside[item.rule] += 1
                 excluded[kind] = excluded.get(kind, 0) + 1
     if overhead > bytes_limit:
-        raise ValueError("CodeQL SARIF is over its byte limit without any result")
+        raise SarifBoundsError("CodeQL SARIF is over its byte limit without any result")
     kept = _select(candidates, result_limit=result_limit, bytes_available=bytes_limit - overhead)
     selected = {item.start for item in kept}
     for item in kept:

@@ -33,9 +33,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3228) |
-| `execution` | `execution.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3048) |
-| `plan` | `plan.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2919) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3508) |
+| `execution` | `execution.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3307) |
+| `plan` | `plan.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3180) |
 
 ### Accepted input declarations
 
@@ -432,7 +432,8 @@ Source: [handler graph](../../src/appsec_review/jobs/job_codeql_analysis/job.py)
    `Windows MSVC CodeQL extraction is not commissioned`. Preserve failed or non-applicable
    sibling builds, unsupported inputs, missing prerequisites/extractors and policy-disabled
    languages as decisions or reasons. Do not silently substitute autobuild for a missing manual
-   replay contract.
+   replay contract. C# files without a usable build get one explicit source-only scope
+   (`csharp_source_fallback`), whose results always carry a gap.
 4. Verify configured query/export assets against the lock. Plan per-scope exports separately from
    queries, recording consumed upstream `current` attempt bindings.
 5. Write `plan.json` and extractor inventory under `out/codeql_plan_and_summary/`; generated
@@ -457,12 +458,14 @@ Source: [handler graph](../../src/appsec_review/jobs/job_codeql_analysis/job.py)
    and Java databases are never rejected for size or hashed file-by-file. Timeout/nonzero exit
    yields failed database evidence. Creating a database clears that scope's folder first. The files in
    the finished database are then compared with the files the scope should hold (`source_coverage`):
-   some missing is a gap, all missing fails the scope.
+   some missing is a gap, all missing fails the scope. When C# build replays gave no database, a second pass
+   runs one [source-only scope](codeql-analysis.md#c-without-a-build) over their files.
 3. For each query profile, skip with a named reason if database creation failed. Otherwise mount
    the finalized `CODEQL_DATABASE` directory clump (`db_dir`) read-only into the per-action
    scratch container via `database_source=db_dir` (`database_storage="readonly-clump-bind"`, zero
    `shutil.copytree` duplication), select the exact pack/suite, narrow it to the rules rated at or above
-   `minimum_codeql_query_level` (`HIGH`; recorded as `query_selection`), and retain execution plus bounded
+   `minimum_codeql_query_level` (`HIGH`; recorded as `query_selection`), for C# add the configured
+   [threat models](codeql-analysis.md#threat-models-for-c), and retain execution plus bounded
    SARIF. A set that stalls or nears its time limit keeps the finished queries and names the rest in a
    `queries_unfinished` gap. SARIF over the size or result limit is reduced by an equal share per rule, with exact
    dropped counts in `sarif_reduction` and a `sarif_reduced` gap; CodeQL's own file is kept.
