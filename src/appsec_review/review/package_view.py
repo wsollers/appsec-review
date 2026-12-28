@@ -61,7 +61,9 @@ from appsec_review.review.artifact_context import (
     normalize_security_properties,
 )
 from appsec_review.review.neighborhood import function_extent, type_names
-from appsec_review.review.packages import MAX_CONTROL_ASSESSMENT_TIER, compact_control_assessment
+from appsec_review.review.packages import (
+    CALLER_PRODUCER, MAX_CONTROL_ASSESSMENT_TIER, MAX_INLINE_GAP, compact_control_assessment,
+)
 from appsec_review.review.schemas import VIEW_SCHEMA_FILE, validate as validate_schema
 from appsec_review.review.secret_redaction import redact_source_line, redact_source_text
 from appsec_review.review.slicing.spans import function_extents
@@ -1853,9 +1855,9 @@ def _inline_gap_text(gap: Mapping[str, Any]) -> tuple[str, bool]:
     """The gap as the document states it, and whether that is all of it. What the package itself cut keeps its
     whole text, because the text ends with the way to the rest."""
     text = _gap_text(gap)
-    if len(text) <= 300 or gap.get("state") == "truncated":
+    if len(text) <= MAX_INLINE_GAP or gap.get("state") == "truncated":
         return text, True
-    return f"{text[:300]} ... (whole text in gaps.jsonl)", False
+    return f"{text[:MAX_INLINE_GAP]} ... (whole text in gaps.jsonl)", False
 
 
 def campaign_view(campaign: Any, *, complete: bool = False) -> dict[str, Any] | None:
@@ -2244,9 +2246,11 @@ def build_view(
     for gap in package.get("coverage_gaps", ()):
         (material if is_material_gap(gap, partition_key=partition_key, unit_key=unit_key, terms=terms)
          else file_gaps).append(gap)
-    # What the package itself cut comes first; gaps that say the same about different scopes share one row.
+    # What the package itself cut comes first, then what qualifies the callers, because a list without callers reads
+    # as "nothing calls it"; gaps that say the same about different scopes share one row.
     alike: dict[str, list[Mapping[str, Any]]] = {}
-    for gap in sorted(material, key=lambda gap: gap.get("state") != "truncated"):
+    for gap in sorted(material, key=lambda gap: (gap.get("state") != "truncated",
+                                                 gap.get("producer") != CALLER_PRODUCER)):
         alike.setdefault(_gap_text(gap), []).append(gap)
     stated = list(alike.values())
     inline_gaps = [_inline_gap_text(gaps[0])[0] + (f" (x{len(gaps)}, scopes in gaps.jsonl)" if len(gaps) > 1 else "")

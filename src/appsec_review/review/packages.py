@@ -158,6 +158,9 @@ UNIT_CONTEXT_DIRECTORY = "unit-context"
 GRAPH_CONTEXT_RULE = "appsec-review/package-graph-context/2"
 CALLER_ROLE = "caller"
 CALLER_PRODUCER = "code_graph_callers"
+GRAPH_MISSES = ("the graph can miss calls in lambdas, through pointers, virtual methods, macros or library templates "
+                "like std::make_unique, and from code it does not cover")
+MAX_INLINE_GAP = 300   # characters of a gap line, producer and state included, that a view states
 GRAPH_PRODUCER = "code_graph"
 # Graph fact kind -> package context role (schema v4). call_site and flow_summary are not embedded.
 GRAPH_ROLES: Mapping[str, str] = {"entry_point": "entry_point", "sink_site": "sink", "dataflow_path": "path",
@@ -1968,6 +1971,11 @@ class _GraphShard:
     reason: str | None
 
 
+def _function_name(symbol: _Symbol) -> str:
+    """The unqualified name of a function; a lambda has none and keeps its whole name, which no call site carries."""
+    return function_tail(symbol.name) or symbol.name
+
+
 def _nested(value: Any, *keys: str) -> Any:
     for key in keys:
         value = value.get(key) if isinstance(value, Mapping) else None
@@ -2323,12 +2331,39 @@ class GraphContext:
                 max(0, len(found) - limit), any(named for _level, _call, named in found))
 
     def uncalled(self, functions: Iterable[tuple[str | None, str]]) -> list[str]:
-        """The names among ``functions`` that no accepted call site reaches."""
-        called: dict[str, bool] = {}
+        """What to say of each of ``functions`` that no accepted call site reaches, with what the graph has instead.
+
+        A function is judged by its own symbols: calls of another function with its name are no calls of it. A name
+        without a symbol says nothing of its own beside a symbol of that name.
+        """
+        functions = set(functions)
+        named = {name for symbol, name in functions if symbol}
+        places: dict[tuple[Any, ...], list[tuple[str | None, str]]] = defaultdict(list)
         for symbol, name in functions:
-            if name:
-                called[name] = called.get(name, False) or bool(self._matching_calls([(symbol, name)], callers=True))
-        return sorted(name for name, found in called.items() if not found)
+            if symbol or name not in named:
+                known = self.symbols.get(symbol or "")
+                places[(known.name, known.path, known.line) if known else (name, symbol)].append((symbol, name))
+        found = set()
+        for (display, *_place), members in places.items():
+            if self._matching_calls(members, callers=True):
+                continue
+            tail = function_tail(display)
+            others = self.calls_by_callee_name.get(tail, ()) if tail else ()
+            again = sum(call.callee_symbol in self.symbols and self.symbols[call.callee_symbol].name == display
+                        for call in others)
+            if again:
+                case = f"It ties calls ({again}) to another ", display, ""
+            elif others:
+                case = "It ties the calls named ", tail, f" ({len(others)}) to other functions"
+            elif tail:
+                case = "It has no call of ", display, ""
+            else:
+                case = "It lists calls of ", display, " as operator()"
+            # What the empty list does not mean comes first, and a long name loses its beginning, never the statement.
+            before, name, after = f"callers may exist: {GRAPH_MISSES}. {case[0]}", case[1], case[2]
+            room = MAX_INLINE_GAP - len(f"{CALLER_PRODUCER}: unavailable: {before}{after}")
+            found.add(before + (name if len(name) <= room else "..." + name[3 - room:]) + after)
+        return sorted(found)
 
     def unit_context(self, paths: Iterable[str], budget: int) -> tuple[list[ContextEntry], list[ContextEntry]]:
         """Sink and entry-point identities in ``paths``, round-robin by (role, class): the first ``budget``, the rest."""
@@ -2702,7 +2737,7 @@ class GraphContext:
         omitted["entries"] = max(0, len(entries) - settings.max_neighbors_per_function)
         functions = set(self.enclosing_functions(path, line))
         if fn:
-            functions.add((fn.identity, function_tail(fn.name)))
+            functions.add((fn.identity, _function_name(fn)))
         by_name = False
         for direction, section in (("callers", "callers"), ("callees", "callees")):
             found, dropped, named = self._walk(functions, direction=direction, depth=settings.max_call_depth,
@@ -4146,7 +4181,7 @@ class _Assembler:
             if not enclosing:
                 placed, _basis = self.graph.function_at(member.path, member.start_line)
                 if placed is not None:
-                    enclosing = {(placed.identity, function_tail(placed.name))}
+                    enclosing = {(placed.identity, _function_name(placed))}
                     inferred.add(placed.name)
             functions |= enclosing
         if functions:
@@ -4159,12 +4194,9 @@ class _Assembler:
                                              f"shown (max_callers={self.settings.max_callers}), those from functions "
                                              "an attacker drives directly first"
                                              + section_routes(("callers",), self.settings.caller_depth)))
-            if self.graph.available and (uncalled := self.graph.uncalled(functions)):
-                context_gaps.append(ScopeGap(CALLER_PRODUCER, partition_key, "unavailable",
-                                             "no accepted call site reaches " + ", ".join(uncalled) + "; a call "
-                                             "through a pointer, a virtual method or a macro, or from code the graph "
-                                             "does not cover, may be missing, so this does not show that nothing "
-                                             "calls it"))
+            context_gaps.extend(ScopeGap(CALLER_PRODUCER, partition_key, "unavailable", reason) for reason in (
+                self.graph.uncalled(functions) if self.graph.available else
+                ["the callers were not looked up: the run has no accepted code graph"]))
             if inferred:
                 context_gaps.append(ScopeGap(CALLER_PRODUCER, partition_key, "ambiguous",
                                              "no accepted fact names the function enclosing the lead's line; the "
@@ -4177,8 +4209,8 @@ class _Assembler:
                                              "same-named functions may be included"))
         elif lead.path and lead.start_line and self.graph.available:
             context_gaps.append(ScopeGap(CALLER_PRODUCER, partition_key, "unavailable",
-                                         "no accepted fact names the function enclosing the lead's line; callers "
-                                         "are not listed"))
+                                         "no accepted fact names the function enclosing the lead's line; its "
+                                         "callers were not looked up"))
         families, graph_shards, graph_gaps = (self.graph.families(unit_id, paths, partition_key)
                                               if not binary_only else ([], [], []))
         capped, beyond = self._cap(context)
@@ -4319,6 +4351,7 @@ class _Assembler:
         shards = (*graph_shards, *(item.shard_sha256 for item in everything if item.shard_sha256))
         graph_scopes = self.graph.scopes(unit_id, paths) if not binary_only else ()
         complete: UnitContext | None = None
+        uncalled = [gap for gap in gaps if gap.producer == CALLER_PRODUCER and gap.state == "unavailable"]
 
         def render(context: Iterable[ContextEntry], shown_gaps: Iterable[ScopeGap]) -> tuple[str, bytes]:
             return self._build(
@@ -4351,10 +4384,10 @@ class _Assembler:
                   if provenance_cut else []),
             ]
             # The gaps of the evidence never displace evidence: with the complete lists beside it the body
-            # states only what it leaves out itself.
+            # states only what it leaves out itself, and that no caller was found, which its empty list does not say.
             package_id, body = render(
                 {(item.role, item.id): item for item in (*capped, *nb_entries)}.values(),
-                [*(gaps if complete is None else ()), *own_gaps, *oversize])
+                [*(gaps if complete is None else uncalled), *own_gaps, *oversize])
             if oversize or len(body) <= self.settings.max_package_bytes:
                 break
             if complete is None:

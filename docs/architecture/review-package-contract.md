@@ -194,8 +194,19 @@ in [`svf-alias-producer.md`](svf-alias-producer.md) section 7.
   `code_graph_callers`:
   - `ambiguous` when any match was by name;
   - `truncated` beyond `max_callers`;
-  - `unavailable` when no accepted fact names the enclosing function, or when no accepted call site
-    reaches it; the second names each such function and does not mean that nothing calls it.
+  - `unavailable` when the callers were not looked up, because no accepted fact names the enclosing
+    function or the run has no code graph, or when no accepted call site reaches it. The second case
+    is one gap per function. It says first that callers may exist and which calls the graph can miss
+    (in lambdas, through pointers, virtual methods, macros or library templates, and from code it does
+    not cover), then what the graph has: no call of the function, calls tied to another function of
+    the same qualified name, calls of that name tied to other functions, or a lambda, whose calls are
+    listed as `operator()`. It never means that nothing calls the function. The line fits a view
+    whole; a longer function name loses its beginning.
+
+  A package that knows its lead's function and lists no caller always carries an `unavailable` gap, or
+  a `truncated` one with the number of callers left out. The `unavailable` gaps stay in the package body
+  also when `unit_context.jsonl` holds the other evidence gaps, and a view states `code_graph_callers`
+  gaps directly after the truncated ones.
 
 The three bounds are tunables of the review job, set in `appsec-review.toml` under
 `[jobs.job_inference_security_review.settings.packages]` and validated at load. They are required

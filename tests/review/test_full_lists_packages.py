@@ -262,13 +262,15 @@ def test_a_view_states_first_what_its_package_cut_and_equal_gaps_once(accepted) 
     others = [{**gap, "gap_id": f"gap:other-{n}", "reason": f"No result for file {n}."} for n in range(20)]
     cut = {**gap, "gap_id": "gap:zz", "producer": "lane_b_hunt", "state": "truncated",
            "reason": "3 rows omitted; omitted_rows.jsonl lists them"}
-    view = build_view({**hunt, "coverage_gaps": [*seeds, *others, cut]}, core, LIMITS)
+    callers = {**gap, "gap_id": "gap:zy", "producer": "code_graph_callers", "reason": "No call site reaches f."}
+    view = build_view({**hunt, "coverage_gaps": [*seeds, *others, callers, cut]}, core, LIMITS)
     texts = [row["text"] for row in view.document["material_gaps"]]
     assert texts[0] == f"lane_b_hunt: truncated: {cut['reason']}"
-    assert texts[1] == "esbmc: unavailable: No result for this seed. (x30, scopes in gaps.jsonl)"
+    assert texts[1] == "code_graph_callers: unavailable: No call site reaches f."
+    assert texts[2] == "esbmc: unavailable: No result for this seed. (x30, scopes in gaps.jsonl)"
     counts = view.document["gap_counts"]
-    assert counts["stored"] == 51 == counts["inline"] + counts["file"] and counts["inline"] == 1 + 30 + 10
-    assert {row["gap_id"] for row in view.files["gaps.jsonl"]} == {row["gap_id"] for row in (*seeds, *others[10:])}
+    assert counts["stored"] == 52 == counts["inline"] + counts["file"] and counts["inline"] == 1 + 1 + 30 + 9
+    assert {row["gap_id"] for row in view.files["gaps.jsonl"]} == {row["gap_id"] for row in (*seeds, *others[9:])}
 
 
 # -- lookups -----------------------------------------------------------------------------------------------------

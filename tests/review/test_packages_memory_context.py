@@ -1,6 +1,7 @@
 """Schema v5 finding-lead memory and caller context (svf-alias-producer.md section 7)."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 from typing import Any
@@ -13,10 +14,14 @@ from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind, RelationRecord,
     index_fingerprint, write_manifest,
 )
+from appsec_review.retrieval.core import RetrievalCore
 from appsec_review.review.memory_context import SVF_PRODUCER, is_c_family
 from appsec_review.review.fact_summary import is_own_declaration
-from appsec_review.review.packages import PACKAGE_SCHEMA, GraphContext, PackageSettings, assemble_packages
-from appsec_review.review.scope import accept_manifest
+from appsec_review.review.package_view import ViewLimits, build_view
+from appsec_review.review.packages import (
+    PACKAGE_SCHEMA, GraphContext, PackageSettings, _function_name, assemble_packages,
+)
+from appsec_review.review.scope import ScopeGap, accept_manifest
 from appsec_review.storage import atomic_json, file_sha256
 from tests.fixtures.inference_review.builder import SNAPSHOT, FixtureRun, build_accepted_index_set, point_latest_handoff
 from tests.review.test_graph_admissibility import graph_entity
@@ -111,13 +116,21 @@ def svf_shard(fixture: FixtureRun, *, open_world: bool = False):
         "dst": destination.identity.value, "src": source.identity.value, "obj": buffer.identity.value}
 
 
-def _call(fixture: FixtureRun, caller: str, callee: str, path: str, needle: str, **secondary: str) -> EntityRecord:
+def _symbol(fixture: FixtureRun, name: str, needle: str) -> EntityRecord:
+    identity = LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"fixture": name})
+    return EntityRecord(identity, name, name, f"function {name}", {
+        "producer": "codeql-export", "kind": "function", "qualified_name": name, "exact": True, "gaps": []},
+        _location(fixture, PARSE, needle))
+
+
+def _call(fixture: FixtureRun, caller: str, callee: str, path: str, needle: str, *, caller_symbol: str | None = None,
+          callee_symbol: str | None = None, **secondary: str) -> EntityRecord:
     location = _location(fixture, path, needle)
     return graph_entity(Family.CALL_SITE, {"caller_symbol": f"fixture:{caller}", "path": path,
                                            "start_byte": location.start_byte,
                                            "end_byte": location.end_byte, "callee_name": callee},
-                        {"caller": {"symbol": None, "display": caller},
-                         "callee": {"symbol": None, "display": callee,
+                        {"caller": {"symbol": caller_symbol, "display": caller},
+                         "callee": {"symbol": callee_symbol, "display": callee,
                                     "dispatch": "secondary_only" if secondary else "direct",
                                     "candidate_count": 1}, "argument_count": 0, "in_loop": False,
                          **({"secondary": secondary} if secondary else {})},
@@ -205,9 +218,82 @@ def test_a_function_no_call_site_reaches_is_a_named_gap(memory_fixture) -> None:
     document = _lead(assembly, fixture, "codeql_high")       # parse.c:5 is in q(), which nothing in the graph calls
     assert "caller" not in _roles(document, {"caller"})
     [gap] = [item for item in _gaps(document, "code_graph_callers") if item["state"] == "unavailable"]
-    assert gap["reason"].startswith("no accepted call site reaches q;")
+    assert gap["reason"].startswith("callers may exist: ") and gap["reason"].endswith(". It has no call of q")
     called = _lead(assembly, fixture, "sast_critical")       # parse.c:3 is in p(), which r() calls
     assert not [item for item in _gaps(called, "code_graph_callers") if item["state"] == "unavailable"]
+
+
+def test_a_shortened_package_still_says_that_no_caller_was_found(memory_fixture) -> None:
+    fixture, _ids = memory_fixture
+    settings = PackageSettings(lead_cluster_lines=0, max_context_entries=1)
+    document = _lead(assemble_packages(accept_manifest(fixture.run_root), settings), fixture, "codeql_high")
+    assert document["unit_context"] is not None and document["neighborhood"]["callers"] == []
+    [gap] = [item for item in _gaps(document, "code_graph_callers") if item["state"] == "unavailable"]
+    assert gap["reason"].startswith("callers may exist: ") and gap["reason"].endswith(". It has no call of q")
+
+
+def test_the_calls_of_a_lambda_are_looked_up_and_its_missing_callers_named(tmp_path) -> None:
+    fixture = build_accepted_index_set(tmp_path)
+    name = "ns::p::<lambda@2>"
+    closure = _symbol(fixture, name, "void p")
+    made = _call(fixture, name, "strcpy", PARSE, "strcpy(b, s)", caller_symbol=closure.identity.value)
+    _publish(fixture, [_call_index([closure, made])])
+    document = _lead(assemble_packages(accept_manifest(fixture.run_root), ALONE), fixture, "sast_critical")
+    assert document["neighborhood"]["function"]["name"] == name
+    assert [row["ref"] for row in document["neighborhood"]["callees"]] == [made.identity.value]
+    [gap] = [item for item in _gaps(document, "code_graph_callers") if item["state"] == "unavailable"]
+    assert gap["reason"].endswith(f". It lists calls of {name} as operator()")
+
+
+def test_the_calls_of_a_namesake_do_not_hide_that_a_function_has_no_caller(tmp_path) -> None:
+    fixture = build_accepted_index_set(tmp_path)
+    attach_graph(fixture)
+    lonely, called = _symbol(fixture, "A::run", "void p"), _symbol(fixture, "B::run", "int q")
+    # A second producer's symbol for the definition of B::run, without calls of its own.
+    twin = replace(called, identity=LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"fixture": "twin"}))
+    call = _call(fixture, "main", "B::run", IO, "return 0;", callee_symbol=called.identity.value)
+    _publish(fixture, [_call_index([lonely, called, twin, call])])
+    graph = GraphContext(accept_manifest(fixture.run_root))
+    alone, both = (lonely.identity.value, "run"), {(item.identity.value, "run") for item in (called, twin)}
+    [reason] = graph.uncalled({alone, *both, (None, "run")})
+    assert reason.endswith(". It ties the calls named run (1) to other functions")
+
+
+def test_every_statement_about_missing_callers_reaches_the_view_whole(tmp_path) -> None:
+    fixture = build_accepted_index_set(tmp_path)
+    attach_graph(fixture)
+    lost, method, again, closure = (f"CCommandProcessorFragment_Vulkan::{tail}" for tail in (
+        "Cmd_RenderText_FillExecuteBuffer", "Cmd_IndicesRequiredNumNotify", "Cmd_TextTextures_Destroy",
+        "Cmd_Init::<lambda@6701>"))
+    huge = "ns::" * 200 + "f"
+    alone = {name: _symbol(fixture, name, "void p") for name in (lost, method, again, closure, huge)}
+    other = _symbol(fixture, "B::Cmd_IndicesRequiredNumNotify", "int q")
+    second = replace(_symbol(fixture, again, "int q"),
+                     identity=LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"fixture": "second"}))
+    calls = [_call(fixture, "main", item.name, IO, needle, callee_symbol=item.identity.value)
+             for item, needle in ((other, "return 0;"), (second, "return 0"))]
+    _publish(fixture, [_call_index([*alone.values(), other, second, *calls])])
+    accepted = accept_manifest(fixture.run_root)
+    graph, core = GraphContext(accepted), RetrievalCore(fixture.runs_dir, fixture.run_id)
+    package = _lead(assemble_packages(accepted, ALONE), fixture, "sast_critical")
+    for name, end in {lost: f". It has no call of {lost}", closure: f". It lists calls of {closure} as operator()",
+                      method: ". It ties the calls named Cmd_IndicesRequiredNumNotify (1) to other functions",
+                      again: f". It ties calls (1) to another {again}", huge: "::ns::ns::f"}.items():
+        symbol = alone[name].identity.value
+        [reason] = graph.uncalled({(symbol, _function_name(graph.symbols[symbol]))})
+        gap = ScopeGap("code_graph_callers", "native-main", "unavailable", reason).record()
+        view = build_view({**package, "coverage_gaps": [gap]}, core, ViewLimits(48 * 1024, 160, 6))
+        line = view.document["material_gaps"][0]["text"]
+        assert line == f"code_graph_callers: unavailable: {reason}" and len(line) <= 300 and line.endswith(end), line
+        assert reason.startswith("callers may exist: the graph can miss calls in lambdas, ")
+
+
+def test_without_a_graph_a_package_says_that_callers_were_not_looked_up(tmp_path) -> None:
+    fixture = build_accepted_index_set(tmp_path)
+    _publish(fixture, [svf_shard(fixture)[0]])               # SVF names the function p() on the lead's line
+    document = _lead(assemble_packages(accept_manifest(fixture.run_root), ALONE), fixture, "sast_critical")
+    [gap] = _gaps(document, "code_graph_callers")
+    assert (gap["state"], "not looked up" in gap["reason"]) == ("unavailable", True)
 
 
 @pytest.mark.parametrize("caller, callee, producer, declaration", [

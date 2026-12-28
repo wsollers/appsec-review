@@ -144,10 +144,11 @@ def test_context_is_trimmed_before_the_neighborhood_tags_first_and_the_package_r
     collection = collect_leads(scope)
     lead = next(item for item in collection.leads if item.observation_id == fixture.ids["sast_critical"])
     assembler = _Assembler(scope, PackageSettings(lead_cluster_lines=0, max_package_bytes=size - 1), collection)
-    # The gaps and granted identities move out first: they never displace evidence.
+    # The gaps and granted identities move out first: they never displace evidence. Only what its empty caller list
+    # means stays in the body.
     beside = assembler.finding_leads((lead,))
     assert beside.document()["context"] == full["context"] and beside.document()["neighborhood"] == full["neighborhood"]
-    assert beside.document()["coverage_gaps"] == []
+    assert [gap["producer"] for gap in beside.document()["coverage_gaps"]] == ["code_graph_callers"]
     assert {gap["gap_id"] for gap in beside.resolved()["coverage_gaps"]} == {gap["gap_id"] for gap in full["coverage_gaps"]}
     assert beside.resolved()["retrieval"]["entity_ids"] == full["retrieval"]["entity_ids"]
     # With more tags than the body has room for, tags go and nothing else does.
