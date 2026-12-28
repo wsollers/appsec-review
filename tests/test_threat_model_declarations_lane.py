@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from appsec_review.threat_model.contract import (
     AssetKind,
     AssetSensitivity,
@@ -539,6 +541,20 @@ def test_an_asset_carries_what_the_builds_recorded_about_the_places_it_cites() -
     assert len(asset.evidence) == 2
     assert [dict(item) for item in asset.attributes["build_presence"]] == [
         {"path": "shared/login.cpp", "contained": ("scope-s",), "excluded": ("scope-c",), "unknown": {}, "proven": ()}]
+
+
+@pytest.mark.parametrize("batch", (1, 100))
+def test_an_asset_seen_at_more_places_than_it_cites_says_so(batch: int) -> None:
+    def seen(places: int) -> bool:
+        view = FakeEvidenceView().add(*(
+            record("job_target_catalog", "declaration_symbols", "symbol", f"sym:{line}", {"symbol": "UserPiiRepository"},
+                   at=span("shared/login.cpp", line)) for line in range(1, places + 1)))
+        facts = extract_declarations(view, REF, Limits(max_evidence_refs_per_element=2, max_query_rows=batch)).facts
+        (asset,) = [fact for fact in facts if fact.kind is FactKind.ASSET_HINT]
+        assert len(asset.evidence) == 2
+        return "more_places" in asset.attributes
+
+    assert (seen(2), seen(3), seen(5)) == (False, True, True)
 
 
 def test_an_available_input_without_records_is_a_named_gap() -> None:

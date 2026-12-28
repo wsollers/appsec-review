@@ -536,7 +536,8 @@ How elements are established:
   other half of its module, or the only program its build, source root or component can mean. Otherwise it is empty, the asset raises no threat's
   priority, and a `location_unresolved` gap (`assembly.assets_without_holder`) counts such assets.
   When another program may have one of the places too, the asset keeps its known holders and
-  `assembly.assets_with_partly_settled_holders` counts it.
+  `assembly.assets_with_partly_settled_holders` counts it. That includes an asset seen at more places
+  than `max_evidence_refs_per_element` lets it cite when a captured build has none of the cited ones.
   A `generic-api-key` hit is an asset only when its value is literal: a hit whose own retained scanner
   result shows a name without quotes in program source (an identifier, enum constant or macro) is not.
   Values in configuration, shell and unknown files stay, quoted or not. The scanner finding is kept and

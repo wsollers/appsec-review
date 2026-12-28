@@ -846,6 +846,20 @@ def test_an_asset_that_another_build_may_hold_too_keeps_its_holder_and_is_counte
     assert "no captured build compiled" not in gaps["assembly.assets_without_holder"]
 
 
+def test_a_build_without_the_cited_places_may_have_those_the_evidence_limit_left_out() -> None:
+    def asset(name: str, contained: tuple[str, ...], excluded: tuple[str, ...]) -> Fact:
+        return hint_fact(FactKind.ASSET_HINT, name, path=SHARED, more_places=True, build_presence=(
+            {"path": SHARED, "contained": contained, "excluded": excluded, "unknown": {}, "proven": ()},))
+
+    assembly = built(*_two_builds(), asset("one", ("scope-c",), ("scope-s",)),
+                     asset("both", ("scope-c", "scope-s"), ()), asset("none", (), ("scope-c", "scope-s")))
+    held = {name: len(holders) for name, holders in _asset_holders(assembly).items()}
+    assert held == {"one": 1, "both": 2, "none": 0}
+    gaps = {item["scope_id"]: item["reason"] for item in assembly.gaps}
+    assert gaps[PARTLY_HELD_SCOPE].startswith("1 of 3 assets")
+    assert "For 1 of them the builds' records" in gaps["assembly.assets_without_holder"]
+
+
 def test_merged_assets_keep_the_doubt_of_each_of_them() -> None:
     def asset(number: int, contained: tuple[str, ...], excluded: tuple[str, ...], unknown: tuple[str, ...]) -> Fact:
         return replace(hint_fact(FactKind.ASSET_HINT, f"key-{number}", path=SHARED, build_presence=(

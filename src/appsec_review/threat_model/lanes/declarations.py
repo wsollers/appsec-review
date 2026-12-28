@@ -483,8 +483,9 @@ def _compact(items: Sequence[_PendingFact], limits: Limits) -> list[_PendingFact
         grouped.setdefault((item.kind.value, canonical_sha256(item.native_identity)), []).append(item)
     kept: list[_PendingFact] = []
     for group in grouped.values():
+        # One more than the merge cites, so that it still sees that there were more.
         cited = {ref.ref for ref in merge_evidence(tuple(item.reference for item in group),
-                                                   limit=limits.max_evidence_refs_per_element)}
+                                                   limit=limits.max_evidence_refs_per_element + 1)}
         first: dict[str, _PendingFact] = {}
         for item in sorted(group, key=lambda cand: cand.rank):
             if not first or item.reference.ref in cited:
@@ -501,14 +502,16 @@ def _merge_pending(items: Sequence[_PendingFact], limits: Limits) -> list[Fact]:
     merged: list[Fact] = []
     for group in grouped.values():
         lead = min(group, key=lambda cand: cand.rank)
-        evidence = merge_evidence(tuple(cand.reference for cand in group), limit=limits.max_evidence_refs_per_element)
+        limit = limits.max_evidence_refs_per_element
+        found = merge_evidence(tuple(cand.reference for cand in group), limit=limit + 1)
+        more = {"more_places": True} if lead.kind is FactKind.ASSET_HINT and len(found) > limit else {}
         merged.append(Fact(
             kind=lead.kind,
             native_identity=lead.native_identity,
             name=lead.name,
             basis=strongest(*(cand.basis for cand in group)),
-            evidence=evidence,
-            attributes={**lead.attributes, **{
+            evidence=found[:limit],
+            attributes={**lead.attributes, **more, **{
                 key: tuple(sorted({value for cand in group for value in cand.attributes.get(key, ())}))
                 for key in ("ecosystems", "manifests") if key in lead.attributes}},
         ))

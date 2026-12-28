@@ -1499,6 +1499,11 @@ def _resolve_holder_elements(
     }
     presence = [item for fact in group for item in fact.attributes.get("build_presence", ())]
     keys, reason = owners.holding(paths, comps, presence)
+    if any(fact.attributes.get("more_places") for fact in group):
+        # A build without any of the cited places may have one of those the evidence limit left out.
+        without = {scope for item in presence for scope in item["excluded"]}
+        if without.difference(*(item["contained"] for item in presence)):
+            reason = UNSETTLED
     if keys:
         return tuple(sorted(process_ids[key] for key in keys if key in process_ids)), reason
     in_component = [elem for elem in possible.values() if comps & frozenset(elem.component_ids)]
@@ -1599,8 +1604,8 @@ def _build_assets(
     if partly:
         gaps.append(producer_gap(
             GapCode.LOCATION_UNRESOLVED,
-            f"{len(partly)} of {len(hinted)} assets have a holder, but whether another program has a place they cite "
-            f"too is not settled{_listed_files(path for aid in partly for path in files[aid])}",
+            f"{len(partly)} of {len(hinted)} assets have a holder, but whether another program has one of their "
+            f"places too is not settled{_listed_files(path for aid in partly for path in files[aid])}",
             unit_id=unit_id, scope_id=PARTLY_HELD_SCOPE))
 
     flows_by_elem: dict[str, list[Flow]] = {}
