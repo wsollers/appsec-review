@@ -633,8 +633,35 @@ def test_handlers_named_by_the_operator_are_found_in_the_published_code_graph(tm
         "network_receive", "unauthenticated_remote", "src/net.c")
 
 
+def _symbol(binary: str, key: str, kind: str, path: str | None = None) -> EntityRecord:
+    """A debug record as ``job_debug_symbol_indexing`` publishes it; PDB and DWARF have the same shape."""
+    return entity(EntityKind.SYMBOL, f"{binary}/{key}", {
+        "record_kind": kind, "artifact_identity": binary, "artifact_sha256": "a" * 64, "debug_sha256": "b" * 64,
+        "compiler_target": "msvc", "native_key": key, "address_ranges": [{"start": 16, "end": 32}]},
+        line=None if path is None else 3, path=path or "")
+
+
+def test_symbol_binaries_come_from_every_debug_symbol_shard(tmp_path: Path) -> None:
+    app, tool = ("asr:executable:" + digit * 64 for digit in "12")
+    run = Run(tmp_path)
+    producer = "job_debug_symbol_indexing"
+    run.accept(producer, [
+        run.shard(producer, "debug_symbols", "app-1", [
+            _symbol(app, "s1", "symbol", "src/a.cpp"), _symbol(app, "u1", "compilation_unit", "src/b.cpp"),
+            _symbol(app, "s2", "symbol")]),
+        run.shard(producer, "debug_symbols", "tool-1", [
+            _symbol(tool, "r1", "source_range", "src/b.cpp"), _symbol(tool, "s1", "symbol", "src/other.cpp")])])
+    with admitted(run):
+        view = run.view()
+        assert view.input_status(producer, "normalized_symbols").state is InputState.READ
+        # More files than one query takes, so that the batches are joined.
+        asked = ("src/a.cpp", "src/b.cpp", *(f"src/{number}.cpp" for number in range(900)))
+        assert view.symbol_binaries(asked) == {"src/a.cpp": {app}, "src/b.cpp": {app, tool}}
+        assert view.symbol_binaries(()) == {}
+
+
 def test_declared_inputs_preserve_base_order_and_append_declaration_inputs() -> None:
-    assert len(BASE_DECLARED_INPUTS) == 20
+    assert len(BASE_DECLARED_INPUTS) == 21
     assert ("job_post_build_security_assessment", "build_security") in BASE_DECLARED_INPUTS
     assert len(DECLARATION_INPUTS) == 13
     assert DECLARED_INPUTS == BASE_DECLARED_INPUTS + DECLARATION_INPUTS

@@ -24,6 +24,7 @@ from appsec_review.threat_model.contract import (
 )
 from appsec_review.threat_model.lanes import extract_declarations
 from appsec_review.threat_model.reference import load_reference
+from tests.test_generic_key_hits import observed
 from tests.test_threat_model_index_view import CATALOG, Run, admitted, entity
 from tests.threat_model_support import FakeEvidenceView, record, span
 from appsec_review.retrieval import EntityKind
@@ -275,6 +276,55 @@ def test_symbols_tags_ci_and_static_observations_emit_grounded_hints() -> None:
         Stride.INFORMATION_DISCLOSURE.value, Stride.SPOOFING.value,
     )
     assert Stride.TAMPERING.value in mit_by_rule["semgrep.raw-sql"].attributes["stride_hints"]
+
+
+def _key_hit(name: str, path: str, *, rule: str = "generic-api-key") -> EvidenceRecord:
+    return record("job_evidence_collection", "static_tool_observations", "tool_observation", name,
+                  {"tool_id": "tool-gitleaks", "native_rule_id": rule, "category": "secret_detection"},
+                  at=span(path, 4))
+
+
+def _secret_paths(result) -> set[str]:
+    return {fact.attributes["path"] for fact in result.facts if fact.kind is FactKind.ASSET_HINT}
+
+
+def test_a_generic_key_hit_on_an_ordinary_code_name_is_no_secret_material_but_stays_a_finding() -> None:
+    def native(match: str) -> dict:
+        return {"RuleID": "generic-api-key", "Match": match}
+
+    view = FakeEvidenceView().add(
+        _key_hit("obs:name", "src/input.cpp"), _key_hit("obs:quoted", "src/settings.cpp"),
+        _key_hit("obs:config", "conf/app.ini"), _key_hit("obs:unread", "src/other.cpp"),
+        _key_hit("obs:other-rule", "src/keys.cpp", rule="private-key"))
+    view.set_native_results("obs:name", native("keyForward = REDACTED;"))
+    view.set_native_results("obs:quoted", native('clientSecret, "REDACTED"'))
+    view.set_native_results("obs:config", native("api_key = REDACTED"))
+    view.set_native_results("obs:other-rule", native("keyForward = REDACTED;"))
+
+    result = extract_declarations(view, REF, Limits())
+
+    assert _secret_paths(result) == {"src/settings.cpp", "conf/app.ini", "src/other.cpp", "src/keys.cpp"}
+    findings = [fact for fact in result.facts if fact.kind is FactKind.MITIGATION_HINT]
+    assert "src/input.cpp" in {fact.attributes["path"] for fact in findings}
+    assert {fact.attributes["stride_hints"] for fact in findings} == {
+        (Stride.INFORMATION_DISCLOSURE.value, Stride.SPOOFING.value)}
+    gaps = {gap["scope_id"]: gap["reason"] for gap in result.gaps}
+    assert gaps["declarations.generic_key.ordinary_code"].startswith("1 of 4 generic-api-key hits are not counted")
+    assert gaps["declarations.generic_key.unchecked"].startswith("1 generic-api-key hits in program source")
+
+
+def test_the_index_view_reads_the_scanner_result_behind_a_key_hit(tmp_path) -> None:
+    run = Run(tmp_path)
+    payload = observed(run.root, "keyForward = REDACTED;")
+    shard = run.shard("job_evidence_collection", "observations", "gitleaks", [
+        entity(EntityKind.TOOL_OBSERVATION, "hit", payload, name="generic-api-key", line=4, path="src/input.cpp")])
+    run.accept("job_evidence_collection", [shard])
+    run.accept_catalog()
+
+    result = extract_declarations(run.view(), REF, Limits())
+
+    assert _secret_paths(result) == set()
+    assert "declarations.generic_key.ordinary_code" in {gap["scope_id"] for gap in result.gaps}
 
 
 def test_owasp_workbench_and_control_gaps_emit_pass_partial_fail_mitigations_and_assumptions() -> None:

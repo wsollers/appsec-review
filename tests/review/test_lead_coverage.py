@@ -15,6 +15,7 @@ import jsonschema
 import pytest
 
 from appsec_review.config.risk_exceptions import parse_risk_exceptions
+from appsec_review.generic_key_hits import ORDINARY_CODE_REASON
 from appsec_review.jobs.job_evidence_collection.adapters import adapter_registry
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, SourceLocation, write_manifest,
@@ -92,6 +93,31 @@ def test_secret_lead_is_admitted_by_default_and_packaged_with_its_obligations(se
     audit = assembly.manifest["audit"]["lane_a"]
     assert audit["status"] == "passed" and audit["by_family"]["secret"] == {"critical": 0, "high": 0, "unknown": 1}
     assert assembly.manifest["audit"]["families_available"]["secret"] is True
+
+
+@pytest.mark.parametrize(("match", "kept"), [("kApiKey = REDACTED;", False), ('kApiKey, "REDACTED"', True)])
+def test_a_key_hit_on_an_ordinary_code_name_is_listed_with_its_reason_and_not_reviewed(
+        secret_run, tmp_path, monkeypatch, match, kept) -> None:
+    monkeypatch.setattr(lead_families, "native_results",
+                        lambda _root, _payload, _cache: ({"RuleID": "generic-api-key", "Match": match},))
+    scope, key = accept_manifest(secret_run.run_root), secret_run.ids["secret_key"]
+    collection = collect_leads(scope)
+    assert (key in {lead.observation_id for lead in collection.leads}) is kept
+    assert collection.available["secret"] is True
+
+    assembly = assemble_packages(scope, collection=collection)
+    publish_packages(assembly, tmp_path / "out")      # the manifest validates against the published schema
+    [entry] = [item for item in assembly.manifest["admission"] if item["lead_id"] == key]
+    if kept:
+        assert not collection.excluded and "exclusion" not in entry
+        return
+    [excluded] = collection.excluded
+    assert (excluded.lead.observation_id, excluded.reason, excluded.detail) == (
+        key, "ordinary_code", ORDINARY_CODE_REASON)
+    assert (entry["status"], entry["residual_coverage"], entry["exclusion"], entry["exclusion_detail"]) == (
+        "not_admitted", "outside_review_scope", "ordinary_code", ORDINARY_CODE_REASON)
+    assert assembly.manifest["counts"]["dispositions"]["leads"]["ordinary_code"] == 1
+    assert not [package for package in assembly.packages if key in package.lead_ids]
 
 
 def test_repository_lane_settings_admit_critical_and_high_and_assess_the_rest() -> None:

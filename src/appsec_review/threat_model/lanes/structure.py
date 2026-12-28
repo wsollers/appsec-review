@@ -49,6 +49,9 @@ one per inspected binary; payload ``run_path``, ``sha256``, ``format``, ``depend
 libraries the loader is asked for: the PE import table or ELF ``DT_NEEDED``), ``imports``,
 ``headers`` and ``build_id``. Optional. It does not list delay-loaded libraries.
 
+``job_debug_symbol_indexing/normalized_symbols`` (``view.symbol_binaries``) - which built binaries hold
+debug records (PDB or DWARF) of a target file, by artifact-catalog entity id. Optional.
+
 ``view.captured_sources`` - the text of a program's own files, from the CodeQL database. Optional.
 
 Relation convention: an index relation is not an entity. The job's view presents a relation as an
@@ -89,14 +92,22 @@ Decisions:
 - A library loaded while the program runs is not in the import table. When a file the program itself
   lists calls a library loader and holds the file name of a dynamic library of the build in a string,
   the program gets a weaker link, ``link_basis: named_at_run_time``, with that file in ``named_in``.
+- A file of a captured build that no program or library lists belongs to the one built binary whose
+  debug symbols name it. The path is added to ``source_paths`` and, as its basis, listed in
+  ``symbol_source_paths``. The binary is found by its recorded artifact identity, never by name.
+  Object files don't count, and neither do test programs that are left out. When several binaries, or
+  one this lane doesn't know, hold the file, nothing is decided and the file is counted. A binary
+  without debug symbols, or whose symbols don't name all its files, can't object: a file it shares
+  with one binary whose symbols do name it goes to that one.
 - ``<name>_<suffix>`` is an alias of ``<name>`` when both lie in one folder and have the same link
   stamp, loaded libraries and imports, and nothing declares or makes the longer name.
-- A built program or library with a known import table that no declaration, project or source list
-  names and that loads no library the build compiled gets no files at all: ``sources_unknown``. It
+- A built program or library with a known import table that no declaration, project, source list or
+  debug symbol names and that loads no library the build compiled gets no files at all: ``sources_unknown``. It
   needs another file of the build that is tied to sources; otherwise nothing is known better.
 - A file that only other programs' projects list is left out of the ``unit_source_paths`` of a
   program or library. One whose own project list is empty or cut keeps its whole build's files, and
   files of library projects stay with the whole build: a library can be linked without a reference.
+  A program or library with debug symbols also doesn't get the files they show only in others.
 - ``component_ids`` are the components whose root is the deepest one containing the unit root.
 - ``test_only: True`` is set only from a build point of kind ``test`` or ``test_program``; no
   artifact producer publishes a test role, so it is otherwise omitted.
@@ -145,6 +156,7 @@ CAPTURE_INPUTS = (("job_codeql_analysis", "codeql_database"), ("job_codeql_analy
                   ("job_language_build", "language_build_receipts"))
 PROJECT_INPUT = ("job_target_catalog", "catalog_documents")
 IMPORT_INPUT = ("job_post_build_security_assessment", "build_security")
+SYMBOL_INPUT = ("job_debug_symbol_indexing", "normalized_symbols")
 
 TEST_POINT_KINDS = frozenset({"test", "test_program"})
 EXECUTABLE_POINT_KINDS = frozenset({"executable", "bin", "main_package", "program"}) | TEST_POINT_KINDS
@@ -166,12 +178,14 @@ PROJECT_PRODUCT_SCOPE = "structure.project_products"
 IMPORT_SCOPE = "structure.imported_libraries"
 RUNTIME_SCOPE = "structure.runtime_libraries"
 SOURCELESS_SCOPE = "structure.programs_without_sources"
+SYMBOL_SCOPE = "structure.debug_symbols"
 # What ``retrieval.model.sanitize_producer_data`` leaves in place of a withheld string.
 INDEX_MARKERS = frozenset({"<redacted>", "<truncated>"})
 REDACTED_NAME = "redacted-name"
 REDACTED_SCOPE = "structure.redacted"
 
 _ARTIFACT_KINDS = ((EntityKind.EXECUTABLE.value, FactKind.PROCESS), (EntityKind.LIBRARY.value, FactKind.LIBRARY))
+_OBJECT_ID = f"asr:{EntityKind.OBJECT_FILE.value}:"
 _LIBRARY_SUFFIX = re.compile(r"(?:\.(?:a|la|lib|rlib|dll|dylib)|\.so(?:\.\d+)*)$", re.IGNORECASE)
 _DRIVE = re.compile(r"^[A-Za-z]:")
 _DYNAMIC_SUFFIX = re.compile(r"(?:\.dll|\.dylib|\.so(?:\.\d+)*)$", re.IGNORECASE)
@@ -189,6 +203,7 @@ class _Thing:
     evidence: list[EvidenceRef] = field(default_factory=list)
     artifact_paths: set[str] = field(default_factory=set)
     sources: set[str] = field(default_factory=set)
+    symbol_sources: set[str] = field(default_factory=set)  # held by this binary alone, by its debug symbols
     codeql_scopes: set[str] = field(default_factory=set)
     unit_sources: set[str] = field(default_factory=set)
     foreign_sources: frozenset[str] = frozenset()  # listed only by the projects of other programs
@@ -200,6 +215,10 @@ class _Thing:
     digests: set[tuple[str, str]] = field(default_factory=set)  # lower-case file name and SHA-256
     test_only: bool = False
     record: str | None = None  # set when the index withheld the name: the identity uses it instead
+
+    @property
+    def files(self) -> set[str]:
+        return self.sources | self.symbol_sources
 
     @property
     def identity(self) -> dict[str, str]:
@@ -348,6 +367,7 @@ class _ExcludedTestTargets:
     by_unit: set[tuple[str, str]] = field(default_factory=set)
     test_names: set[str] = field(default_factory=set)
     prod_names: set[str] = field(default_factory=set)
+    entities: set[str] = field(default_factory=set)  # the built files of these targets
 
     def excludes(self, unit: str | None, name: str) -> bool:
         if unit is not None:
@@ -455,6 +475,7 @@ def _built(
                     continue
                 marked = _marked(path)
                 if kind is FactKind.PROCESS and not marked and excluded.excludes(unit, name):
+                    excluded.entities.add(record.entity_id)
                     continue
                 withheld.count += marked
                 alias_key = None if marked else aliases.get((kind.value, unit, name))
@@ -499,6 +520,7 @@ def _compiled(
             unit, project = _text(record.payload.get("build_unit_id")), _text(record.payload.get("project_id"))
             marked = _marked(path)
             if kind is FactKind.PROCESS and not marked and excluded.excludes(unit, name):
+                excluded.entities.add(record.entity_id)
                 continue
             identified = record.entity_id if marked else None  # a withheld name joins nothing by name
             matches = [] if marked else established.get((kind.value, name), [])
@@ -889,13 +911,13 @@ def _runtime_links(view: EvidenceView, things: Mapping[_Key, _Thing], builds: It
     unread = 0
     for build in builds:
         programs = [key for key in sorted(things) if key[:3] == (FactKind.PROCESS.value, "build_unit_id",
-                                                                 build.build_unit_id) and things[key].sources]
+                                                                 build.build_unit_id) and things[key].files]
         for program in programs if build.scope_id is not None else ():
             reached = _reached_by(program, links)
             if not any(key[1:3] == program[1:3] and key not in reached
                        for found in libraries.by_file.values() for key in found):
                 continue
-            asked = tuple(sorted(things[program].sources & set(build.paths)))
+            asked = tuple(sorted(things[program].files & set(build.paths)))
             read = view.captured_sources(build.scope_id, asked)
             unread += read.unread
             for path in sorted(read.texts):
@@ -936,6 +958,64 @@ def _mark_sourceless(things: Mapping[_Key, _Thing], own: Container[_Key], undeci
     return programs
 
 
+@dataclass(slots=True)
+class _Symbols:
+    """What the debug symbols say about the files of captured builds that nothing lists."""
+    row: InputLedgerRow
+    holders: dict[str, frozenset[_Key]] = field(default_factory=dict)  # the known binaries of each file they name
+    gap: tuple[GapCode, str] | None = None
+
+    @property
+    def keys(self) -> set[_Key]:
+        return {key for keys in self.holders.values() for key in keys}
+
+
+def _symbol_owners(view: EvidenceView, things: Mapping[_Key, _Thing], by_entity: Mapping[str, _Key],
+                   excluded: Container[str], builds: Iterable[CapturedBuild]) -> _Symbols:
+    """Give a file no program or library lists to the one built binary whose debug symbols name it."""
+    listed = {path for thing in things.values() for path in thing.sources}
+    sizes: dict[str, int] = {}
+    for thing in things.values():
+        if thing.scope == "build_unit_id" and not thing.referenced:
+            sizes[thing.scope_id] = sizes.get(thing.scope_id, 0) + 1
+    ownerless = {build.build_unit_id: set(build.paths) - listed for build in builds}
+    paths = {path for found in ownerless.values() for path in found}
+    # With one program or library in a build there is nothing to decide, so nothing is missing either.
+    open_paths = {path for unit, found in ownerless.items() if sizes.get(unit, 0) > 1 for path in found}
+    symbols = _Symbols(_ledger_row(view, SYMBOL_INPUT))
+    if not paths:
+        return symbols
+    if symbols.row.state not in {InputState.READ, InputState.PARTIAL}:
+        if open_paths:
+            symbols.gap = (GapCode.INPUT_UNAVAILABLE,
+                           f"the debug symbol index is {symbols.row.state.value}; {len(open_paths)} compiled files no "
+                           "program or library lists cannot be looked up in the built binaries")
+        return symbols
+    shared, unknown = 0, 0
+    found = view.symbol_binaries(tuple(sorted(paths)))
+    for path, entities in found.items():
+        binaries = {entity for entity in entities if not entity.startswith(_OBJECT_ID) and entity not in excluded}
+        if not binaries:
+            continue
+        # A known binary whose key is gone was a program made only of test sources.
+        keys = frozenset(by_entity[entity] for entity in binaries if by_entity.get(entity) in things)
+        symbols.holders[path] = keys
+        if any(entity not in by_entity for entity in binaries):
+            unknown += path in open_paths
+        elif len(keys) == 1:
+            things[next(iter(keys))].symbol_sources.add(path)
+        else:
+            shared += path in open_paths and len(keys) > 1
+    symbols.row = with_count(symbols.row, len(symbols.holders))
+    absent = len(open_paths - symbols.holders.keys())
+    if shared or unknown or absent:
+        symbols.gap = (GapCode.PROVENANCE_UNAVAILABLE,
+                       f"debug symbols do not decide which binary holds {shared + unknown + absent} compiled files no "
+                       f"program or library lists: {shared} are in several binaries, {unknown} in a binary that is no "
+                       f"known program or library, {absent} in none")
+    return symbols
+
+
 def _captures(view: EvidenceView) -> tuple[list[InputLedgerRow], tuple[CapturedBuild, ...]]:
     """The builds CodeQL captured. The inputs are optional: a target without one has no record and no gap."""
     rows = [_ledger_row(view, key) for key in CAPTURE_INPUTS]
@@ -944,12 +1024,13 @@ def _captures(view: EvidenceView) -> tuple[list[InputLedgerRow], tuple[CapturedB
 
 
 def _captured(rows: Sequence[InputLedgerRow], builds: Iterable[CapturedBuild], things: Mapping[_Key, _Thing],
-              unit_id: str) -> tuple[list[InputLedgerRow], list[Mapping[str, Any]]]:
+              holders: Mapping[str, frozenset[_Key]], unit_id: str) -> tuple[list[InputLedgerRow], list[Mapping[str, Any]]]:
     """Give the programs of a captured build its CodeQL scope and, when they list none, its sources."""
-    by_unit: dict[str, list[_Thing]] = {}
-    for thing in things.values():
+    by_unit: dict[str, list[tuple[_Key, _Thing]]] = {}
+    for key, thing in things.items():
         if thing.scope == "build_unit_id" and not thing.referenced and not thing.sourceless:
-            by_unit.setdefault(thing.scope_id, []).append(thing)
+            by_unit.setdefault(thing.scope_id, []).append((key, thing))
+    with_symbols = {key for keys in holders.values() for key in keys}
     listed = {id(thing) for thing in things.values() if thing.sources and not thing.project_listed}
     counts = dict.fromkeys(CAPTURE_INPUTS, 0)
     gaps: list[Mapping[str, Any]] = []
@@ -960,17 +1041,19 @@ def _captured(rows: Sequence[InputLedgerRow], builds: Iterable[CapturedBuild], t
         for key in cited & set(CAPTURE_INPUTS):
             counts[key] += 1
         programs = by_unit.get(build.build_unit_id, [])
-        unlisted = [thing for thing in programs if id(thing) not in listed]
+        unlisted = [thing for _key, thing in programs if id(thing) not in listed]
         if unlisted and build.problem is not None:
             gaps.append(producer_gap(
                 GapCode.PROVENANCE_UNAVAILABLE,
                 f"the sources of build {build.build_unit_id} are not known for {len(unlisted)} of its programs and "
                 f"libraries: {build.problem}", unit_id=unit_id, scope_id=CAPTURED_SCOPE))
-        for thing in programs:
+        owned = {path for _key, thing in programs for path in thing.symbol_sources}
+        for key, thing in programs:
             if build.scope_id is not None:
                 thing.codeql_scopes.add(build.scope_id)
             if id(thing) not in listed:
-                thing.unit_sources.update(set(build.paths) - thing.foreign_sources)
+                elsewhere = {path for path, keys in holders.items() if key not in keys} if key in with_symbols else set()
+                thing.unit_sources.update(set(build.paths) - thing.foreign_sources - owned - elsewhere)
             if build.scope_id is not None or thing.unit_sources:
                 thing.evidence.extend(cite_artifact(record, Basis.DECLARED, RULE_CAPTURED) for record in build.evidence)
     return [with_count(row, counts[(row.producer, row.output_kind)]) for row in rows], gaps
@@ -994,12 +1077,14 @@ def _fact(thing: _Thing, roots: Mapping[str, str], components: Mapping[str, list
         "build_unit_id": thing.scope_id if thing.scope == "build_unit_id" else None,
         "artifact_path": min(thing.artifact_paths, default=None),
         "component_ids": tuple(sorted(set(components[deepest]))) if deepest is not None else (),
-        "source_paths": tuple(sorted(thing.sources)),
+        "source_paths": tuple(sorted(thing.files)),
         "source_roots": (root,) if root is not None else (),
         "built": thing.built,
     }
     if thing.test_only:
         attributes["test_only"] = True
+    if thing.symbol_sources:
+        attributes["symbol_source_paths"] = tuple(sorted(thing.symbol_sources))
     if thing.aliases:
         attributes["aliases"] = tuple(sorted(thing.aliases))
     if thing.sourceless:
@@ -1065,9 +1150,10 @@ def structure(
     declared_links, libraries = set(link_evidence), _Libraries.of(things)
     unclear_imports = _import_links(tables, libraries, link_evidence)
     capture_rows, builds = _captures(view)
+    symbols = _symbol_owners(view, things, by_entity, excluded.entities, builds)
     runtime, unread_files = _runtime_links(view, things, builds, libraries, link_evidence)
-    sourceless = _mark_sourceless(things, matched, undecided, tables, link_evidence)
-    capture_rows, capture_gaps = _captured(capture_rows, builds, things, unit_id)
+    sourceless = _mark_sourceless(things, matched.keys() | symbols.keys, undecided, tables, link_evidence)
+    capture_rows, capture_gaps = _captured(capture_rows, builds, things, symbols.holders, unit_id)
 
     ledger = reader.ledger()
     gaps = [*reader.input_gaps, *reader.truncated, *capture_gaps,
@@ -1094,6 +1180,8 @@ def structure(
             GapCode.PROVENANCE_UNAVAILABLE,
             f"{unread_files} source files of programs could not be read; a library they load by name while running is "
             "not linked", unit_id=unit_id, scope_id=RUNTIME_SCOPE))
+    if symbols.gap is not None:
+        gaps.append(producer_gap(*symbols.gap, unit_id=unit_id, scope_id=SYMBOL_SCOPE))
     if sourceless:
         gaps.append(producer_gap(
             GapCode.PROVENANCE_UNAVAILABLE,
@@ -1128,4 +1216,4 @@ def structure(
     if reader.readable and not facts:
         gaps.append(empty_gap(LANE, unit_id=unit_id))
     return LaneResult(tuple(facts), tuple(gaps),
-                      (*ledger, *capture_rows, import_row, with_count(_ledger_row(view, PROJECT_INPUT), described)))
+                      (*ledger, *capture_rows, import_row, symbols.row, with_count(_ledger_row(view, PROJECT_INPUT), described)))

@@ -99,7 +99,8 @@ def select_native(reference: NativeResultReference | Mapping[str, Any],
 
 
 def verify_native_reference(root: Path, reference: NativeResultReference | Mapping[str, Any],
-                            *, resolve: bool = False) -> Any:
+                            *, resolve: bool = False, cache: dict[Any, Any] | None = None) -> Any:
+    """The verified file, or with ``resolve`` the selected result; ``cache`` keeps parsed files between calls."""
     native = (reference if isinstance(reference, NativeResultReference)
               else native_result_reference_from_mapping(reference))
     if native.artifact.path != f"{shared.OBJECTS}/{native.artifact.sha256}":
@@ -121,7 +122,7 @@ def verify_native_reference(root: Path, reference: NativeResultReference | Mappi
         raise ValueError("native retention receipt does not bind this output")
     if not resolve:
         return path
-    return _resolve_selector(path, native.selector, {})
+    return _resolve_selector(path, native.selector, {} if cache is None else cache)
 
 
 def _resolve_selector(path: Path, selector: ResultSelector, cache: dict[Any, Any]) -> Any:

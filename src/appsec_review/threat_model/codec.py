@@ -50,6 +50,12 @@ def _texts(value: Any, label: str) -> tuple[str, ...]:
     return tuple(items)
 
 
+def _files(value: Any, label: str) -> dict[str, tuple[str, ...]]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{label} must be an object")
+    return {str(key): _texts(item, f"{label}.{key}") for key, item in value.items()}
+
+
 def _gaps(value: Any, label: str) -> tuple[Mapping[str, Any], ...]:
     items = _array(value, label)
     if any(not isinstance(item, Mapping) for item in items):
@@ -227,6 +233,7 @@ def assembly_from_plain(value: Any) -> Assembly:
         _each(record["assumptions"], "assumptions", assumption_from_plain),
         _each(record["pieces"], "pieces", piece_from_plain),
         _texts(record["supplied_documents"], "supplied_documents"),
+        _files(record["evidence_files"], "evidence_files"),
     )
 
 
