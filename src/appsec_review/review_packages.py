@@ -25,6 +25,7 @@ from appsec_review.indexing.store import shard_key
 from appsec_review.jobs.component_ownership import resolve_root_ownership
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval import RetrievalCore
+from appsec_review.retrieval.boundary_members import boundary_members
 from appsec_review.retrieval.model import LogicalIdentity, canonical_json
 from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_text
 from appsec_review.storage.shared import consume_named, immutable_bytes, publish_named, safe_path
@@ -851,8 +852,8 @@ def _build_document_subject_resolver(
                 same_file: set[str] = set()
                 local_impl = [
                     impl_source_by_path[p]
-                    for p in tb_res.get("source_paths", ())
-                    if isinstance(p, str) and p in impl_source_by_path
+                    for p in boundary_members(tb_res, "source_paths")
+                    if p in impl_source_by_path
                 ]
                 for src_row in local_impl:
                     impl_rows_by_id[src_row.identity] = src_row
@@ -861,8 +862,8 @@ def _build_document_subject_resolver(
                     # The boundary names the same file's folder or co-owners; that is not a second component.
                     same_file.update((folder_component(path), *tagged_components(path)))
                 if local_impl or tb_res.get("origin") != "target_document":
-                    for cid in tb_res.get("component_ids", ()):
-                        if isinstance(cid, str) and cid and cid != "document-corpus" and cid not in same_file:
+                    for cid in boundary_members(tb_res, "component_ids"):
+                        if cid and cid != "document-corpus" and cid not in same_file:
                             comp_ids.add(cid)
             if len(comp_ids) > 1:
                 comp_ids.discard("unassigned")

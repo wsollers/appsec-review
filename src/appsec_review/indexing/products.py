@@ -26,6 +26,7 @@ from appsec_review.indexing.links import (
     LinkContext,
 )
 from appsec_review.indexing.store import ShardSet, digest
+from appsec_review.retrieval.boundary_members import BOUNDARY_SCHEMA, member_pages
 from appsec_review.retrieval.model import (
     EntityKind, EntityRecord, LogicalIdentity, RelationKind, RelationRecord, normalize_relative_path,
 )
@@ -2502,16 +2503,16 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             upstream=upstream[:16],
             fact_type="threat_boundary",
             result={
-                "schema": "appsec-review/threat-boundary-index/1",
+                "schema": BOUNDARY_SCHEMA,
                 "boundary_id": bid,
                 "name": b_entry["name"],
                 "trust_level": b_entry["trust_level"],
                 "origin": b_entry["origin"],
                 "element_ids": sorted(b_entry["element_ids"])[:32],
-                "component_ids": comp_ids,
-                "source_paths": src_paths,
+                **member_pages("component_ids", comp_ids),
+                **member_pages("source_paths", src_paths),
                 "source_path_count": len(b_entry["source_paths"]),
-                "evidence_paths": ev_paths,
+                **member_pages("evidence_paths", ev_paths),
                 "entry_points": b_entry["entry_points"][:16],
                 "cross_boundary_flows": b_entry["cross_boundary_flows"][:16],
                 "threats": b_entry["threats"][:16],
@@ -2774,14 +2775,14 @@ PRODUCT_RULES: tuple[ProductRule, ...] = (
     ProductRule("ci_trust", "ci-trust/1", _select_ci_trust, _build_ci_trust),
     ProductRule("history_context", "history-context/2", _select_history_context, _build_history_context,
                 links=("history_code",)),
-    ProductRule("control_evidence", "control-evidence/6", _select_control_evidence, _build_control_evidence,
+    ProductRule("control_evidence", "control-evidence/7", _select_control_evidence, _build_control_evidence,
                 owasp=True),
     ProductRule("reference_intelligence", "reference-intelligence/3", _select_reference,
                 _build_reference_intelligence, feeds=("mitre",)),
     ProductRule("symbol_links", "symbol-links/1", _select_symbol_links, _build_symbol_links,
                 links=("symbol_syntax",)),
     ProductRule("document_context", "document-context/2", _select_document_context, _build_document_context),
-    ProductRule("threat_boundaries", "threat-boundaries/5", _select_threat_boundaries, _build_threat_boundaries,
+    ProductRule("threat_boundaries", "threat-boundaries/6", _select_threat_boundaries, _build_threat_boundaries,
                 threat_model=True),
 )
 assert tuple(rule.query_set for rule in PRODUCT_RULES) == FIRST_STAGE_SETS

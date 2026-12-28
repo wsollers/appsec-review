@@ -338,13 +338,53 @@ def _is_run_artifact_descriptor(value: Any) -> bool:
     return True
 
 
+# What one stored payload may hold. ``IndexBuilder`` applies the same bounds when it writes a row.
+PRODUCER_LIST_ITEMS = 500
+PRODUCER_OBJECT_KEYS = 200
+PRODUCER_TEXT_CHARACTERS = 8192
+PRODUCER_DEPTH = 6
+
+
+def producer_data_cuts(value: Any) -> dict[tuple[str, str], int]:
+    """What ``sanitize_producer_data`` leaves out of ``value``: an amount by (field, unit).
+
+    A field is named by its keys joined with dots; the elements of a list share the name of the list.
+    """
+    cuts: dict[tuple[str, str], int] = {}
+    pending: list[tuple[Any, str, int]] = [(value, "", 0)]
+    while pending:
+        item, name, depth = pending.pop()
+        if isinstance(item, Mapping):
+            unit, over = "key(s)", len(item) - PRODUCER_OBJECT_KEYS
+        elif isinstance(item, (list, tuple)):
+            unit, over = "item(s)", len(item) - PRODUCER_LIST_ITEMS
+        elif isinstance(item, str):
+            unit, over = "character(s)", len(item) - PRODUCER_TEXT_CHARACTERS
+        else:
+            continue
+        if depth > PRODUCER_DEPTH:
+            unit, over = "nested value(s)", 1
+        if over > 0:
+            cuts[name, unit] = cuts.get((name, unit), 0) + over
+        if depth > PRODUCER_DEPTH or isinstance(item, str):
+            continue
+        if isinstance(item, Mapping):
+            for key, child in list(item.items())[:PRODUCER_OBJECT_KEYS]:
+                if isinstance(child, (str, Mapping, list, tuple)) and not (depth == 0 and key == "common"):
+                    pending.append((child, f"{name}.{key}" if name else str(key), depth + 1))
+        else:
+            pending.extend((child, name, depth + 1) for child in item[:PRODUCER_LIST_ITEMS]
+                           if isinstance(child, (str, Mapping, list, tuple)))
+    return cuts
+
+
 def sanitize_producer_data(value: Any, *, depth: int = 0) -> Any:
     """Bound and redact compile/link/tool metadata before indexing or returning it."""
-    if depth > 6:
+    if depth > PRODUCER_DEPTH:
         return "<truncated>"
     if isinstance(value, Mapping):
         result = {}
-        for key, child in list(value.items())[:200]:
+        for key, child in list(value.items())[:PRODUCER_OBJECT_KEYS]:
             name = str(key)[:128]
             if depth == 0 and name == "common":
                 from appsec_review.interchange import observation_metadata_from_mapping
@@ -365,7 +405,7 @@ def sanitize_producer_data(value: Any, *, depth: int = 0) -> Any:
     if isinstance(value, (list, tuple)):
         result = []
         redact_next = False
-        for child in list(value)[:500]:
+        for child in list(value)[:PRODUCER_LIST_ITEMS]:
             if isinstance(child, (Mapping, list, tuple)):
                 # Structured children are sanitized field by field, never blanked by their repr.
                 result.append("<redacted>" if redact_next else sanitize_producer_data(child, depth=depth + 1))
@@ -387,7 +427,7 @@ def sanitize_producer_data(value: Any, *, depth: int = 0) -> Any:
             result.append(sanitize_producer_data(child, depth=depth + 1))
         return result
     if isinstance(value, str):
-        return "<redacted>" if has_secret_value(value) else value[:8192]
+        return "<redacted>" if has_secret_value(value) else value[:PRODUCER_TEXT_CHARACTERS]
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    return str(value)[:8192]
+    return str(value)[:PRODUCER_TEXT_CHARACTERS]

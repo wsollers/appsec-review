@@ -704,6 +704,10 @@ Remaining gaps after this batch:
   source mappings are rejected.
 - Re-running an unchanged input reuses immutable shards; changes invalidate only dependent
   products. MCP queries read the accepted set and report missing sets truthfully.
+- The row store keeps at most 500 items of a list, 200 keys of an object, 8,192 characters of a text and
+  six levels of nesting. `publish_derived` compares every row with those bounds before it writes: whatever
+  the store will leave out is a `truncated: store limit` gap of the row, a `store_limits` coverage gap of
+  the shard and a `store_omitted:<field>` count.
 
 ## Second indexing batch: unified threat boundaries, OWASP gaps, 9-language API drift & RetrievalCore (T-172)
 
@@ -717,6 +721,9 @@ inference jobs never scan raw target trees:
   named `unassigned_threat` coverage gap; it is never attached to an arbitrary boundary.
   Each record keeps every file, component and document that belongs to the boundary (up to 10,000 of
   each, with a counted gap beyond that), so a path lookup finds the boundary from any of its files.
+  A stored list holds at most 500 entries; `retrieval/boundary_members.py` continues a longer one in
+  pages (`more_source_paths`, `more_evidence_paths`, `more_component_ids`), and code that needs all
+  members reads them through it.
   `evidence_paths` names the files that the boundary's own evidence points to. `RetrievalCore` shows
   at most 16 of each list, the requested file first, and reports the rest in `source_paths_omitted`,
   `component_ids_omitted` and `evidence_paths_omitted`. A path query lists the boundaries whose own
