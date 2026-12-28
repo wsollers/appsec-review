@@ -21,7 +21,7 @@ from .store import Program, clean_path, publish
 from .tables import KEY_VERSION
 
 # Columns of the export's functions. The rows have them only if the export was made with a version that writes them.
-LINKAGE, COLUMN = "linkage_name", "column"
+LINKAGE, COLUMN, FULL = "linkage_name", "column", "full_name"
 
 SHARED = "; the linker may have joined several functions here"
 WEAK = "; a function was recognised by its place and a part of its name"
@@ -58,6 +58,7 @@ class _Function(NamedTuple):
     generated: bool
     linkage: str
     column: int
+    full: str           # the same with all template arguments, or empty
 
 
 class _Match(NamedTuple):
@@ -129,8 +130,8 @@ def write_evidence(index: Index, store: Path | str, output: Path | str, *, expor
         return converter.summary()
 
 
-def _details(folder: Path, program: Program) -> dict[str, tuple[str, int]]:
-    """Linkage name and column by function key, as far as the export has them."""
+def _details(folder: Path, program: Program) -> dict[str, tuple[str, int, str]]:
+    """Linkage name, column and full name by function key, as far as the export has them."""
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     if manifest.get("key_version") != KEY_VERSION or manifest.get("database_sha256") != program.meta["origin"]:
         raise ValueError(f"the store wasn't made from the export {folder}")
@@ -139,13 +140,13 @@ def _details(folder: Path, program: Program) -> dict[str, tuple[str, int]]:
         for text in stream:
             row = json.loads(text)
             row = row if isinstance(row, dict) else dict(zip(COLUMNS["functions"], row, strict=False))
-            if row.get(LINKAGE) or row.get(COLUMN):
-                found[row["key"]] = row.get(LINKAGE) or "", row.get(COLUMN) or 0
+            if any(map(row.get, (LINKAGE, COLUMN, FULL))):
+                found[row["key"]] = row.get(LINKAGE) or "", row.get(COLUMN) or 0, _without_parameters(_normal(row.get(FULL) or ""))
     return found
 
 
 class _Converter:
-    def __init__(self, index: Index, program: Program, details: dict[str, tuple[str, int]], windows_paths: bool) -> None:
+    def __init__(self, index: Index, program: Program, details: dict[str, tuple[str, int, str]], windows_paths: bool) -> None:
         self.index, self.program = index, program
         self.calls: Counter[str] = Counter()
         self.rows: Counter[str] = Counter()
@@ -174,7 +175,7 @@ class _Converter:
                 return files[0] if len(files) == 1 else None
         return None
 
-    def _load(self, details: dict[str, tuple[str, int]]) -> None:
+    def _load(self, details: dict[str, tuple[str, int, str]]) -> None:
         self.functions: dict[int, _Function] = {}
         self._named: dict[tuple[int, str], list[_Function]] = defaultdict(list)
         self._lambdas: dict[int, list[_Function]] = defaultdict(list)
@@ -183,7 +184,7 @@ class _Converter:
         for number, key, name, file, start, end, generated in self.program.store.execute(
                 "SELECT id,key,name,file,start_line,end_line,generated FROM functions WHERE has_body ORDER BY id"):
             function = _Function(number, key, _without_parameters(_normal(name)), file, start, end, generated == 1,
-                                 *details.get(key, ("", 0)))
+                                 *details.get(key, ("", 0, "")))
             self.functions[number] = function
             last = _last(function.name)
             if last == LAMBDA:
@@ -245,7 +246,9 @@ class _Converter:
         there = [function for function in self._named.get((file, _last(name)), ()) if function.start <= symbol.line <= function.end]
         if symbol.linkage and any(function.linkage for function in there):
             return None, "names_disagree"
-        full = [function for function in there if function.name == name]
+        # The instances of a template have one place and one name. Only the full name tells them apart.
+        full = [function for function in there if function.full == name] if all(function.full for function in there) else []
+        full = full or [function for function in there if function.name == name]
         found = full or [function for function in there if _similar(name, function.name)]
         if len(found) == 1:
             return _Match((found[0].id,), bool(full)), "matched" if full else "matched_by_part_of_the_name"

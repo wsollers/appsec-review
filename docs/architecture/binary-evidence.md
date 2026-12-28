@@ -21,8 +21,8 @@ python -m appsec_review.reachability load --export EXPORT --build server --outpu
 
 The index is made by `peelf-index`, a separate tool, in `audit` mode. Index each binary of the build alone, and
 write one evidence file for each. `--windows-paths` treats upper and lower case as the same.
-`--export` names the export that the store was made from. The converter takes `linkage_name` and `column` from its `functions`
-file, if that has them.
+`--export` names the export that the store was made from. The converter takes `full_name`, `column` and `linkage_name` from its
+`functions` file, if that has them. The current export writes the first two.
 
 | Module | What it knows |
 |---|---|
@@ -34,7 +34,8 @@ file, if that has them.
 Function keys are read from the store and never built from the binary's names. For each function of the binary:
 
 1. A linkage name that exactly one store function has decides. If name or place then disagree, there is no match.
-2. Otherwise the file, the line and the qualified name must fit exactly one store function. If the binary's name lacks outer
+2. Otherwise the file, the line and the qualified name must fit exactly one store function. The instances of a template have
+   the same three, and `full_name`, which has the template arguments, tells them apart. If the binary's name lacks outer
    scopes, or the other way round, the match counts as weak, and all rows from it are candidates.
 3. A function that fits several store functions, or two functions of the binary that fit one, get no row. They are counted.
 

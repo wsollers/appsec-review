@@ -173,6 +173,18 @@ def test_an_ambiguous_function_has_no_row(tmp_path):
     assert case.counts["calls"]["left_out_caller_not_in_store"] == 1
 
 
+@pytest.mark.parametrize(("names", "expected"), [
+    (("get<int>() const", "get<char>() const"), [("int", ["step"], "proven"), ("char", ["rest"], "proven")]),
+    (("get<int>() const", ""), []), (("get<T>()", "get<T>()"), [])], ids=("full-names", "one-missing", "same"))
+def test_the_full_name_tells_the_instances_of_a_template_apart(tmp_path, names, expected):
+    instances = [("get", 9, {"label": label, "full_name": name}) for label, name in zip(("int", "char"), names, strict=True)]
+    case = Case(tmp_path, [("run", 1), ("step", 2), ("rest", 3), *instances])
+    first, second = at("get<int>", 9), at("get<char>", 9)
+    index = Fake({1: [[RUN]], 2: [[STEP]], 3: [[at("rest", 3)]], 10: [[first]], 11: [[second]]}, [(first, 9, 2), (second, 9, 3)])
+    assert [(caller, targets, sure) for caller, _, targets, sure, *_ in case.convert(index)] == expected
+    assert case.counts["functions_of_binary"]["ambiguous"] == (0 if expected else 2)
+
+
 def test_two_functions_of_the_binary_are_not_one_of_the_store(tmp_path):
     case = Case(tmp_path, [("run", 1), ("Box<T>::step", 2)])
     index = Fake({1: [[RUN]], 2: [[at("Box<int>::step", 2)]], 3: [[at("Box<short>::step", 2)]]}, [(RUN, 1, 2)])
