@@ -131,6 +131,7 @@ def test_dependency_inventory_osv_match_publishes_unverified_cve_lead(tmp_path: 
             "GHSA-widget", "2026-01-02", "2026-01-01", None, "candidate advisory",
             json.dumps({"affected": [{"package": {"name": "widget"}, "ranges": []}]})))
         database.execute("INSERT INTO package VALUES (?, ?, ?)", ("GHSA-widget", "npm", "widget"))
+        database.execute("INSERT INTO package VALUES (?, ?, ?)", ("GHSA-widget", "Maven", "org.widget:widget"))
         database.execute("INSERT INTO alias VALUES (?, ?)", ("GHSA-widget", "CVE-2026-1234"))
 
     shards = ShardSet(tmp_path, (asdict(identity),))
@@ -153,6 +154,12 @@ def test_dependency_inventory_osv_match_publishes_unverified_cve_lead(tmp_path: 
     assert payload["result"]["reference_summary"]["cve_ids"] == ["CVE-2026-1234"]
     assert any("applicability_unverified" in gap for gap in payload["gaps"])
     assert any(relation.target_id == dependency.value for relation in derived.relations)
+
+    published, problem = products.published_maven_packages(context)
+    assert problem is None
+    assert published("org.widget:widget") == "listed as a published package by GHSA-widget in OSV snapshot osv-fixture"
+    assert published("widget") is None      # an npm package of that name is no Maven package
+    assert "osv" in products.product_rule("scanner_correlation").feeds
 
 
 @dataclass

@@ -7,21 +7,24 @@ From these the finding gets a disposition, in this order:
 1. ``class_source``: a catalogued source file has the package and file name of the class; its disposition counts.
 2. ``project_package``: first-party source declares, or lies in the folder of, exactly this package.
 3. ``archive_path``: every archive holding the class lies in a path the review treats as not first-party.
-4. ``archive_identity``: the archive is a published library by its own Maven or manifest name.
-5. ``bundled_coordinates``: the package belongs to a Maven group the archive says it bundles.
+4. ``source_name_only``: a first-party file has the name of the class but not its package: ``undecided``.
+5. ``archive_identity``: the archive is one published library.
+6. ``bundled_coordinates``: the package belongs to the Maven group of a published library the archive bundles.
 
-Library names and groups count only if they are unrelated to the packages of the project's own source. When none of
-these decides, the finding is ``undecided``: it stays in review and is counted, and the basis says what was missing.
+A library is published when package evidence from outside the archive lists its Maven coordinate. What an archive says
+about itself is not enough, and neither is a name the project's source does not know: a prebuilt in-house library has
+both. A published library still does not count if the project's source could hold its classes. When none of these
+decides, the finding is ``undecided``: it stays in review and is counted, and the basis says what was missing.
 Archives inside archives are not opened. No library is known by name here.
 """
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 import re
-from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Mapping, Sequence
 import zipfile
 import zlib
 
@@ -33,18 +36,19 @@ from appsec_review.storage.validation import validation_scope
 if TYPE_CHECKING:
     import xml.etree.ElementTree as ET
 
-ORIGIN_RULE = "appsec-review/bytecode-origin/1"
+ORIGIN_RULE = "appsec-review/bytecode-origin/2"
 JVM_SOURCE_SUFFIXES = (".java", ".kt", ".kts", ".scala", ".groovy")
 VENDORED = "vendored"
 
 _MOUNTS = ("/target/source/", "/target/", "/workspace/")
 _CLASS_ROOTS = re.compile(r"^(?:(?:WEB-INF|BOOT-INF)/classes/|META-INF/versions/\d+/)")
 _POM = re.compile(r"^META-INF/maven/[^/]+/[^/]+/pom\.properties$")
-_MANIFEST_NAMES = ("Bundle-SymbolicName", "Automatic-Module-Name", "Implementation-Vendor-Id")
 _MAX_ENTRIES = 500_000
 _MAX_METADATA_FILES = 2_000
 _MAX_METADATA_BYTES = 256 * 1024
 _SHOWN_ARCHIVES = 8
+# Evidence, in words, that a ``group:artifact`` is a published package; ``None`` if there is none.
+Published = Callable[[str], "str | None"]
 _READ_ERRORS = (OSError, ValueError, RuntimeError, NotImplementedError, EOFError, zipfile.BadZipFile, zlib.error)
 
 
@@ -72,7 +76,6 @@ class Archive:
     path: str
     classes: frozenset[str]
     coordinates: tuple[tuple[str, str], ...] = ()       # (Maven group, artifact)
-    names: tuple[str, ...] = ()                         # reverse-DNS names from the manifest
 
     def holds(self, class_name: str) -> bool:
         if self.path.lower().endswith(".class"):
@@ -84,12 +87,6 @@ class Archive:
 def _properties(text: str) -> dict[str, str]:
     pairs = (line.split("=", 1) for line in text.splitlines() if "=" in line and not line.startswith(("#", "!")))
     return {key.strip(): value.strip() for key, value in pairs}
-
-
-def _manifest(text: str) -> dict[str, str]:
-    main = re.sub(r"\r?\n ", "", text).replace("\r\n", "\n").split("\n\n", 1)[0]
-    return {key.strip(): value.split(";", 1)[0].strip()
-            for key, _, value in (line.partition(":") for line in main.splitlines()) if value}
 
 
 def read_archive(file: Path, path: str) -> Archive:
@@ -113,10 +110,7 @@ def read_archive(file: Path, path: str) -> Archive:
         poms = [item for item in entries if _POM.match(item.filename)][:_MAX_METADATA_FILES]
         coordinates = {(found["groupId"], found["artifactId"]) for found in map(_properties, map(text, poms))
                        if found.get("groupId") and found.get("artifactId")}
-        manifest = next((item for item in entries if item.filename.upper() == "META-INF/MANIFEST.MF"), None)
-        headers = _manifest(text(manifest)) if manifest is not None else {}
-    names = tuple(dict.fromkeys(headers[key] for key in _MANIFEST_NAMES if "." in headers.get(key, "")))
-    return Archive(path, classes, tuple(sorted(coordinates)), names)
+    return Archive(path, classes, tuple(sorted(coordinates)))
 
 
 def _within(package: str, name: str) -> bool:
@@ -136,6 +130,7 @@ class ProjectSources:
     _by_name: dict[str, list[str]] = field(init=False)
     _by_folder: dict[str, set[str]] = field(init=False)
     packages: frozenset[str] = field(init=False)
+    _unplaced: frozenset[str] = field(init=False)       # class names that files without a known package suggest
 
     def __post_init__(self) -> None:
         self._by_name, self._by_folder = defaultdict(list), defaultdict(set)
@@ -146,6 +141,10 @@ class ProjectSources:
                 self._by_folder[pure.parent.name].add(f"/{pure.parent.as_posix()}")
         self.packages = frozenset(package for path, package in self.declared.items()
                                   if package and self.files.get(path) == FIRST_PARTY)
+        stems = [PurePosixPath(path).stem for path, disposition in self.files.items()
+                 if disposition == FIRST_PARTY and not self.declared.get(path)]
+        # Kotlin compiles the functions of Tool.kt into the class ToolKt.
+        self._unplaced = frozenset(stems) | {f"{stem}Kt" for stem in stems}
 
     def of_class(self, package: str, names: Iterable[str]) -> list[str]:
         """Source files with one of ``names`` that belong to exactly this package."""
@@ -164,6 +163,16 @@ class ProjectSources:
         return "." in package and any(item.endswith(folder)
                                       for item in self._by_folder.get(package.rpartition(".")[2], ()))
 
+    def may_hold(self, classes: Iterable[str]) -> bool:
+        """Whether first-party source has, or could have, one of these classes.
+
+        The package is read from Java files only. Any other file can be in any package, so its name decides.
+        """
+        return any(self.owns(package) for package in {_package(name) for name in classes}) or any(
+            _outer(name) in self._unplaced
+            or any(self.files[path] == FIRST_PARTY
+                   for path in self.of_class(_package(name), _source_names(name, None))) for name in classes)
+
     def related(self, name: str) -> bool:
         """Whether a library name shares its organisation (first two labels) with first-party source."""
         head = name.split(".")[:2]
@@ -173,51 +182,61 @@ class ProjectSources:
         return len(head) == 2 and any(folders in f"{item}/" for items in self._by_folder.values() for item in items)
 
 
+def _outer(class_name: str) -> str:
+    return class_name.rpartition(".")[2].split("$", 1)[0]
+
+
 def _source_names(class_name: str, source_file: str | None) -> list[str]:
     if source_file and source_file.endswith(JVM_SOURCE_SUFFIXES):
         return [source_file]
-    outer = class_name.rpartition(".")[2].split("$", 1)[0]
-    return [outer + suffix for suffix in JVM_SOURCE_SUFFIXES]
+    return [_outer(class_name) + suffix for suffix in JVM_SOURCE_SUFFIXES]
 
 
 class ClassOrigins:
     """Decides the origin of a class from the project's sources and the archives a scanner read."""
 
-    def __init__(self, sources: ProjectSources, archives: Iterable[Archive], dispositions: SourceDispositions) -> None:
-        self._sources, self._dispositions = sources, dispositions
+    def __init__(self, sources: ProjectSources, archives: Iterable[Archive], dispositions: SourceDispositions,
+                 published: Published | None = None) -> None:
+        self._sources, self._dispositions, self._published = sources, dispositions, published
         self._archives = {item.path: item for item in archives}
-        self._identities: dict[str, str | None] = {}
+        self._identities: dict[tuple[str, ...], str | None] = {}
 
     def _library(self, archive: Archive) -> str | None:
-        """What names this archive a published library that is not the project's own; ``None`` if nothing does."""
-        if archive.path not in self._identities:
-            self._identities[archive.path] = self._find_library(archive)
-        return self._identities[archive.path]
+        """What shows that this archive is a published library that is not the project's own."""
+        key = (archive.path,)
+        if key not in self._identities:
+            self._identities[key] = self._find_library(archive)
+        return self._identities[key]
 
     def _find_library(self, archive: Archive) -> str | None:
-        packages = Counter(map(_package, archive.classes))
-        outer = {name for name in archive.classes if "$" not in name}
-        if not packages or any(map(self._sources.owns, packages)):
+        if len(archive.coordinates) != 1:
             return None
-        same_name = 0
-        for name in outer:
-            names = _source_names(name, None)
-            if any(self._sources.files[path] == FIRST_PARTY
-                   for path in self._sources.of_class(_package(name), names)):
-                return None
-            same_name += bool(self._sources.named(names))
-        # A project can keep its files in folders that do not spell the package. Then only the file names match.
-        if 2 * same_name > len(outer):
-            return None
+        group, artifact = archive.coordinates[0]
         file_name = PurePosixPath(archive.path).name
-        if len(archive.coordinates) == 1:
-            group, artifact = archive.coordinates[0]
-            if re.match(re.escape(artifact) + r"(?![A-Za-z0-9])", file_name) and not self._sources.related(group):
-                return f"Maven coordinate {group}:{artifact}"
-        for name in archive.names:
-            inside = sum(count for package, count in packages.items() if _within(package, name))
-            if 2 * inside > len(archive.classes) and not self._sources.related(name):
-                return f"manifest name {name}"
+        if not re.match(re.escape(artifact) + r"(?![A-Za-z0-9])", file_name):
+            return None
+        return self._third_party(group, artifact, archive.classes)
+
+    def _third_party(self, group: str, artifact: str, classes: Collection[str]) -> str | None:
+        """The evidence that ``group:artifact`` is published by others, if none of ``classes`` can be the project's.
+
+        An archive states its own coordinate, so an in-house library has one as well. Only package evidence from
+        outside the archive shows that the coordinate is a published one.
+        """
+        evidence = self._published(f"{group}:{artifact}") if self._published is not None else None
+        if evidence is None or not classes or self._sources.related(group) or self._sources.may_hold(classes):
+            return None
+        return f"Maven coordinate {group}:{artifact}, {evidence}"
+
+    def _bundled(self, archive: Archive, package: str) -> str | None:
+        for group, artifact in archive.coordinates:
+            if "." in group and _within(package, group):
+                key = (archive.path, group, artifact)
+                if key not in self._identities:
+                    inside = [name for name in archive.classes if _within(_package(name), group)]
+                    self._identities[key] = self._third_party(group, artifact, inside)
+                if library := self._identities[key]:
+                    return library
         return None
 
     def origin(self, class_name: str, source_file: str | None, scanned: Sequence[str]) -> Origin:
@@ -239,23 +258,21 @@ class ClassOrigins:
         paths = {self._dispositions.classify(item.path) for item in holding}
         if len(paths) == 1 and FIRST_PARTY not in paths:
             return found(paths.pop(), "archive_path", f"archive {holding[0].path} is not first-party by its path")
-        for archive in holding:
-            library = self._library(archive)
-            if library:
-                return found(VENDORED, "archive_identity", f"archive {archive.path} is a library: {library}")
         same_name = self._sources.named(names)
         if same_name:
             return found(UNDECIDED, "source_name_only",
                          f"{same_name[0]} has the file name but not the package of this class")
         for archive in holding:
-            for group, artifact in archive.coordinates:
-                if "." in group and _within(package, group) and not self._sources.related(group):
-                    return found(VENDORED, "bundled_coordinates",
-                                 f"archive {archive.path} bundles Maven coordinate {group}:{artifact}")
+            if library := self._library(archive):
+                return found(VENDORED, "archive_identity", f"archive {archive.path} is a library: {library}")
+        for archive in holding:
+            if library := self._bundled(archive, package):
+                return found(VENDORED, "bundled_coordinates", f"archive {archive.path} bundles a library: {library}")
         if not holding:
             return found(UNDECIDED, "class_not_located", "no readable scanned archive lists this class")
         return found(UNDECIDED, "no_decisive_evidence",
-                     f"nothing in {holding[0].path} or the project's source says whose class this is")
+                     f"nothing in the project's source or the package evidence says whose class this is, "
+                     f"found in {holding[0].path}")
 
 
 def _local(tag: object) -> str:
@@ -284,12 +301,12 @@ class NativeOrigins:
     """The origin of path-less observations, read from the scanner results and archives the run keeps."""
 
     def __init__(self, run_root: Path, sources: ProjectSources, dispositions: SourceDispositions,
-                 artifact_inputs: Mapping[str, Any] | None) -> None:
+                 artifact_inputs: Mapping[str, Any] | None, published: Published | None = None) -> None:
         self._run_root, self._sources, self._dispositions = run_root, sources, dispositions
         self._inputs = {str(item["target_relative_path"]): item
                         for item in (artifact_inputs or {}).get("target_artifacts") or ()
                         if isinstance(item, Mapping) and item.get("target_relative_path")}
-        self._reports: dict[Any, Any] = {}
+        self._published = published
         self._listed = artifact_inputs is not None
         self._gaps: dict[str, None] = {}
 
@@ -334,8 +351,12 @@ class NativeOrigins:
         cache.clear()
         if located and not self._listed:
             self._gaps["bytecode origin: the catalog's list of target archives is unavailable"] = None
+        if located and self._published is None:
+            self._gaps["bytecode origin: no published-package evidence is available, so no archive or bundled "
+                       "coordinate can be recognised as a third-party library"] = None
         wanted = sorted({path for paths in scanned.values() for path in paths}) if self._listed else []
-        classes = ClassOrigins(self._sources, filter(None, map(self._archive, wanted)), self._dispositions)
+        classes = ClassOrigins(self._sources, filter(None, map(self._archive, wanted)), self._dispositions,
+                               self._published)
         for identity, (class_name, source_file) in located.items():
             found[identity] = classes.origin(class_name, source_file, scanned.get(reports[identity].resolve(), ()))
         return found

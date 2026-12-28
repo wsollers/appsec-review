@@ -411,6 +411,25 @@ def _feed_database(context: ProductContext, feed: str, logical: str) -> tuple[sq
     return database, None
 
 
+def published_maven_packages(context: ProductContext) -> tuple[Callable[[str], str | None] | None, str | None]:
+    """Looks up whether the pinned OSV index lists a Maven ``group:artifact``, or says why it cannot be asked.
+
+    Reports of malicious packages do not count: an attacker can publish under the name of an in-house library.
+    """
+    database, problem = _feed_database(context, "osv", REFERENCE_FEED_FILES["osv"])
+    if database is None:
+        return None, problem
+    snapshot = _feed_reference(context, "osv")["snapshot_id"]
+
+    def published(coordinate: str) -> str | None:
+        row = database.execute(
+            "SELECT min(advisory_id) FROM package WHERE ecosystem = 'Maven' AND name = ? "
+            "AND advisory_id NOT LIKE 'MAL-%'", (coordinate,)).fetchone()
+        return f"listed as a published package by {row[0]} in OSV snapshot {snapshot}" if row[0] else None
+
+    return published, None
+
+
 def _feed_reference(context: ProductContext, feed: str) -> dict[str, Any]:
     pin = context.feeds.get(feed) or {}
     return {key: pin.get(key) for key in ("feed_id", "status", "snapshot_id", "manifest_sha256", "published_at",
@@ -2772,7 +2791,7 @@ PRODUCT_RULES: tuple[ProductRule, ...] = (
     ProductRule("dependency_advisories", "dependency-advisories/5", _select_dependency_advisories,
                 _build_dependency_advisories, links=("package_advisory",), feeds=REFERENCE_FEEDS),
     ProductRule("scanner_correlation", "scanner-correlation/3", _select_scanner_correlation,
-                _build_scanner_correlation),
+                _build_scanner_correlation, feeds=("osv",)),
     ProductRule("ci_trust", "ci-trust/1", _select_ci_trust, _build_ci_trust),
     ProductRule("history_context", "history-context/2", _select_history_context, _build_history_context,
                 links=("history_code",)),

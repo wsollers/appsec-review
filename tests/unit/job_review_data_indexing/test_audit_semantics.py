@@ -401,16 +401,17 @@ def test_a_boundary_longer_than_one_stored_list_loses_no_file(tmp_path):
 def test_what_the_store_cuts_from_any_product_is_counted_as_a_gap(tmp_path):
     results = [{"limitations": [f"limit {i}" for i in range(636)]}, {"limitations": [f"limit {i}" for i in range(510)]},
                {"note": "x" * 9_000, "table": {f"k{i:03}": i for i in range(230)}}, {"limitations": ["one"]},
-               {"a": {"b": {"c": {"d": {"e": {"f": {"g": 1}}}}}}}]
+               {"a": {"b": {"c": {"d": {"e": {"f": {"g": 1}}}}}}},
+               {"a": {"b": {"c": {"d": {"list": [1, 2.5, True, None, "x"], "kept": 7}}}}}]
     core, records = _core(tmp_path, results=results)
     checkpoint = json.loads(next(tmp_path.rglob("checkpoints/precomputed/*/*.json")).read_text())
     assert {key: value for key, value in checkpoint["counts"].items() if key.startswith("store_omitted")} == {
         "store_omitted:result.limitations": 146, "store_omitted:result.note": 808, "store_omitted:result.table": 30,
-        "store_omitted:result.a.b.c.d.e.f": 1}
+        "store_omitted:result.a.b.c.d.e.f": 1, "store_omitted:result.a.b.c.d.list": 5}
     assert "truncated: store limit: 146 item(s) of result.limitations omitted on 2 row(s)" in checkpoint["gaps"]
     with closing(sqlite3.connect(next(tmp_path.rglob("precomputed/*/*.sqlite")))) as database:
         stored = {row[0]: json.loads(row[1]) for row in database.execute("SELECT identity, payload_json FROM entities")}
-        assert database.execute("SELECT count(*) FROM coverage WHERE area = 'store_limits'").fetchone() == (4,)
+        assert database.execute("SELECT count(*) FROM coverage WHERE area = 'store_limits'").fetchone() == (5,)
     for record, whole in zip(records, results, strict=True):
         payload = stored[record.identity.value]
         # A row that the store kept whole has no such gap, and the other way round.

@@ -1516,16 +1516,19 @@ def build_job(*, providers: Providers = registry_providers,
                               menu_partition_size=int(settings["menu_partition_size"]))
 
                 def build() -> Derived:
+                    published, feed_problem = products.published_maven_packages(context)
                     native_origins = NativeOrigins(
                         run_root, project_sources(view.entities(source_shards, ("source_file",)), syntax,
                                                   source_dispositions), source_dispositions,
-                        _read(run_root, archives_reference) if archives_reference is not None else None)
+                        _read(run_root, archives_reference) if archives_reference is not None else None, published)
                     correlation = build_scanner_correlation(
                         view, syntax, dispositions, settings, version, scanner_gaps=scanner_gaps,
                         source_dispositions=source_dispositions, component_owners=owners.lookup,
                         origins=native_origins.origins)
                     for gap in native_origins.gaps:
                         correlation.partial(gap)
+                    if feed_problem and native_origins.gaps:
+                        correlation.partial(f"bytecode origin: {feed_problem}")
                     return to_derived(correlation, snapshot, max_facts)
             elif query_set == "history_context":
                 inputs["metric_shards"] = ShardSet.identities([*view.select("history"), *view.select("priority")])

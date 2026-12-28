@@ -547,7 +547,7 @@ the product carries a `component ownership` gap. First-party leads that stay una
 
 A bytecode scanner names a class, not a file of the checkout, and it also reads the libraries a project
 bundles. `indexing/bytecode_origin.py` reads the class and its source file back from the scanner's retained
-native result, and the entry lists, Maven properties and manifests from the scanned archives that
+native result, and the entry lists and Maven properties from the scanned archives that
 `job_target_catalog` accepted. The first rule that applies gives the lead its `source_disposition`; the lead's
 `origin` field keeps the rule (`basis`), the class, the archives and the evidence in words:
 
@@ -556,16 +556,24 @@ native result, and the entry lists, Maven properties and manifests from the scan
 | `class_source` | A catalogued source file has the package and file name of the class | That file's; `undecided` (`mixed_source`) when several differ |
 | `project_package` | First-party source declares, or lies in the folder of, exactly this package | `first_party` |
 | `archive_path` | Every archive holding the class lies in a path that `source_dispositions` keeps out of review | That path's |
-| `archive_identity` | The archive is one published library: its only Maven coordinate matches its file name, or its manifest names the package that holds most of its classes | `vendored` |
-| `bundled_coordinates` | The package lies in a Maven group that the archive says it bundles | `vendored` |
-| `source_name_only`, `no_decisive_evidence`, `class_not_located`, `no_location`, `report_unreadable` | None of the above; the basis says what was missing | `undecided` |
+| `source_name_only` | A first-party file has the name of the class but not its package | `undecided` |
+| `archive_identity` | The archive is one published library: its only Maven coordinate matches its file name, and package evidence lists that coordinate | `vendored` |
+| `bundled_coordinates` | The package lies in the group of a Maven coordinate that the archive says it bundles, and package evidence lists that coordinate | `vendored` |
+| `no_decisive_evidence`, `class_not_located`, `no_location`, `report_unreadable` | None of the above; the basis says what was missing | `undecided` |
 
-A library name counts only when it is unrelated to the packages of the project's own source, and never for an
-archive that holds project classes. There is no list of library names. An `undecided` lead is not called
+Package evidence is the pinned OSV index: a coordinate counts as published when an advisory lists exactly that Maven
+`group:artifact`, and the lead's `origin.detail` names the advisory and the snapshot. Malicious-package reports
+(`MAL-`) do not count, because an attacker can publish under the name of an in-house library. What an archive says
+about itself (its coordinate, manifest names, or an inventory read from them) is not evidence, and neither is a name
+that no first-party package is related to: a prebuilt in-house library has both. A published coordinate still does not
+count when its group is related to the packages or folders of the project's source, when that source has a package or
+class of the library, or when a first-party file whose package is unknown (it is read from Java files only) has the
+name of one of the library's classes. Without the index every such lead is `undecided` and the product has a gap.
+OSV lists only packages that have an advisory, so a published library without one is `undecided` as well. There is no
+list of library names. An `undecided` lead is not called
 first-party: it stays in review and in the menus, has its own counts (`undecided_lead_facts`,
 `undecided_high_critical`, `lead_origin:<basis>`) and one `origin undecided` gap. A `vendored` lead leaves review
-scope like a lead in a vendored file. Archives inside archives are not opened, and a prebuilt archive of the same
-organisation whose source is not in the checkout counts as a library when its names are unrelated to that source.
+scope like a lead in a vendored file. Archives inside archives are not opened.
 Any other lead without a source path, such as a whole-application finding of a mobile scanner, is `undecided` with
 basis `no_location`.
 

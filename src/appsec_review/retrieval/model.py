@@ -361,20 +361,20 @@ def producer_data_cuts(value: Any) -> dict[tuple[str, str], int]:
         elif isinstance(item, str):
             unit, over = "character(s)", len(item) - PRODUCER_TEXT_CHARACTERS
         else:
-            continue
+            unit, over = "", 0
         if depth > PRODUCER_DEPTH:
             unit, over = "nested value(s)", 1
         if over > 0:
             cuts[name, unit] = cuts.get((name, unit), 0) + over
-        if depth > PRODUCER_DEPTH or isinstance(item, str):
+        if depth > PRODUCER_DEPTH:
             continue
         if isinstance(item, Mapping):
             for key, child in list(item.items())[:PRODUCER_OBJECT_KEYS]:
-                if isinstance(child, (str, Mapping, list, tuple)) and not (depth == 0 and key == "common"):
+                # A number, boolean or null stays at any depth as a field, but not as a list element.
+                if not (child is None or isinstance(child, (bool, int, float)) or (depth == 0 and key == "common")):
                     pending.append((child, f"{name}.{key}" if name else str(key), depth + 1))
-        else:
-            pending.extend((child, name, depth + 1) for child in item[:PRODUCER_LIST_ITEMS]
-                           if isinstance(child, (str, Mapping, list, tuple)))
+        elif isinstance(item, (list, tuple)):
+            pending.extend((child, name, depth + 1) for child in item[:PRODUCER_LIST_ITEMS])
     return cuts
 
 

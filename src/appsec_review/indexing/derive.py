@@ -154,7 +154,7 @@ def _write_checkpoint(path: Path, payload: bytes) -> None:
     os.replace(tmp, path)
 
 
-STORE_LIMITS_RULE = "store-limits/1"
+STORE_LIMITS_RULE = "store-limits/2"
 
 
 def record_store_cuts(derived: Derived) -> None:
