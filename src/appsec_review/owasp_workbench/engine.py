@@ -599,6 +599,40 @@ def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_ba
     }
 
 
+def admit_batches(batches: Sequence[Mapping[str, Any]], packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
+                  limit: int) -> set[str]:
+    """The ids of at most ``limit`` batches, spread over the catalogue and the components.
+
+    Next comes the batch of the least-sampled chapter, then of the least-sampled component, then the one
+    with the most controls not asked about yet, then the first in the given order.
+    """
+    if limit >= len(batches):
+        return {batch["batch_id"] for batch in batches}
+    waiting = []
+    for batch in batches:
+        packages = packages_by_batch[batch["batch_id"]]
+        asked = [package for package in packages if any(
+            item.get("supported") for item in package["proof_obligations"])] or packages
+        controls = {(package["standard"], str(package["control"]["id"])) for package in asked}
+        waiting.append((batch["batch_id"], {(standard, re.sub(r"-\d+$", "", chapter_of(control)))
+                                            for standard, control in controls},
+                        {package["component"]["component_id"] for package in asked}, controls))
+    chapters: Counter[tuple[str, str]] = Counter()
+    components: Counter[str] = Counter()
+    seen: set[tuple[str, str]] = set()
+    admitted: set[str] = set()
+    while len(admitted) < limit:
+        position = min(range(len(waiting)), key=lambda index: (
+            min(chapters[item] for item in waiting[index][1]), min(components[item] for item in waiting[index][2]),
+            -len(waiting[index][3] - seen), index))
+        batch_id, of_chapters, of_components, controls = waiting.pop(position)
+        chapters.update(of_chapters)
+        components.update(of_components)
+        seen |= controls
+        admitted.add(batch_id)
+    return admitted
+
+
 def _may_call(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
     """Whether either record names the other's function; ``prerequisite_binding`` can only accept such a pair."""
     names = [(record.get("source_subject") or {}).get("name") for record in (first, second)]

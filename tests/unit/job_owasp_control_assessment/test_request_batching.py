@@ -11,6 +11,7 @@ from appsec_review.inference import ModelResult
 from appsec_review.owasp_workbench import assessment
 from appsec_review.owasp_workbench.batching import (
     REQUEST_RULE, assemble, count_supported_obligations, estimate_tokens, plan_parts)
+from appsec_review.owasp_workbench.engine import admit_batches
 from appsec_review.owasp_workbench.evidence import component_evidence
 from appsec_review.storage import canonical_json
 
@@ -665,3 +666,24 @@ def test_plan_parts_caps_supported_obligations_per_part_across_multi_and_single_
     ]
     assert single_counts == [8, 8]
     assert [list(part.row_ids) for part in single_parts] == [["r-wide"], ["r-wide"]]
+
+
+@pytest.mark.parametrize(("limit", "expected"), [
+    (1, "c"),       # The most controls, when nothing has been asked yet.
+    (2, "ce"),      # Then the chapter that has none, and of its two batches the one of a new component.
+    (3, "cef"),     # Every chapter has one: the component that has none goes first.
+    (4, "cefd"),    # The chapter with the fewest comes before anything else.
+    (5, "cefda"),   # `a` and `b` are equal: the given order decides.
+    (9, "abcdef"),  # No cap in effect.
+])
+def test_a_cap_spreads_the_batches_over_chapters_components_and_controls(limit, expected):
+    contents = {"a": ("V1.2.1", "one"), "b": ("V1.2.2", "one"), "c": ("V1.2.4 V1.2.5", "one"),
+                "d": ("V5.2.1", "one"), "e": ("V5.2.1", "two"), "f": ("V1.2.4", "three")}
+    packages = {name: [{"standard": "ASVS", "control": {"id": control}, "component": {"component_id": component},
+                        "proof_obligations": [{"supported": True}]} for control in controls.split()]
+                for name, (controls, component) in contents.items()}
+    # A control without a question does not count as asked.
+    packages["a"].append({"standard": "ASVS", "control": {"id": "V9.1.1"}, "component": {"component_id": "four"},
+                          "proof_obligations": [{"supported": False}]})
+    batches = [{"batch_id": name} for name in contents]
+    assert admit_batches(batches, packages, limit) == set(expected)

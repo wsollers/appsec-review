@@ -114,6 +114,7 @@ from appsec_review.owasp_workbench.engine import (
     DEFAULT_MAX_WORKERS,
     MAX_OPEN_BATCHES,
     UNRESOLVED_OUTCOMES,
+    admit_batches,
     batch_requires_independent_review,
     package_identity,
     review_batches,
@@ -1567,7 +1568,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     for obligation in package["proof_obligations"])
             }
             ready_batches = [batches[pos] for pos in range(len(batches)) if pos in ready_positions]
-            admitted = {batch["batch_id"] for batch in ready_batches[:typed.max_batches]}
+            admitted = admit_batches(ready_batches, packages_by_batch, typed.max_batches)
 
             def _is_launched(pos: int) -> bool:
                 return (pos in ready_positions and batches[pos]["batch_id"] in admitted
