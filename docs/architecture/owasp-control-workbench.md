@@ -592,10 +592,12 @@ It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of
 answers the share set by `cannot_verify_review_share` (none by default); the others stay `cannot_verify` and
 are counted as not reviewed. `max_assessor_rounds` limits the worker's rounds in the direct flow;
 the last round of either role, and the last stage of the staged flow, accepts only verdicts.
-A `cannot_verify` answer in the direct flow is not taken at once when it names a function, a file or the callers of
+A `cannot_verify` answer of either role is not taken at once when it names a function, a file or the callers of
 the asked function, and that source is in the files the request may read but was not sent (`missing_source.py`). The
 application then reads it, at most six places, and asks for all verdicts again. This happens once per request and
-only while a round and lookups are left. If the second request fails, the first answer stands.
+only while lookups are left. After the last round it adds one round, which accepts only verdicts. In the staged flow
+the check follows the assess stage: the source is gathered and assessed again before the conclusion. If the second
+request fails, the first answer or assessment stands.
 Models propose; application validation and deterministic joins derive states. Assumptions,
 evidence requests, dissent, counterevidence, hypotheses and limitations remain in the publication.
 Malformed scalar identifiers, outcomes, hypothesis fields, citations and retrieval locators are

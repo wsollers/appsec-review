@@ -396,7 +396,7 @@ more turn that asks for the verdicts; if that fails too, the part ends as `round
 `cannot_verify` with a named gap and the batch ends as `incomplete`. The staged flow says the same in its assess and
 conclude stages, and treats a request for source in the conclusion the same way. An answer that calls source missing which the
 request may read is held back once: the source is read (retrieval records carry `reason: named_as_missing`) and the
-verdicts are asked for again.
+verdicts are asked for again, also after the last round. In the staged flow this happens between assess and conclude.
 Both staged roles use `settings.max_text_chars` for questions, criteria and assessment bases.
 Conclusions must cite assessed references in `supporting` for `satisfied` and `not_applicable` (the question does
 not fit the code it names) and `contradictory` for `not_satisfied`, or narrow to `cannot_verify`. A malformed turn

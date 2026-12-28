@@ -104,6 +104,32 @@ class StagedReview:
     products: list[dict[str, Any]] = field(default_factory=list)
     references: dict[str, dict[str, Any]] = field(default_factory=dict)
     assessments: dict[str, Any] = field(default_factory=dict)
+    held: dict[str, Any] | None = None  # The assessment that named readable source as missing.
+
+    @property
+    def rereading(self) -> bool:
+        """Whether the assessment after the second reading is still to come."""
+        return self.held is not None and self.stage is not Stage.CONCLUDE
+
+    def assessed(self) -> dict[str, Any]:
+        """The accepted assessment in the shape of a final answer."""
+        return {"results": [{"row_id": rid, "obligations": [
+            {"obligation_id": oid, "outcome": item["outcome"], "rationale": item["basis"],
+             "evidence_requests": [], "limitations": []} for oid, item in row.items()]}
+            for rid, row in self.assessments.items()]}
+
+    def read_again(self) -> None:
+        """Hold the accepted assessment back for one more batch of reads and one more assessment."""
+        if self.stage is not Stage.CONCLUDE or self.held is not None:
+            raise ValueError("OWASP evidence can be gathered again only once, after an accepted assessment")
+        self.held = self.assessments
+        self.stage = Stage.GATHER
+
+    def keep_held(self) -> None:
+        if not self.rereading:
+            raise ValueError("OWASP review holds no assessment back")
+        self.assessments = self.held
+        self.stage = Stage.CONCLUDE
 
     def validate(self, proposal: Mapping[str, Any], settings: OwaspSettings) -> None:
         fields = _PRODUCTS[self.stage]
@@ -172,7 +198,8 @@ class StagedReview:
                 ref = answer.get("reference")
                 if ref and ref["component_id"] == row["component"]["component_id"] and ref["source_identity"] in allowed:
                     refs[answer["evidence_id"]] = ref
-            self.references[row["row_id"]] = refs
+            # A second reading adds to what the row already had.
+            self.references[row["row_id"]] = {**self.references.get(row["row_id"], {}), **refs}
         self.products.append({"schema": STAGE_SCHEMA, "action": self.stage.value,
                               "evidence_ids": {rid: list(refs) for rid, refs in self.references.items()},
                               "reads": reads})

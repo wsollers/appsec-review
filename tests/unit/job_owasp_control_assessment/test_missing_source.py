@@ -75,12 +75,19 @@ def test_source_called_missing_is_read_before_the_answer_counts(case, tmp_path, 
     ("hidden_check is defined in unlisted.py, which was not supplied", {}),
     ("The name may be unsafe", {}),
     ("The body of find_user does not settle it", {}),
-    ("The body of clean_name is not in the evidence", {"max_assessor_rounds": 1}),
     ("The body of clean_name is not in the evidence", {"max_queries": 0}),
 ])
-def test_no_extra_turn_without_something_to_read_or_a_turn_to_use_it(case, tmp_path, reason, limits):
+def test_no_extra_turn_without_something_to_read_or_a_lookup_to_use_it(case, tmp_path, reason, limits):
     calls, result, _ = assess(case, tmp_path, reason, **limits)
     assert len(calls) == 1 and result["worker"]["status"] == "succeeded"
+
+
+def test_the_last_round_is_followed_by_one_that_takes_only_verdicts(case, tmp_path):
+    calls, result, rationale = assess(case, tmp_path, "The body of clean_name is not in the evidence",
+                                      max_assessor_rounds=1)
+    assert len(calls) == 2 and rationale.endswith("(answer 2)") and result["worker"]["status"] == "succeeded"
+    assert calls[1].task_input["remaining_budget"]["final_required"]
+    assert calls[1].task_input["contract"]["actions"] == ["final"]
 
 
 def test_the_first_answer_stands_when_the_turn_after_it_fails(case, tmp_path):
