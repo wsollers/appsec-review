@@ -89,7 +89,10 @@ def validate_input(context: JobContext, result: Mapping[str, Any] | None) -> Non
                         ("Grype feed_root", _grype(context).feed_root),
                         ("KEV feed_root", _kev(context).feed_root), ("EPSS feed_root", _epss(context).feed_root)):
         _inside(data_root, path, label)
-    _inside(context.run_root.parent, context.metadata_root, "metadata_root")
+    runs_root = context.run_root.parent
+    # Product-scoped runs live in runs/<product> and share the metadata area next to it (config.loader).
+    if context.metadata_root.resolve() != (runs_root.parent / "metadata").resolve():
+        _inside(runs_root, context.metadata_root, "metadata_root")
 
 
 def _publisher(context: JobContext, client: NvdClient | None, clock: Callable[[], datetime] | None,
