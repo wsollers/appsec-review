@@ -4,15 +4,17 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 import functools
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from appsec_review.codeql import query_runner, source_only_runner, windows_runtime
+from appsec_review.codeql import query_policy, query_runner, source_only_runner, windows_runtime
 from appsec_review.codeql.runtime import CodeQLExecutor, CodeQLImage
 from appsec_review.config.assurance import ComponentReleases, ReviewPolicy
+from appsec_review.graph.contract import EXPORT_SCHEMA
 from appsec_review.jobs.job_codeql_analysis import job as mod
 from appsec_review.jobs.job_codeql_analysis.planning import build_codeql_plan
 from appsec_review.runtime import execution_safety as safety
@@ -322,19 +324,213 @@ def test_a_database_that_leaves_a_later_steps_entry_stops_the_review_even_source
     assert stopped == ["codeql.database"]
 
 
-def test_a_failed_graph_export_of_source_only_csharp_is_a_named_gap(tmp_path: Path, monkeypatch) -> None:
+def _over_limit(root: Path) -> None:
+    """Results over the configured count, so accepting them needs the accepted target catalog."""
+    location = {"physicalLocation": {"artifactLocation": {"uri": "Other/Tool.cs"}, "region": {"startLine": 1}}}
+    result = {"ruleId": "cs/x", "message": {"text": "x"}, "locations": [location]}
+    atomic_json(root / "sarif/results.sarif", {"version": "2.1.0", "runs": [
+        {"tool": {"driver": {"name": "CodeQL", "rules": [{"id": "cs/x"}]}}, "results": [result, result]}]})
+
+
+def _link(path: Path) -> None:
+    held = path.with_name(f"{path.name}-held")
+    if path.exists():
+        path.rename(held)
+    path.symlink_to(held)
+
+
+def _raises(error: Exception):
+    def fail(*_a, **_k):
+        raise error
+    return fail
+
+
+CHANGED = mod.FrameworkIntegrityError("CodeQL accepted target snapshot changed")
+# Each fault as (what the container leaves instead of good results, what else goes wrong, exit code).
+QUERY_FAULTS = {
+    "target_snapshot_changed": (_over_limit, ("_accepted_sources", _raises(CHANGED)), 0),
+    "target_catalog_unreadable": (_over_limit, ("_accepted_sources", _raises(json.JSONDecodeError("x", "", 0))), 0),
+    "results_changed_while_reduced": (_over_limit, ("reduce_sarif", _raises(ValueError("changed"))), 0),
+    "unknown_error": (lambda _root: None, ("load_sarif", _raises(ValueError("new"))), 0),
+    "unreadable_results": (lambda _root: None, ("load_sarif", _raises(OSError("io"))), 0),
+    "linked_results": (lambda root: _link(root / "sarif/results.sarif"), None, 0),
+    "linked_results_folder": (lambda root: _link(root / "sarif"), None, 0),
+    "linked_selection_record": (lambda root: _link(root / "sarif" / query_policy.SELECTION_NAME), None, 0),
+    "linked_unfinished_record": (lambda root: _link(root / "sarif" / query_runner.UNFINISHED_NAME), None, 0),
+    "linked_results_of_a_failed_set": (lambda root: _link(root / "sarif/results.sarif"), None, 2),
+    "missing_results": (lambda root: (root / "sarif/results.sarif").unlink(), None, 0),
+}
+
+
+def _query_result(tmp_path: Path, monkeypatch, change, patch, code=0):
+    good = _write_results
+
+    def write(root: Path) -> None:
+        good(root)
+        change(root)
+
+    unit, _scope, database, profiles = _queries(tmp_path, monkeypatch, "linux", {"default": 0})
+    monkeypatch.setitem(globals(), "_write_results", write)
+    settings = replace(mod._settings(unit), result_limit=1)
+    monkeypatch.setattr(mod, "_settings", lambda _unit: settings)
+    if patch is not None:
+        monkeypatch.setattr(mod, *patch)
+    if code:
+        execute = mod.CodeQLExecutor.func.execute
+        monkeypatch.setattr(CodeQLExecutor, "execute", lambda *a, **k: replace(execute(*a, **k), exit_code=code))
+    return mod._query_one(unit, database, profiles["default"])
+
+
+@pytest.mark.parametrize("fault", QUERY_FAULTS)
+def test_a_custody_fault_in_source_only_query_results_stops_the_review(tmp_path: Path, monkeypatch, fault) -> None:
+    with _safety(monkeypatch) as stopped, pytest.raises(safety.ReviewStopped):
+        _query_result(tmp_path, monkeypatch, *QUERY_FAULTS[fault])
+    assert stopped == ["codeql.query"]
+
+
+@pytest.mark.parametrize("fault", QUERY_FAULTS)
+def test_a_custody_fault_in_source_only_query_results_is_no_gap_without_safety(
+        tmp_path: Path, monkeypatch, fault) -> None:
+    with pytest.raises((OSError, ValueError)):
+        _query_result(tmp_path, monkeypatch, *QUERY_FAULTS[fault])
+
+
+MALFORMED = {
+    "not_json": b"{", "not_text": b"\xff\xfe", "no_object": b"[]", "wrong_version": b'{"version": "1", "runs": []}',
+    "invalid_run": b'{"version": "2.1.0", "runs": [{"results": 5}]}',
+    "nested_too_deeply": b"[" * 200_000,
+}
+
+
+@pytest.mark.parametrize("content", MALFORMED)
+def test_malformed_source_only_query_results_are_a_named_gap(tmp_path: Path, monkeypatch, content) -> None:
+    with _safety(monkeypatch) as stopped:
+        result = _query_result(tmp_path, monkeypatch,
+                               lambda root: (root / "sarif/results.sarif").write_bytes(MALFORMED[content]), None)
+    assert stopped == [] and result["terminal_status"] == "FAILED"
+    assert any("1 C# file(s) were not assessed for that query set" in gap for gap in result["gaps"])
+
+
+def _linked_archive(database: Path) -> None:
+    _link(database / "src.zip")
+
+
+def _folder_archive(database: Path) -> None:
+    (database / "src.zip").unlink()
+    (database / "src.zip").mkdir()
+
+
+@pytest.mark.parametrize("mode", ["none", "manual"])
+@pytest.mark.parametrize("replace_output", [_linked_archive, _folder_archive, _link], ids=["archive", "folder", "database"])
+def test_a_replaced_csharp_database_stops_the_review(tmp_path: Path, monkeypatch, mode, replace_output) -> None:
+    """Read on, it would look like a database that captured nothing, which is only a gap or a fallback."""
+    archive = archive_workspace
+
+    def write(root: Path) -> None:
+        archive(root)
+        replace_output(root / "database")
+
+    monkeypatch.setitem(globals(), "archive_workspace", write)
+    with _safety(monkeypatch) as stopped, pytest.raises(safety.ReviewStopped):
+        unit, _plan, databases = _review(tmp_path, monkeypatch, replays={"built": 0},
+                                         receipts=(("built", "Built"),) if mode == "manual" else ())
+        _execute_publish(unit)
+    assert "codeql.database" in stopped and [item for item, _paths in databases] == [mode]
+
+
+def test_a_failed_csharp_database_that_leaves_a_later_steps_entry_stops_the_review(tmp_path: Path, monkeypatch) -> None:
+    with _safety(monkeypatch) as stopped, pytest.raises(safety.ReviewStopped):
+        unit, _plan, databases = _review(tmp_path, monkeypatch, replays={"built": 2})
+        monkeypatch.setattr(mod, "_later_step_entries", lambda _root: ["queries"])
+        _execute_publish(unit)
+    assert "codeql.database" in stopped and [mode for mode, _paths in databases] == ["manual"]
+
+
+def test_only_a_named_replay_failure_starts_the_fallback(tmp_path: Path, monkeypatch) -> None:
+    unit, plan, databases = _review(tmp_path, monkeypatch, replays={"built": 2})
+    [built] = plan.scopes
+    scope, record, gaps = mod._replay_fallback(
+        unit, mod._settings(unit), [{"scope": asdict(built), "terminal_status": "FAILED"}])
+    assert (scope, record, databases) == (None, None, [])
+    assert gaps == ["csharp: 1 C# file(s) were not assessed by CodeQL; their build replay did not end in a way "
+                    "that allows source-only extraction"]
+
+
+def test_a_changed_frozen_configuration_is_no_missing_source_only_runtime(tmp_path: Path, monkeypatch) -> None:
+    unit, _plan = _fixture(tmp_path, paths=("Loose/Tool.cs",))
+    monkeypatch.setattr(unit.job, "resolved_config_sha256", "c" * 64, raising=False)
+    monkeypatch.setattr(mod, "configuration_snapshot", _raises(ValueError("resolved configuration changed")))
+    with pytest.raises(ValueError, match="resolved configuration changed"):
+        mod._csharp_source_runtime(unit, SETTINGS, [{"path": "a.cs"}])
+
+
+def _bad_export(change):
+    """An export that passes its manifest's hashes unless ``change`` says otherwise."""
+    def write(root: Path) -> None:
+        body = b"{}"
+        (root / "q.json").parent.mkdir(parents=True, exist_ok=True)
+        (root / "q.json").write_bytes(body)
+        row = {"query_id": "q", "path": "q.json", "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+        atomic_json(root / mod.EXPORT_MANIFEST_NAME, {
+            "schema": mod.EXPORT_MANIFEST_SCHEMA, "export_schema": EXPORT_SCHEMA, "exports": [row]})
+        change(root)
+    return write
+
+
+def _linked_file(root: Path) -> None:
+    held = (root / "q.json").rename(root.with_name("held"))
+    (root / "q.json").symlink_to(held)
+
+
+# Each fault with the error it must stop on.
+EXPORT_FAULTS = {
+    "hash_differs": (lambda root: (root / "q.json").write_bytes(b"[]"), "hash differs from its manifest"),
+    "linked_file": (_linked_file, "file is invalid"),
+    "unlisted_file": (lambda root: (root / "more.json").write_bytes(b"{}"), "unlisted or missing files"),
+    "missing_manifest": (lambda root: (root / mod.EXPORT_MANIFEST_NAME).unlink(), "manifest is missing"),
+    "linked_folder": (_link, None),
+}
+MALFORMED_EXPORTS = {
+    "breaks_contract": lambda _root: None,
+    "manifest_not_json": lambda root: (root / mod.EXPORT_MANIFEST_NAME).write_bytes(b"{"),
+}
+
+
+def _export(tmp_path: Path, monkeypatch, *, change=None, code=0, patch=None):
     class Engine:
         def execute(self, action, _argv, *, scratch_root, database_source=None, failure_is_gap=False):
+            if action == "export" and change is not None:
+                _bad_export(change)(scratch_root / "exports")
             atomic_json(scratch_root / f"executions/{action}/receipt.json", {**RECEIPT, "action": action})
-            return SimpleNamespace(exit_code=2, timed_out=False, duration_ms=1,
+            return SimpleNamespace(exit_code=-1 if code is None else code, timed_out=code is None, duration_ms=1,
                                    stdout_truncated=False, stderr_truncated=False)
 
+    unit, scope, database, _profiles = _queries(tmp_path, monkeypatch, "linux", {})
+    settings = mod._settings(unit)
+    settings = replace(settings, export_queries=replace(settings.export_queries, mode="whole_program"))
+    monkeypatch.setattr(mod, "_settings", lambda _unit: settings)
+    if patch is not None:
+        monkeypatch.setattr(mod, *patch)
+    return scope, mod._export_one(unit, database, executor_factory=lambda *_a: Engine())
+
+
+@pytest.mark.parametrize("fault", [*EXPORT_FAULTS, "unknown_error"])
+def test_a_custody_fault_in_a_source_only_graph_export_stops_the_review(tmp_path: Path, monkeypatch, fault) -> None:
+    change, cause = EXPORT_FAULTS.get(fault, (None, "new"))
+    patch = ("load_graph_exports", _raises(ValueError("new"))) if fault == "unknown_error" else None
+    with _safety(monkeypatch) as stopped, pytest.raises(safety.ReviewStopped) as stop:
+        _export(tmp_path, monkeypatch, change=change, patch=patch)
+    assert stopped == ["codeql.export"]
+    assert cause is None or cause in str(stop.value.__context__)
+
+
+@pytest.mark.parametrize("options", [
+    {"code": 2}, {"code": None}, *({"change": change} for change in MALFORMED_EXPORTS.values())],
+    ids=["failed", "timed_out", *MALFORMED_EXPORTS])
+def test_an_ordinary_graph_export_failure_of_source_only_csharp_is_a_named_gap(
+        tmp_path: Path, monkeypatch, options) -> None:
     with _safety(monkeypatch) as stopped:
-        unit, scope, database, _profiles = _queries(tmp_path, monkeypatch, "linux", {})
-        settings = mod._settings(unit)
-        settings = replace(settings, export_queries=replace(settings.export_queries, mode="whole_program"))
-        monkeypatch.setattr(mod, "_settings", lambda _unit: settings)
-        exported = mod._export_one(unit, database, executor_factory=lambda *_a: Engine())
+        scope, exported = _export(tmp_path, monkeypatch, **options)
 
     assert stopped == [] and exported["export_status"] == "FAILED"
     assert any(scope.scope_id in gap and "1 C# file(s) have no CodeQL facts" in gap for gap in exported["gaps"])

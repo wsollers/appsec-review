@@ -119,8 +119,12 @@ C# files that no usable build covers are put in one source-only scope: executor 
   `csharp_source_fallback = false`, a failed C# replay stops the review as for the other languages.
 - A failed extraction is a gap that counts the files as not assessed. It does not stop the other scopes.
 - A failed or timed-out query set, or graph export, on a source-only scope is a gap with the scope and the file
-  count. The results of the other query sets are kept. A fault of the container, its volumes or its permitted
-  output still stops the review, and so does every query failure on a built scope.
+  count. The results of the other query sets are kept. The same holds for results that are malformed or, after
+  reduction, still over their limits. Every other fault stops the review: a link or a replaced file in the
+  output, an export whose hash differs from its manifest, a changed target snapshot, a fault of the container or
+  its volumes, and any error the job does not know. Every query failure on a built scope also stops it.
+- The same rule holds for the database step and for a build replay with a fallback. Only a non-zero exit, a
+  timeout or an extraction that captured no file is a gap or starts the fallback.
 - A Windows analysis image built before the .NET runtime was added fails with a gap that says to rebuild it. The
   scope does not move to the Linux image.
 - A review without builds (`no_build`) keeps C# as `SKIPPED_POLICY`, because the package restore evaluates the

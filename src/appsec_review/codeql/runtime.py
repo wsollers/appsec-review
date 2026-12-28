@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from appsec_review.application_paths import application_asset
 from appsec_review.codeql import query_runner, source_only_runner
-from appsec_review.codeql.sarif_bounds import SarifBoundsError
+from appsec_review.codeql.sarif_bounds import SarifBoundsError, SarifFormatError
 from appsec_review.container_runtime.build_executor import Runner, _run, resolve_host_bind_path
 from appsec_review.container_runtime.identity import application_runtime_user
 from appsec_review.container_runtime.output_files import output_sha256, write_output, write_output_json
@@ -938,13 +938,17 @@ def load_sarif(path: Path, *, bytes_limit: int, result_limit: int) -> Mapping[st
     size = path.stat().st_size
     if size > bytes_limit:
         raise SarifBoundsError(f"CodeQL SARIF has {size} bytes, over the limit of {bytes_limit}")
-    document = json.loads(path.read_text(encoding="utf-8"))
-    if document.get("version") != "2.1.0" or not isinstance(document.get("runs"), list):
-        raise ValueError("CodeQL SARIF contract is unsupported")
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except RecursionError as exc:
+        raise SarifFormatError("CodeQL SARIF is nested too deeply") from exc
+    if (not isinstance(document, Mapping) or document.get("version") != "2.1.0"
+            or not isinstance(document.get("runs"), list)):
+        raise SarifFormatError("CodeQL SARIF contract is unsupported")
     count = 0
     for run in document["runs"]:
         if not isinstance(run, Mapping) or not isinstance(run.get("results", []), list):
-            raise ValueError("CodeQL SARIF run is invalid")
+            raise SarifFormatError("CodeQL SARIF run is invalid")
         count += len(run.get("results", []))
     if count > result_limit:
         raise SarifBoundsError(f"CodeQL SARIF has {count} results, over the limit of {result_limit}")
@@ -952,7 +956,11 @@ def load_sarif(path: Path, *, bytes_limit: int, result_limit: int) -> Mapping[st
 
 
 class GraphExportIntegrityError(ValueError):
-    """A raw graph export directory differs from its manifest or the export contract."""
+    """A raw graph export directory differs from its manifest."""
+
+
+class GraphExportFormatError(ValueError):
+    """A graph export has the bytes its manifest lists, but they break the export contract."""
 
 
 def graph_export_arguments(*, database: str, pack: str, columns: str, asset_lock: str, language: str,
@@ -1059,7 +1067,7 @@ def load_graph_exports(root: Path, *, bytes_limit: int) -> dict[str, Mapping[str
         try:
             validate_export(document)
         except GraphContractError as error:
-            raise GraphExportIntegrityError(f"graph export {item['query_id']}: {error}") from error
+            raise GraphExportFormatError(f"graph export {item['query_id']}: {error}") from error
         if (document["query_id"] != item["query_id"] or document["row_count"] != item.get("row_count") or
                 document["truncated"] != item.get("truncated") or
                 len(document["rows"]) != item.get("exported_rows") or
