@@ -23,7 +23,7 @@ from appsec_review.jobs.job_inference_security_review import job as job_mod
 from appsec_review.jobs.job_inference_security_review.job import JOB_ID, PRODUCES, _read, build_job
 from appsec_review.observability import EventLog
 from appsec_review.retrieval.core import resolve_accepted_manifest
-from appsec_review.review import hunt_plan
+from appsec_review.review import hunt_plan, packages as packages_mod
 from appsec_review.review.lead_first_check import first_check_states
 from appsec_review.review.lead_triage import assessments_from_document
 from appsec_review.review.lead_families import collect_leads
@@ -508,6 +508,34 @@ def test_waiting_lane_builds_the_packages_when_the_building_process_is_killed(
             os.kill(pid, signal.SIGKILL)
         pool.shutdown()
     assert _run_unit(job, job_ctx, "packages.assemble_lead_packages", dict(outputs))["package_count"] >= 1
+
+
+def test_hunt_packages_name_their_unit_context_and_readers_load_it_once(
+    _pre_assembly_template, tmp_path: Path, monkeypatch
+) -> None:
+    job, job_ctx, _settings, outputs = _clone_case(_pre_assembly_template, tmp_path, attempt_id="attempt_0008")
+    result = _run_unit(job, job_ctx, "packages.assemble_hunt_packages", dict(outputs))
+    document = _read(job_ctx.run_root, result["artifact"])
+    left_out = set(document["entities_left_out"])
+    expected, units = {}, set()
+    for row in document["packages"]:
+        full = packages_mod.resolve_package_document(job_ctx.run_root / row["path"])
+        expected[row["package_id"]] = tuple(sorted(set(full["retrieval"]["entity_ids"]) - left_out))
+        units.add(row["unit_context"]["sha256"])
+        assert len(row["entities"]) < len(expected[row["package_id"]])
+    document["packages"] *= 2  # a unit with many leads has several packages
+
+    read = []
+    load = packages_mod.load_unit_context
+    counted = lambda *args: (read.append(args[1]["sha256"]), load(*args))[1]  # noqa: E731
+    monkeypatch.setattr(packages_mod, "load_unit_context", counted)
+    monkeypatch.setattr(job_mod, "load_unit_context", counted)
+    works = job_mod.package_works(job_ctx.run_root, document)
+    assert {work.package_id: work.entities for work in works} == expected
+    assert sorted(read) == sorted(units)
+    read.clear()
+    assert job_mod.package_entities(job_ctx.run_root, document) == expected
+    assert sorted(read) == sorted(units)
 
 
 def test_cross_instance_stamp_reuses_published_assembly_across_subprocesses(

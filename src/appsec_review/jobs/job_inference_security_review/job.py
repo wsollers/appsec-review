@@ -110,8 +110,8 @@ from appsec_review.review.ledger import LedgerWriter, project
 from appsec_review.review.models import CellStatus, ChainStatus, IntegrityError, Lane, Predicate
 from appsec_review.review.packages import (
     ASSEMBLY_RULE, Assembly, Package, PackageSettings, UnitContext as PackageUnitContext,
-    assemble_packages, largest_part, publish_packages, resolve_package_document, resolve_sca_review_lens,
-    verify_package_manifest,
+    assemble_packages, largest_part, load_unit_context, publish_packages, resolve_package_document,
+    resolve_sca_review_lens, verify_package_manifest,
 )
 from appsec_review.review.packages import (
     GraphContext, admission_reasons, admitted_leads, rank_hunt_candidates, sorted_collection,
@@ -482,17 +482,45 @@ def lead_package_rank(document: Mapping[str, Any]) -> tuple[int, str]:
     return (min(SEVERITY_ORDER[item] for item in severities), package_id)
 
 
+def _granted_entities(record: Mapping[str, Any], packages_doc: Mapping[str, Any],
+                      unit: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """A package's own identities, for a hunt package together with those of the unit context it names."""
+    if unit is None:
+        return tuple(record["entities"])
+    left_out = set(packages_doc["entities_left_out"])
+    return tuple(sorted({*record["entities"], *unit["entity_ids"]} - left_out))
+
+
+def package_entities(run_root: Path, packages_doc: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
+    """The identities every package of a lane document may cite. Each unit context is read once."""
+    units: dict[str, Mapping[str, Any]] = {}
+    entities = {}
+    for record in packages_doc["packages"]:
+        reference = record.get("unit_context")
+        if reference is not None and reference["sha256"] not in units:
+            assembly_dir = (Path(run_root) / record["path"]).parent.parent
+            units[reference["sha256"]] = load_unit_context(assembly_dir, reference)
+        entities[record["package_id"]] = _granted_entities(
+            record, packages_doc, units[reference["sha256"]] if reference is not None else None)
+    return entities
+
+
 def package_works(run_root: Path, packages_doc: Mapping[str, Any]) -> list[PackageWork]:
     """The lane's verified packages as team work items."""
     works = []
+    units: dict[str, dict[str, Any]] = {}
     for record in packages_doc["packages"]:
         path = Path(run_root) / record["path"]
         if not path.is_file() or file_sha256(path) != record["sha256"]:
             raise IntegrityError(f"review package changed after assembly: {record['package_id']}")
         # A hunt body references its unit context; the work item carries the verified, merged document.
+        document = resolve_package_document(path, unit_contexts=units)
+        reference = record.get("unit_context")
         works.append(PackageWork(record["package_id"], Lane(record["lane"]), record["sha256"],
-                                 resolve_package_document(path), tuple(record["rank"]),
-                                 record["basis"], tuple(record["entities"]), record["unit_key"]))
+                                 document, tuple(record["rank"]), record["basis"],
+                                 _granted_entities(record, packages_doc,
+                                                   units[reference["sha256"]] if reference is not None else None),
+                                 record["unit_key"]))
     return works
 
 
@@ -1119,6 +1147,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 else EVIDENCE_RULES
             )
             records = []
+            left_out = _excluded(shared.scope)
             per_pkg_gaps: list[str] = []
             malformed: dict[str, str] = {}
             max_bytes = settings.packages.max_package_bytes
@@ -1164,10 +1193,14 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                         "package_id": package.package_id, "kind": package.kind, "lane": lane.value,
                         "sha256": package.sha256, "unit_key": package.unit_key, "rank": list(rank),
                         "basis": basis, "dependency_shards": shards,
-                        "entities": list(pkg_entities),
+                        "entities": sorted(set(document["retrieval"]["entity_ids"]) - left_out),
                         "path": (manifest_path.parent / "packages" / f"{package.package_id}.json")
                         .resolve().relative_to(unit.job.run_root.resolve()).as_posix(),
                     }
+                    if package.unit_context is not None:
+                        # The unit's identities stay in its context file: written out per package they repeat
+                        # thousands of identities for every part of the unit.
+                        pkg_record["unit_context"] = package.unit_context.reference()
                     if sca_lens is not None:
                         pkg_record["review_lens"] = sca_lens
                     records.append(pkg_record)
@@ -1194,6 +1227,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 "lane_counts": {item.value: sum(1 for package in assembly.packages if package.lane == item.value)
                                 for item in Lane},
                 "packages": sorted(records, key=lambda item: (item["rank"], item["package_id"])),
+                "entities_left_out": sorted(left_out),
                 "admission": assembly.manifest["admission"],
                 "accepted_cwe_ids": sorted(shared.cwe_ids),
                 "cwe_reference": shared.reference.record(),
@@ -1550,7 +1584,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         entities = {}
         for lane in ("lead", "hunt"):
             document = _read(unit.job.run_root, unit.output(f"packages.assemble_{lane}_packages")["artifact"])
-            entities.update({item["package_id"]: item["entities"] for item in document["packages"]})
+            entities.update(package_entities(unit.job.run_root, document))
         # Claim scope resolution (claim-scope-resolution/1): a package's source files locate affected entities
         # the package does not list (a claim folded to its enclosing symbol), and an entity another package's
         # file holds re-homes the claim there instead of discarding it as out of scope.
@@ -1808,7 +1842,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 for lane in ("lead", "hunt")}
         partitions = {q.partition_key for q in register.questions if q.approved}
         works = [work for package_set in sets.values() for work in package_works(unit.job.run_root, {
-            "packages": bounded_publication.selected_records(unit.job.run_root, package_set, partitions)})]
+            **package_set, "packages": bounded_publication.selected_records(unit.job.run_root, package_set, partitions)})]
         ledger = unit.output("publication.publish_claim_ledger")
         projection = _read(unit.job.run_root, ledger["projection"])
         if projection["ledger_head_sha256"] != ledger["ledger_head_sha256"]:

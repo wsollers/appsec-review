@@ -554,18 +554,25 @@ def load_unit_context(assembly_dir: Path, reference: Mapping[str, Any]) -> dict[
     return document
 
 
-def resolve_package_document(package_path: Path) -> dict[str, Any]:
+def resolve_package_document(package_path: Path, *,
+                             unit_contexts: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """A stored package read for consumption: the body, with a hunt body's unit context verified and merged.
 
     ``package_path`` is ``<assembly>/packages/<package_id>.json``; the unit context lives under the same
-    assembly directory. A finding-lead body is returned as stored.
+    assembly directory. A finding-lead body is returned as stored. ``unit_contexts`` keeps each verified unit
+    context by its hash, so a caller with many packages of one unit reads it once.
     """
     package_path = Path(package_path)
     document = json.loads(package_path.read_text(encoding="utf-8"))
     reference = document.get("unit_context")
     if not isinstance(reference, Mapping):
         return document
-    return merge_unit_context(document, load_unit_context(package_path.parent.parent, reference))
+    assembly_dir = package_path.parent.parent
+    if unit_contexts is None:
+        return merge_unit_context(document, load_unit_context(assembly_dir, reference))
+    if reference["sha256"] not in unit_contexts:
+        unit_contexts[reference["sha256"]] = load_unit_context(assembly_dir, reference)
+    return merge_unit_context(document, unit_contexts[reference["sha256"]])
 
 
 def severity_admission(lead: Lead, settings: PackageSettings) -> list[str]:
