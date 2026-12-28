@@ -394,7 +394,9 @@ the previous retrieve/final protocol. The verifier uses the same configured flow
 In the direct flow the assessor gets `max_assessor_rounds` rounds per part (2 by default) and the reviewer
 `max_turns`. The last round is announced and accepts only verdicts. An answer that still asks for source gets one
 more turn that asks for the verdicts; if that fails too, the part ends as `round_limit`, its rows stay
-`cannot_verify` with a named gap and the batch ends as `incomplete`.
+`cannot_verify` with a named gap and the batch ends as `incomplete`. An answer that calls source missing which the
+request may read is held back once: the source is read (retrieval records carry `reason: named_as_missing`) and the
+verdicts are asked for again.
 Both staged roles use `settings.max_text_chars` for questions, criteria and assessment bases.
 Conclusions must cite assessed references in `supporting` for `satisfied` and `not_applicable` (the question does
 not fit the code it names) and `contradictory` for `not_satisfied`, or narrow to `cannot_verify`. A malformed turn

@@ -72,6 +72,7 @@ from .first_pass import mark_set_aside, run_first_pass
 from .gap_counts import asked_places, with_condensed_gaps
 from .guidance import compose, pin_bundle
 from .looked_up import lookups_of, with_looked_up
+from .missing_source import READ_FIRST, missing_source
 from .obligations import CALLER_RULES, VERSION, procedure_for, subjects
 from .read_budget import (
     COMPLETE, NOT_RETURNED, SHORTENED, TurnReads, UnreadSource, add_limitations, fit_turn, tokens_of,
@@ -1334,6 +1335,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     refunded = 0  # Reads that were not returned for lack of room; they may be asked again.
     unread = UnreadSource()
     looked_up: list[dict[str, Any]] = []
+    # An answer that named readable source as missing: kept while that source is read, once per part.
+    answered: Mapping[str, Any] | None = None
     terminal = "turn_limit"
     policy = RetryPolicy(int(profile["retries"]) + 1, True, True, True)
     from appsec_review.inference import PROVIDERS as _INF_PROVIDERS
@@ -1445,6 +1448,27 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         return ReadFocus.of(packages, transcript).apply(
             requests, answers, cut_only=cut_only, can_read_again=can_read_again,
             max_lines=settings.max_source_lines, open_source=resolver.source_text, read=read)
+
+    def _accept(final: Mapping[str, Any]) -> dict[str, Any]:
+        safe = _clean(final)
+        if unread:
+            safe = add_limitations(safe, packages, unread, max_items=settings.max_list_items,
+                                   max_chars=settings.max_text_chars)
+        trace = {}
+        if staged:
+            staged.products.append({"schema": STAGE_SCHEMA, "action": Stage.CONCLUDE.value,
+                                    "proposal_sha256": digest(safe)})
+            trace = {"stage_products": staged.products}
+        published = _publish_receipt(run_root, receipt, canonical_json({
+            "schema": "appsec-review/owasp-model-receipt/1", "key": key, "mode": "assessment",
+            "review_flow": settings.review_flow.value, **trace,
+            "proposal": safe, "attempts": [*(dict(a) for a in prior_attempts), *attempts],
+            "retrieval_requests": queries, "looked_up": looked_up,
+        }), key=key)
+        return {"status": "succeeded", "proposal": safe, "attempts": attempts,
+                "receipt": published.relative_to(run_root).as_posix(), "retrieval_requests": queries,
+                "unread_sources": len(unread), "looked_up": looked_up,
+                "answered_by": _answered_by(safe, [*prior_attempts, *attempts])}
 
     def _halves() -> list[Part] | None:
         split_budget = (
@@ -1942,6 +1966,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     terminal = "execution_deadline"
                     break
 
+                if answered is not None:
+                    break
                 sub_parts = _halves()
                 if sub_parts is None:
                     next_reasoning = _step_down_reasoning_on_output_cap(request.reasoning)
@@ -2051,26 +2077,17 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             retry += 1
         if terminal != "succeeded":
             break
+        named: list[dict[str, Any]] = []
         if proposal["action"] == "final":
-            safe = _clean(proposal)
-            if unread:
-                safe = add_limitations(safe, packages, unread, max_items=settings.max_list_items,
-                                       max_chars=settings.max_text_chars)
-            trace = {}
-            if staged:
-                staged.products.append({"schema": STAGE_SCHEMA, "action": Stage.CONCLUDE.value,
-                                        "proposal_sha256": digest(safe)})
-                trace = {"stage_products": staged.products}
-            receipt = _publish_receipt(run_root, receipt, canonical_json({
-                "schema": "appsec-review/owasp-model-receipt/1", "key": key, "mode": "assessment",
-                "review_flow": settings.review_flow.value, **trace,
-                "proposal": safe, "attempts": [*(dict(a) for a in prior_attempts), *attempts],
-                "retrieval_requests": queries, "looked_up": looked_up,
-            }), key=key)
-            return {"status": "succeeded", "proposal": safe, "attempts": attempts,
-                    "receipt": receipt.relative_to(run_root).as_posix(), "retrieval_requests": queries,
-                    "unread_sources": len(unread), "looked_up": looked_up,
-                    "answered_by": _answered_by(safe, [*prior_attempts, *attempts])}
+            named = [] if staged or final_required or answered is not None else missing_source(
+                proposal, packages, current_view["evidence"].values(), transcript, allowed,
+                open_source=lambda identity: resolver.source_text(identity), max_lines=settings.max_source_lines,
+                most=min(max_requests, settings.max_queries - queries + refunded))
+            if not named:
+                return _accept(proposal)
+            answered = proposal
+            proposal = {"schema": TURN_SCHEMA, "action": "retrieve", "requests": named}
+            transcript.append({"read_first": READ_FIRST})
         if staged:
             staged.advance(_clean(proposal))
             transcript.append(staged.products[-1])
@@ -2090,6 +2107,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             queries += 1
             query_started = time.monotonic()
             retrieval = {"batch_id": batch["batch_id"], "role": role, "cell_id": request.cell_id,
+                         **({"reason": "named_as_missing"} if named else {}),
                          "query_number": queries, "terminal_status": "SUCCEEDED"}
             if queries - refunded > settings.max_queries:
                 terminal = "retrieval_budget"
@@ -2183,6 +2201,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         else:
             transcript.extend(({"request": _clean(proposal)}, {"evidence": evidence}))
         terminal = "turn_limit"
+    if answered is not None:
+        return _accept(answered)
     outcome: dict[str, Any] = {
         "status": terminal,
         "proposal": None,
