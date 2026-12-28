@@ -6590,7 +6590,7 @@ def _settle_streaming_claim(
 
 
 def _note_package_settled(coord: _StreamingCoordinator, pkg_state: _StreamingPackageState) -> None:
-    """Log the findings a package adds to attack chain pairing, once its discovery and all its claims have ended.
+    """Log the findings a package adds, once its discovery and all its claims have ended.
 
     Only a report for whoever watches the run: it decides nothing, and an error in it doesn't stop the review.
     Takes the package lock itself: never call it while holding that lock.
@@ -6614,15 +6614,13 @@ def _note_package_settled(coord: _StreamingCoordinator, pkg_state: _StreamingPac
             counted.update(inputs["claim"].claim_id for inputs in claims)
         if not package_ended and not claims:
             return
-        from .chains import pairing_executables
-
         found = []
         for inputs in claims:
             state = adjudicate(**inputs).state
             if state in {ClaimState.SUPPORTED, ClaimState.CONFIRMED}:
                 claim = inputs["claim"]
                 found.append({"claim_id": claim.claim_id, "predicate": claim.security_predicate.value,
-                              "state": state.value, "executables": pairing_executables(ctx, claim)})
+                              "state": state.value})
         PipelineLog(ctx.run_root).write(
             PACKAGE_SETTLED_EVENT, run_id=ctx.run_id, job_id="job_inference_security_review",
             attempt_id=ctx.attempt_id, step_id=f"{coord.lane.value}_review",
@@ -9613,10 +9611,6 @@ def _run_packages_streaming(
         coord = _StreamingCoordinator(ctx, lane, spool)
         coord.packages_total = len(ordered)
         coord.packages_done = len(ordered) - len(to_seed)
-        with suppress(Exception):
-            from .chains import load_pairing_facts
-
-            load_pairing_facts(ctx)  # before the workers start, or each of them would load them for its first package
         try:
             ctx._last_streaming_coordinator = coord
         except AttributeError:

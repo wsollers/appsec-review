@@ -61,6 +61,7 @@ from appsec_review.review.native_continuity import NativeLinkFacts, UnitLinkFact
 from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.runtime.artifacts import iter_instance_gaps
 from appsec_review.storage import atomic_json, file_sha256
+from tests.review.finding_links_support import link_plausible
 from tests.unit.job_post_build_security_assessment.test_handlers import (
     _make_ctx as _make_postbuild_ctx,
     _publish_cpp_handoff,
@@ -447,8 +448,9 @@ def test_parallel_attack_chains_concurrency_and_byte_identical_to_serial(tmp_pat
             out_dir=unit_dir / "proposals",
             ledger_path=compose_shard,
             stream="attack_chains.compose_candidates",
+            links=link_plausible,
             component_severities={
-                claims_tuple[0].claim_id: "medium",
+                claims_tuple[0].claim_id: "critical",
                 claims_tuple[1].claim_id: "high",
                 claims_tuple[2].claim_id: "high",
             },
@@ -564,7 +566,7 @@ def test_chains_single_candidate_fast_path_runs_inline(
 
     composed = chains.compose(
         ctx, base_proj, adjudications[:2], out_dir=unit_dir / "proposals",
-        ledger_path=unit_dir / "compose.jsonl", stream="compose",
+        ledger_path=unit_dir / "compose.jsonl", stream="compose", links=link_plausible,
     )
     refuted = chains.challenge(
         ctx, composed, None, kind="refuter", out_dir=out_dir,

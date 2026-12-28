@@ -128,7 +128,7 @@ weakness type if its severity after vetting is still below the setting. A findin
 | Reader | What it takes from the stream |
 | --- | --- |
 | Refuter, verifier and judge, club verification | The issues that go on, before they are vetted |
-| Attack chains | Issues whose severity after vetting still reaches the setting |
+| Attack chains | Issues whose severity after vetting still reaches the setting and that the gate didn't set aside; two of them need [a link](../operations/inference-security-review.md#which-findings-are-paired) to be composed |
 | [`job_source_only_judgment`](../operations/job_source_only_judgment.md) | All, except duplicates, claims outside the scope and coverage gaps |
 | [`job_poc_generation`](../operations/job_poc_generation.md) | The review's PoC candidates that are in the stream |
 | [`job_remediation_planning`](../operations/job_remediation_planning.md), [`job_remediation_validation`](../operations/job_remediation_validation.md) | Confirmed and supported findings |

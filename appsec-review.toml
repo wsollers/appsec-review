@@ -3775,8 +3775,8 @@ connect_timeout_seconds = 0.5
 [jobs.job_inference_security_review.settings.attack_chains]
 max_links = 6
 # Ordered pairs of findings the composer works through, in batches, highest risk first: "all", or a ceiling for a
-# deliberately small run, whose remaining pairs are counted as waiting, with a gap. The number of pairs grows with
-# the square of the findings (about 7 model calls per 25 pairs).
+# deliberately small run, whose remaining pairs are counted as waiting, with a gap. Only findings that evidence links
+# are paired: about 4 pairs per high or critical finding on a large game (about 7 model calls per 25 pairs).
 max_expansions = "all"
 # Size of one composer reply (about 25 pairs per request, 50 at most); a full reply is a gap.
 max_candidates_per_composition = 8

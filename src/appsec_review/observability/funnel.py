@@ -294,6 +294,7 @@ def _iter_jsonl_safe(run_root: Path, path: Path, *, max_lines: int = _MAX_LOG_LI
 
 _MODEL_CALL = "MODEL_CALL_COMPLETED"
 _PACKAGE_SETTLED = "INFERENCE_REVIEW_PACKAGE_SETTLED"
+_CHAINS_COMPOSED = "INFERENCE_REVIEW_ATTACK_CHAIN_COMPOSITION_COMPLETED"
 
 
 def _event_log_candidates(run_root: Path) -> tuple[Path, ...]:
@@ -1175,15 +1176,16 @@ def inference_lane_costs(
     return rows
 
 
-def inference_findings_so_far(events: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
-    """The findings that attack chain pairing would get now, and the number of pairs they make.
+def inference_findings_so_far(events: Sequence[Mapping[str, Any]],
+                              composed: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any] | None:
+    """The supported and confirmed findings so far, and what the attack chain stage made of them.
 
     ``events`` are the run's ``INFERENCE_REVIEW_PACKAGE_SETTLED`` events, one per review package that has ended;
     of each lane only its latest attempt counts. A finding that several packages report counts once. ``None``
-    before the first package has ended.
+    before the first package has ended. The findings alone don't tell which of them make a pair: that needs the final
+    severity and the links that the chain stage looks up. So ``attack_chains`` is ``None`` until ``composed`` has the
+    event of the latest attempt.
     """
-    from appsec_review.review.attack_chains import plausible_pair_count
-
     by_lane: dict[str, list[Mapping[str, Any]]] = {}
     for event in events:
         if event.get("job_id") == INFERENCE_REVIEW_JOB and isinstance(event.get("details"), Mapping):
@@ -1192,15 +1194,20 @@ def inference_findings_so_far(events: Sequence[Mapping[str, Any]]) -> dict[str, 
     for lane, lane_events in sorted(by_lane.items(), reverse=True):
         attempt = max(str(event.get("attempt_id")) for event in lane_events)
         details = [event["details"] for event in lane_events if str(event.get("attempt_id")) == attempt]
-        found = {row["claim_id"]: (row["predicate"], row["executables"])
-                 for item in details for row in item["new_findings"]}
-        findings.update(found)
+        found = {row["claim_id"]: row["state"] for item in details for row in item["new_findings"]}
+        findings.update({claim: "confirmed" if "confirmed" in (state, findings.get(claim)) else state
+                         for claim, state in found.items()})
         lanes.append({"lane": f"{lane}_review", "attempt_id": attempt,
                       "packages_done": max(item["packages_done"] for item in details),
                       "packages_total": max(item["packages_total"] for item in details), "findings": len(found)})
     if not lanes:
         return None
-    return {"lanes": lanes, "findings": len(findings), "attack_chain_pairs": plausible_pair_count(findings.values())}
+    latest = max(row["attempt_id"] for row in lanes)
+    chains = next(({key: details[key] for key in ("findings", "pairs")} for event in reversed(composed)
+                   if event.get("job_id") == INFERENCE_REVIEW_JOB and str(event.get("attempt_id")) >= latest
+                   and "pairs" in (details := event.get("details") or {})), None)
+    return {"lanes": lanes, "findings": len(findings),
+            "confirmed": sum(state == "confirmed" for state in findings.values()), "attack_chains": chains}
 
 
 def _count_instance_gaps(run_root: Path, attempt_dir: Path, status_doc: Mapping[str, Any] | None) -> tuple[int, str | None]:
@@ -2050,7 +2057,7 @@ def compute_run_funnel(
             capped_remediation = report_only["truncation_and_exclusions"].get("capped_remediation_candidates")
 
     timing = _compute_timing_section(run_root, events, dependencies)
-    review_events = _collect_events(run_root, _MODEL_CALL, _PACKAGE_SETTLED) or {}
+    review_events = _collect_events(run_root, _MODEL_CALL, _PACKAGE_SETTLED, _CHAINS_COMPOSED) or {}
     model_calls = review_events.get(_MODEL_CALL, [])
     costs = estimate_model_costs(
         model_calls,
@@ -2058,7 +2065,8 @@ def compute_run_funnel(
         price_overrides=price_overrides,
     )
     costs["inference_lanes"] = inference_lane_costs(model_calls, price_overrides=price_overrides)
-    costs["inference_findings"] = inference_findings_so_far(review_events.get(_PACKAGE_SETTLED, []))
+    costs["inference_findings"] = inference_findings_so_far(
+        review_events.get(_PACKAGE_SETTLED, []), review_events.get(_CHAINS_COMPOSED, []))
     stage_rows, conversions = _build_conversions_and_rows(stages, sub_metrics)
 
     truncation_and_exclusions: dict[str, Any] = {

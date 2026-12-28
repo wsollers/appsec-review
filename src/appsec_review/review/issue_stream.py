@@ -521,6 +521,21 @@ def _written_rows(rows: Path) -> Iterator[tuple[IssueRecord, bytes]]:
                     yield record, line
 
 
+def claims_that_go_on(attempt_root: Path, claim_ids: Iterable[str]) -> frozenset[str]:
+    """Those of ``claim_ids`` that the gate didn't set aside, read while its records aren't merged yet.
+
+    An issue goes on when one of its proposals passed. One without a record goes on too, as in the finished stream.
+    """
+    passed: set[str] = set()
+    seen: set[str] = set()
+    for record, _line in _written_rows(_rows_root(attempt_root)):
+        if not record.is_lead:
+            seen.add(record.issue_id)
+            if record.goes_on:
+                passed.add(record.issue_id)
+    return frozenset(claim_ids) - (seen - passed)
+
+
 # ------------------------------------------------------------------------------------------------
 # Reading
 

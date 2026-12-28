@@ -851,10 +851,13 @@ def render_report(report: Mapping[str, Any]) -> str:
                 + ", ".join(f"{row['lane']} {dollars([row])} ({row['dispatched_calls']} calls)" for row in lanes)
             )
         if found := f_costs.get("inference_findings"):
+            chains = found["attack_chains"]
             lines.append(
-                f"Findings for attack chains so far: {found['findings']} = {found['attack_chain_pairs']} pairs; "
+                f"Supported or confirmed findings so far: {found['findings']} ({found['confirmed']} confirmed); "
                 + ", ".join(f"{row['lane']} {row['findings']} ({row['packages_done']} of {row['packages_total']} "
                             "packages done)" for row in found["lanes"])
+                + (f"; attack chains: {chains['pairs']} linked pairs of {chains['findings']} findings" if chains
+                   else "; attack chains: links not looked up yet")
             )
     lines.append("Delta: " + json.dumps(report["delta"], sort_keys=True))
     gaps = sorted(set(list(report["gaps"]) + list(state["gaps"]) + list(report["models"]["gaps"])

@@ -13,7 +13,7 @@ import pytest
 from appsec_review.config import VettingSettings, parse_vetting
 from appsec_review.review.issue_stream import (
     KEPT_FOR_TYPE, LEAD_SCOPE, REACHABILITY_STATES, REACHABILITY_UNKNOWN, REACHABLE_BY_MODEL, SEVERITY_NOT_RATED,
-    IssueGateWriter, IssueRecord, Rating, Reachability, filtered_by_id, filtered_issues, frozen_vetting, gate_records,
+    IssueGateWriter, IssueRecord, Rating, Reachability, claims_that_go_on, filtered_by_id, filtered_issues, frozen_vetting, gate_records,
     merge_records, set_aside_issues, stream_totals, vetted_issues,
 )
 from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore, in_scope
@@ -316,12 +316,27 @@ def test_threads_and_processes_write_to_one_package(tmp_path) -> None:
     assert summary["total"]["passed"] == len(found) == 400
 
 
-def test_a_damaged_row_stops_the_merge(tmp_path) -> None:
+def test_the_running_review_reads_who_goes_on_from_the_same_records(tmp_path) -> None:
+    records = [
+        gate_record("one-of-two", rating=LOW), gate_record("one-of-two", lane="hunt", package_id="package-2"),
+        gate_record("low", rating=LOW), gate_record("unreachable", reachability=NOT_REACHABLE),
+        gate_record("unknown", reachability=UNKNOWN), lead_record("low-lead")]
+    summary, found = _merge(tmp_path, *records)
+    asked = [claim_id(name) for name in ("one-of-two", "low", "unreachable", "unknown", "no-record")]
+    going = claims_that_go_on(tmp_path, asked)
+    assert going == {claim_id("one-of-two"), claim_id("unknown"), claim_id("no-record")}
+    assert going - {claim_id("no-record")} == {row["issue_id"] for row in found if row["outcome"] == "passed"}
+    assert summary["total"]["passed"] == 2
+
+
+def test_a_damaged_row_stops_the_merge_and_the_running_review(tmp_path) -> None:
     IssueGateWriter(tmp_path, "lead").add(gate_record("a"))
     [path] = (tmp_path / "issue-gate/rows/lead").iterdir()
     path.write_bytes(path.read_bytes()[:-20])
     with pytest.raises(IntegrityError, match=f"{path.name}:1"):
         merge_records(tmp_path, tmp_path / "out", vetting=HIGH_AND_ABOVE)
+    with pytest.raises(IntegrityError, match=f"{path.name}:1"):
+        claims_that_go_on(tmp_path, [claim_id("a")])
 
 
 def test_a_gate_that_did_not_run_leaves_no_files(tmp_path) -> None:

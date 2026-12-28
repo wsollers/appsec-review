@@ -93,9 +93,12 @@ from appsec_review.review.accounting import describe_incomplete
 from appsec_review.review.sast_accounting import build_sast_alert_accounting
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.claims import normalize_cwe
+from appsec_review.review.finding_links import AcceptedLinks
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.issue_gate import IssueGate, ReachStep
-from appsec_review.review.issue_stream import LANES as ISSUE_LANES, RECORDS_FILE, merge_records, read_records
+from appsec_review.review.issue_stream import (
+    LANES as ISSUE_LANES, RECORDS_FILE, claims_that_go_on, merge_records, read_records,
+)
 from appsec_review.review.lead_families import collect_leads, with_triage
 from appsec_review.review.lead_first_check import (
     LeadCheckOutageError, first_check_gaps, first_check_states, load_first_check_guidance, run_first_check,
@@ -1696,6 +1699,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         started = time.monotonic()
         ctx = chain_context(unit)
         try:
+            stores = published_stores(unit.job.run_root, unit.job.metadata_root)
             projection = project(stages.merge_verified(shard_paths(unit, LEDGER_UNITS[:4])).events)
             adjudications = _read(unit.job.run_root, unit.output("adjudicate.apply_policy")["artifact"])["adjudications"]
             seeds = [seed for lane in lane_documents(unit) if lane.get("chain_seeds")
@@ -1703,11 +1707,16 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             ledger_path = unit.unit_root / "ledger.jsonl"
             document = chains.compose(ctx, projection, adjudications, seeds=seeds,
                                       out_dir=unit.unit_root / "proposals", ledger_path=ledger_path, stream=unit.unit_id,
+                                      links=AcceptedLinks(_scope(unit), core=ctx.core, stores=stores.paths,
+                                                          missing=stores.gaps, folder=unit.unit_root),
+                                      vetting=unit.job.config.vetting,
+                                      admitted_claims=claims_that_go_on(unit.job.attempt_root, projection.claims),
                                       slots=slots)
         finally:
             ctx.core.close()
         unit.job.events.write("INFERENCE_REVIEW_ATTACK_CHAIN_COMPOSITION_COMPLETED",
-                              **document["accounting"], expanded=document["exploration"]["expanded"],
+                              **document["accounting"], findings=document["links"]["findings"],
+                              pairs=document["links"]["pairs"], expanded=document["exploration"]["expanded"],
                               frontier_truncated=document["exploration"]["frontier_truncated"],
                               gaps=len(document["gaps"]), duration_ms=max(0, int((time.monotonic() - started) * 1000)))
         return {"artifact": _write(unit, "composition.json", document, artifact=ATTACK_CHAINS),

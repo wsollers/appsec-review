@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Work an attack-chain queue of any length through the real stage, with a stub in place of the model.
 
-    python scripts/attack-chain-load.py --findings 2462 --work-dir test/tmp/chain-load
+    python scripts/attack-chain-load.py --findings 5000 --links-per-finding 5 --work-dir test/tmp/chain-load
     python scripts/attack-chain-load.py --findings 620 --chain-every 1 --chains-per-batch 1.75 --hub-share 0.5 \\
         --stub-cells --work-dir test/tmp/chain-load
 
@@ -9,8 +9,9 @@ Prints one JSON line per stage: seconds, peak memory of the process during that 
 model call. ``--chain-every N`` lets every Nth batch answer with ``--chains-per-batch`` chains (an average), which
 then pass both challenges, the publication, the final units of the inference review and, in a process of their own,
 a later job's load of the accepted review (``accepted``: with the recorded chain check; ``gate``: with the full
-check). Every finding has a severity and a unit of its own, so that each step of a chain crosses a boundary.
-``--hub-share X`` puts one finding in front of that share of the chains. The stage ``finding_packages`` writes the
+check). Every finding is linked to the next ``--links-per-finding`` ones; how the job finds real links isn't part of
+this. Every finding has a severity and a unit of its own, so that each step of a chain crosses a boundary.
+``--hub-share X`` links one finding to all others and puts it in front of that share of the chains. The stage ``finding_packages`` writes the
 package of every finding with the chains it is part of. ``--stub-cells`` writes each cell's receipt without running
 the cell, so its prompt, budget and event log are left out. Not covered: scores and package manifests, which don't
 depend on the chains, and the decision audit, which has a record per chain cell.
@@ -38,8 +39,9 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 from appsec_review.config.host_pins import HOST_PINS_ENV  # noqa: E402
 from appsec_review.jobs import accepted_review  # noqa: E402
 from appsec_review.jobs.job_inference_security_review import chain_check, chains, stages  # noqa: E402
+from appsec_review.review.attack_chains import Link  # noqa: E402
+from appsec_review.review.finding_links import FindingLinks  # noqa: E402
 from appsec_review.review.ledger import merge_shards, project  # noqa: E402
-from appsec_review.review.models import SecurityPredicate  # noqa: E402
 from appsec_review.runtime.artifacts import seal_tree, unseal_tree  # noqa: E402
 from appsec_review.storage import canonical_json, file_sha256  # noqa: E402
 from tests.host_pins_support import write_host_pins  # noqa: E402
@@ -225,8 +227,7 @@ def read_accepted(run_root: Path, attempt: Path, given: dict[str, Any], *, full:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--findings", type=int, default=2462)
-    parser.add_argument("--open-share", type=float, default=0.265,
-                        help="share of findings whose kind can lead to any other; the rest leads to none")
+    parser.add_argument("--links-per-finding", type=int, default=5)
     parser.add_argument("--batch-pairs", type=int, default=chains.DEFAULT_COMPOSE_BATCH_PAIRS)
     parser.add_argument("--slots", type=int, default=8)
     parser.add_argument("--chain-every", type=int, default=0)
@@ -251,11 +252,10 @@ def main() -> None:
     model.entity_of.update({claim.claim_id: claim.affected_entities[0] for claim in claims})
     ordered = sorted(projection.claims)
     model.hub = ordered[0]
-    for place, claim_id in enumerate(ordered):
-        view = projection.claims[claim_id]
-        predicate = (SecurityPredicate.AUTHN_BYPASS if place < args.open_share * len(ordered)
-                     else SecurityPredicate.MEMORY_CORRUPTION)
-        projection.claims[claim_id] = replace(view, claim=replace(view.claim, security_predicate=predicate))
+    pairs = {(claim_id, ordered[(place + step) % len(ordered)]): (Link("call_path", "one calls the other"),)
+             for place, claim_id in enumerate(ordered) for step in range(1, args.links_per_finding + 1)}
+    if args.hub_share:
+        pairs |= {(model.hub, claim_id): (Link("call_path", "one calls the other"),) for claim_id in ordered[1:]}
     ctx.settings = replace(
         ctx.settings, rounds=replace(ctx.settings.rounds, max_attack_chains="all"),
         attack_chains=replace(ctx.settings.attack_chains, max_expansions="all"),
@@ -271,16 +271,13 @@ def main() -> None:
     with Stage("compose", attempt) as facts:
         composed = chains.compose(ctx, projection, adjudications, out_dir=out / "proposals",
                                   ledger_path=units / "compose.jsonl", stream="attack_chains.compose_candidates",
-                                  slots=slots, batch_pairs=args.batch_pairs,
+                                  slots=slots, batch_pairs=args.batch_pairs, links=lambda _findings: FindingLinks(pairs),
                                   component_severities=dict.fromkeys(ordered, "high"),
                                   component_units={claim_id: f"unit-{place}" for place, claim_id in enumerate(ordered)})
         facts.update(findings=len(ordered), pairs=composed["work_accounting"]["total"],
                      batches=model.calls["compose"], chains=model.chains)
     work = composed["work_accounting"]
     assert work["done"] == work["total"] == model.pairs and work["complete"], work
-    pairs = chains.policy.PlausiblePairs(
-        ordered, {key: projection.claims[key].claim.security_predicate.value for key in ordered}, (),
-        dict.fromkeys(ordered, (0, 0)))
     assert model.checksum == sum(map(hash, pairs)), "a pair is missing or came twice"
     assert len(composed["candidates"]) == model.chains, "a chain is missing or came twice"
 

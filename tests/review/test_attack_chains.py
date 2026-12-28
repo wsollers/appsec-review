@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import permutations
 import json
 from pathlib import Path
 import random
@@ -341,12 +342,13 @@ def test_chain_guidance_is_bounded_question_data_not_new_authority():
         assert parse_task(path.read_text(encoding="utf-8"), tools=load_tool_names(ROOT), expected_id=name)
 
 
-def test_plausible_pairs_come_once_with_the_seed_hints_and_the_highest_risk_first():
+def test_linked_pairs_come_once_with_the_seed_hints_and_the_highest_risk_first():
     ids = ["claim-a", "claim-b", "claim-c", "claim-d"]
-    predicates = {"claim-a": "memory_corruption", "claim-b": "info_disclosure", "claim-c": "path_traversal",
-                  "claim-d": "memory_corruption"}
+    linked = [("claim-b", "claim-a"), ("claim-c", "claim-a"), ("claim-c", "claim-b"), ("claim-b", "claim-d"),
+              ("claim-c", "claim-d"), ("claim-d", "claim-zzz")]
     risk = {"claim-a": (1, 0), "claim-b": (0, 1), "claim-c": (0, 3), "claim-d": (0, 0)}  # (unconfirmed, severity)
-    pairs = chain.PlausiblePairs(ids, predicates, [["claim-a", "claim-d"], ["claim-d", "claim-zzz"]], risk)
+    link = (chain.Link("same_object", "both use field size"),)
+    pairs = chain.LinkedPairs(dict.fromkeys(linked, link), [["claim-a", "claim-d"], ["claim-d", "claim-zzz"]], risk)
     ordered = list(pairs)
     assert ordered == [
         ("claim-a", "claim-d"),                                                       # the admitted seed hint
@@ -358,22 +360,15 @@ def test_plausible_pairs_come_once_with_the_seed_hints_and_the_highest_risk_firs
         head = pairs.head(count)
         assert [pair for pair in ordered if pair in head] == ordered[:count]
         assert not [pair for pair in every if pair in head and pair not in ordered]
+    assert pairs.links(("claim-c", "claim-a")) == link
+    assert [item.kind for item in pairs.links(("claim-a", "claim-d"))] == ["produces_needs"]
 
 
-def test_the_pair_count_from_findings_alone_equals_the_pairs_that_are_made():
-    draw = random.Random(7)
-    kinds = ["memory_corruption", "info_disclosure", "path_traversal", "integer_error", "use_after_free", "other"]
-    executables = {f"claim-{index:03d}": draw.choice([None, [], ["unit:a"], ["unit:b"], ["unit:a", "unit:b"]])
-                   for index in range(120)}
-    predicates = {item: draw.choice(kinds) for item in executables}
-
-    def related(left: str, right: str) -> bool:
-        one, other = executables[left], executables[right]
-        return one is None or other is None or bool(set(one) & set(other))
-
-    pairs = chain.PlausiblePairs(executables, predicates, [], dict.fromkeys(executables, (0, 0)), related)
-    count = chain.plausible_pair_count((predicates[item], executables[item]) for item in executables)
-    assert count == len(pairs) == len(set(pairs)) > 1000
+def test_no_pair_is_made_of_two_findings_that_are_only_supported():
+    link = (chain.Link("call_path", "one calls the other"),)
+    risk = {"a": (1, 0), "b": (1, 0), "c": (0, 3)}
+    pairs = chain.LinkedPairs({("a", "b"): link, ("b", "c"): link}, [["a", "b"]], risk)
+    assert list(pairs) == [("b", "c")] and not pairs.named
 
 
 def _derived_proposal(tmp_path, right_path: str):

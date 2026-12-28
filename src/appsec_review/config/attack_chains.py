@@ -17,8 +17,8 @@ DERIVED_CONTINUITY = frozenset({"same_native_executable"})
 @dataclass(frozen=True, slots=True)
 class AttackChainSettings:
     max_links: int = 6
-    #: Ordered claim pairs given to the composer, best first; ``"all"``: every pair that can plausibly chain.
-    #: The number of pairs grows with the square of the claims, so an integer is an explicit cost ceiling.
+    #: Ordered claim pairs given to the composer, best first; ``"all"``: every pair that evidence links.
+    #: An integer is an explicit cost ceiling.
     max_expansions: CountLimit = ALL
     #: Candidates one composer reply may hold.
     max_candidates_per_composition: int = 8

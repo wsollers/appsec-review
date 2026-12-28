@@ -361,8 +361,10 @@ verification and deterministic adjudication contract:
   in `response_contract.py` + per-enum semantic definitions in `enum_meanings.py`) and enters a
   bounded 3-attempt in-place validation-feedback loop (`[turn_limits].response_remediation_attempts = 3`;
   [architecture](architecture/llm-response-remediation.md)).
-- **Bounded Multi-Finding Attack-Chain Composition (`chains.py`):** Across confirmed/supported
-  findings and `derived_continuity = ["same_native_executable"]` (or configured continuity
+- **Multi-Finding Attack-Chain Composition (`chains.py`):** Across confirmed/supported
+  findings of the vetted severities that a call path, a data flow, a shared object or a leak links
+  ([which findings are paired](operations/inference-security-review.md#which-findings-are-paired)), and
+  `derived_continuity = ["same_native_executable"]` (or configured continuity
   producers), `chain_composer` (`attack_chain_analyst`) proposes multi-step chains up to `max_links`
   (`6`), `chain_refuter` (`blue_team_refuter`) challenges edge continuity across the five continuity
   dimensions, and model-distinct `chain_weakest_link_verifier` (`independent_verifier`) verifies the

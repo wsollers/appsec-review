@@ -35,8 +35,9 @@ gaps.
 
 Default `settings.attack_chains` bounds are 6 links, 8 candidates/composition, 8 evidence rows/obligation and
 65536 response bytes. `settings.attack_chains.max_expansions` and `settings.rounds.max_attack_chains` are `"all"`:
-every plausible ordered pair of findings is composed, about 25 pairs per request (50 at most), highest risk first,
-until none is left, and every composed chain is challenged. The pairs are generated as a stream, never held as a list.
+every pair of findings that evidence links is composed, about 25 pairs per request (50 at most), highest risk first,
+until none is left, and every composed chain is challenged. [Which findings are paired](#which-findings-are-paired)
+says what counts as a link.
 A request ends where a pair's hash says so, not after a fixed number: when one finding changes, a restarted attempt
 still sends most requests unchanged and reuses their recorded answers. When a full reply leaves pairs out, they are
 asked again. An integer is a deliberate ceiling; the pairs beyond it are counted as
@@ -93,9 +94,7 @@ the same rows; a challenger cannot cite or drop them. Such a chain reaches `qual
 with the three unresolved dimensions as named limitations once its independent refuter succeeds.
 Without any continuity source (no producer and derivation disabled or no accepted native build),
 the composer cell is not launched and the manifest names the gap. Admitted pairs are ordered
-seed hints first, then pairs whose predicates plausibly chain (`info_disclosure` or
-`out_of_bounds_read` into `memory_corruption` or `use_after_free`; `path_traversal`,
-`command_injection`, `authn_bypass` and `authz_bypass` into anything), then the rest.
+seed hints first, then by the risk of their two findings.
 Red/hunter seeds are optional priority hints, not a prerequisite for composition. With at least
 two supported/confirmed components, positive configured chain capacity and an available continuity
 source, the composer can propose from admitted pairs even when no seed was supplied. Seed prose
@@ -114,6 +113,44 @@ refuted or insufficient, so "none available" is explained. See
 `INFERENCE_REVIEW_ATTACK_CHAINS_PUBLISHED` record bounded candidates/frontier/challenges/
 independence/outcomes/gaps/durations. Read [completion metrics](metrics.md) as attempted work,
 not accepted chain evidence; source/seed/model prose never enters these event payloads.
+
+### Which findings are paired
+
+Two findings are given to the composer as a pair when all of this holds:
+
+- both are supported or confirmed, and the final technical severity of each reaches `vetting.severities` (of a range,
+  the upper end counts; a finding without a valid rating is kept);
+- the issue gate set neither of them aside. The job reads that from the gate's records
+  (`issue_stream.claims_that_go_on`); a finding without a record goes on;
+- at least one of them is confirmed;
+- accepted evidence links them, or a chain seed of a review lane names the pair.
+
+[`review/finding_links.py`](../../src/appsec_review/review/finding_links.py) finds the links once per finding and builds
+the pairs from them, so the pairs and the memory follow the number of links, not the square of the findings. With a
+whole-program call store only the number of call questions still grows with the confirmed findings times all findings;
+they cost time, no model calls. A finding stands for its own location and the functions that hold it.
+
+| Kind | Two findings are linked when | Not used, because it would join nearly everything |
+| --- | --- | --- |
+| `call_path` | they are in one function, or the function of one calls the other's | a common caller; a longer path through a function with more than 10 callers or callees |
+| `data_flow` | both functions are on one accepted `dataflow_path` | a shared source or sink kind |
+| `same_object` | one uses, on its own line, a field, global or memory object that the function of the other uses too | an object that more than 30 functions use |
+| `produces_needs` | a leak (`info_disclosure`, `out_of_bounds_read`) meets `memory_corruption` or `use_after_free` in the same executable; only the leak with the highest risk is paired | every further leak; "file, command or privilege control leads to anything" |
+
+The code graph of a run holds only part of the calls. Calls of any length come from the published
+[program stores](../architecture/reachability-core.md) of the run's C++ databases, the same ones that the issue gate
+asks. Without a store the lookup knows direct calls only, and every longer path is unknown, never "not linked". If only
+some of the C++ databases have a store, a path that the stores show still links two findings, but no path is also
+unknown. Each database without a store is a gap that names the database and the findings it affects.
+
+A lookup that fails or has no data for a finding (its file isn't in the graph, no executable is known, a field is too
+common) is a gap `attack_chain_link_unknown:<kind>` with the reason and the findings. It never makes a pair, and the other
+kinds are still tried. The composition record's `links` holds the counts: findings left out below the
+severity, pairs by kind, and call paths asked, linked, not linked and unknown. Each pair in a composer request says
+which links it has, so the composer knows why it was asked.
+
+What this leaves out: a chain whose steps meet only in a dispatcher or main loop, only in a very common field, or only
+through files, commands or accounts without a call or data flow between them, unless a review lane proposed it.
 
 ## Following a published result
 
@@ -1078,7 +1115,9 @@ The model-facing layer ([`review-protocol-v2.md`](../architecture/review-protoco
   and `cells_reused`.
 - **Findings so far.** `INFERENCE_REVIEW_PACKAGE_SETTLED` is written once per package when its discovery and all its
   claims have ended: `packages_done`, `packages_total`, the lane's running number of `findings` in state `supported`
-  or `confirmed`, and the package's `new_findings`. The run monitor turns them into the number of attack chain pairs.
+  or `confirmed`, and the package's `new_findings`. Which of them make a pair is known only after the lookup of the
+  links: `INFERENCE_REVIEW_ATTACK_CHAIN_COMPOSITION_COMPLETED` gives the `findings` that entered the chain stage and
+  their `pairs`. The run monitor shows both.
 
 ## The adjudication judge
 

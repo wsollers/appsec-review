@@ -15,18 +15,20 @@ from typing import Any, Callable, Collection, Container, Iterable, Iterator, Map
 
 from appsec_review.config.inference_review import JOB_ID
 from appsec_review.config.limits import ALL, limit_count
+from appsec_review.config.vetting import VettingSettings
 from appsec_review.graph.contract import MAX_TOOL_DEPTH
 from appsec_review.jobs.completion_contracts import ATTACK_CHAIN_MANIFEST_SCHEMA
 from appsec_review.retrieval.core import retrieval_caller
 from appsec_review.retrieval.index import INDEX_NAMES
 from appsec_review.retrieval.model import LogicalIdentity
 from appsec_review.review import attack_chains as policy
-from appsec_review.review import ship_block
 from appsec_review.review.capability import CellCapability, IN_PROCESS_TOOLS
 from appsec_review.review.cells import RECEIPT_SCHEMA, CellOutcome, CellSpec
 from appsec_review.review.chain_composition import AttackChainCompositionSettings, ChainStepFinding
+from appsec_review.review.finding_links import Finding, FindingLinks, own_places
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.independence import ActorRecord
+from appsec_review.review.issue_stream import final_ratings
 from appsec_review.review.ledger import LedgerWriter, Projection
 from appsec_review.review.models import (
     CellStatus,
@@ -194,20 +196,6 @@ def _executables(ctx: Any, claim: Any, facts: NativeLinkFacts) -> frozenset[tupl
     paths = {loc["path"] for loc in locations if loc and isinstance(loc.get("path"), str) and loc["path"]}
     return frozenset((unit.build_unit_id, binary) for unit in facts.units for path in paths
                      for binary in unit.binaries(path))
-
-
-def load_pairing_facts(ctx: Any) -> NativeLinkFacts | None:
-    """The build facts that decide which findings share an executable, loaded once per context."""
-    derived = ctx.settings.attack_chains.derived_continuity
-    return _native_facts(ctx) if policy.SAME_NATIVE_EXECUTABLE in derived else None
-
-
-def pairing_executables(ctx: Any, claim: Any) -> list[str] | None:
-    """The executables ``compose`` compares to pair this claim with others; ``None`` when any two can be paired."""
-    if ctx.settings.attack_chains.continuity_producers:
-        return None
-    facts = load_pairing_facts(ctx)
-    return [] if facts is None else sorted(f"{unit}:{binary}" for unit, binary in _executables(ctx, claim, facts))
 
 
 def _derive(ctx: Any, edge: policy.Edge) -> policy.Edge:
@@ -496,9 +484,11 @@ def _valid_candidate_edges(
     return True
 
 
-def _load_component_severities(ctx: Any, explicit: Mapping[str, str] | None) -> dict[str, str]:
+def _load_component_severities(ctx: Any, explicit: Mapping[str, str] | None
+                               ) -> dict[str, tuple[str | None, str | None]]:
+    """The final technical rating of each claim and, for one that has a range instead, the range's upper end."""
     if explicit is not None:
-        return {str(k): str(v) for k, v in explicit.items() if isinstance(v, str) and v}
+        return {str(k): (str(v), None) for k, v in explicit.items() if isinstance(v, str) and v}
     receipts_root = getattr(ctx, "receipts_root", None)
     if receipts_root is None:
         return {}
@@ -509,21 +499,8 @@ def _load_component_severities(ctx: Any, explicit: Mapping[str, str] | None) -> 
         doc = json.loads(scores_file.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    by_claim: dict[str, list[Mapping[str, Any]]] = {}
-    for row in doc.get("scores", ()):
-        if isinstance(row, Mapping) and isinstance(row.get("claim_id"), str):
-            by_claim.setdefault(row["claim_id"], []).append(row)
-    resolved: dict[str, str] = {}
-    for cid, rows in by_claim.items():
-        deciding = sorted(
-            (r for r in rows if r.get("provider") == ship_block.SEVERITY_PROVIDER),
-            key=lambda r: str(r.get("score_id", "")),
-        )
-        chosen = deciding[0] if deciding else sorted(rows, key=lambda r: str(r.get("score_id", "")))[0]
-        rating = chosen.get("technical_severity")
-        if isinstance(rating, str) and rating:
-            resolved[cid] = rating
-    return resolved
+    return {cid: (rating.floor, None) if rating.floor == rating.ceiling else (None, rating.upper)
+            for cid, rating in final_ratings(doc.get("scores", ())).items()}
 
 
 def _component_risk(state: str, severity: str | None) -> tuple[int, int]:
@@ -588,17 +565,16 @@ def _batch_ends(pairs: Iterable[tuple[str, str]], count: int, size: int) -> arra
     return ends
 
 
-def _composer_batches(pairs: policy.PlausiblePairs, ends: Sequence[int], hints: Sequence[dict[str, Any]],
-                      ids: Sequence[str], admitted: Container[tuple[str, str]],
-                      candidate_limit: int) -> Iterator[_ComposeBatch]:
+def _composer_batches(pairs: policy.LinkedPairs, ends: Sequence[int], hints: Sequence[dict[str, Any]],
+                      admitted: Container[tuple[str, str]], candidate_limit: int) -> Iterator[_ComposeBatch]:
     """The batches that stop at ``ends``, each pair in exactly one, made while the pairs are read.
 
     ``candidate_limit`` bounds one batch's reply, not their sum. A seed hint goes to the batch of its first pair.
     A batch is named after its pairs, because its name is part of the request.
     """
     if len(ends) == 1:
-        yield _ComposeBatch("attack-chain-composition", tuple(ids), tuple(islice(pairs, ends[0])), tuple(hints),
-                            candidate_limit, tuple(range(ends[0])))
+        yield _compose_batch("attack-chain-composition", tuple(islice(pairs, ends[0])), range(ends[0]), hints,
+                             admitted, candidate_limit)
         return
     placed: dict[int, list[dict[str, Any]]] = {}
     for hint in hints:
@@ -659,12 +635,17 @@ def compose(
     extra_verifier_claims: set[str] | frozenset[str] | None = None,
     component_severities: Mapping[str, str] | None = None,
     component_units: Mapping[str, str] | None = None,
+    links: Callable[[Sequence[Finding]], FindingLinks] | None = None,
+    vetting: VettingSettings = VettingSettings(),
+    admitted_claims: Container[str] | None = None,
     slots: Slots | None = default_slots,
     batch_pairs: int = DEFAULT_COMPOSE_BATCH_PAIRS,
 ) -> dict[str, Any]:
     """Verify cited per-finding paths and compose multi-finding attack-chain candidates when continuity exists.
 
-    Every plausible pair is queued, highest risk first, and composed in batches until the queue is empty.
+    A chain is made of supported or confirmed findings whose severity reaches ``vetting`` and, when
+    ``admitted_claims`` is given, that it names. Every pair that ``links`` joins or a seed names is queued, highest
+    risk first, and composed in batches until the queue is empty. Without ``links`` only the named pairs are.
     ``slots`` decides how many batches run side by side; ``None`` runs them on this thread.
     """
     bounds = ctx.settings.attack_chains
@@ -701,10 +682,19 @@ def compose(
 
     max_links = bounds.max_links
     components: dict[str, policy.Component] = {}
+    severities = _load_component_severities(ctx, component_severities)
+    reported = below_severity = not_admitted = 0
     for record in sorted(adjudications, key=lambda item: item["claim_id"]):
         if record["state"] not in {ClaimState.SUPPORTED.value, ClaimState.CONFIRMED.value}:
             continue
         cid = record["claim_id"]
+        reported += 1
+        if not vetting.admits(*severities.get(cid, (None, None))):
+            below_severity += 1
+            continue
+        if admitted_claims is not None and cid not in admitted_claims:
+            not_admitted += 1
+            continue
         state = ClaimState(record["state"])
         missing = tuple(
             sorted(
@@ -717,6 +707,13 @@ def compose(
             missing = ("independent_confirmation",)
         requires_extra = (cid in extra_verifier_claims) if extra_verifier_claims is not None else True
         components[cid] = policy.Component(cid, record["adjudication_id"], state, missing, requires_extra)
+
+    if below_severity:
+        gaps.add(f"attack_chain_findings_left_out: {below_severity} of {reported} supported or confirmed findings are "
+                 f"below the vetting severity ({', '.join(vetting.severities)})")
+    if not_admitted:
+        gaps.add(f"attack_chain_findings_left_out: {not_admitted} of {reported} supported or confirmed findings were "
+                 "set aside before they were vetted")
 
     hints: list[dict[str, Any]] = []
     seeds_rejected = 0
@@ -759,68 +756,56 @@ def compose(
         "remaining": 0,
     }
     writer = LedgerWriter(ledger_path, stream)
+    link_record: dict[str, Any] = {"reported": reported, "left_out_below_vetting_severity": below_severity,
+                                   "left_out_not_admitted": not_admitted, "findings": len(components),
+                                   "confirmed": sum(part.state is ClaimState.CONFIRMED for part in components.values()),
+                                   "pairs": 0}
+
+    def nothing() -> dict[str, Any]:
+        return _finish(writer, {"finding_paths": paths, "candidates": [], "gaps": _bounded_gaps(gaps),
+                                "accounting": accounting, "exploration": exploration, "expected_cells": {},
+                                "links": link_record})
+
     if len(components) < 2 or ctx.settings.rounds.max_attack_chains == 0:
-        return _finish(
-            writer,
-            {
-                "finding_paths": paths,
-                "candidates": [],
-                "gaps": sorted(gaps),
-                "accounting": accounting,
-                "exploration": exploration,
-                "expected_cells": {},
-            },
-        )
+        return nothing()
 
     has_producers = bool(bounds.continuity_producers)
     native_facts = _native_facts(ctx) if policy.SAME_NATIVE_EXECUTABLE in bounds.derived_continuity else None
     if not has_producers and native_facts is None:
-        return _finish(
-            writer,
-            {
-                "finding_paths": paths,
-                "candidates": [],
-                "gaps": sorted(gaps),
-                "accounting": accounting,
-                "exploration": exploration,
-                "expected_cells": {},
-            },
-        )
+        return nothing()
 
     ids = sorted(components)
     predicates = {cid: projection.claims[cid].claim.security_predicate.value for cid in ids}
-    severities = _load_component_severities(ctx, component_severities)
-    risk = {cid: _component_risk(components[cid].state.value, severities.get(cid)) for cid in ids}
+    risk = {cid: _component_risk(components[cid].state.value, next(filter(None, severities.get(cid, ())), None))
+            for cid in ids}
     executables = ({cid: _executables(ctx, projection.claims[cid].claim, native_facts) for cid in ids}
                    if native_facts is not None else dict.fromkeys(ids, frozenset()))
-    pairs = policy.PlausiblePairs(
-        ids, predicates, [hint["component_claim_ids"] for hint in hints], risk,
-        None if has_producers else lambda left, right: not executables[left].isdisjoint(executables[right]))
+    linked = FindingLinks()
+    if links is None:
+        gaps.add("attack_chain_links_not_looked_up: only the pairs that chain seeds name are composed")
+    else:
+        with retrieval_caller(job_id=JOB_ID, caller_kind="attack_chain_links"):
+            linked = links([Finding(
+                cid, predicates[cid], components[cid].state is ClaimState.CONFIRMED, risk[cid],
+                own_places(projection.claims[cid].claim, projection.relations.get(cid, ()),
+                           lambda identity: _entity_location(ctx, identity)), executables[cid]) for cid in ids])
+        gaps.update(map(str, linked.gaps))
+    pairs = policy.LinkedPairs(linked.pairs, [hint["component_claim_ids"] for hint in hints], risk)
     eligible = len(pairs)
-
-    if not eligible:
-        return _finish(
-            writer,
-            {
-                "finding_paths": paths,
-                "candidates": [],
-                "gaps": sorted(gaps),
-                "accounting": accounting,
-                "exploration": exploration,
-                "expected_cells": {},
-            },
-        )
-
+    link_record |= {**linked.document(), "pairs": eligible, "pairs_named_by_seeds": len(pairs.named)}
     pair_count = limit_count(bounds.max_expansions, eligible)
     admitted = pairs.head(pair_count)
     usable = [hint for hint in hints if any(pair in admitted for pair in _hint_pairs(hint))]
     if len(usable) < len(hints):
         gaps.add(f"{len(hints) - len(usable)} of {len(hints)} seed hints name no pair of findings that is composed")
+    if not eligible:
+        return nothing()
+
     environment = str(ctx.core.manifest["target_snapshot"])
     batch_size = max(1, int(batch_pairs))
     ends = [pair_count] if pair_count <= batch_size else _batch_ends(pairs, pair_count, batch_size)
-    queue = LongQueue(_composer_batches(pairs, ends, usable, ids, admitted,
-                                        bounds.max_candidates_per_composition), len(ends))
+    queue = LongQueue(_composer_batches(pairs, ends, usable, admitted, bounds.max_candidates_per_composition),
+                      len(ends))
     assess_limit = ctx.settings.rounds.max_attack_chains
 
     def prepare(batch: _ComposeBatch) -> _Cell:
@@ -842,6 +827,7 @@ def compose(
                     "from_claim_id": left,
                     "to_claim_id": right,
                     "same_native_executable": bool(executables[left] & executables[right]),
+                    "links": [{"kind": link.kind, "evidence": link.evidence} for link in pairs.links((left, right))],
                 }
                 for left, right in batch.admitted_pairs
             ],
@@ -991,7 +977,7 @@ def compose(
 
     component_meta = {
         cid: {
-            "severity": severities.get(cid),
+            "severity": severities.get(cid, (None, None))[0],
             "predicate": predicates[cid],
             "weakness_cwe": projection.claims[cid].claim.weakness_cwe,
             "unit_key": str((component_units or {}).get(cid) or ""),
@@ -1010,6 +996,7 @@ def compose(
             "exploration": exploration,
             "expected_cells": expected,
             "component_meta": component_meta,
+            "links": link_record,
         },
     )
 
