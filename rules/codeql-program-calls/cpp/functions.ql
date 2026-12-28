@@ -54,7 +54,10 @@ query predicate functions(
     name = Program::name(f) and
     signature = Program::signature(f) and
     (
-      if f.(MemberFunction).isVirtual() or exists(f.(MemberFunction).getAnOverriddenFunction())
+      if
+        exists(MemberFunction m | m = f or Program::defined(m) = f |
+          m.isVirtual() or exists(m.getAnOverriddenFunction())
+        )
       then is_virtual = "true"
       else is_virtual = "false"
     ) and
@@ -94,5 +97,14 @@ query predicate functions(
     has_body = "false" and
     is_virtual = "false" and
     if Program::inSource(body.getFile()) then in_source = "true" else in_source = "false"
+  )
+}
+
+/** The keys of a function that CodeQL has twice: as declared, without a body, and with its body. See `defined`. */
+query predicate same_function(string declaration_key, string function_key) {
+  exists(Function f, Function defined |
+    defined = Program::defined(f) and
+    declaration_key = Program::key(f) and
+    function_key = Program::key(defined)
   )
 }

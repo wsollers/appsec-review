@@ -108,7 +108,7 @@ private predicate calledOutside(MemberFunction f) {
   (
     not calledHere(f)
     or
-    outsideClass(f.getAnOverriddenFunction+().getDeclaringType())
+    exists(MemberFunction base | f = Program::overrider+(base) and outsideClass(base.getDeclaringType()))
   )
 }
 

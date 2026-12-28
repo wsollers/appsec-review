@@ -282,10 +282,15 @@ module Program {
   /** `a::run<int>(char const*) const` */
   cached
   string signature(Function f) {
+    result =
+      name(f) + arguments(f) + "(" + concat(int i | | text(f.getParameter(i).getType()), ", " order by i) +
+        ending(f)
+  }
+
+  private string ending(Function f) {
     exists(string more | if f.isVarargs() then more = "..." else more = "" |
       result =
-        name(f) + arguments(f) + "(" + concat(int i | | text(f.getParameter(i).getType()), ", " order by i) +
-          more + ")" +
+        more + ")" +
           concat(string word |
             word = ["const", "volatile", "&", "&&"] and f.hasSpecifier(word)
           |
@@ -332,6 +337,59 @@ module Program {
     exists(string place | place = placed(definition(f)) or not exists(definition(f)) and place = "" |
       result = "k2|" + place + min(identity(f))
     )
+  }
+
+  /** The type of a parameter without its own `const`: `f(int const)` defines the function that `f(int)` declares. */
+  private string passed(Type t) { result = text(t).regexpReplaceAll("( (const|volatile))+$", "") }
+
+  /** What two entities of one C++ function have in common. Not for functions that only one file or function knows. */
+  private string common(Function f, string c) {
+    inProgram(f) and
+    not unnamed(f) and
+    not name(f).matches("%(unnamed namespace)%") and
+    (f instanceof MemberFunction or not f.isStatic()) and
+    (if f.hasCLinkage() then c = "C" else c = "C++") and
+    result =
+      name(f) + arguments(f) + "(" + concat(int i | | passed(f.getParameter(i).getType()), ", " order by i) +
+        ending(f) + concat(string scope | scope = min(scopes(f.getDeclaringType())) | " in " + scope)
+  }
+
+  private predicate commonWithBody(Function f, string text, string c) {
+    text = common(f, c) and exists(f.getBlock())
+  }
+
+  /** The full mangled names say that these are two functions, such as those of two templates with the same text. */
+  private predicate namedApart(Function f, Function g) {
+    exists(@mangledname n | mangled_name(unresolveElement(f), n, true)) and
+    exists(@mangledname n | mangled_name(unresolveElement(g), n, true)) and
+    not exists(@mangledname n |
+      mangled_name(unresolveElement(f), n, true) and mangled_name(unresolveElement(g), n, true)
+    )
+  }
+
+  /**
+   * `f` has no body, and `result` is the same function with its body.
+   *
+   * CodeQL joins the two by their mangled name, but only if the database has the complete one. Without it, `f` is a
+   * function of its own, and the calls from every file that only sees the declaration go to it.
+   */
+  cached
+  Function defined(Function f) {
+    exists(string text, string c |
+      text = common(f, c) and
+      not exists(f.getBlock()) and
+      commonWithBody(result, text, c) and
+      not namedApart(f, result) and
+      strictcount(string key | exists(Function g | commonWithBody(g, text, c) and key = key(g))) = 1
+    )
+  }
+
+  /** `f` with its body, if that is another entity: the one that has a row of its own. */
+  private Function withBody(Function f) { if exists(defined(f)) then result = defined(f) else result = f }
+
+  /** A function that directly overrides `f`. The database links overriders to one entity of a function only. */
+  MemberFunction overrider(MemberFunction f) {
+    exists(MemberFunction same | withBody(same) = withBody(f) | result = same.getAnOverridingFunction())
   }
 
   /** The body of a template that has instantiations stands for no code of its own. */
@@ -620,10 +678,9 @@ module Program {
 
   Function virtualTarget(FunctionCall call) {
     call.isVirtual() and
-    exists(MemberFunction declared | declared = call.getTarget() |
-      result = declared and not declared instanceof PureVirtualFunction
-      or
-      result = declared.getAnOverridingFunction+()
+    exists(MemberFunction declared, MemberFunction each | declared = call.getTarget() |
+      (each = declared and not declared instanceof PureVirtualFunction or each = overrider+(declared)) and
+      result = withBody(each)
     )
   }
 

@@ -47,7 +47,7 @@ predicate edge(Function caller, Function callee, string kind, Element at) {
   exists(MemberFunction base, Class c |
     base.isVirtual() and
     not Program::inSource(base.getFile()) and
-    callee.(MemberFunction).getAnOverriddenFunction+() = base and
+    callee = Program::overrider+(base) and
     c = callee.getDeclaringType() and
     caller = c.getAConstructor() and
     at = caller and

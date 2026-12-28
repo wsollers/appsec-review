@@ -20,6 +20,7 @@ from appsec_review.reachability.totals import unknown_by_reason
 
 HEADERS = {
     "functions.functions": "function_key,name,path,start_line,end_line,has_body,is_virtual,kind,in_source,signature",
+    "functions.same_function": "declaration_key,function_key",
     "calls.calls": "caller_key,callee_key,kind,candidates,path,line,column,text",
     "pointer_calls.pointer_calls": "caller_key,callee_key,kind,candidates,path,line,column,text",
     "roots.roots": "function_key,kind,path,line",
@@ -121,6 +122,37 @@ def test_calls_without_a_target_keep_their_kind_and_argument_count(tmp_path):
     metrics, tables = case.load()
     assert metrics["edges"] == {"direct_call": 1}
     assert sorted(row[-2:] for row in tables["unresolved"]) == [("pointer", -1), ("pointer", -1), ("pointer", 2), ("virtual", -1)]
+
+
+SET, SET_BODY = "k2|Item::set(Mode)", "k2|src/item.cpp:4:12:Item::set(Mode const)"
+
+
+def test_what_the_database_says_about_a_declaration_is_said_about_the_function_with_the_body(tmp_path):
+    declared = [SET, "Item::set", "src/item.h", 2, 2, "false", "false", "function", "true", "Item::set(Mode)"]
+    overload = [SET.replace("Mode", "int"), "Item::set", "src/item.h", 3, 3, "false", "false", "function", "true", "Item::set(int)"]
+    case = Case(tmp_path, functions__functions=[function(MAIN), function(RUN), function(SET_BODY), declared, overload],
+                functions__same_function=[[SET, SET_BODY]],
+                shapes__shapes=[[SET_BODY, 1, "false", ""], [SET, 1, "false", ""]],
+                shapes__exports=[["src/item.h", 2, "", SET]],
+                calls__calls=[call(MAIN, SET), call(MAIN, overload[0], line=3)],
+                pointer_calls__pointer_calls=[call(RUN, SET, "address_taken", 10)],
+                gaps__gaps=[["code_without_function", "src/main.cpp", 5, SET]])
+    manifest = case.export()
+    assert manifest["left_out"]["declarations_of_functions_with_a_body"] == 1 and manifest["complete"]
+    keys = {row[9]: row[0] for row in case.rows("functions")}
+    assert set(keys) == {"main()", "Server::Run()", "Item::set(Mode const)", "Item::set(int)"}
+    body = keys["Item::set(Mode const)"]
+    assert {(row[2], row[4]) for row in case.rows("calls") if row[1] == body} == {("direct", 2), ("address_taken", 10)}
+    assert [row[4] for row in case.rows("calls") if row[1] == keys["Item::set(int)"]] == [3]
+    assert [row[:2] for row in case.rows("roots") if row[1] == "export"] == [[body, "export"]]
+    assert ("callers_not_recorded", "src/main.cpp", "Item::set(Mode const)") in case.gaps()
+
+
+def test_nothing_is_ruled_out_if_the_results_do_not_say_which_functions_the_database_has_twice(tmp_path):
+    case = Case(tmp_path)
+    (case.results / "functions.same_function.csv").unlink()
+    manifest = case.export()
+    assert not manifest["complete"] and any("same_function is missing" in text for text in manifest["warnings"])
 
 
 def test_a_function_with_a_body_has_its_column_and_its_name_with_all_template_arguments(tmp_path):

@@ -55,6 +55,8 @@ WARNINGS = {
     "input_parameters": "functions that get outside data in a parameter may be missing, so nothing can be ruled out",
     "shapes": "functions that a library or other linked code calls may be missing, so nothing can be ruled out",
 }
+_NOT_JOINED = "functions.same_function is missing: a function that the database has twice may have lost its callers, so nothing " \
+    "can be ruled out. Run functions.ql of the current query pack again"
 _FINISHED = {"pointer_calls": "pointer_targets"}
 _CALLS = {"lambda": "direct", "library_callback": "callback"}
 # Code that several functions may own has a node of its own. Only one of them has it, so what it calls is no certain call.
@@ -73,6 +75,7 @@ _ABSENT = {"template_without_instance": "unresolved_calls_in_templates_without_i
            "library_pointer": "unresolved_calls_to_library_pointers"}
 _PLACE = re.compile(r"(.*?):(\d+):(\d+):(.*)", re.DOTALL)
 _NO_SHAPE = (-1, False, "")
+_KEY_COLUMNS = ("function_key", "caller_key", "callee_key", "detail")
 
 
 class _Tables:
@@ -83,6 +86,7 @@ class _Tables:
         self.written: Counter[str] = Counter()
         self.left_out: Counter[str] = Counter()
         self.reading = ""                           # the result table that is being read
+        self.same: dict[str, str] = {}              # key of a declaration, and of the same function with its body
         # Parameters, variadic and linkage of every function that has a row.
         self.shapes: dict[bytes, tuple[int, bool, str]] = {}
         self.without_row: dict[bytes, tuple[str, int, str]] = {}    # place and signature of the functions that have none
@@ -96,10 +100,24 @@ class _Tables:
         self.unconstructed: dict[str, str] = {}     # overrides for a library, of a class without a known constructor
 
     def rows(self, query: str, result_set: str) -> Iterator[dict[str, str]]:
+        """The rows of a table. What one says about a declaration, it says about the function with the body."""
+        for row in self._read_rows(query, result_set):
+            for column in _KEY_COLUMNS:
+                if (same := self.same.get(row.get(column) or "")) is not None:
+                    row[column] = same
+            yield row
+
+    def _read_rows(self, query: str, result_set: str) -> Iterator[dict[str, str]]:
         name = f"{query}.{result_set}.csv"
         with (self.results / name).open(encoding="utf-8", newline="") as stream:
             for row in csv.DictReader(stream):
                 self.reading = name
+                yield row
+
+    def functions(self, result_set: str) -> Iterator[dict[str, str]]:
+        """The rows of ``functions`` or ``shapes``, without those of a declaration whose body has its own."""
+        for row in self._read_rows(result_set, result_set):
+            if row["function_key"] not in self.same:
                 yield row
 
     def write(self, stream: TextIO, table: str, *row: Any) -> None:
@@ -181,6 +199,7 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
             raise ValueError(f"the export has no result of: {', '.join(missing)}")
         tables = _Tables(Path(results), partial, progress)
         has_shapes = records["shapes"]["present"]
+        joined = _same_functions(tables)
         _known_functions(tables)
         roots = _program_roots(tables)
         exports = _exports(tables, root, reviewed, has_shapes, windows_paths)
@@ -192,12 +211,12 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
             files, compile_list = _gaps(tables, root, reviewed, lists, has_shapes, windows_paths, archive)
         manifest = {
             "schema": SCHEMA, "key_version": KEY_VERSION, "database_sha256": database_sha256,
-            "complete": all(records[query]["finished"] for query in COMPLETE) and not tables.without_row,
+            "complete": all(records[query]["finished"] for query in COMPLETE) and joined and not tables.without_row,
             "finished": [_FINISHED.get(query, query) for query, record in records.items()
                          if query not in REQUIRED and record["finished"]],
             "warnings": [f"{query} is {'partial' if records[query]['present'] else 'missing'}: {text}"
                          for query, text in WARNINGS.items() if not records[query]["finished"]]
-            + _function_warnings(tables) + _list_warnings(compile_list),
+            + ([] if joined else [_NOT_JOINED]) + _function_warnings(tables) + _list_warnings(compile_list),
             "queries": records, "rows": dict(sorted(tables.written.items())), "left_out": dict(sorted(tables.left_out.items())),
             "compile_time": _compile_time(tables), "source_files": files, "compile_list": compile_list and compile_list._asdict()}
         (partial / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -259,10 +278,20 @@ def _kind(tables: _Tables, row: dict[str, str], known: frozenset[str]) -> str:
     return row["kind"]
 
 
+def _same_functions(tables: _Tables) -> bool:
+    """Read which declarations and bodies are one function. False: the results are from an older pack, which doesn't say."""
+    if not (tables.results / "functions.same_function.csv").is_file():
+        return False
+    tables.same = {row["declaration_key"]: row["function_key"] for row in tables.rows("functions", "same_function")}
+    if tables.same:
+        tables.left_out["declarations_of_functions_with_a_body"] = len(tables.same)
+    return True
+
+
 def _known_functions(tables: _Tables) -> None:
     """What the other tables need to know about all functions before they are read."""
     roots = {row["function_key"] for row in tables.rows("roots", "roots") if row["kind"] in _PROGRAM_ROOTS}
-    for row in tables.rows("functions", "functions"):
+    for row in tables.functions("functions"):
         key = row["function_key"]
         tables.place(key)
         tables.shapes[_digest(key)] = _NO_SHAPE
@@ -320,12 +349,12 @@ def _exports(tables: _Tables, root: Path, reviewed: Iterable[str], has_shapes: b
 
 def _functions(tables: _Tables, has_shapes: bool) -> None:
     shared: dict[tuple[int, bool, str], tuple[int, bool, str]] = {}
-    for row in tables.rows("shapes", "shapes") if has_shapes else ():
+    for row in tables.functions("shapes") if has_shapes else ():
         shape = (int(row["parameters"]), row["variadic"] == "true", row["linkage"])
         if (digest := tables.digest(row["function_key"])) in tables.shapes:
             tables.shapes[digest] = shared.setdefault(shape, shape)
     with tables.open("functions") as stream:
-        for row in tables.rows("functions", "functions"):
+        for row in tables.functions("functions"):
             if (key := tables.key(row["function_key"])) is None:
                 continue
             has_body = row["has_body"] == "true"

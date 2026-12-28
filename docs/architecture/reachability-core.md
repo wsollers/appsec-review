@@ -326,6 +326,16 @@ in this build is `not_reachable`. `manifest.json` counts such code in `source_fi
 `functions_called_by_code_without_function`). The data-flow queries can't look into such a body. An input function that is
 called there still counts as input, but a value that it passes on may be missed. That leaves `unknown` instead of `reachable`.
 
+**Functions that the database has twice.** CodeQL joins a declaration in one file with the body in another by the mangled name.
+If the database has no complete mangled name for them, CodeQL keeps two functions: one has the body, and the calls from every
+file that only sees the declaration go to the other. The body then looks as if nothing calls it. `functions.same_function` names such pairs, and
+`export` writes one function with the body's key, which gets everything that any table says about the declaration. Two functions are
+one if they have the same qualified name, template arguments, parameter types (without the `const` or `volatile` of the
+parameter itself, which C++ ignores), qualifiers and kind of linkage, and only one key with this text has a body. Static functions
+outside a class and everything in an unnamed namespace stay as they are, because each file has its own. If several bodies fit, or
+the complete mangled names differ, nothing is joined. A virtual call of one of the two may run what overrides the other. `left_out.declarations_of_functions_with_a_body` counts the pairs. Results of a query pack without this table still convert,
+but the export isn't `complete`, so nothing is ruled out.
+
 **Functions without a row.** Every function with a body must have a row in `functions`. If a key with a place appears in another
 table only, the export isn't `complete`, and a `producer_gap` names one such function.
 

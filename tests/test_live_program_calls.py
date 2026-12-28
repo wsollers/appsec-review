@@ -211,7 +211,7 @@ MISJUDGED_BUILD = "g++ -std=c++17 -c main.cpp -o /tmp/main.o && g++ -c other.cpp
 OWNERS_BUILD = "g++ -std=c++17 -c main.cpp -o /tmp/main.o && g++ -std=c++17 -c second.cpp -o /tmp/second.o"
 OWNERS_BUILD += " && (g++ -c broken.cpp -o /tmp/broken.o || true)"
 OWNERS_BUILD += " && g++ -std=c++20 -c never.cpp -o /tmp/never.o && gcc -c never.c -o /tmp/never_c.o"
-QUERIES = {"functions": ["functions"], "calls": ["calls", "compile_time"], "roots": ["roots"], "gaps": ["gaps", "files", "compile_time"],
+QUERIES = {"functions": ["functions", "same_function"], "calls": ["calls", "compile_time"], "roots": ["roots"], "gaps": ["gaps", "files", "compile_time"],
            "inputs": ["inputs"], "input_returned": ["input_returned"]}
 
 
