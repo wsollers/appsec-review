@@ -168,7 +168,7 @@ Python (`subject_selection.py`, AST sites):
 | `V8.3.1` | Trusted-service authorization enforcement over a literal implemented HTTP route |
 
 C and C++ (`c_subjects.py` recogniser families, `c_procedures.py` procedures; T-5013). The subject is
-one complete function definition (or one named `*session*`/`*token*`/`*cookie*` type) with the
+one complete function definition (or one type that holds an authenticated session) with the
 recognised call lines and the input-entry lines inside it (`subject.sites`), so the worker sees the
 entry and the sink of the same function. The scanner blanks comments, literals and preprocessor
 lines, matches brace blocks and takes a block whose head ends in a parameter list as a function; it
@@ -186,9 +186,18 @@ parenthesis); macro bodies, K&R definitions and unbalanced braces are named scan
 | `c_allocation_size/1` | `malloc`/`calloc`/`realloc`/`alloca`/`new[]` with a computed size | `V1.4.2` |
 | `c_memory_release/1` | `free`/`delete` | `V1.4.3` |
 | `c_file_path/1` | `fopen`/`open`/`realpath`/`stat`/`unlink`-family and `fstream` on a non-literal path | `V5.3.2` |
-| `c_session_state/1` | functions and types named `*session*`/`*token*`/`*cookie*`, their callers and users | `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2`, `V7.4.1` |
-| `c_log_sink/1` | `syslog`, `fprintf(stderr, ...)`, `std::cerr`, output calls in `log*`/`audit*` functions and calls to them | `V16.2.1`, `V16.2.5`, `V16.4.1` |
+| `c_session_state/1` | functions that create, refresh, validate, expire or destroy an authenticated session, by their own name, a call they make or the session state they write or test; types that hold a session's lifetime or tie it to a user (`session_code.py`) | `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2`, `V7.4.1` |
+| `c_log_sink/1` | `syslog`, `fprintf(stderr, ...)`, `std::cerr`, output calls in `log*`/`audit*` functions and calls to them (not `login`, `logout`, `logical` or `log2`) | `V16.2.1`, `V16.2.5`, `V16.4.1` |
 | `c_error_path/1` | error returns (`-1`, `NULL`, `false`, `EXIT_FAILURE`), `exit`/`abort`, `throw`, `errno`/`perror` | `V16.3.4`, `V16.5.1`, `V16.5.3` |
+
+The word session, token, ticket or cookie alone does not make a function a session subject. An id
+getter, a telemetry or TLS session, a text tokenizer, an issue tracker's ticket and a function that only
+takes a session parameter are not asked about; the record of a subject still lists such mentions under
+`recognisers`, and they select nothing. A token, ticket or cookie needs an action such as issue, validate
+or revoke, or sign-in evidence in the function. When a component has no session subject, the session
+controls are `unsupported_missing_evidence`: nothing is dispatched, and the gap says that the control is not
+assessed and that nothing is concluded about it. Recognition is lexical, so session code under names that
+say nothing about sessions is missed.
 
 The shared rule in `sql_execution.py` decides which C/C++ calls are SQL executions. A `V1.2.4` subject
 also carries `subject.sites.query_lines`: the lines of the same function that declare, assign, extend or

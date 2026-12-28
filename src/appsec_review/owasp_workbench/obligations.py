@@ -633,6 +633,10 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
                     "source limits")
     if not ordered:
         gaps.append("no resolving subject/evidence for this bounded procedure")
+        if rule.recognizer == c_subjects.SESSION_STATE:
+            gaps.append("no accepted source function or type was recognised as creating, refreshing, validating, "
+                        "expiring or destroying an authenticated session; the control is not assessed and nothing "
+                        "is concluded about it")
     elif len(rules) > 1:
         found = {item.language for item in site_rules.values()}
         gaps.extend(f"no resolving {language} subject/evidence for this bounded procedure"

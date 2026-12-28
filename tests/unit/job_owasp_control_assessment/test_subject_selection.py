@@ -316,6 +316,28 @@ def test_c_sites_bind_the_procedure_family_to_the_complete_function(accepted, se
     assert subjects(c_rule("V1.2.5"), query) == []
 
 
+@pytest.mark.parametrize("control_id", ["V7.2.2", "V7.2.3", "V7.3.1", "V7.3.2", "V7.4.1"])
+def test_a_component_without_session_code_is_not_asked_about_sessions_and_says_why(accepted, settings, control_id):
+    getter = "int session_id(Session *session) {\n  if (!session) {\n    return -1;\n  }\n  return session->id;\n}\n"
+    closer = "int leave(Session *session) {\n  session_close(session);\n  return -1;\n}\n"
+    rule = c_rule(control_id)
+    control = {"family": rule.family, "version": rule.version, "id": rule.control}
+
+    def asked(source):
+        items, _ = select(accepted({"src/request.c": source}, languages=C_FILES), settings)
+        row = {"row_id": "r", "control_identity": f"{rule.family}:{rule.version}:{rule.control}",
+               "component_id": "api", "run_id": "unit-run",
+               "target_id": items[0]["reference"]["target_snapshot"], "evidence_mode": "static_source"}
+        return items, instantiate(control, row, items, max_subjects=8)
+
+    items, [gap] = asked(getter)
+    assert [item["source_subject"]["name"] for item in items] == ["session_id"]
+    assert not gap["supported"] and gap["required_outcome"] == "cannot_verify"
+    assert "the control is not assessed and nothing is concluded about it" in gap["reason"]
+    _, obligations = asked(getter + closer)
+    assert [item["subject"]["name"].rsplit(" ", 1)[-1] for item in obligations if item["supported"]] == ["leave"]
+
+
 def test_c_obligation_names_entry_and_sink_lines_in_file_coordinates(accepted, settings):
     boundary = accepted({"src/request.c": "// banner\n" * 100 + C_SERVER}, languages=C_FILES)
     serve_file, _ = select(boundary, settings)[0]
