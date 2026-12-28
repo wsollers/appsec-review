@@ -12,6 +12,7 @@ from appsec_review.reachability import Program, StoreError, query, query_pairs
 from appsec_review.reachability.__main__ import main
 from appsec_review.reachability.evidence import SCHEMA
 from appsec_review.reachability.export import load_export
+from appsec_review.reachability.sweep import Judgments
 
 ONE, TWO, THREE = "1" * 64, "2" * 64, "3" * 64
 FILE = "src/a.cpp"
@@ -84,9 +85,10 @@ class Case:
         path.write_text("".join(json.dumps(item) + "\n" for item in rows if item is not None), encoding="utf-8")
         return path
 
-    def ask(self, *names):
+    def ask(self, *names, judgments=None):
         output = self.folder / "answers"
-        query([self.store], [{"item": name, "function": key(name)} for name in names], output)
+        query([self.store], [{"item": name, "function": key(name)} for name in names], output,
+              judgments=judgments)
         return {answer["item"]: answer for answer in map(json.loads, output.read_text().splitlines())}
 
     def results(self, *names):
@@ -356,6 +358,14 @@ def test_a_proven_call_is_as_certain_as_a_call_in_the_source(program, shared, ce
     assert (answer["result"], answer["path"][1]["edge"], answer["binary_edges"]) == (result, kind, 1)
 
 
+@pytest.mark.parametrize(("certainty", "result", "ruled_out"), [("proven", "reachable", False), ("candidate", "unknown", True)])
+def test_a_models_no_counts_for_a_candidate_and_not_for_a_proven_call(program, certainty, result, ruled_out):
+    program.load((ONE, [call_targets("parse", ["helper"], line=8, complete=False, certainty=certainty)]), gaps=())
+    judged = program.ask("helper", judgments={program.sha256: Judgments(calls={(key("parse"), key("helper")): False})})["helper"]
+    [found] = judged["builds"]
+    assert (found["result"], "ruled_out_by_model" in found["reasons"]) == (result, ruled_out)
+
+
 def test_a_proven_call_to_more_targets_than_a_row_each_is_worth_stays_possible(program):
     names = (*NAMES, *(f"many{at}" for at in range(65)))
     program.load((ONE, [target_set(1, names[-65:]), call_targets("parse", 1, line=8)]), names=names)
@@ -463,6 +473,7 @@ def test_a_row_about_no_open_call_only_adds_calls(program):
 
 
 def test_input_may_be_handed_back_to_a_caller_from_a_binary(program):
+    """It stays an assumption for a proven call too: that the call happens doesn't show that the input comes back."""
     program.load((ONE, [target_set(1, ["recv"]), candidates("setup", 1)]))
     [answer] = program.ask("setup")["setup"]["builds"]
     assert (answer["path"][-1]["edge"], answer["result"]) == ("input_returned_assumed", "unknown")

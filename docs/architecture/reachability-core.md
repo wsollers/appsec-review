@@ -475,7 +475,8 @@ python -m appsec_review.reachability load --export EXPORT --build server --outpu
 ```
 
 **What evidence may do.** It adds calls: a `proven` one is certain (`binary_direct_call`) like a call in the source, any other is
-possible (`binary_call`). So a function can become `reachable` by it. It closes an open call or lifts a function's
+possible (`binary_call`). So a function can become `reachable` by it. A certain call says that it happens, not that input comes back
+from it, and a binary doesn't show that. So the caller gets the input back only by assumption (`input_returned_assumed`), as with a call in the source. It closes an open call or lifts a function's
 `callers_not_recorded` only if every binary of the build proves it. If a binary has a caller of a function that nobody can name,
 the function gets a gap. Evidence never removes a call of the export. If two sources
 disagree, all their calls stay, the open call or the gap stays too, and the summary counts it.
