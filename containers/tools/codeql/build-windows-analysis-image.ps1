@@ -30,20 +30,28 @@ if ($LASTEXITCODE -ne 0 -or $driver -notin @('private', 'internal', 'null')) {
     throw "Docker network '$DockerNetwork' must exist and be isolated (driver='$driver')"
 }
 
-$PythonUrl = 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip'
-$PythonSha = '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3'
+$downloads = @(
+    @{ Name = 'python-embed-amd64.zip'
+       Url = 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip'
+       Sha = '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3' },
+    @{ Name = 'aspnetcore-runtime-win-x64.zip'
+       Url = 'https://builds.dotnet.microsoft.com/dotnet/aspnetcore/Runtime/10.0.16/aspnetcore-runtime-10.0.16-win-x64.zip'
+       Sha = '860dbfb87414ca8950ada0b482ece4483fe383bf1ff9e34ddf1194bb72ca2e54' }
+)
 
 $ownStage = [string]::IsNullOrWhiteSpace($StageDirectory)
 if ($ownStage) { $StageDirectory = Join-Path ([IO.Path]::GetTempPath()) "codeql-analysis-$([guid]::NewGuid().ToString('N'))" }
 New-Item -ItemType Directory -Force -Path $StageDirectory | Out-Null
 try {
-    $python = Join-Path $StageDirectory 'python-embed-amd64.zip'
-    if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
-        & curl.exe -fsSL --retry 3 -o $python $PythonUrl
-        if ($LASTEXITCODE -ne 0) { throw "Failed to download $PythonUrl" }
+    foreach ($download in $downloads) {
+        $file = Join-Path $StageDirectory $download.Name
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+            & curl.exe -fsSL --retry 3 -o $file $download.Url
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download $($download.Url)" }
+        }
+        $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $download.Sha) { throw "SHA-256 mismatch for $($download.Url): expected $($download.Sha), got $actual" }
     }
-    $actual = (Get-FileHash -LiteralPath $python -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actual -ne $PythonSha) { throw "SHA-256 mismatch for ${PythonUrl}: expected $PythonSha, got $actual" }
     # The Dockerfile must sit on the same drive as the build context.
     foreach ($name in 'codeql_runner.py', 'Dockerfile.windows-analysis') {
         $source = Join-Path $PSScriptRoot $name

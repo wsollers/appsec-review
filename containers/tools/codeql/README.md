@@ -80,14 +80,21 @@ docker -H npipe:////./pipe/docker_windows build --isolation=process `
 
 `Dockerfile.windows-analysis` adds a pinned Python and the same `codeql_runner.py` and export runner as
 the Linux image to `audit-codeql-windows:custom-2.27.0`. It runs database creation, inventory, queries, query
-compilation and graph export. Build it on each Windows host:
+compilation and graph export. It also has what C# extraction without a build needs offline:
+
+- The pinned ASP.NET Core runtime 10.0.16 in `C:\dotnet`. Without a `dotnet` command the extractor fails.
+- Library types in `C:\csharp-references` (.NET and ASP.NET Core) and from the .NET Framework 4.8 of the Windows base image.
+  .NET's own `System.Data.dll` and `System.Data.Common.dll` are left out, because they replace the .NET Framework
+  `System.Data.dll`, which alone has `System.Data.SqlClient`.
+
+Build it on each Windows host:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass `
   -File containers/tools/codeql/build-windows-analysis-image.ps1 -StageDirectory <folder>
 ```
 
-Rebuild it after a change to `codeql_runner.py`, `batch_export.py` or the source image. The script prints the image
+Rebuild it after a change to `Dockerfile.windows-analysis`, `codeql_runner.py`, `batch_export.py` or the source image. The script prints the image
 ID for the review settings; see [CodeQL operations](../../../docs/operations/codeql-analysis.md#windows-analysis-container).
 
 ### Header paths of 260 or more characters
