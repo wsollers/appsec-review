@@ -419,6 +419,17 @@ def test_a_file_that_was_cut_off_is_refused(program):
             program.load(path)
 
 
+@pytest.mark.parametrize("line", [0, 1])
+def test_a_field_that_is_there_twice_is_refused(program, line):
+    path = program.write((ONE, [no_other_callers("lonely")]))
+    lines = path.read_text().splitlines(keepends=True)
+    lines[line] = lines[line].replace("{", '{"tool": "a", ' if line == 0 else '{"without_key": 3, ', 1)
+    path.write_text("".join(lines))
+    with pytest.raises(ValueError, match=f"line {line + 1}: a field is there twice"):
+        program.load(path)
+    assert not program.store.exists()
+
+
 def test_the_list_of_binaries_must_fit(program):
     with pytest.raises(ValueError, match="needs the evidence"):
         program.load(binaries=(ONE,))

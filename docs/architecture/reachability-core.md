@@ -503,7 +503,7 @@ The list is the operator's statement. A plugin that isn't on it, or that is load
 `load` stops with the file and line, and writes no store, if a file could be about something else or could hide a row:
 
 - another schema, build, key version (such as `k1`) or database; an export that doesn't say its key version
-- a line that isn't JSON; an unknown kind of row; a missing, unknown or wrongly typed field
+- a line that isn't JSON; an unknown kind of row; a missing, unknown, repeated or wrongly typed field
 - a set that is used before it is defined, or defined twice; no `end` row or a wrong number in it
 - two files for one binary; a file for a binary that isn't on the list; the list without any file
 

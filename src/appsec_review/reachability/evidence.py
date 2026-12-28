@@ -139,7 +139,7 @@ class Evidence:
             for number, line in enumerate(stream, 1):
                 digest.update(line)
                 try:
-                    row = json.loads(line)
+                    row = _parsed(line)
                     if number == 1:
                         if row != header:
                             raise ValueError("the file changed while it was read")
@@ -509,11 +509,25 @@ class Evidence:
             "warnings": warnings}
 
 
+def _fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    found = dict(pairs)
+    if len(found) < len(pairs):
+        raise ValueError("a field is there twice")
+    return found
+
+
+_decode = json.JSONDecoder(object_pairs_hook=_fields).decode
+
+
+def _parsed(line: bytes) -> Any:
+    return _decode(line.decode("utf-8"))
+
+
 def _header(path: Path, expected: dict[str, str]) -> dict[str, Any]:
     with path.open("rb") as stream:
         line = stream.readline()
     try:
-        header = json.loads(line)
+        header = _parsed(line)
         if type(header) is not dict:
             raise ValueError("the first line isn't a header")
         for name, value in expected.items():
