@@ -397,6 +397,12 @@ The three view bounds live next to the package bounds:
    key pattern is hidden. No knowledge of the target is needed. A field that holds a path by contract goes through
    `redact_path_field`, which skips the prose rules. A random segment shorter than about 16 characters inside a
    path cannot always be told from a name.
+   A passphrase made of words has the shape of a symbol, so the surroundings decide first
+   (`review/credential_context.py`): a value that a credential word presents (`pw = "..."`, `The password is ...`,
+   `login("root", "...")`, `--pass ...`, a name and its value on two lines) is hidden, and in doubt it stays hidden.
+   Only a path to a known kind of file stays readable there. The user information of a URL (`scheme://user:value@`,
+   `scheme://value@`) is always hidden, except a pure template such as `{password}`. Residual: a word-like value
+   with no credential word near it, for example a one-letter option of an unknown tool, reads as a symbol.
    Without an accepted `scanner_correlation` shard, duplicate state is recomputed with
    `build_scanner_correlation`, suppression is `unknown`, and a `partial` gap is recorded. When
    the shard is present, its lead facts must cover exactly the accepted source-SAST
