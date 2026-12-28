@@ -44,7 +44,9 @@ def _shard(run, index, shard_id, job, entities=(), *, coverage=("complete",), pr
     for item in entities:
         builder.add_entity(item)
     for number, status in enumerate(coverage):
-        builder.add_coverage(f"scope-{number}", status, None if status == "complete" else f"scope-{number} failed")
+        area, status, gap = status if isinstance(status, tuple) else (
+            f"scope-{number}", status, None if status == "complete" else f"scope-{number} failed")
+        builder.add_coverage(area, status, gap)
     return asdict(IndexIdentity(index, "appsec-review/retrieval-index/2", builder.build(), fp,
                                 path.relative_to(run).as_posix(), {"job": job, **(producer or {})}, (), shard_id))
 
@@ -99,6 +101,44 @@ def test_codeql_failed_scope_does_not_contaminate_other_languages_or_units(tmp_p
     units = {row["build_unit_id"]: row["lanes"]["codeql"]["state"] for row in matrix.build_unit_matrix(store)}
     assert languages == {"javascript/typescript": "complete", "python": "partial"}
     assert units == {"js-ok": "complete", "py-failed": "unavailable", "py-ok": "complete"}
+
+
+def test_native_lanes_follow_the_recorded_status_and_not_the_shard_count(tmp_path):
+    reason = "this host cannot replay the unit's build"
+
+    def compiled(unit, branch, coverage, entities=()):
+        return _shard(tmp_path, "analysis", f"cpp-{unit}-{branch}", "job_cpp_compiled_analysis", entities,
+                      coverage=[coverage], producer={"unit": f"analysis.{branch}", "branch": branch})
+
+    def lanes(shards):
+        store = ShardSet(tmp_path, [source, *shards])
+        return ({row["build_unit_id"]: row["lanes"]["compiled"] for row in matrix.build_unit_matrix(store)},
+                next(row["lanes"] for row in matrix.language_matrix(store, {}) if row["language"] == "c/c++"))
+
+    source = _shard(tmp_path, "source", "files", "job_target_catalog",
+                    [_entity(EntityKind.SOURCE_FILE, "src/a.cpp", {"language": "cpp", "path": "src/a.cpp"})])
+    blocked = [*(compiled("win-app", branch, (branch, "unavailable", reason)) for branch in matrix.COMPILED_BRANCHES),
+               _shard(tmp_path, "analysis", "clangd-coverage-attempt_0001", "job_cpp_symbol_index",
+                      coverage=[("clangd:win-app", "unavailable", reason)])]
+    _seed_codeql_summary(tmp_path, [])
+    units, language = lanes(blocked)
+    assert set(units) == {"win-app"}
+    assert (units["win-app"]["state"], units["win-app"]["count"]) == ("unavailable", 0)
+    assert {item["state"] for item in units["win-app"]["branches"].values()} == {"unavailable"}
+    for cell in (units["win-app"], language["compiled"], language["symbols"]):
+        assert cell["state"] == "unavailable" and cell["basis"] == f"blocked: {reason}"
+
+    symbol = _entity(EntityKind.SYMBOL, "main", {"path": "src/a.cpp"})
+    ran = [compiled("lib", branch, (branch, "complete", None), () if branch == "infer" else [symbol])
+           for branch in matrix.COMPILED_BRANCHES]
+    units, language = lanes([*blocked, *ran])
+    assert (units["lib"]["state"], units["lib"]["count"]) == ("complete", 4)
+    assert units["lib"]["basis"].endswith("ran and found nothing: infer")
+    assert units["win-app"]["state"] == "unavailable"
+    assert language["compiled"]["state"] == "partial" and any(reason in gap for gap in language["compiled"]["gaps"])
+
+    units, _ = lanes([shard for shard in ran if not shard["shard_id"].endswith("-infer")])
+    assert units["lib"]["state"] == "partial" and "infer (unavailable)" in units["lib"]["basis"]
 
 
 @pytest.mark.parametrize("bound,pairs,emitted,omitted", [(1, 1, 0, 3), (3, 1, 3, 0), (4, 2, 3, 3)])
@@ -276,6 +316,65 @@ def test_threat_nested_bounds_preserve_totals_and_qualify_omissions(tmp_path, co
         assert any(f"{count - 16}" in gap and "cross_boundary_flows" in gap for gap in payload["gaps"])
         assert any("truncated" in gap for gap in derived.gaps)
     jsonschema.validate(result, json.loads((ROOT / "docs/schemas/indexing/threat-boundary-index.schema.json").read_text()))
+
+
+def test_every_file_of_a_boundary_finds_it_and_the_record_shown_stays_short(tmp_path):
+    files = [f"src/net/part{i:03}.c" for i in range(300)]
+    entry_file = "src/net/zz_listener.c"
+    state = {
+        "status": "accepted", "handoff_sha256": "b" * 64, "gaps": [],
+        "dfd": {
+            "elements": [{"id": "server", "kind": "process", "attributes": {
+                "source_paths": [path.replace("/", "\\") for path in (*files, entry_file)]}}],
+            "boundaries": [
+                {"id": "a-wide", "inside": ["server"]},
+                {"id": "z-network", "inside": ["server"], "evidence": [{"path": entry_file}]}],
+        },
+        "threat_model": {},
+    }
+    context = products.ProductContext(tmp_path, SNAPSHOT, ShardSet(tmp_path, ()), {}, {}, {}, 100, threat_model=state)
+    built = {row.payload["result"]["boundary_id"]: row
+             for row in products.product_rule("threat_boundaries").build(context, ()).entities
+             if "boundary_id" in row.payload["result"]}
+    network = built["z-network"].payload
+    assert network["result"]["source_paths"] == [*files, entry_file]
+    assert network["result"]["evidence_paths"] == [entry_file] and network["subject_path"] == entry_file
+    assert not any("source_paths" in gap for gap in network["gaps"])
+    assert "(+269 more files)" in built["z-network"].text and len(built["z-network"].text) < 1_500
+
+    core, _ = _core(tmp_path, results=[built[key].payload["result"] for key in ("a-wide", "z-network")])
+    schema = json.loads((ROOT / "docs/schemas/indexing/threat-boundary-index.schema.json").read_text())
+    for asked, order in ((entry_file, ["z-network", "a-wide"]), (files[200], None)):
+        rows = core.query_threat_boundaries(path=asked)["results"]
+        found = [row["payload"]["result"] for row in rows]
+        assert sorted(item["boundary_id"] for item in found) == ["a-wide", "z-network"]
+        assert order is None or [item["boundary_id"] for item in found] == order
+        for item in found:
+            assert item["source_paths"][0] == asked and len(item["source_paths"]) == 16
+            assert (item["source_path_count"], item["source_paths_omitted"]) == (301, 285)
+            jsonschema.validate(item, schema)
+        assert len(core.query_precomputed(query_set="threat_boundaries", path=asked)["results"]) == 2
+    shown = core.query_threat_boundaries(boundary_id="z-network")["results"][0]["payload"]["result"]
+    assert shown["source_paths"][0] == entry_file and shown["source_paths_omitted"] == 285
+
+
+def test_boundary_pages_follow_relevance_order_and_read_records_without_the_new_fields(tmp_path):
+    def record(name, extra, evidence=None):
+        paths = ["src/app.c", *(f"src/{name}{i}.c" for i in range(extra))]
+        added = {} if evidence is None else {"evidence_paths": evidence, "source_path_count": len(paths)}
+        return {"boundary_id": name, "source_paths": paths, **added}
+
+    core, _ = _core(tmp_path, shards=2, results=[
+        record("old-wide", 40), record("wide", 30, []), record("small", 2, ["src/small0.c"]),
+        record("named", 50, ["src/app.c"]), record("old-small", 1)])
+    seen, cursor = [], None
+    while True:
+        page = core.query_threat_boundaries(path="src/app.c", limit=1, cursor=cursor)
+        seen += [row["payload"]["result"]["boundary_id"] for row in page["results"]]
+        cursor = page["pagination"]["next_cursor"]
+        if cursor is None:
+            break
+    assert seen == ["named", "old-small", "small", "wide", "old-wide"]
 
 
 def test_canonical_threat_producer_flow_counts_survive_index_and_reader(tmp_path):
@@ -613,3 +712,46 @@ def test_inventory_owasp_permission_is_not_granted_by_available_handoff(tmp_path
     result = build_inventory(inputs)
     assert result["audit"]["status"] == "PASSED"
     assert not any(row["store"] == "owasp" and row["disposition"] == "indexed" for row in result["rows"])
+
+
+def test_lead_state_filters_and_pages_beyond_ten_thousand_leads(tmp_path):
+    run = tmp_path / "2026-11-19-5174"
+    target = tmp_path / "target"
+    target.mkdir()
+    observations = [_entity(EntityKind.TOOL_OBSERVATION, f"obs-{i:05}", {
+        "scanner": "tool-semgrep", "rule_id": "r1", "severity": "HIGH" if i % 2 else "LOW"}) for i in range(10_050)]
+    ids = [row.identity.value for row in observations]
+    leads = [fact(SNAPSHOT, "scanner_correlation", "test/1", {"fact_type": "lead", "key": key}, name="lead",
+                  text="lead", basis="inert fixture", upstream=[], fact_type="lead",
+                  result={"observation_id": key, "suppressed": i < 10_030, "component_id": "app",
+                          "suppression_status": "suppressed" if i < 10_030 else "not_suppressed",
+                          "duplicate_of": ids[0] if i % 1_000 == 7 else None})
+             for i, key in enumerate(ids[:-1])]
+    manifest = run / "data/indices/manifests/test.json"
+    write_manifest(manifest, run_id=run.name, target_snapshot=SNAPSHOT, target_root=target, indexes=[as_identity(row) for row in (
+        _shard(run, "observations", "obs", "job_test", observations),
+        _shard(run, "precomputed", "qs-lead", JOB_ID, leads, producer={"query_set": "scanner_correlation"}))])
+    core = RetrievalCore(tmp_path, run.name, manifest_path=manifest, manifest_sha256=file_sha256(manifest),
+                         limits=RetrievalLimits(timeout_ms=30_000))
+
+    def pages(**filters):
+        found, cursor = [], None
+        while True:
+            page = core.query_observations(cursor=cursor, **filters)
+            found += page["results"]
+            cursor = page["pagination"]["next_cursor"]
+            if cursor is None:
+                return found, page["coverage_gaps"]
+
+    first = core.query_observations(limit=100)
+    assert len(first["results"]) == 100 and first["pagination"]["next_cursor"]
+    assert not any("bound" in gap for gap in first["coverage_gaps"])
+    assert sum(row["lead_state"] is None for row in first["results"]) <= 1
+
+    duplicates, _ = pages(duplicate=True, limit=4)
+    assert [row["identity"] for row in duplicates] == sorted(ids[i] for i in range(7, 10_049, 1_000))
+    assert all(row["lead_state"]["duplicate_of"] == ids[0] for row in duplicates)
+    open_leads, gaps = pages(suppressed=False, limit=8)
+    assert {row["identity"] for row in open_leads} == set(ids[10_030:10_049]) and len(open_leads) == 19
+    assert [row["reported_severity"]["value"] for row in open_leads] == ["high"] * 9 + ["low"] * 10
+    assert any(gap.startswith("1 matching observation(s) have no scanner_correlation lead") for gap in gaps)

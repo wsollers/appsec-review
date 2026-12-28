@@ -364,10 +364,6 @@ class ShardRouter:
             tuple[tuple[str, str, str], tuple[int, ...]],
             BuildSecurityShardIndex,
         ] = {}
-        self._lead_states_cache: dict[
-            tuple[tuple[tuple[tuple[str, str, str], tuple[int, ...]], ...], int],
-            tuple[dict[str, dict[str, Any]], tuple[str, ...]],
-        ] = {}
         self._graph_subject_scopes: OrderedDict[
             tuple[tuple[tuple[tuple[str, str, str], tuple[int, ...]], ...], str],
             tuple[str, ...],
@@ -380,8 +376,6 @@ class ShardRouter:
             self._shard_gaps.pop(k, None)
         for k in [k for k in tuple(self._build_security_cache) if k[0] == shard_key]:
             self._build_security_cache.pop(k, None)
-        if shard_key[0] == "precomputed":
-            self._lead_states_cache.clear()
         if shard_key[0] == "graph":
             self._graph_subject_scopes.clear()
 
@@ -595,28 +589,6 @@ class ShardRouter:
         idx: BuildSecurityShardIndex,
     ) -> BuildSecurityShardIndex:
         return self._build_security_cache.setdefault((shard_key, stamp), idx)
-
-    def get_lead_states(
-        self,
-        stamps_key: tuple[tuple[tuple[str, str, str], tuple[int, ...]], ...],
-        candidate_bound: int,
-    ) -> tuple[dict[str, dict[str, Any]], tuple[str, ...]] | None:
-        cached = self._lead_states_cache.get((stamps_key, candidate_bound))
-        if cached is None:
-            return None
-        return ({k: dict(v) for k, v in cached[0].items()}, cached[1])
-
-    def put_lead_states(
-        self,
-        stamps_key: tuple[tuple[tuple[str, str, str], tuple[int, ...]], ...],
-        candidate_bound: int,
-        states: Mapping[str, Mapping[str, Any]],
-        gaps: Sequence[str],
-    ) -> None:
-        stored = ({k: dict(v) for k, v in states.items()}, tuple(gaps))
-        if len(self._lead_states_cache) >= 8:
-            self._lead_states_cache.clear()
-        self._lead_states_cache[(stamps_key, candidate_bound)] = stored
 
     def get_graph_subject_scopes(
         self,

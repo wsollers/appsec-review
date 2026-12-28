@@ -1219,6 +1219,22 @@ def select_club_specialist_persona(area: ComponentBoardItem, team_index: int = 0
     return "generalist"
 
 
+_SHOWN_SHARED_BOUNDARIES = 32
+_DFD_CONTEXT_PATHS = 16
+
+
+def _shown_shared_boundaries(names: Sequence[str]) -> dict[str, Any]:
+    """An area's shared boundaries for a prompt: named trust boundaries before peer areas, and how many are left out."""
+    kept = sorted(names, key=lambda name: name.startswith("dfd:"))[:_SHOWN_SHARED_BOUNDARIES]
+    omitted = len(names) - len(kept)
+    return {"shared_boundaries": kept, "shared_boundaries_omitted": omitted} if omitted else {
+        "shared_boundaries": list(names)}
+
+
+def _shown_area(area: ComponentBoardItem) -> dict[str, Any]:
+    return {**area.to_dict(), **_shown_shared_boundaries(area.shared_boundaries)}
+
+
 def build_inline_dfd_threat_context(
     raw_core: Any,
     source_paths: Sequence[str],
@@ -1232,7 +1248,7 @@ def build_inline_dfd_threat_context(
     blind = bind_cell_core(raw_core, scanner_blind=True)
     items: list[dict[str, Any]] = []
     seen_names: set[str] = set()
-    boundary_tokens = {b.split(":", 1)[-1] for b in shared_boundaries if b.startswith("tb:")}
+    named_boundaries = [b for b in shared_boundaries if b.startswith("tb:")]
 
     def _collect(rows: Sequence[Any]) -> None:
         for row in rows:
@@ -1245,7 +1261,7 @@ def build_inline_dfd_threat_context(
             res = payload.get("result") if isinstance(payload.get("result"), Mapping) else payload
             seen_names.add(name)
             entry: dict[str, Any] = {"name": name[:240]}
-            for k in ("boundary_id", "trust_zone", "source", "destination", "protocol", "stride", "summary", "description"):
+            for k in ("boundary_id", "trust_level", "trust_zone", "source", "destination", "protocol", "stride", "summary", "description"):
                 val = res.get(k)
                 if isinstance(val, str) and val.strip():
                     entry[k] = val.strip()[:240]
@@ -1253,23 +1269,26 @@ def build_inline_dfd_threat_context(
                     entry[k] = [str(x)[:80] for x in val[:6]]
             items.append(entry)
 
-    for sp in source_paths[:6]:
+    def _query(**filters: Any) -> list[Any]:
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd", if_unset=True):
+                resp = blind.query_threat_boundaries(**filters)
+            return list(resp.get("results", ())) if isinstance(resp, Mapping) else []
+        return []
+
+    # Each file's most specific boundary first, so that one file cannot use up all the places.
+    further: list[Any] = []
+    for sp in source_paths[:_DFD_CONTEXT_PATHS]:
         if len(items) >= max_items:
             break
-        with contextlib.suppress(Exception):
-            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd", if_unset=True):
-                resp = blind.query_threat_boundaries(path=sp, limit=6)
-            _collect(resp.get("results", ()) if isinstance(resp, Mapping) else ())
-
-    if len(items) < max_items and boundary_tokens:
-        with contextlib.suppress(Exception):
-            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_dfd", if_unset=True):
-                resp = blind.query_threat_boundaries(limit=32)
-            filtered = [
-                r for r in (resp.get("results", ()) if isinstance(resp, Mapping) else ())
-                if isinstance(r, Mapping) and any(bt in str(r.get("name") or "") for bt in boundary_tokens)
-            ]
-            _collect(filtered)
+        rows = _query(path=sp, limit=6)
+        _collect(rows[:1])
+        further.extend(rows[1:])
+    _collect(further)
+    for boundary in named_boundaries:
+        if len(items) >= max_items:
+            break
+        _collect(_query(boundary_id=boundary, limit=1))
     return items
 
 
@@ -1676,7 +1695,7 @@ def build_area_read_view(
         else []
     )
     read_view: dict[str, Any] = {
-        "area": relabel_for_model(area.to_dict(), label_by_eid),
+        "area": relabel_for_model(_shown_area(area), label_by_eid),
         "area_entities": model_facing_area_entities(labelled_entities),
         "locator_paths": list(all_paths[:64]),
         "sast_blind": True,
@@ -7176,7 +7195,7 @@ class ClubManager:
                         "behavior_tags": entry.get("behavior_tags", ())[:32],
                         "available_sources": entry.get("available_sources", ()),
                         "missing_sources": entry.get("missing_sources", ()),
-                        "shared_boundaries": entry.get("shared_boundaries", ()),
+                        **_shown_shared_boundaries(entry.get("shared_boundaries", ())),
                         "entity_count": len(entry.get("entity_ids", ())),
                     })
 
@@ -8438,7 +8457,7 @@ class ClubManager:
                     task=TASK_OUTSIDE_IN,
                     round_num=0,
                     task_input={
-                        "area": area.to_dict(),
+                        "area": _shown_area(area),
                         "outside_in_question": str(selection_payload["outside_in_question"]),
                         "direction": ReadingDirection.OUTSIDE_IN.value,
                     },
@@ -8474,7 +8493,7 @@ class ClubManager:
                 task=TASK_INSIDE_OUT,
                 round_num=0,
                 task_input={
-                    "area": area.to_dict(),
+                    "area": _shown_area(area),
                     "inside_out_question": str(selection_payload["inside_out_question"]),
                     "direction": ReadingDirection.INSIDE_OUT.value,
                 },
@@ -8703,7 +8722,7 @@ class ClubManager:
             phase_name="reconcile_readings",
             round_num=0,
             task_input={
-                "area": area.to_dict(),
+                "area": _shown_area(area),
                 "outside_in_observation": sealed_pair[0].to_dict(),
                 "inside_out_observation": sealed_pair[1].to_dict(),
                 "delivered_inbox_messages": delivered_msgs,
@@ -8886,7 +8905,7 @@ class ClubManager:
                 phase_name="reconcile_readings_depth1",
                 round_num=1,
                 task_input={
-                    "area": area.to_dict(),
+                    "area": _shown_area(area),
                     "outside_in_observation": sealed_pair[0].to_dict(),
                     "inside_out_observation": sealed_pair[1].to_dict(),
                     "delivered_inbox_messages": [*delivered_msgs, *answered_xteam_msgs],
@@ -9409,7 +9428,7 @@ class ClubManager:
                 for pidx in batch_indices
             ]
             return {
-                "area": area.to_dict(),
+                "area": _shown_area(area),
                 "propositions": batch_props,
                 "proposition": batch_props[0],
             }
@@ -9654,7 +9673,7 @@ class ClubManager:
                     phase_name="reconcile_post_blue",
                     round_num=2,
                     task_input={
-                        "area": area.to_dict(),
+                        "area": _shown_area(area),
                         "outside_in_observation": state.sealed_pair[0].to_dict(),
                         "inside_out_observation": state.sealed_pair[1].to_dict(),
                         "prior_propositions": props_list,
@@ -9923,7 +9942,7 @@ class ClubManager:
             task_input={
                 "phase_name": f"reconcile_reanalysis_b{bounce_index}",
                 "bounce_index": bounce_index,
-                "area": area.to_dict(),
+                "area": _shown_area(area),
                 "outside_in_observation": state.sealed_pair[0].to_dict(),
                 "inside_out_observation": state.sealed_pair[1].to_dict(),
                 "prior_propositions": state.props_list,
@@ -10297,7 +10316,7 @@ class ClubManager:
                 batch_digest = canonical_digest({"messages": batch_ids, "area_id": target_area.area_id})[:16]
                 ans_task_input: dict[str, Any] = {
                     "phase_name": "answer_cross_team_inbox",
-                    "area": target_area.to_dict(),
+                    "area": _shown_area(target_area),
                     "delivered_inbox_messages": batch_msgs,
                     "followup_depth": 0,
                     "followup_results": [],

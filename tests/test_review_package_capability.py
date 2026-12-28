@@ -195,6 +195,9 @@ def test_cell_capability_authorizes_and_scopes_exploration_tools() -> None:
             {"identity": tb_out, "location": {"path": "src/other.cpp", "start_line": 5}, "payload": {"boundary_id": "admin-only"}},
         ]
     }
+    # A boundary covers many files, so any file it lists brings it into scope, not only its subject path.
+    tb_resp["results"][0]["location"] = {"path": "src/another.cpp", "start_line": 12}
+    tb_resp["results"][0]["payload"]["result"] = {"source_paths": ["src/another.cpp", "src/parser.cpp"]}
     granted_tb: set[str] = set()
     bounded_tb, withheld_tb = _bound("query_threat_boundaries", tb_resp, cap, granted=granted_tb, locator_paths=locator_paths)
     assert withheld_tb == 1

@@ -30,7 +30,8 @@ CODEQL = "job_codeql_analysis"
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def _case(tmp_path, monkeypatch, *, build_unit="u1", mutation=None, succeeded=False, immutable=True):
+def _case(tmp_path, monkeypatch, *, build_unit="u1", mutation=None, succeeded=False, immutable=True,
+          captured=None):
     producer = _make_unit(tmp_path, fp=SNAPSHOT)
     producer.unit_id = "execution.scopes"
     run = producer.job.run_root
@@ -50,6 +51,13 @@ def _case(tmp_path, monkeypatch, *, build_unit="u1", mutation=None, succeeded=Fa
     scope = CodeQLScope(SCOPE_SCHEMA, "opaque-scope-1729", "python", ("Python",), "none", ".",
                         ({"path": "app.py", "sha256": file_sha256(source), "size_bytes": source.stat().st_size},),
                         build_unit, None, "inert-environment", False)
+    receipt = {"build_unit_id": build_unit}
+    if captured is not None:
+        database = "jobs/job_language_build/default/current/out/databases/u1"
+        scope = replace(scope, mode="imported", build_unit_id=None, external_database_id="u1",
+                        external_database_path=captured)
+        receipt.update(family="python", terminal_status="SUCCEEDED",
+                       captured_codeql_database={"language": "python", "run_database_path": database})
     query = {
         "scope": asdict(scope),
         "database_identity": "d" * 64, "query_identity": "e" * 64,
@@ -78,7 +86,7 @@ def _case(tmp_path, monkeypatch, *, build_unit="u1", mutation=None, succeeded=Fa
     lb_attempt = lb_inst / "attempt_0001"
     build_path = lb_attempt / "out/language_build_receipts/accepted-language-builds.json"
     atomic_json(build_path, {"schema": "appsec-review/language-build-handoff/2",
-                            "source_fingerprint": SNAPSHOT, "receipts": [{"build_unit_id": build_unit}]})
+                            "source_fingerprint": SNAPSHOT, "receipts": [receipt]})
     write_instance_status(lb_attempt, run_id=run.name, job_id="job_language_build", instance="default",
                           attempt_id="attempt_0001", terminal_status="SUCCEEDED", source_fingerprint=SNAPSHOT, started_at="2026-04-07T00:00:00Z", completed_at="2026-04-07T00:00:01Z", duration_ms=1000)
     flip_current_symlink(lb_inst, "attempt_0001")
@@ -242,6 +250,26 @@ def test_source_only_scope_does_not_invent_a_build_unit(tmp_path, monkeypatch):
     assert {row["build_unit_id"] for row in result["build_units"]} == {"u1", "u2"}
     assert all(row["lanes"]["codeql"]["count"] == 0 for row in result["build_units"])
     assert result["languages"][0]["lanes"]["codeql"]["shards"] == [normalized["index_identity"]["shard_id"]]
+
+
+def test_captured_database_scope_is_bound_to_the_build_that_captured_it(tmp_path, monkeypatch):
+    context, normalized, _ = _case(tmp_path, monkeypatch, succeeded=True,
+                                   captured="run:jobs/job_language_build/default/current/out/databases/u1")
+    cells = {row["build_unit_id"]: row["lanes"]["codeql"] for row in _coverage(context)["build_units"]}
+    assert cells["u1"]["state"] == "complete"
+    assert cells["u1"]["shards"] == [normalized["index_identity"]["shard_id"]]
+    assert set(cells) == {"u1", "u2"} and cells["u2"]["state"] == "unavailable"
+
+
+def test_codeql_that_ran_without_a_build_unit_is_not_reported_absent(tmp_path, monkeypatch):
+    # An operator database may carry the same id as a captured one; only the matching path proves the build.
+    context, normalized, _ = _case(tmp_path, monkeypatch, succeeded=True, captured="data/databases/u1")
+    for row in _coverage(context)["build_units"]:
+        cell = row["lanes"]["codeql"]
+        assert (cell["state"], cell["count"], cell["shards"]) == ("partial", 0, [])
+        assert "CodeQL ran for python, but no build unit is recorded" in cell["basis"]
+        assert cell["unlinked_shards"] == [normalized["index_identity"]["shard_id"]]
+        assert cell["basis"] in cell["gaps"]
 
 
 def test_unsupplied_codeql_handoff_cannot_supply_scope_bindings(tmp_path, monkeypatch):

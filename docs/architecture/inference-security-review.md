@@ -2559,7 +2559,7 @@ These record how slice 1 meets the decisions above where the decisions leave a c
   and a `coverage_gap` (`reference:mitre_cwe`) in the completeness ledger record it; the fallback is
   never silent. Each lead with a CWE carries `weaknesses` blocks (CWE id, name, abstraction) from the
   pinned catalog, else from accepted `reference_intelligence` facts.
-- **Advisory enrichment.** `dependency_advisories` (`dependency-advisories/4`) resolves each
+- **Advisory enrichment.** `dependency_advisories` (`dependency-advisories/5`) resolves each
   advisory's CVE ids from the advisory id or its OSV aliases and joins the run-pinned NVD
   (`index/nvd.sqlite`: CVSS, CWEs, description, `vulnStatus`, dates), KEV (`index/kev.sqlite`) and
   EPSS (`index/epss.sqlite`) snapshots. Every join records its feed reference and its own gaps

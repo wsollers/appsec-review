@@ -1,8 +1,10 @@
 """Per-language and per-build-unit producer coverage over accepted shards.
 
 Each cell states what an accepted shard actually provides for one language or build unit and
-lane. Compiled, symbol and CodeQL coverage is claimed only where a shard for that scope exists;
-a Joern CPG binary is never graph coverage. The ``code_graph`` lane is computed only from accepted
+lane. Compiled, symbol and CodeQL states come from the coverage the producer recorded, never from the
+existence of a file: a lane whose shards only record that it was blocked is ``unavailable`` with that
+reason, and one that ran and found nothing is ``complete`` with no entities. CodeQL that ran without a
+recorded build unit says so instead of being reported absent. A Joern CPG binary is never graph coverage. The ``code_graph`` lane is computed only from accepted
 ``graph`` shards published by ``job_code_graph_index`` and their per-family coverage rows
 (docs/architecture/code-graph-precomputation.md, section 7.4). A missing lane is ``unavailable``
 with a reason; missing coverage is never evidence that a target is clean.
@@ -12,7 +14,9 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 import json
+from pathlib import Path
 from typing import Any
 
 from appsec_review.graph.contract import GRAPH_INDEX, Coverage, Family
@@ -34,6 +38,13 @@ _ALIASES = {
     "js": "javascript/typescript", "ts": "javascript/typescript", "java": "java/kotlin", "kotlin": "java/kotlin",
     "csharp": "csharp", "c#": "csharp", "python": "python", "go": "go", "rust": "rust", "php": "php",
     "ruby": "ruby", "swift": "swift", "shell": "shell", "bash": "shell",
+}
+# The branches the compiled-analysis job publishes for each C/C++ build unit, one shard each.
+COMPILED_BRANCHES = ("compiled", "ast", "ir", "infer", "binary")
+# The languages a build unit of each family can hold; node and python units may build C/C++ components.
+_FAMILY_LANGUAGES = {
+    "native": {"c/c++"}, "go": {"go"}, "java": {"java/kotlin"}, "dotnet": {"csharp"}, "rust": {"rust"},
+    "ruby": {"ruby"}, "node": {"javascript/typescript", "c/c++"}, "python": {"python", "c/c++"},
 }
 CODEQL_EXTRACTORS = {"c/c++", "csharp", "go", "java/kotlin", "javascript/typescript", "python", "ruby", "swift",
                      "rust"}
@@ -119,6 +130,91 @@ def _codeql_cell(shards: ShardSet, selected: Sequence[Mapping[str, Any]], missin
                  gaps=bounded_gaps(gaps), gap_count=len(gaps))
 
 
+def _unlinked_codeql_cell(shards: ShardSet, selected: Sequence[Mapping[str, Any]],
+                          languages: Sequence[str]) -> dict[str, Any]:
+    """The cell of a unit without CodeQL of its own while CodeQL ran for its language without naming a unit."""
+    recorded = _codeql_cell(shards, selected, "")
+    ran = recorded["state"] != "unavailable"
+    basis = (f"CodeQL {'ran' if ran else 'failed'} for {', '.join(languages)}, but no build unit is recorded for "
+             f"{len(selected)} accepted shard(s); this unit's own coverage is unknown")
+    return _cell("partial" if ran else "unavailable", basis, shards=[], count=0,
+                 unlinked_shards=recorded["shards"], unlinked_count=len(selected),
+                 gaps=bounded_gaps([basis, *recorded["gaps"]]), gap_count=1 + recorded["gap_count"])
+
+
+def _native_language_cell(shards: ShardSet, selected: Sequence[Mapping[str, Any]], ran: str,
+                          missing: str) -> dict[str, Any]:
+    """A C/C++ lane over all build units: partial once any scope ran, unavailable when none did."""
+    selected = [shard for shard in selected if shard.get("producer", {}).get("terminal_status") != "SKIPPED_NA"]
+    rows = shards.coverage(selected)
+    recorded = {row["shard_id"] for row in rows}
+    # A coverage shard only lists scopes that did not run; without rows it says nothing.
+    silent = [str(shard["shard_id"]) for shard in selected if str(shard["shard_id"]) not in recorded
+              and not str(shard["shard_id"]).startswith("clangd-coverage-")]
+    gaps = [f"{row['area']}: {row['status']}: {row['gap'] or 'no reason published'}"
+            for row in rows if row["status"] != "complete"]
+    gaps += [f"{shard_id}: coverage was not published" for shard_id in silent]
+    if silent or any(row["status"] != "unavailable" for row in rows):
+        state, basis = "partial", ran
+    else:
+        state = "unavailable"
+        basis = f"blocked: {rows[0]['gap'] or 'no reason published'}" if rows else missing
+    return _cell(state, bounded_gaps([basis])[0], shards=sorted(str(item["shard_id"]) for item in selected)[:20],
+                 gaps=bounded_gaps(gaps), gap_count=len(gaps))
+
+
+def _compiled_unit(shard: Mapping[str, Any]) -> tuple[str, str | None]:
+    """The build unit and branch of one compiled-analysis shard, named ``cpp-<build unit>-<branch>``."""
+    producer, shard_id = shard.get("producer", {}), str(shard.get("shard_id"))
+    branch = str(producer.get("branch") or "")
+    if branch in COMPILED_BRANCHES and shard_id.startswith("cpp-") and shard_id.endswith(f"-{branch}"):
+        unit = shard_id[len("cpp-"):-len(branch) - 1]
+        if unit:
+            return unit, branch
+    return str(producer.get("scope_id") or shard_id), None
+
+
+def _compiled_cell(shards: ShardSet, selected: Sequence[tuple[str | None, Mapping[str, Any]]]) -> dict[str, Any]:
+    """One build unit's compiled lane from the coverage each branch recorded, never from its file count."""
+    if not selected:
+        return _cell("unavailable", "no accepted compiled for this unit", count=0)
+    branches: dict[str, dict[str, Any]] = {}
+    gaps: list[str] = []
+    for branch, shard in sorted(selected, key=lambda item: str(item[1]["shard_id"])):
+        name = branch or str(shard["shard_id"])
+        rows = shards.coverage((shard,))
+        states = {str(row["status"]) for row in rows}
+        reasons = list(dict.fromkeys([*(str(row["gap"]) for row in rows if row["gap"]),
+                                      *(str(gap) for gap in shard.get("gaps", ()))]))
+        if not rows:
+            reasons.insert(0, "coverage was not published")
+        state = "unavailable" if states == {"unavailable"} else (
+            "complete" if states == {"complete"} and not reasons else "partial")
+        entities = shards.entity_count(shard)
+        branches[name] = {"state": state, "entities": entities}
+        gaps.extend(f"{name}: {state}: {reason}" for reason in
+                    (reasons or (["no reason published"] if state != "complete" else [])))
+    if any(branch for branch, _ in selected):
+        for name in COMPILED_BRANCHES:
+            if name not in branches:
+                branches[name] = {"state": "unavailable", "entities": 0}
+                gaps.append(f"{name}: unavailable: no accepted shard")
+    count = sum(item["entities"] for item in branches.values())
+    states = {item["state"] for item in branches.values()}
+    if states == {"unavailable"}:
+        state, basis = "unavailable", "blocked: " + gaps[0].split(": unavailable: ", 1)[-1]
+    elif states == {"complete"}:
+        empty = sorted(name for name, item in branches.items() if not item["entities"])
+        state, basis = "complete", "every compiled-analysis branch ran" + (
+            f"; ran and found nothing: {', '.join(empty)}" if empty else "")
+    else:
+        state, basis = "partial", "compiled-analysis branches not complete: " + ", ".join(
+            f"{name} ({item['state']})" for name, item in sorted(branches.items()) if item["state"] != "complete")
+    return _cell(state, bounded_gaps([basis])[0], count=count, branches=branches,
+                 shards=sorted(str(shard["shard_id"]) for _, shard in selected)[:20],
+                 gaps=bounded_gaps(gaps), gap_count=len(gaps))
+
+
 def language_matrix(shards: ShardSet, lead_languages: Mapping[str, int], *,
                     enable_swift: bool = False) -> list[dict[str, Any]]:
     """One row per catalogued language with a cell per lane."""
@@ -140,8 +236,12 @@ def language_matrix(shards: ShardSet, lead_languages: Mapping[str, int], *,
     syntax_states = {}
     for row in shards.coverage(shards.select(index="analysis", job="job_tree_sitter_ast", prefix="tree-sitter-coverage-")):
         syntax_states[str(row["area"])] = row["status"]
-    compiled = [str(item.get("shard_id")) for item in shards.select(job="job_cpp_compiled_analysis")]
-    symbols = [str(item.get("shard_id")) for item in shards.select(index="analysis", job="job_cpp_symbol_index")]
+    compiled = _native_language_cell(
+        shards, shards.select(job="job_cpp_compiled_analysis"),
+        "partial Clang AST and LLVM direct-call extraction", "no accepted C/C++ compiled-analysis shard")
+    symbols = _native_language_cell(
+        shards, shards.select(index="analysis", job="job_cpp_symbol_index"),
+        "accepted clangd symbol shards", "no accepted clangd shard")
     cpg = [str(item.get("shard_id")) for item in shards.select(job="job_cpg_analysis")]
     codeql: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for shard in shards.select(index="observations", job="job_codeql_analysis"):
@@ -163,14 +263,10 @@ def language_matrix(shards: ShardSet, lead_languages: Mapping[str, int], *,
                                 "accepted Tree-sitter shards" if syntax.get(language) else
                                 "no accepted Tree-sitter shard for this language (grammar unsupported or scope failed)",
                                 shards=sorted(syntax.get(language, ()))[:20]),
-                "compiled": _cell("partial" if native and compiled else "unavailable",
-                                  "partial Clang AST and LLVM direct-call extraction" if native and compiled else
-                                  "no compiled-analysis branch for this language" if not native else
-                                  "no accepted C/C++ compiled-analysis shard", shards=sorted(compiled)[:20] if native else []),
-                "symbols": _cell("partial" if native and symbols else "unavailable",
-                                 "accepted clangd symbol shards" if native and symbols else
-                                 "no typed symbol producer for this language" if not native else
-                                 "no accepted clangd shard", shards=sorted(symbols)[:20] if native else []),
+                "compiled": dict(compiled) if native else
+                            _cell("unavailable", "no compiled-analysis branch for this language", shards=[]),
+                "symbols": dict(symbols) if native else
+                           _cell("unavailable", "no typed symbol producer for this language", shards=[]),
                 "cpg_graph": _cell("unavailable", "Joern CPG is retained as a binary artifact only; Joern is not a "
                                    "graph producer (code-graph-precomputation.md)" if native and cpg else
                                    "no Joern CPG for this language",
@@ -208,15 +304,49 @@ def _codeql_index_key(shard: Mapping[str, Any]) -> tuple[Any, ...]:
     return tuple(shard.get(key) for key in ("name", "shard_id", "schema", "sha256", "fingerprint", "relative_path"))
 
 
-def _codeql_scope_units(shards: ShardSet, accepted: AcceptedHandoff | None,
-                       target_snapshot: str | None) -> dict[tuple[Any, ...], str | None]:
-    """Bind immutable shards through the published CodeQL scope summary or shard producer metadata."""
+def _build_receipts(run_root: Path) -> list[Mapping[str, Any]]:
+    """Every accepted language-build receipt that names its build unit; empty while there is none."""
+    from appsec_review.jobs.artifacts import LANGUAGE_BUILD_RECEIPTS
+    from appsec_review.runtime.artifacts import resolve_artifact_inputs
+
+    receipts: list[Mapping[str, Any]] = []
+    for resolved in resolve_artifact_inputs(run_root, replace(LANGUAGE_BUILD_RECEIPTS, optional=True)):
+        if resolved.path.is_file() and resolved.path.suffix == ".json":
+            document = json.loads(resolved.path.read_bytes())
+            receipts.extend(item for item in (document.get("receipts", ()) if isinstance(document, Mapping) else ())
+                            if isinstance(item, Mapping) and item.get("build_unit_id"))
+    return receipts
+
+
+def _captured_build_units(receipts: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str], set[str]]:
+    """The build units whose accepted build captured each CodeQL database, by database id and path.
+
+    A scope that read a captured database cannot name a build unit itself. CodeQL analysis takes the
+    database's id and path from the build receipt, so both together name the build that made it.
+    """
+    units: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for receipt in receipts:
+        captured, unit = receipt.get("captured_codeql_database"), str(receipt["build_unit_id"])
+        if receipt.get("terminal_status") in {"SUCCEEDED", "COMPLETED_WITH_GAPS"} and \
+                isinstance(captured, Mapping) and captured.get("run_database_path"):
+            units[(str(captured.get("id") or unit), f"run:{captured['run_database_path']}")].add(unit)
+    return units
+
+
+def _codeql_scope_units(shards: ShardSet, accepted: AcceptedHandoff | None, target_snapshot: str | None,
+                        receipts: Sequence[Mapping[str, Any]]) -> tuple[dict[tuple[Any, ...], str | None], dict[str, str]]:
+    """Bind immutable shards through the published CodeQL scope summary or shard producer metadata.
+
+    Also return the build unit of each scope that read a database captured by an accepted build.
+    """
     from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY
     from appsec_review.runtime.artifacts import resolve_artifact_inputs
 
     selected = {_codeql_index_key(shard): shard
                 for shard in shards.select(index="observations", job="job_codeql_analysis")}
     bindings: dict[tuple[Any, ...], str | None] = {}
+    unnamed: dict[tuple[Any, ...], str] = {}
+    imported: dict[str, tuple[str, str]] = {}
     summary_inputs = resolve_artifact_inputs(shards.run_root, CODEQL_PLAN_AND_SUMMARY)
     if summary_inputs:
         for resolved in summary_inputs:
@@ -226,7 +356,12 @@ def _codeql_scope_units(shards: ShardSet, accepted: AcceptedHandoff | None,
             if not isinstance(domain, Mapping):
                 continue
             for item in domain.get("scopes", ()):
-                if not isinstance(item, Mapping) or not isinstance(item.get("index_identity"), Mapping):
+                if not isinstance(item, Mapping):
+                    continue
+                if item.get("mode") == "imported" and item.get("external_database_path"):
+                    imported[str(item.get("scope_id"))] = (
+                        str(item.get("external_database_id")), str(item["external_database_path"]))
+                if not isinstance(item.get("index_identity"), Mapping):
                     continue
                 key = _codeql_index_key(item["index_identity"])
                 if key not in selected:
@@ -234,19 +369,25 @@ def _codeql_scope_units(shards: ShardSet, accepted: AcceptedHandoff | None,
                 scope = item.get("scope") or {}
                 unit = scope.get("build_unit_id") if isinstance(scope, Mapping) else None
                 bindings[key] = str(unit) if unit else None
-        return bindings
+                if not unit and isinstance(scope, Mapping):
+                    unnamed[key] = str(scope.get("scope_id"))
+        captured = _captured_build_units(receipts)
+        scope_units = {scope_id: next(iter(found)) for scope_id, database in imported.items()
+                       if len(found := captured.get(database, set())) == 1}
+        bindings.update({key: scope_units[scope_id] for key, scope_id in unnamed.items() if scope_id in scope_units})
+        return bindings, scope_units
     if accepted is None:
-        return {}
+        return {}, {}
     outputs = accepted.handoff.get("outputs") or {}
     reference = (outputs.get("execution.scopes") or {}).get("artifact")
     if not isinstance(reference, Mapping) or not isinstance(reference.get("path"), str):
-        return {}
+        return {}, {}
     path = safe_path(shards.run_root, reference["path"])
     if not path.is_file() or file_sha256(path) != reference.get("sha256"):
         raise ValueError("CodeQL scope binding domain payload is unavailable or tampered")
     domain = json.loads(path.read_bytes())
     if not isinstance(domain, Mapping) or domain.get("record_type") != "scope_index_bindings":
-        return {}
+        return {}, {}
     for item in domain.get("scopes", ()):
         if not isinstance(item, Mapping) or not isinstance(item.get("index_identity"), Mapping):
             continue
@@ -258,13 +399,15 @@ def _codeql_scope_units(shards: ShardSet, accepted: AcceptedHandoff | None,
             raise ValueError("CodeQL scope has no explicit build-unit binding metadata")
         unit = scope.get("build_unit_id")
         bindings[key] = str(unit) if unit else None
-    return bindings
+    return bindings, {}
 
 
 def build_unit_matrix(shards: ShardSet, *, codeql_handoff: AcceptedHandoff | None = None,
                       target_snapshot: str | None = None) -> list[dict[str, Any]]:
     """One row per accepted build unit with build, artifact, compiled and CodeQL lanes."""
     units: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    receipts = _build_receipts(shards.run_root)
+    families = {str(item["build_unit_id"]): str(item.get("family") or "") for item in receipts}
     for row in shards.entities(shards.select(index="build", job="job_target_catalog"), kinds=("build_action", "project")):
         unit = row["payload"].get("build_unit_id")
         if unit:
@@ -276,32 +419,47 @@ def build_unit_matrix(shards: ShardSet, *, codeql_handoff: AcceptedHandoff | Non
         unit = row["payload"].get("build_unit_id")
         if unit:
             units[str(unit)]["artifacts"].append(row["identity"])
+    compiled: dict[str, list[tuple[str | None, Mapping[str, Any]]]] = defaultdict(list)
     for shard in shards.select(job="job_cpp_compiled_analysis"):
-        scope = shard.get("producer", {}).get("scope_id") or shard.get("shard_id")
-        units[str(scope)]["compiled"].append(str(shard.get("shard_id")))
+        unit, branch = _compiled_unit(shard)
+        compiled[unit].append((branch, shard))
+        units[unit]  # a unit known only from compiled shards still gets a row
     codeql: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-    scope_units = _codeql_scope_units(shards, codeql_handoff, target_snapshot)
+    unlinked: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    shard_units, scope_units = _codeql_scope_units(shards, codeql_handoff, target_snapshot, receipts)
     for shard in shards.select(index="observations", job="job_codeql_analysis"):
-        unit = scope_units.get(_codeql_index_key(shard), shard.get("producer", {}).get("build_unit_id"))
+        producer = shard.get("producer", {})
+        unit = shard_units.get(_codeql_index_key(shard), producer.get("build_unit_id"))
         if unit:
-            units[str(unit)]["codeql"].append(str(shard.get("shard_id")))
+            units[str(unit)]  # a unit known only from CodeQL shards still gets a row
             codeql[str(unit)].append(shard)
+        else:
+            unlinked[canonical_language(producer.get("language"))].append(shard)
     graph: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for shard in graph_shards(shards):
         producer = shard.get("producer", {})
-        unit = producer.get("build_unit_id") or producer.get("scope_id")
+        scope = str(producer.get("scope_id") or "")
+        unit = producer.get("build_unit_id") or scope_units.get(scope) or scope
         if unit:
             graph[str(unit)].append(shard)
             units[str(unit)]  # a unit known only from graph shards still gets a row
+    unlinked_cells: dict[tuple[str, ...], dict[str, Any]] = {}
     rows = []
     for unit, lanes in sorted(units.items()):
         cells = {name: _cell("complete" if lanes.get(name) else "unavailable",
                              f"accepted {name} entities or shards" if lanes.get(name) else
                              f"no accepted {name} for this unit", count=len(lanes.get(name, ())))
-                 for name in ("catalog", "build_actions", "artifacts", "compiled", "codeql")}
+                 for name in ("catalog", "build_actions", "artifacts")}
+        cells["compiled"] = _compiled_cell(shards, compiled.get(unit, ()))
         cells["code_graph"] = graph_cell(shards, graph.get(unit, ()),
                                          "no accepted graph shard for this unit; " + GRAPH_UNAVAILABLE.split("; ", 1)[1])
-        cells["codeql"] = _codeql_cell(shards, codeql.get(unit, ()), "no accepted CodeQL shard for this unit")
+        languages = () if unit in codeql else tuple(sorted(
+            set(unlinked) & _FAMILY_LANGUAGES.get(families.get(unit, ""), set(unlinked))))
+        if languages and languages not in unlinked_cells:
+            unlinked_cells[languages] = _unlinked_codeql_cell(
+                shards, [shard for language in languages for shard in unlinked[language]], languages)
+        cells["codeql"] = dict(unlinked_cells[languages]) if languages else _codeql_cell(
+            shards, codeql.get(unit, ()), "no accepted CodeQL shard for this unit")
         rows.append({"cell_type": "build_unit", "build_unit_id": unit, "lanes": cells})
     return rows
 

@@ -1353,3 +1353,27 @@ def test_only_a_path_of_calls_names_a_caller(path_kind: str | None, start: str) 
         assert edge[start] == "collect" and ("caller" in edge) == (start == "caller")
         assert edge["hops"][0]["flow_direction"] == "return"
     assert any("no caller was found" in str(edge) for edge in edges) == (start != "caller")
+
+
+def test_inline_boundary_context_takes_each_files_best_boundary_and_bounds_shared_names(monkeypatch) -> None:
+    from appsec_review.jobs.job_independent_review_club import manager
+
+    asked: list[dict[str, Any]] = []
+
+    class _Core:
+        def query_threat_boundaries(self, **filters: Any) -> dict[str, Any]:
+            asked.append(filters)
+            names = ([filters["boundary_id"]] if "boundary_id" in filters
+                     else [f"best:{filters['path']}", *(f"wide{i}" for i in range(5))])
+            return {"results": [{"name": name, "payload": {"result": {"boundary_id": name}}} for name in names]}
+
+    monkeypatch.setattr(manager, "bind_cell_core", lambda core, **_kwargs: core)
+    paths = [f"src/f{i}.c" for i in range(7)]
+    names = [item["name"] for item in manager.build_inline_dfd_threat_context(_Core(), paths, ())]
+    assert names == [*(f"best:{path}" for path in paths), "wide0"]
+    names = [item["name"] for item in manager.build_inline_dfd_threat_context(_Core(), (), ("tb:edge", "dfd:x"))]
+    assert names == ["tb:edge"] and asked[-1] == {"boundary_id": "tb:edge", "limit": 1}
+
+    shown = manager._shown_shared_boundaries([*(f"dfd:{i}" for i in range(40)), "tb:edge"])
+    assert shown["shared_boundaries"][0] == "tb:edge" and len(shown["shared_boundaries"]) == 32
+    assert shown["shared_boundaries_omitted"] == 9
