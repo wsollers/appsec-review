@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -18,6 +19,7 @@ import struct
 from typing import Any, BinaryIO
 from urllib.parse import unquote, urlparse
 import zipfile
+import zlib
 
 from appsec_review.container_runtime import codeql_extractor_logs as extractor_logs
 
@@ -34,6 +36,9 @@ _DATABASE_YML_MAX_BYTES = 64 * 1024
 _ARCHIVE_WORKSPACE = "scratch/workspace/"
 _WINDOWS_ARCHIVE_WORKSPACE = "C_/scratch/workspace/"
 _ARCHIVE_INDEX_BYTES = 32 * 1024 * 1024
+_TEXT_FILES, _TEXT_FILE_BYTES, _TEXT_BYTES = 4000, 4 * 1024 * 1024, 128 * 1024 * 1024
+_UNREADABLE_ARCHIVE = (OSError, ValueError, OverflowError, NotImplementedError, RuntimeError, struct.error, zlib.error,
+                       EOFError, zipfile.BadZipFile)
 _BUILD_WORKSPACE = "/workspace/"
 _EXTRACTED_FILES_QUERY = "/diagnostics/successfully-extracted-files"
 _HEADER_SUFFIXES = frozenset({".h", ".hh", ".hpp", ".hxx"})
@@ -146,6 +151,25 @@ def _archive_prefixes(*raw_prefixes: str | None) -> tuple[str, ...]:
     return tuple(prefixes)
 
 
+def _archive_stream(database: Path) -> BinaryIO:
+    descriptor = os.open(database / _ARCHIVE_NAME, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                         | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    return os.fdopen(descriptor, "rb")
+
+
+def _target_path(name: str, prefixes: Sequence[str]) -> str | None:
+    """The target-relative path of an archive member, or ``None`` when it lies outside the target."""
+    normalized = name.replace("\\", "/")
+    if normalized.endswith("/"):
+        return None
+    for prefix in prefixes:
+        if normalized.casefold().startswith(prefix.casefold()):
+            rel = normalized[len(prefix):]
+            logical = PurePosixPath(rel)
+            return logical.as_posix() if rel and not logical.is_absolute() and ".." not in logical.parts else None
+    return None
+
+
 def archived_files(database: Path, *, source_prefix: str | None = None) -> frozenset[str] | None:
     """Target-relative files in the database's source archive, or ``None`` when it is too large to list.
 
@@ -154,29 +178,50 @@ def archived_files(database: Path, *, source_prefix: str | None = None) -> froze
     if database.is_symlink():
         return frozenset()
     try:
-        descriptor = os.open(database / _ARCHIVE_NAME, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-                             | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-        with os.fdopen(descriptor, "rb") as stream, zipfile.ZipFile(_BoundedReads(stream)) as archive:
+        with _archive_stream(database) as stream, zipfile.ZipFile(_BoundedReads(stream)) as archive:
             names = archive.namelist()
     except _TooLarge:
         return None
-    except (OSError, ValueError, OverflowError, NotImplementedError, struct.error, zipfile.BadZipFile):
+    except _UNREADABLE_ARCHIVE:
         return frozenset()
     prefixes = _archive_prefixes(source_prefix, database_source_location_prefix(database))
-    extracted: set[str] = set()
-    for name in names:
-        normalized = name.replace("\\", "/")
-        if normalized.endswith("/"):
-            continue
-        norm_cf = normalized.casefold()
-        for prefix in prefixes:
-            if normalized.startswith(prefix) or norm_cf.startswith(prefix.casefold()):
-                rel = normalized[len(prefix):]
-                logical = PurePosixPath(rel)
-                if rel and not logical.is_absolute() and ".." not in logical.parts:
-                    extracted.add(logical.as_posix())
-                break
-    return frozenset(extracted)
+    return frozenset(path for name in names if (path := _target_path(name, prefixes)) is not None)
+
+
+def archived_texts(database: Path, digests: Mapping[str, str], *, source_prefix: str | None = None) -> dict[str, str]:
+    """The text of the files of ``digests`` whose archived bytes have the SHA-256 given there.
+
+    Reads at most ``_TEXT_FILES`` files, ``_TEXT_FILE_BYTES`` each and ``_TEXT_BYTES`` together. Any
+    other file, and every file of an archive that cannot be read, is left out.
+    """
+    if not digests or database.is_symlink():
+        return {}
+    wanted: dict[str, list[str]] = {}
+    for path in sorted(digests):
+        wanted.setdefault(path.casefold(), []).append(path)
+    prefixes = _archive_prefixes(source_prefix, database_source_location_prefix(database))
+    texts: dict[str, str] = {}
+    files = room = 0
+    try:
+        with _archive_stream(database) as stream, zipfile.ZipFile(_BoundedReads(stream)) as archive:
+            room = _TEXT_BYTES
+            for member in archive.infolist():
+                name = _target_path(member.filename, prefixes)
+                same = wanted.get(name.casefold(), ()) if name is not None else ()
+                path = name if name in digests else same[0] if len(same) == 1 else None
+                if path is None or path in texts or member.file_size > min(_TEXT_FILE_BYTES, room):
+                    continue
+                if files == _TEXT_FILES:
+                    break
+                files += 1
+                with archive.open(member) as content:
+                    data = content.read(_TEXT_FILE_BYTES + 1)
+                room -= len(data)
+                if hashlib.sha256(data).hexdigest() == digests[path]:
+                    texts[path] = data.decode("utf-8", errors="replace")
+    except (_TooLarge, *_UNREADABLE_ARCHIVE):
+        pass
+    return texts
 
 
 def target_files_in_database(database: Path, files: Iterable[str], *, source_prefix: str | None,

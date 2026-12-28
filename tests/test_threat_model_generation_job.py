@@ -87,6 +87,7 @@ def test_job_is_registered_configured_and_in_the_graph_before_indexing_without_b
         "job_code_graph_index", "job_cpp_symbol_index", "job_svf_alias_analysis",
         "job_codeql_analysis", "job_clang_static_analysis", "job_cpp_compiled_analysis",
         "job_binary_evidence_indexing", "job_artifact_security_analysis",
+        "job_post_build_security_assessment",
     )
     assert {(item.job, item.name) for item in job.consumes} == set(DECLARED_INPUTS)
     assert CATALOG in {item.job for item in job.consumes if not item.optional}

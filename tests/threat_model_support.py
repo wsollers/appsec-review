@@ -7,7 +7,7 @@ from appsec_review.retrieval import EntityKind, EntityRecord, LogicalIdentity, R
 from appsec_review.threat_model.contract import EvidenceRecord, InputState, Publication, SourceSpan
 from appsec_review.threat_model.lanes.interactions import SOCKET_CALL_ARGUMENTS
 from appsec_review.threat_model.reference import language_matches
-from appsec_review.threat_model.view import BuildProject, CallArgument, CapturedBuild, InputStatus, Page
+from appsec_review.threat_model.view import BuildProject, CallArgument, CapturedBuild, CapturedText, InputStatus, Page
 
 SHA_A = "a" * 64
 SHA_B = "b" * 64
@@ -59,6 +59,7 @@ class FakeEvidenceView:
         self._artifacts: dict[tuple[str, str], list[EvidenceRecord]] = {}
         self._builds: tuple[CapturedBuild, ...] = ()
         self._projects: tuple[BuildProject, ...] = ()
+        self._texts: dict[tuple[str, str], str] = {}
         self.queries: list[tuple[Any, ...]] = []
 
     def add(self, *records: EvidenceRecord) -> "FakeEvidenceView":
@@ -136,6 +137,15 @@ class FakeEvidenceView:
 
     def captured_builds(self) -> tuple[CapturedBuild, ...]:
         return self._builds
+
+    def add_captured_source(self, scope_id: str, path: str, text: str) -> "FakeEvidenceView":
+        self._texts[scope_id, path] = text
+        return self
+
+    def captured_sources(self, scope_id: str, paths: tuple[str, ...]) -> CapturedText:
+        self.queries.append(("captured_sources", scope_id, paths))
+        texts = {path: self._texts[scope_id, path] for path in paths if (scope_id, path) in self._texts}
+        return CapturedText(texts, len(paths) - len(texts))
 
     def add_build_project(self, *projects: BuildProject) -> "FakeEvidenceView":
         self._projects += projects

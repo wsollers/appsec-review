@@ -21,9 +21,12 @@ Rules, in the order they are applied:
   matched candidates that list the ``path`` among their ``source_paths`` when any does. Each flow
   records the weakest rule among its sites in ``attributes["ownership"]`` (``source_path``, then
   ``build_unit``, then ``source_root``), so a reader sees when a flow rests on unit-wide
-  attribution. A fact that reaches no process this way is unowned; unowned facts are counted per
-  interaction and first path segment in ``flow_endpoint_unresolved`` unknowns, and all together in
-  one ``location_unresolved`` gap.
+  attribution. Unit, scope, ``unit_source_paths`` and root only say where a file may be, so they give
+  a site away only when every match leads to the same programs. When several programs could be
+  meant the site is undecided: it belongs to none of them, has no flow, and is counted once in a gap
+  of its own. A thing with ``sources_unknown`` matches by none of these. A fact that reaches no
+  process this way is unowned; unowned facts are counted per interaction and first path segment in
+  ``flow_endpoint_unresolved`` unknowns, and all together in one ``location_unresolved`` gap.
 - An owned interaction with a boundary rule yields an external entity per process and external key,
   one flow per process, entity and interaction, and one boundary per process and boundary kind. A
   boundary is built only from the flows that cross it, after the flow bound was applied, so it never
@@ -77,6 +80,7 @@ INBOUND, OUTBOUND = "inbound", "outbound"
 # weakest rule among its sites in ``attributes["ownership"]``.
 SOURCE_PATH, BUILD_UNIT, SOURCE_ROOT = "source_path", "build_unit", "source_root"
 OWNERSHIP = (SOURCE_PATH, BUILD_UNIT, SOURCE_ROOT)
+UNDECIDED = "undecided"  # several programs could contain the site and nothing says which: it has no owner
 
 RESOLVE_LINKS = ("job_artifact_indexing/artifact_relationships", "job_cpp_compiled_analysis/cpp_build_graph")
 RESOLVE_FIRST_ELEMENT = ("job_target_catalog/build_units", "job_artifact_indexing/artifact_catalog")
@@ -599,6 +603,11 @@ def _module_stem(path: str) -> str:
     return head if dot and "/" not in path[len(head):] else path
 
 
+def _without_sources(thing: _Thing) -> bool:
+    """Whether nothing ties the thing to source files, so its build says nothing about it either."""
+    return all(fact.attributes.get("sources_unknown") is True for fact in thing.facts)
+
+
 class _Owners:
     """Rule 3: which processes own an interaction site."""
 
@@ -616,6 +625,11 @@ class _Owners:
         self._families: dict[tuple[str, bytes], frozenset[str]] = {}
         self._top_dirs: dict[tuple[str, bytes], frozenset[str] | None] = {}
         self._non_primary = frozenset((FactKind.PROCESS.value, k) for k in non_primary_subsystems)
+        # A subsystem of a split program stands for that program when programs are told apart.
+        self._program = {
+            key: canonical(thing.identity["parent"])
+            if isinstance(thing.identity, Mapping) and {"parent", "subsystem"} <= thing.identity.keys() else key
+            for key, thing in processes.items()}
         for things in (processes, libraries):
             for key, thing in things.items():
                 candidate = (thing.kind.value, key)
@@ -629,13 +643,13 @@ class _Owners:
                     else frozenset(p.split("/", 1)[0] for p in thing.paths if "/" in p)
                 )
                 comps = _fact_components(thing.facts)
-                for index, values in ((self._by_unit, thing.units), (self._by_path, thing.paths),
+                units = () if _without_sources(thing) else thing.units
+                for index, values in ((self._by_unit, units), (self._by_path, thing.paths),
                                       (self._by_root, thing.roots), (self._by_comp, comps),
                                       (self._by_scope, thing.scopes), (self._by_unit_path, thing.unit_paths)):
                     for value in values:
                         index.setdefault(value, set()).add(candidate)
         self._roots = sorted(self._by_root, key=lambda root: (-len(root), root))
-        self._listing = frozenset(candidate for found in self._by_path.values() for candidate in found)
         self._by_module: dict[str, set[tuple[str, bytes]]] = {}
         for path, candidates in self._by_path.items():
             self._by_module.setdefault(_module_stem(path), set()).update(candidates)
@@ -652,7 +666,10 @@ class _Owners:
             listed = self._processes(candidate for value in values for candidate in index.get(value, ()))
             if listed:
                 return listed
-        possible = frozenset().union(*(self._of_path(path)[0] for path in code))
+        found = [self._of_path(path) for path in code]
+        if any(ownership == UNDECIDED for _, ownership in found):
+            return frozenset()
+        possible = frozenset().union(*(owned for owned, _ in found))
         if not possible:
             possible = self._processes(self._narrow_primary({
                 candidate for component in components for candidate in self._by_comp.get(component, ())}))
@@ -695,48 +712,55 @@ class _Owners:
     def _processes(self, candidates: Iterable[tuple[str, bytes]]) -> frozenset[bytes]:
         return frozenset().union(*(self._reach[candidate] for candidate in candidates))
 
-    def _undecided(self, built: set[tuple[str, bytes]], listing: set[tuple[str, bytes]]) -> set[tuple[str, bytes]]:
-        """The candidates known by their build that may contain a file some program is shown to contain.
-
-        A program with a file list of its own, or with a library that lists the file, is settled.
-        """
-        shown = self._processes(listing)
-        return {item for item in built if item not in self._listing and not self._reach[item] <= shown} \
-            if shown else built
+    def _possible(self, candidates: set[tuple[str, bytes]]) -> frozenset[bytes] | None:
+        """The processes of candidates that may contain a site; ``None`` when they are different programs."""
+        programs = {frozenset(self._program[key] for key in reached)
+                    for candidate in candidates if (reached := self._reach[candidate])}
+        return self._processes(self._narrow_primary(candidates)) if len(programs) < 2 else None
 
     def _of_path(self, path: str) -> tuple[frozenset[bytes], str]:
         listing = self._by_path.get(path, set())
-        built = self._undecided(self._by_unit_path.get(path, set()) - listing, listing)
-        if built:  # known per build, not per program: every program of the build is named, and so is the weaker rule
-            return self._processes(listing | self._narrow_primary(built)), BUILD_UNIT
+        if shown := self._processes(listing):
+            return shown, SOURCE_PATH
+        built = self._by_unit_path.get(path, set()) - listing
+        if built:  # known per build, not per program
+            procs = self._possible(built)
+            return (frozenset(), UNDECIDED) if procs is None else (procs, BUILD_UNIT)
         if listing:
-            return self._processes(listing), SOURCE_PATH
+            return frozenset(), SOURCE_PATH
         for root in self._roots:  # longest first; "" matches only compatible roots
             if path.startswith(root):
-                compat_root = self._compatible(self._by_root[root], path, root=root)
-                procs = self._processes(self._narrow_primary(compat_root))
+                procs = self._possible(self._compatible(self._by_root[root], path, root=root))
+                if procs is None:
+                    return frozenset(), UNDECIDED
                 if procs:
                     return procs, SOURCE_ROOT
         return frozenset(), SOURCE_ROOT
 
     def of(self, site: _Site) -> tuple[frozenset[bytes], str]:
-        """The owning process keys and the rule that found them (an ``OWNERSHIP`` value)."""
+        """The owning process keys and the rule that found them (an ``OWNERSHIP`` value or ``UNDECIDED``)."""
         listing = self._by_path.get(site.path, set()) if site.path is not None else set()
+        undecided = False
         for index, value in ((self._by_unit, site.build_unit_id), (self._by_scope, site.scope_id)):
             matched = index.get(value, set()) if value is not None else set()
             narrowed = matched & listing  # a unit with several artifacts: prefer those that list the file
             if narrowed:
                 return self._processes(narrowed), SOURCE_PATH
             contained = self._processes(matched) & self._processes(listing)
-            if contained and not self._undecided(matched, listing):
+            if contained:
                 return contained, SOURCE_PATH  # through a library that lists the file
             compat_unit = self._compatible(matched, site.path)
             if compat_unit:
-                return self._processes(self._narrow_primary(compat_unit)), BUILD_UNIT
+                procs = self._possible(compat_unit)
+                if procs is not None:
+                    return procs, BUILD_UNIT
+                undecided = True
         if site.path is not None:
             owned, ownership = self._of_path(site.path)
-            if owned or ownership != SOURCE_ROOT:
+            if ownership != SOURCE_ROOT or owned and not undecided:
                 return owned, ownership
+        if undecided:
+            return frozenset(), UNDECIDED
         if site.component_id is not None and site.component_id in self._by_comp:
             compat_comp = self._compatible(self._by_comp[site.component_id], site.path)
             procs = self._processes(self._narrow_primary(compat_comp))
@@ -761,8 +785,8 @@ def _synthesize_scoped_runtime_processes(
     for site in sites:
         if site.path is None or initial_owners.is_listed_path(site.path):
             continue
-        owned, _ = initial_owners.of(site)
-        if owned:
+        owned, ownership = initial_owners.of(site)
+        if owned or ownership == UNDECIDED:
             continue
         family = _runtime_family(site.path)
         if family not in _SYNTHETIC_RUNTIME_LABELS:
@@ -981,7 +1005,7 @@ def _source_files(processes: Mapping[bytes, _Thing], libraries: Mapping[bytes, _
     of_unit: dict[str, set[bytes]] = {}
     for things in (processes, libraries):
         for key, thing in things.items():
-            for unit in thing.units:
+            for unit in () if _without_sources(thing) else thing.units:
                 of_unit.setdefault(unit, set()).update({key} if thing.kind is FactKind.PROCESS else folds[key] or {b""})
     for key, thing in processes.items():
         if thing.unit_paths and all(of_unit[unit] == {key} for unit in thing.units):
@@ -1944,7 +1968,9 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
     for site in sites:
         keys, ownership = owners.of(site)
         owning = sorted(elements[key].id for key in keys if key in elements)
-        build_wide += ownership == BUILD_UNIT and len(owning) > 1
+        if ownership == UNDECIDED:
+            build_wide += 1
+            continue
         if not owning:
             if not keys:
                 segment = site.path.split("/", 1)[0] if site.path else "an unstated path"
@@ -2083,8 +2109,8 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
     if build_wide:
         gaps.append(producer_gap(
             GapCode.LOCATION_UNRESOLVED,
-            f"{build_wide} of {len(sites)} interaction sites are known only by the build that compiled them; each has a "
-            "flow to every program of its build, and which of those programs contain the code is not known",
+            f"{build_wide} of {len(sites)} interaction sites are known only by the build that compiled them; which "
+            "of its programs contain the code is not known, so they are given to no program and have no flow",
             unit_id=unit_id, scope_id=SHARED_BUILD_SCOPE))
 
     by_flow = {(flow := _flow(crossing, limits)).id: (flow, crossing) for crossing in crossings.values()}

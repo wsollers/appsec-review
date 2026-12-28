@@ -634,7 +634,8 @@ def test_handlers_named_by_the_operator_are_found_in_the_published_code_graph(tm
 
 
 def test_declared_inputs_preserve_base_order_and_append_declaration_inputs() -> None:
-    assert len(BASE_DECLARED_INPUTS) == 19
+    assert len(BASE_DECLARED_INPUTS) == 20
+    assert ("job_post_build_security_assessment", "build_security") in BASE_DECLARED_INPUTS
     assert len(DECLARATION_INPUTS) == 13
     assert DECLARED_INPUTS == BASE_DECLARED_INPUTS + DECLARATION_INPUTS
     assert DECLARATION_INPUTS == (
@@ -880,6 +881,23 @@ def test_a_captured_build_lists_the_scope_files_its_database_archived(tmp_path: 
     assert [item.name for item in build.evidence] == ["plan.json", "summary.json", "accepted-language-builds.json"]
     for item in build.evidence:
         assert view.resolves(cite_artifact(item, Basis.DECLARED, "structure.captured_sources"))
+
+
+def test_archived_source_text_counts_only_with_the_digest_of_the_plan(tmp_path: Path) -> None:
+    root = _captured_run(tmp_path)
+    out = root / "jobs" / CODEQL_JOB / "{}" / "current" / "out"
+    plan = Path(str(out).format("default")) / "codeql_plan_and_summary" / "plan.json"
+    document = json.loads(plan.read_text())
+    texts = {"src/Net.cpp": "int net;\n", "src/net.h": "changed\n"}
+    for item in document["scopes"][0]["files"]:
+        item["sha256"] = hashlib.sha256(b"int net;\n").hexdigest()
+    atomic_json(plan, document)
+    with zipfile.ZipFile(Path(str(out).format("scope-cpp")) / "codeql_database" / "database" / "src.zip", "w") as archive:
+        for name, text in texts.items():
+            archive.writestr(f"D_/work/tree/{name.lower()}", text)
+    read = IndexEvidenceView(root).captured_sources("scope-cpp", (*texts, "src/unused.cpp"))
+    assert dict(read.texts) == {"src/Net.cpp": "int net;\n"} and read.unread == 2
+    assert IndexEvidenceView(root).captured_sources("scope-other", ("src/net.h",)).unread == 1
 
 
 def test_build_projects_are_read_from_the_accepted_catalog_document(tmp_path: Path) -> None:

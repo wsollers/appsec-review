@@ -38,7 +38,7 @@ What the evidence supports today, by DFD element:
 
 | Element | Evidence on `main` today | Kind | Not available |
 | --- | --- | --- | --- |
-| Processes | Declared executable and library build points (`job_target_catalog` `build_units`); built executables and libraries (`job_artifact_indexing` `artifact_catalog`, `job_language_build` `build_actions`); link composition (`artifact_relationships` `LINKS_INTO`, `job_cpp_compiled_analysis` `cpp_build_graph`); what a build compiled (the source archive of its accepted CodeQL database); the source files and project references of MSBuild projects (`job_target_catalog` `catalog_documents`) | deterministic | Runtime role (daemon, command-line tool, test helper) |
+| Processes | Declared executable and library build points (`job_target_catalog` `build_units`); built executables and libraries (`job_artifact_indexing` `artifact_catalog`, `job_language_build` `build_actions`); link composition (`artifact_relationships` `LINKS_INTO`, `job_cpp_compiled_analysis` `cpp_build_graph`, the import tables of the built files in `job_post_build_security_assessment` `build_security`); what a build compiled (the source archive of its accepted CodeQL database); the source files and project references of MSBuild projects (`job_target_catalog` `catalog_documents`) | deterministic | Runtime role (daemon, command-line tool, test helper) |
 | Entry points | Code graph `entry_point` facts with `source_class` remote, local_user, argv, environment, file, ipc, database (`job_code_graph_index`); functions that the operator listed as receiving outside data (`alternate_cpg_index`); tree-sitter call sites by written callee name (`job_tree_sitter_ast`, no build needed); prioritization `ingress` signals (`job_review_prioritization`) | deterministic | Graph facts exist only where CodeQL built a database and, by default, only near seeded finding locations. `accept`, `listen`, `bind`, `connect` and script loading are in no catalog. No job emits `surface:entry:*` tags (T-086) |
 | Declared interfaces | OpenAPI, AsyncAPI, protobuf and GraphQL operations with method, route and security state (`target_documents`, authority `declared`) | deterministic | Only when the target ships such a specification |
 | Data stores | Graph sink facts (`sql_query`, `path_access`), database source facts, dependency names (`job_dependency_intelligence` `dependency_context`) | deterministic | No functional category for a dependency (database, TLS, compression, scripting); no persistent-file inventory |
@@ -144,6 +144,7 @@ through `runtime.consume.accepted_upstream`, `indexing.store.open_shard` and
 | `job_codeql_analysis` | `codeql_observations`, `codeql_plan_and_summary`, `codeql_database` | optional | producer_evidence |
 | `job_artifact_security_analysis` | `artifact_security_observations` | optional | producer_evidence |
 | `job_cpp_compiled_analysis` | `cpp_build_graph` | optional | producer_evidence |
+| `job_post_build_security_assessment` | `build_security` | optional | producer_evidence |
 | `job_code_graph_index` | `code_graph_facts` | optional | producer_evidence |
 | `job_review_prioritization` | `priority_items` | optional | routing_context |
 | `job_dependency_intelligence` | `dependency_context` | optional | producer_evidence |
@@ -399,9 +400,10 @@ format is the review's (`path:start-end#bstart-end@file_sha256`).
   otherwise `null`. There is one flow per process, peer and interaction, not one per call site:
   `attributes` carries `direction` (`inbound` or `outbound`), `site_count`, and `ownership`, the
   weakest rule that tied its sites to the process (`source_path`, `build_unit` or `source_root`),
-  so a reader can see when a flow rests on unit-wide attribution. Sites with no owner, and sites
-  known only by a build of several programs, are each a counted `location_unresolved` gap. The call sites themselves are
-  the `entry_points[]` of the threat model.
+  so a reader can see when a flow rests on unit-wide attribution. A site with no owner, or one
+  that several programs of a build could contain, has no process and no flow. Each kind is
+  counted once in a `location_unresolved` gap. The call sites themselves are the
+  `entry_points[]` of the threat model.
 - `boundaries[]`: `{id, kind, inside[], evidence[], basis}` with `kind` one of `network`,
   `file_content`, `local_user`, `launch_environment`, `process`, `deployment_exposure`,
   `privilege`, `loaded_code`. A boundary exists only where an evidenced flow crosses it: it is
@@ -418,14 +420,42 @@ How elements are established:
 - A **process** is a built executable, or a declared executable build point when nothing was
   built. A built program that no other evidence gives sources takes the source list of the MSBuild
   project of its name, if there is only one such list. Libraries fold into the processes they link
-  into (`LINKS_INTO`, or a project reference to a library project); a library with no
+  into (see the link table below); a library with no
   established link is listed as a component of an `unknown` of kind `runtime_role_unknown`.
   A project reference counts only when it holds for every configuration and is not marked as
   not linked. References that depend on a build setting, or whose project cannot be found, link
   nothing and are counted in one gap (`structure.project_references`). Not read: references in
-  imported property files, libraries named only in linker settings, and libraries loaded by name at
-  run time. Code in a file that a linked library lists belongs to the programs that contain the
-  library; code whose file no project lists stays with every program of the build.
+  imported property files and libraries named only in linker settings. Code in a file that a
+  linked library lists belongs to the programs that contain the library. Code whose file no
+  project lists belongs to the program of the build when only one could contain it. When several
+  could, it belongs to none of them and is counted once (`assembly.build_wide_interactions`).
+- The name of an MSBuild project's product comes from `TargetName` or `AssemblyName`, and for a
+  Makefile project from the file name in `NMakeOutput`, with or without an extension. Properties
+  the project itself sets are resolved for each configuration. If the file name still depends on
+  an unknown property, or two projects name the same program, the name is not used and is counted
+  in `structure.project_products`.
+- A library belongs to a program through one of these links. Links are followed through libraries:
+  a program that links A contains B when A links B. The first two rows carry no label.
+
+  | `link_basis` | Evidence | `basis` |
+  | --- | --- | --- |
+  | (none) | `LINKS_INTO` of the build | as recorded |
+  | (none) | Project reference to a library project | `declared` |
+  | `import_table` | The import table of the built PE file, or `DT_NEEDED` of the built ELF file, names exactly one library of the build. The inspection must be of the same file name and SHA-256. | `declared` |
+  | `named_at_run_time` | A source file of the program's own project calls a loader such as `LoadLibraryW` or `dlopen`, and holds the library's file name in a string. The link names the file in `named_in`. | `derived` |
+
+  The last link is the weaker one: it shows that the program can load the library, not that it
+  always does. A name that fits several libraries makes no link (`structure.imported_libraries`),
+  and source files that could not be read are counted (`structure.runtime_libraries`).
+  Delay-load imports are not read, because no job publishes them
+  ([T-178](../TODO.md#t-178-publish-the-delay-load-imports-of-built-windows-programs)).
+- A copy that the linker made of a program is the same program. `Example_suffix.exe` is listed in
+  the `aliases` of `Example.exe` when both are in one folder, have the same link stamp (PE time
+  stamp or ELF build id) and the same imports, and no build point or project names the longer one.
+- A program has the attribute `sources_unknown` and gets no files when its import table is known
+  and names no library that the build compiled, no project or build point names it, and the
+  evidence does tie another program of the same build to its sources. Such programs are counted in
+  `structure.programs_without_sources`.
 - A native program names its files in the attributes `source_files`, `source_file_count` and
   `shared_source_file_count` (files that other programs contain too). They are the files its own
   project lists and those of its libraries, or all files of the build when it made just one program.
