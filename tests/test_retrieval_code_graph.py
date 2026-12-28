@@ -13,14 +13,16 @@ from typing import Any, Iterable, Mapping
 import pytest
 
 from appsec_review.graph import contract as c
-from appsec_review.jobs.job_independent_review_club.manager import lookup_sast_blind_caller_entities
+from appsec_review.jobs.job_independent_review_club.manager import (
+    _caller_answer_reasons, lookup_sast_blind_caller_entities,
+)
 from appsec_review.mcp import RetrievalMcpAdapter, TOOLS
 from appsec_review.mcp.capability import _ROLE_TOOLS
 from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RelationKind, RelationRecord,
     RetrievalCore, RetrievalLimits, SourceLocation, index_fingerprint, write_manifest,
 )
-from appsec_review.retrieval import graph
+from appsec_review.retrieval import graph, short_rows
 from appsec_review.review.capability import TOOL_INDEXES, AuthorityDenied, Authorized, CellCapability
 from appsec_review.review.models import Role
 from appsec_review.storage import atomic_json, file_sha256
@@ -420,8 +422,8 @@ def test_a_symbol_the_graph_does_not_know_has_unknown_callers_not_none(tmp_path:
     assert any("callers are unknown, not absent" in gap for gap in response["coverage_gaps"])
 
 
-def _run_with_clangd_partner(tmp_path: Path) -> tuple[Path, dict[str, str], str, str, set[str]]:
-    """clangd knows ``parse`` under its own identity; ten more indirect calls compete for the page."""
+def _run_with_clangd_partner(tmp_path: Path, unknown: int = 10) -> tuple[Path, dict[str, str], str, str, set[str]]:
+    """clangd knows ``parse`` under its own identity; ``unknown`` more indirect calls compete for the page."""
     partner = _symbol({"clangd": "parse"}, "parse")
 
     def call(start: int, callee: str | None) -> EntityRecord:
@@ -435,7 +437,7 @@ def _run_with_clangd_partner(tmp_path: Path) -> tuple[Path, dict[str, str], str,
 
     main, parse = (LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"scope_id": SCOPE, "function": name}).value
                    for name in ("main", "parse"))
-    by_name, indirect = call(200, partner.identity.value), [call(300 + 10 * n, None) for n in range(10)]
+    by_name, indirect = call(200, partner.identity.value), [call(300 + 10 * n, None) for n in range(unknown)]
     relations = [_relation(RelationKind.CALLS, by_name.identity.value, partner.identity.value),
                  RelationRecord(RelationKind.SAME_AS, partner.identity.value, parse, False, 0.5,
                                 "same name and file", {"method": "name-and-file"})]
@@ -461,6 +463,75 @@ def test_proven_callers_come_first_on_every_page(tmp_path: Path) -> None:
             break
         assert page["truncated"]
     assert pages == _identities(whole)
+
+
+def _cell_pages(core: RetrievalCore, *sizes: int, cursor: str | None = None, **asked: Any) -> list[dict[str, Any]]:
+    """The pages of a list as a review cell reads it, with one page size after the other."""
+    pages: list[dict[str, Any]] = []
+    while not pages or (cursor := pages[-1]["pagination"]["next_cursor"]) is not None:
+        pages.append(core.query_code_graph(**asked, cursor=cursor, _cell_rows=sizes[len(pages) % len(sizes)]))
+    return pages
+
+
+@pytest.mark.parametrize("depth", (1, 2))
+@pytest.mark.parametrize(("subject", "called", "count"), (("sym_parse", True, 11), ("sym_main", False, 1)))
+def test_a_cell_gets_the_calls_with_an_unknown_target_only_when_it_asks(
+        tmp_path: Path, subject: str, called: bool, count: int, depth: int) -> None:
+    runs, ids, *_ = _run_with_clangd_partner(tmp_path)
+    core, asked = RetrievalCore(runs, RUN_ID), {"mode": "callers", "subject": ids[subject], "depth": depth}
+    everything = core.query_code_graph(**asked, limit=50)["results"]
+    unknown = [row["identity"] for row in everything if row.get("closure_role")]
+    tied = [row["identity"] for row in everything if not row.get("closure_role")]
+    assert bool(tied) is called and len(unknown) == count
+
+    first, *more = pages = _cell_pages(core, 1, 2, **asked)
+    assert [identity for page in pages for identity in _identities(page)] == tied
+    assert first["list_totals"]["rows"] == len(tied) and first["list_totals"]["unknown_target"] == len(unknown)
+    assert first["no_call_recorded"] is not called and not any("no_call_recorded" in page for page in more)
+    assert not any("returned as candidate rows" in gap for page in pages for gap in page["coverage_gaps"])
+    said = " ".join(short_rows.not_listed("callers", first))
+    assert short_rows.GRAPH_MISSES in said and f"not in this list: {count}." in said and "unknown_target_cursor" in said
+    assert ("does not mean that nothing calls it" in said) is not called
+
+    for sizes in ((50,), (4, 1)):
+        listed = _cell_pages(core, *sizes, cursor=first["unknown_target_cursor"], **asked)
+        assert [identity for page in listed for identity in _identities(page)] == unknown
+        assert all(page["unknown_targets_listed"] and "unknown_target_cursor" not in page for page in listed)
+
+
+def test_a_function_of_which_only_the_declaration_is_known_has_no_recorded_call(tmp_path: Path) -> None:
+    run = _symbol({"clangd": "run"}, "Video::run")
+    native = {"scope_id": SCOPE, "caller_symbol": "Video", "path": "src/net.c", "start_byte": 0, "end_byte": 4,
+              "callee_name": "run"}
+    declared = _fact(c.Family.CALL_SITE, native, "Video->run", {
+        "caller": {"symbol": None, "display": "Video"},
+        "callee": {"symbol": run.identity.value, "display": "Video::run", "dispatch": "secondary_only", "candidate_count": 1},
+        "secondary": {"producer": "clangd"}, "argument_count": 0, "in_loop": False}, _span(1, 0, 4))
+    runs, _ = build_graph_run(tmp_path, extra_shards=[(c.GRAPH_INDEX, "cpp-main.clangd", [run, declared], [
+        _relation(RelationKind.CALLS, declared.identity.value, run.identity.value)])])
+    answer = RetrievalCore(runs, RUN_ID).query_code_graph(mode="callers", subject=run.identity.value, _cell_rows=20)
+    assert _identities(answer) == [declared.identity.value] and answer["no_call_recorded"]
+    assert short_rows.short_line(answer["results"][0], "callers").endswith("| declaration, not a call")
+
+
+def test_an_answer_that_could_not_look_does_not_speak_of_recorded_calls(tmp_path: Path) -> None:
+    ghost = _symbol({"dwarf": 1}, "ghost")
+    runs, ids = build_graph_run(tmp_path, extra_shards=[("analysis", "dwarf", [ghost], [])])
+    unknown = RetrievalCore(runs, RUN_ID).query_code_graph(mode="callers", subject=ghost.identity.value, _cell_rows=20)
+    assert any("callers are unknown, not absent" in gap for gap in unknown["coverage_gaps"])
+    runs, _ = build_graph_run(tmp_path / "absent", omit={family.value for family in c.Family},
+                              extra_shards=[("analysis", "dwarf", [ghost], [])])
+    absent = RetrievalCore(runs, RUN_ID).query_code_graph(mode="callers", subject=ghost.identity.value, _cell_rows=20)
+    assert any("call_site index is unavailable" in gap for gap in absent["coverage_gaps"])
+    assert short_rows.not_listed("callers", unknown) == short_rows.not_listed("callers", absent) == []
+
+
+@pytest.mark.parametrize(("subject", "called"), (("sym_parse", True), ("sym_main", False)))
+def test_the_club_still_says_that_indirect_calls_may_reach_a_function(tmp_path: Path, subject: str, called: bool) -> None:
+    runs, ids, *_ = _run_with_clangd_partner(tmp_path)
+    answer = RetrievalCore(runs, RUN_ID).query_code_graph(mode="callers", subject=ids[subject], depth=1, limit=6)
+    assert any("closure_role" not in row for row in answer["results"]) is called
+    assert _caller_answer_reasons(answer, "f")[0] == "indirect calls the code graph could not resolve may also reach f"
 
 
 def test_the_club_does_not_take_an_unresolved_indirect_call_for_a_caller(graph_run) -> None:

@@ -165,6 +165,10 @@ The reviewer chooses the question, tool and stopping point. To use the directory
    label, name, `path:line`, depth, and `certain`, `possible` or `unknown` from the edge's own evidence;
    `columns` explains the line. The nearest rows come first, and `totals` counts the whole list, by depth where
    the list has one. `expand` on the label gives the full row, once per line without using a query.
+   A list of callers holds the calls that concern the function. Calls with an unknown target are the same for every
+   function of a program, so the answer only counts them: `not_listed` says how many there are and that any of them
+   might call the function, and the request with `unknown_target_cursor` as its `cursor` lists them. They don't make
+   the list incomplete. `not_listed` also says what the graph can miss when it records no call of the function.
 3. If a body matters and `read_excerpt` is granted, copy the exact identity of the relevant
    source-mapped row into `parameters.identity`. Inspect the returned excerpt and lines, not just
    a symbol, call, declaration or file name. Cite a supplied or returned cell-local label in the

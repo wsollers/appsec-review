@@ -33,6 +33,8 @@ def _call(callee: dict[str, Any] | None = None, *, exact: bool | None = True, st
     (_call({"dispatch": "secondary_only"}, exact=False, secondary={"producer": "joern"}), "possible (only joern reports it)"),
     (_call({"dispatch": "secondary_only"}, exact=False, caller="Outer", secondary={"producer": "clangd"}),
      "declaration, not a call"),
+    (_call({"dispatch": "secondary_only"}, exact=False, caller="Outer", secondary={"producer": "clangd"},
+           matched_symbol={"exact": False}), "declaration, not a call (matched by name only)"),
     (_call(matched_symbol={"exact": False}), "possible (matched by name only)"),
     (_call(correlation={"exact": False}), "possible (correlated in part)"),
     (_call(exact=False), "possible"),

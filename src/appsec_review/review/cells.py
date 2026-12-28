@@ -3015,6 +3015,16 @@ def _continue_with(core: Any, sublists: Sequence[_SubList], used: int) -> list[d
     return requests
 
 
+def _not_listed(decision: Any, response: Mapping[str, Any]) -> dict[str, Any]:
+    """Which calls an answer leaves out, although its list is complete, and the cursor that brings them.
+
+    The cursor is no open page: nobody has to read calls that are the same for every function.
+    """
+    said = response.get("not_listed") or short_rows.not_listed(str(decision.parameters.get("mode")), response)
+    cursor = response.get("unknown_target_cursor")
+    return {**({"not_listed": "; ".join(said)} if said else {}), **({"unknown_target_cursor": cursor} if cursor else {})}
+
+
 def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCapability, attempt: _Attempt,
                   view: Any, call: dict[str, Any], index: int, notes: Sequence[str], skipped: Sequence[Any], *,
                   max_response_bytes: int | None = None, core: Any = None, sublists: Sequence["_SubList"] = (),
@@ -3040,8 +3050,10 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
         reserve_bytes=_CONTINUE_RESERVE_BYTES * sum(1 for item in sublists if item.next_cursor),
         cut_reserve_bytes=_CONTINUE_RESERVE_BYTES * len(sublists) if sublists else _CURSOR_RESERVE_BYTES,
         short=short,
-        extra={**({"columns": short_rows.columns(short)} if short else {}),
-               **({"totals": response["list_totals"]} if response.get("list_totals") else {})},
+        extra={**({"columns": short_rows.columns(short, unknown_targets="unknown_targets_listed" in response)}
+                  if short else {}),
+               **({"totals": response["list_totals"]} if response.get("list_totals") else {}),
+               **_not_listed(decision, response)},
     )
     raw_gaps = bounded.get("coverage_gaps")
     if isinstance(raw_gaps, list) and raw_gaps:
@@ -3199,6 +3211,7 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
     unique: dict[str, dict[str, Any]] = {"": row} if (row := context_record(spec.view, ref)) else {}
     sublists: list[_SubList] = []
     gaps: list[str] = []
+    calls: dict[str, Any] = {}
     skipped: list[dict[str, str]] = []
     truncated = stopped = False
     manifest: Mapping[str, Any] = {}
@@ -3215,8 +3228,10 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
         if sub.filter_sha256 in done:
             continue
         done.add(sub.filter_sha256)
+        mode = sub.parameters.get("mode") if _fills_pages(core, sub.tool, sub.parameters) else None
+        paged = {"_cell_rows": sub.parameters.get("limit", 20)} if mode in short_rows.DEPTH_MODES else {}
         try:
-            response = getattr(core, sub.tool)(**dict(sub.parameters))
+            response = getattr(core, sub.tool)(**dict(sub.parameters), **paged)
         except (RetrievalGap, ValueError, LookupError, OSError, RuntimeError, sqlite3.Error) as exc:
             if isinstance(exc, RetrievalIntegrityError):
                 raise
@@ -3226,6 +3241,11 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
             skipped.append({"tool": tool, "code": f"tool_error:{type(exc).__name__}"})
             continue
         manifest = response.get("index_manifest") or manifest
+        if paged:
+            calls["not_listed"] = list(dict.fromkeys([*calls.get("not_listed", ()), *short_rows.not_listed(
+                mode, response, f"send query_code_graph with mode {mode}, depth {sub.parameters['depth']} and this subject,")]))
+            if cursor := response.get("unknown_target_cursor"):
+                calls["unknown_target_cursor"] = cursor
         gaps.extend(str(item) for item in response.get("coverage_gaps", ()) or ())
         truncated = truncated or bool(response.get("truncated"))
         stopped = stopped or _stopped_short(sub.tool, response)
@@ -3245,7 +3265,7 @@ def _expand(spec: CellSpec, attempt: _Attempt, capability: CellCapability, core:
                         planned.add(item)
                         queue.append(("find", {"identity": item}))
     return {"results": list(unique.values()), "coverage_gaps": list(dict.fromkeys(gaps))[:20],
-            "truncated": truncated, "stopped_short": stopped, "index_manifest": manifest, "pagination": {}
+            "truncated": truncated, "stopped_short": stopped, "index_manifest": manifest, "pagination": {}, **calls
             }, skipped, sublists
 
 

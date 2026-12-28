@@ -30,6 +30,7 @@ from appsec_review.retrieval.cpg_index import (
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity, RelationKind, normalize_relative_path
 from appsec_review.retrieval.router import deep_clone_json, summarize_shard_coverage_gaps
 from appsec_review.retrieval.short_rows import SHORT_MODES, UNRESOLVED_CANDIDATE, full_bytes, line_bytes
+from appsec_review.review.fact_summary import is_own_declaration
 
 if TYPE_CHECKING:  # pragma: no cover
     from appsec_review.retrieval.core import RetrievalCore
@@ -145,6 +146,8 @@ class _GraphQuery:
         self.depth, self.sink_class, self.source_class = depth, sink_class, source_class
         self.gaps: list[str] = []
         self.totals: dict[str, Any] | None = None
+        self.calls: dict[str, Any] = {}         # what a cell's list of calls leaves out
+        self.subject_known = True
         # The graph's own symbols for the subject, each with how it was matched (None: the subject itself).
         self.symbols: dict[str, dict[str, Any] | None] = {subject: None}
 
@@ -197,6 +200,7 @@ class _GraphQuery:
             return
         joined = [match for match in self.symbols.values() if match is not None]
         if not joined:
+            self.subject_known = False
             self.gaps.append("the subject has no matching symbol in the accepted code graph; its "
                              f"{self.mode.value} are unknown, not absent")
         elif not any(match["exact"] for match in joined):
@@ -275,7 +279,7 @@ class _GraphQuery:
 
     # -- run ------------------------------------------------------------------------------------
     def run(self, deadline: float, offset: int, limit: int, page_bytes: int | None = None,
-            page_rows: int | None = None) -> tuple:
+            page_rows: int | None = None, continued: bool = False) -> tuple:
         """One page: ``limit`` rows, or, for a review cell, as many rows as fill ``page_bytes``."""
         by_bytes = page_bytes is not None or page_rows is not None
         # The order of the rows does not depend on the bound, so a page filled by bytes continues any other page.
@@ -347,9 +351,19 @@ class _GraphQuery:
                 return self._filled(rows, build, offset, page_bytes, page_rows) if by_bytes else build(rows[wanted])
 
             if self.mode in DEPTH_MODES:
-                rows, truncated = self._closure(family_dbs, deadline, bound)
+                rows, truncated = self._closure(family_dbs, deadline, bound, listed=not by_bytes)
+                totals = _totals(rows)
+                # The calls with an unknown target are the same for every function. A cell gets them as a list of
+                # their own, which begins where the calls that concern its subject end and is read only on request.
+                unknown_list = by_bytes and continued and offset >= totals["rows"]
+                if by_bytes and not unknown_list:
+                    rows = rows[:totals["rows"]]
                 page = built(rows, lambda sites: self._site_rows(family_dbs, sites, deadline))
-                self.totals = _totals(rows)
+                self.totals = totals
+                self.calls = {"unknown_targets_listed": True} if unknown_list else {
+                    "no_call_recorded": len(rows) == len(page) and all(
+                        is_own_declaration(row["payload"]) for row in page)
+                } if offset == 0 and family_shards and self.subject_known else {}
             elif self.mode is Mode.SARIF_PATH:
                 # Broken correlations hang on the sink_site (no path joins the flow's endpoints).
                 sink_dbs = [
@@ -371,7 +385,8 @@ class _GraphQuery:
         if has_more and not by_bytes:
             self.gaps.append(f"query_code_graph result limit {limit} reached; further {self.family.value} rows are "
                              "available through the cursor")
-        if not rows and family_shards and coverage and all(status == "complete" for _, status, _ in coverage):
+        if (not rows and not (self.totals or {}).get("unknown_target") and family_shards and coverage
+                and all(status == "complete" for _, status, _ in coverage)):
             self.gaps.append(
                 f"no {self.family.value} row for this subject within the catalog, bounds and model coverage of the "
                 "accepted graph export; absence is a gap, not evidence that none exists")
@@ -546,20 +561,23 @@ class _GraphQuery:
         return [item[4] for item in found[:bound]]
 
     # -- callers / callees closure --------------------------------------------------------------
-    def _closure(self, databases, deadline: float, bound: int) -> tuple[list[_Site], bool]:
-        """Call sites in order: proven ones by depth, exact before inexact, then unresolved candidates."""
+    def _closure(self, databases, deadline: float, bound: int, *, listed: bool = True) -> tuple[list[_Site], bool]:
+        """Call sites in order: proven ones by depth, exact before inexact, then unresolved candidates.
+
+        Without ``listed`` the answer itself says that the candidates are not among its rows.
+        """
         rows, truncated, touched = self._proven_sites(databases, deadline, bound)
         candidates: dict[str, tuple[int, int]] = {}
-        listed = {site for site, _, _ in rows}
+        proven = {site for site, _, _ in rows}
         for position, level in touched.items():
             self.core._check_deadline(deadline)
             shard, database = databases[position]
             # One more than the page can hold, so that a cut is always noticed.
             unresolved = indirect_call_sites(self.core, shard, database)[:bound + 1]
             for site in unresolved:
-                if site not in listed:
+                if site not in proven:
                     candidates[site] = min(candidates.get(site, (level, position)), (level, position))
-            if unresolved:
+            if unresolved and listed:
                 self.gaps.append(
                     f"{GRAPH_INDEX}/{shard.get('shard_id', 'default')}: callers closure is unsound: unresolved indirect "
                     "call sites in this scope may call the frontier and are returned as candidate rows")
@@ -691,9 +709,9 @@ def indirect_call_sites(core: "RetrievalCore", shard: Mapping[str, Any], databas
 
 
 def _totals(rows: list[_Site]) -> dict[str, Any]:
-    """How many rows the whole list has at each depth, and how many of its calls have an unknown target."""
+    """The calls that concern the subject, whole and at each depth, and how many more have an unknown target."""
     depths = Counter(extra["depth"] for _, _, extra in rows if extra.get("closure_role") != UNRESOLVED_CANDIDATE)
-    return {"rows": len(rows), "by_depth": {str(depth): depths[depth] for depth in sorted(depths)},
+    return {"rows": sum(depths.values()), "by_depth": {str(depth): depths[depth] for depth in sorted(depths)},
             "unknown_target": len(rows) - sum(depths.values())}
 
 
@@ -711,7 +729,9 @@ def query_code_graph(core: "RetrievalCore", settings: GraphSettings, *, mode: st
     """Run one ``query_code_graph`` request against ``core``'s accepted manifest.
 
     A review cell asks for a page of ``_cell_bytes`` bytes, or of ``_cell_rows`` rows, instead of ``limit`` rows. Only
-    the application sets these. The answer then also has ``list_totals``; its cursor continues at any page size.
+    the application sets these. The answer then also has ``list_totals``; its cursor continues at any page size. Its
+    callers are the calls that concern the subject; ``unknown_target_cursor`` starts the list of those with an unknown
+    target. Everyone else gets both in one list.
     """
     error = request_error({"mode": mode, "subject": subject, "depth": depth, "sink_class": sink_class,
                            "source_class": source_class})
@@ -733,9 +753,11 @@ def query_code_graph(core: "RetrievalCore", settings: GraphSettings, *, mode: st
     query = _GraphQuery(core, settings, mode=parsed, subject=subject, depth=depth, sink_class=sink_class,
                         source_class=source_class)
     response = core._execute(QUERY_CODE_GRAPH, parameters, lambda deadline: query.run(
-        deadline, offset, limit, _cell_bytes, _cell_rows))
+        deadline, offset, limit, _cell_bytes, _cell_rows, cursor is not None))
     if (_cell_bytes is not None or _cell_rows is not None) and query.totals is not None:
-        response["list_totals"] = query.totals
+        response.update({"list_totals": query.totals, **query.calls})
+        if "no_call_recorded" in query.calls and query.totals["unknown_target"]:
+            response["unknown_target_cursor"] = core._cursor(query.totals["rows"], request_hash)
     return response
 
 

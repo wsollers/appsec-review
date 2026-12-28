@@ -20,6 +20,9 @@ CONTEXT = "context"                 # what is indexed about a review unit; its r
 SEPARATOR = " | "
 MAX_NAME_CHARS = 200
 UNRESOLVED_CANDIDATE = "unresolved_indirect_candidate"
+# Goes with every statement about callers or callees, so that none reads as "nothing calls it".
+GRAPH_MISSES = ("the graph can miss calls in lambdas, through pointers, virtual methods, macros or library templates "
+                "like std::make_unique, and from code it does not cover")
 # What the label adds to a line: ``Q12345 | ``, and the comma and space between two rows.
 _LABEL_BYTES = len("Q12345" + SEPARATOR) + len(", ")
 
@@ -37,13 +40,14 @@ def certainty(row: Mapping[str, Any]) -> str:
     if row.get("closure_role") == UNRESOLVED_CANDIDATE or dispatch == "unresolved_indirect":
         return "possible (target unknown)"
     match = _mapping(row.get("matched_symbol"))
-    if match and match.get("exact") is not True:
+    by_name = bool(match) and match.get("exact") is not True
+    if dispatch == "secondary_only" and is_own_declaration(payload):
+        return "declaration, not a call" + (" (matched by name only)" if by_name else "")
+    if by_name:
         return "possible (matched by name only)"
     if _mapping(row.get("correlation")).get("exact") is False:
         return "possible (correlated in part)"
     if dispatch == "secondary_only":
-        if is_own_declaration(payload):
-            return "declaration, not a call"
         producer = _mapping(result.get("secondary")).get("producer")
         return f"possible (only {producer} reports it)" if isinstance(producer, str) and producer else "possible"
     if _mapping(payload.get("cross_check")).get("state") == "disagree":
@@ -144,7 +148,25 @@ def full_bytes(row: Mapping[str, Any]) -> int:
     return len(json.dumps(row, sort_keys=True, default=str)) + _LABEL_BYTES
 
 
-def columns(mode: str) -> str:
+def not_listed(mode: str, answer: Mapping[str, Any], ask: str = "repeat this request") -> list[str]:
+    """What the first page of a cell's list of calls says about calls that are not in it.
+
+    ``answer`` is what the graph lookup returned and ``ask`` the request that takes its ``unknown_target_cursor``.
+    """
+    if (none := answer.get("no_call_recorded")) is None:
+        return []
+    callers = mode == "callers"
+    said = [f"the graph records no call {'of' if callers else 'by'} this function, which does not mean that "
+            f"{'nothing calls it' if callers else 'it calls nothing'}"] if none else []
+    said.append(GRAPH_MISSES)
+    if answer.get("unknown_target_cursor"):
+        said.append(f"recorded calls with an unknown target, not in this list: {answer['list_totals']['unknown_target']}. "
+                    "Any of them might call this function, and they are the same for every function of this program. "
+                    f"To list them, {ask} with unknown_target_cursor as its cursor")
+    return said
+
+
+def columns(mode: str, *, unknown_targets: bool = False) -> str:
     """What the parts of a line mean. A page says it once."""
     if mode == OBSERVATIONS:
         return ("label | tool and rule | place | severity the tool reports | message. A tool result is not a confirmed "
@@ -161,12 +183,14 @@ def columns(mode: str) -> str:
     place = "place of the call" if mode in DEPTH_MODES else "place of the fact"
     if mode in DEPTH_MODES:
         steps = "depth (calls away from the subject), "
-        order = ("Nearest first; calls with an unknown target come last, and their depth is only the depth at which "
-                 "their part of the program was reached.")
+        order = ("These calls have an unknown target: any of them might call the subject, and they are the same for every "
+                 "function of this program. Their depth is only the depth at which their part of the program was "
+                 "reached." if unknown_targets else "Nearest first.")
     else:
         steps, order = "", "This list has no depth."
     return (f"label | {name} | {place} | {steps}certain or possible. {order} "
             "expand(label=...) gives the full row of any line.")
 
 
-__all__ = ["CONTEXT", "DEPTH_MODES", "OBSERVATIONS", "SHORT_MODES", "certainty", "columns", "full_bytes", "line_bytes", "short_line"]
+__all__ = ["CONTEXT", "DEPTH_MODES", "GRAPH_MISSES", "OBSERVATIONS", "SHORT_MODES", "certainty", "columns", "full_bytes",
+           "line_bytes", "not_listed", "short_line"]

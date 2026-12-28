@@ -20,7 +20,7 @@ from appsec_review.review.package_view import UNIT_CONTEXT_FILE
 from tests.review.test_cells import (
     LEAD, SPAN, TURN_SCHEMA, FakeCore, ScriptedInfer, capability, final, retrieve, run, spec, validate, view_for)
 from tests.test_retrieval_code_graph import (
-    RUN_ID, SCOPE, SNAPSHOT, _fact, _identities, _relation, _span, _symbol, build_graph_run)
+    RUN_ID, SCOPE, SNAPSHOT, _fact, _identities, _relation, _run_with_clangd_partner, _span, _symbol, build_graph_run)
 
 CALLS = 130
 #: The lookups and turns each role gets for DDNet (jobs.job_inference_security_review, copilot-dev).
@@ -209,6 +209,35 @@ def test_expand_names_the_requests_that_bring_the_rows_it_left_out(hub, tmp_path
                 break
     assert everything <= sites and len(everything) == 2 * CALLS
     assert reader.pages[0][0]["list_complete"] is False and outcome.counts["queries"] == 1
+
+
+@pytest.mark.parametrize("role", BUDGETS, ids=lambda role: role.value)
+def test_a_cell_can_list_the_calls_with_an_unknown_target_through_the_cursor_it_gets(tmp_path: Path, role: Role) -> None:
+    """``parse`` has two callers; the answer names the calls whose target is unknown by their number only."""
+    runs, ids, *_ = _run_with_clangd_partner(tmp_path, 60)
+    core, seen = RetrievalCore(runs, RUN_ID), []
+
+    def follow(reader: ListReader, _state: Any) -> list[dict[str, Any]]:
+        seen.extend(pages[0] for pages in reader.pages)
+        return [{"tool": "query_code_graph", "parameters": {
+            "mode": "callers", "subject": "S1", "depth": depth, "cursor": answer["unknown_target_cursor"]}}
+            for answer, depth in zip(seen, (1, 3), strict=True)]
+
+    reader = ListReader({"tool": "query_code_graph", "parameters": {"mode": "callers", "subject": "S1"}},
+                        {"tool": "expand", "parameters": {"label": "S1"}}, cited=(LEAD,), then=follow)
+    outcome = _graph_cell(core, {"hub": ids["sym_parse"]}, role, reader, tmp_path, max_result_bytes=4_000)
+    assert outcome.record.status is CellStatus.SUCCEEDED and outcome.gaps == ()
+    callers, expanded = seen
+    assert callers["list_complete"] and len(callers["results"]) == callers["totals"]["rows"] == 2
+    assert "repeat this request with unknown_target_cursor" in callers["not_listed"]
+    assert "send query_code_graph with mode callers, depth 3 and this subject" in expanded["not_listed"]
+    everything = core.query_code_graph(mode="callers", subject=ids["sym_parse"], depth=2, limit=100)["results"]
+    unknown = [row["identity"] for row in everything if row.get("closure_role")]
+    for place, answer in ((2, callers), (3, expanded)):
+        assert f"not in this list: {len(unknown)}." in answer["not_listed"]
+        assert read_identities(outcome, reader.rows(place)) == unknown and len(reader.pages[place]) > 1
+        assert all("have an unknown target" in page["columns"] and "not_listed" not in page for page in reader.pages[place])
+    assert outcome.counts["queries"] == 4
 
 
 def test_several_lists_are_read_side_by_side(hub, tmp_path: Path) -> None:

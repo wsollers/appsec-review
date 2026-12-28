@@ -85,6 +85,7 @@ from appsec_review.graph.svf_crosscheck import function_tail
 from appsec_review.indexing.store import ShardSet, shard_key
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity
 from appsec_review.retrieval.observations import REPORTED_SEVERITIES, SEVERITY_ORDER
+from appsec_review.retrieval.short_rows import GRAPH_MISSES
 from appsec_review.review import advisories as advisory_reference
 from appsec_review.review.dispositions import DISPOSITION_RULE, FIRST_PARTY
 from appsec_review.review.fact_summary import SUMMARY_RULE, is_own_declaration, summarize_fact
@@ -158,8 +159,6 @@ UNIT_CONTEXT_DIRECTORY = "unit-context"
 GRAPH_CONTEXT_RULE = "appsec-review/package-graph-context/2"
 CALLER_ROLE = "caller"
 CALLER_PRODUCER = "code_graph_callers"
-GRAPH_MISSES = ("the graph can miss calls in lambdas, through pointers, virtual methods, macros or library templates "
-                "like std::make_unique, and from code it does not cover")
 MAX_INLINE_GAP = 300   # characters of a gap line, producer and state included, that a view states
 GRAPH_PRODUCER = "code_graph"
 # Graph fact kind -> package context role (schema v4). call_site and flow_summary are not embedded.
