@@ -695,6 +695,39 @@ _DENIED_PAYLOAD_FIELD = re.compile(
 )
 
 
+_BOUNDARY_SCHEMA = "appsec-review/threat-boundary-index/1"
+_SHOWN_BOUNDARY_MEMBERS = 16
+
+
+def _shown_boundary(result: Mapping[str, Any], asked_path: str | None = None) -> dict[str, Any]:
+    """The boundary record as a reader sees it: a few of its files and components, and how many are left out.
+
+    The index holds every file so that each one finds its boundary. The file that was asked about comes first,
+    then the files named by the boundary's own evidence.
+    """
+    shown = dict(result)
+    paths = result.get("source_paths")
+    if not isinstance(paths, list):
+        return shown
+    evidence = result.get("evidence_paths")
+    evidence = evidence if isinstance(evidence, list) else []
+    asked = [asked_path] if asked_path is not None and asked_path in paths else []
+    for name, values, first in (
+        ("source_paths", paths, (*asked, *evidence)),
+        ("evidence_paths", evidence, asked if asked_path in evidence else ()),
+        ("component_ids", result.get("component_ids"), ()),
+    ):
+        if not isinstance(values, list):
+            continue
+        total = len(values)
+        if name == "source_paths" and isinstance(result.get("source_path_count"), int):
+            total = max(total, result["source_path_count"])
+        if total > _SHOWN_BOUNDARY_MEMBERS:
+            shown[name] = list(dict.fromkeys((*first, *values)))[:_SHOWN_BOUNDARY_MEMBERS]
+            shown[f"{name}_omitted"] = total - len(shown[name])
+    return shown
+
+
 @dataclass(slots=True)
 class _ShardCache:
     lock: RLock = field(default_factory=RLock)
@@ -1777,6 +1810,9 @@ class RetrievalCore:
         if index == "tags" and (raw.get("privacy_metadata_only") is True
                                 or privacy_tag(row["name"]) or privacy_tag(raw.get("tag"))):
             raw = assignment_metadata(raw, subject_only=row["kind"] != EntityKind.TAG_ASSIGNMENT.value)
+        if index == "precomputed" and isinstance(raw.get("result"), Mapping) \
+                and raw["result"].get("schema") == _BOUNDARY_SCHEMA:
+            raw["result"] = _shown_boundary(raw["result"])
         payload = RetrievalCore._safe_payload(raw)
         if row["kind"] == EntityKind.TOOL_OBSERVATION.value:
             from .observations import observation_projection
@@ -1810,6 +1846,11 @@ class RetrievalCore:
         else:
             value["artifact_reference"] = {"index": index, "identity": row["identity"]}
         return value
+
+    def _focus_boundary(self, item: dict[str, Any], result: Any, path: str | None) -> None:
+        """Make a boundary found through ``path`` show that file among the few it lists."""
+        if path is not None and isinstance(result, Mapping) and result.get("schema") == _BOUNDARY_SCHEMA:
+            item["payload"]["result"] = self._safe_payload(_shown_boundary(result, path), depth=1)
 
     @staticmethod
     def _safe_common(value: Any) -> dict[str, Any]:
@@ -3677,8 +3718,13 @@ class RetrievalCore:
                     clauses.append("json_extract(e.payload_json, '$.subject_identity') = ?")
                     values.append(subject)
                 if path is not None:
-                    clauses.append("(l.path = ? OR json_extract(e.payload_json, '$.subject_path') = ?)")
+                    matches = "l.path = ? OR json_extract(e.payload_json, '$.subject_path') = ?"
                     values.extend((path, path))
+                    if query_set == "threat_boundaries":
+                        matches += (" OR EXISTS (SELECT 1 FROM json_each(e.payload_json, '$.result.source_paths') "
+                                    "WHERE value = ?)")
+                        values.append(path)
+                    clauses.append(f"({matches})")
                 sql = ("SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity WHERE " +
                        " AND ".join(clauses) + " ORDER BY e.identity LIMIT ?")
                 values.append(offset + limit + 1)
@@ -3688,6 +3734,8 @@ class RetrievalCore:
                         if item["payload"].get("schema") != FACT_SCHEMA:
                             gaps.append(f"precomputed/{shard['shard_id']}: unsupported fact schema")
                             continue
+                        if path is not None and query_set == "threat_boundaries":
+                            self._focus_boundary(item, json.loads(row["payload_json"]).get("result"), path)
                         item["shard_id"] = shard.get("shard_id", "default")
                         found.append(item)
                     areas = list(database.execute("SELECT area, status, gap FROM coverage ORDER BY area"))
@@ -4388,12 +4436,27 @@ class RetrievalCore:
                 if not shards:
                     gaps.append(f"precomputed query set {query_set} is unavailable")
                 for shard_id, shard, database in opened_shards:
-                    clauses = ["e.kind='precomputed_fact'",
-                               "(e.identity > ? OR (e.identity = ? AND ? > ?))"]
-                    values: list[Any] = [position[0], position[0], shard_id, position[1]]
+                    sort_key, sort_values = "e.identity", []
+                    if tool_name == "query_threat_boundaries" and parameters.get("path") is not None:
+                        # Most specific first: boundaries whose own evidence is in the file, then the ones that
+                        # cover the fewest files. A record made before evidence_paths existed ranks as "not".
+                        sort_key = (
+                            "printf('%d:%010d:%s', NOT EXISTS (SELECT 1 FROM "
+                            "json_each(e.payload_json, '$.result.evidence_paths') WHERE value = ?), "
+                            "COALESCE(json_extract(e.payload_json, '$.result.source_path_count'), "
+                            "json_array_length(e.payload_json, '$.result.source_paths'), 0), e.identity)")
+                        sort_values = [parameters["path"]]
+                    clauses = ["e.kind='precomputed_fact'"]
+                    values: list[Any] = []
                     if subject is not None:
-                        clauses.append("(json_extract(e.payload_json, '$.subject_identity') = ? OR e.identity = ?)")
+                        matches = "json_extract(e.payload_json, '$.subject_identity') = ? OR e.identity = ?"
                         values.extend((subject, subject))
+                        if tool_name == "query_threat_boundaries":
+                            # A boundary names one subject but is linked to each component and file it covers.
+                            matches += (" OR EXISTS (SELECT 1 FROM relations r WHERE r.source_id = e.identity "
+                                        "AND r.kind = ? AND r.target_id = ?)")
+                            values.extend((RelationKind.DERIVED_FROM.value, subject))
+                        clauses.append(f"({matches})")
                     if path is not None:
                         clauses.append("COALESCE(l.path, json_extract(e.payload_json, '$.subject_path')) = ?")
                         values.append(path)
@@ -4409,13 +4472,17 @@ class RetrievalCore:
                                 "(json_extract(e.payload_json, '$.subject_path') = ? OR EXISTS "
                                 "(SELECT 1 FROM json_each(e.payload_json, '$.result.source_paths') WHERE value = ?))")
                             values.extend((parameters["path"], parameters["path"]))
+                    if position != ["", ""]:
+                        clauses.append("(sort_key > ? OR (sort_key = ? AND ? > ?))")
+                        values.extend((position[0], position[0], shard_id, position[1]))
                     rows = iter(database.execute(
-                        "SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity WHERE "
-                        + " AND ".join(clauses) + " ORDER BY e.identity LIMIT ?",
-                        [*values, self.limits.max_results + 1]))
+                        f"SELECT e.*, l.*, {sort_key} AS sort_key FROM entities e "
+                        "LEFT JOIN locations l ON l.entity_id=e.identity WHERE "
+                        + " AND ".join(clauses) + " ORDER BY sort_key LIMIT ?",
+                        [*sort_values, *values, self.limits.max_results + 1]))
                     row = next(rows, None)
                     if row is not None:
-                        heapq.heappush(pending, (row["identity"], shard_id, row, rows))
+                        heapq.heappush(pending, (row["sort_key"], shard_id, row, rows))
                     gaps.extend(
                         f"precomputed/{shard_id}: {r['area']}: {r['status']}: {r['gap']}"
                         for r in database.execute(
@@ -4425,7 +4492,7 @@ class RetrievalCore:
                     gaps.extend(f"precomputed/{shard_id}: {g}" for g in shard.get("gaps", ()))
                 while pending and scanned < self.limits.max_results and len(found) < limit:
                     self._check_deadline(deadline)
-                    identity, shard_id, row, rows = heapq.heappop(pending)
+                    row_key, shard_id, row, rows = heapq.heappop(pending)
                     scanned += 1
                     payload = json.loads(row["payload_json"])
                     result_obj = payload.get("result") if isinstance(payload.get("result"), Mapping) else {}
@@ -4433,16 +4500,18 @@ class RetrievalCore:
                     self._check_deadline(deadline)
                     if matches:
                         item = self._entity(row, "precomputed")
+                        if tool_name == "query_threat_boundaries":
+                            self._focus_boundary(item, result_obj, parameters.get("path"))
                         item["shard_id"] = shard_id
                         found.append(item)
                         page_cursors.append(self._cursor(offset + len(found), request_hash,
-                                                         position=[identity, shard_id]))
+                                                         position=[row_key, shard_id]))
                     else:
                         page_cursors[-1] = self._cursor(offset + len(found), request_hash,
-                                                       position=[identity, shard_id])
+                                                       position=[row_key, shard_id])
                     following = next(rows, None)
                     if following is not None:
-                        heapq.heappush(pending, (following["identity"], shard_id, following, rows))
+                        heapq.heappush(pending, (following["sort_key"], shard_id, following, rows))
             scan_truncated = bool(pending) and scanned == self.limits.max_results and len(found) < limit
             if scan_truncated:
                 gaps.append(f"precomputed candidate scan bound of {self.limits.max_results} reached; "

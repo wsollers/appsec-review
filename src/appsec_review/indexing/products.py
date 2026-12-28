@@ -26,7 +26,9 @@ from appsec_review.indexing.links import (
     LinkContext,
 )
 from appsec_review.indexing.store import ShardSet, digest
-from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity, RelationKind, RelationRecord
+from appsec_review.retrieval.model import (
+    EntityKind, EntityRecord, LogicalIdentity, RelationKind, RelationRecord, normalize_relative_path,
+)
 from appsec_review.retrieval.precomputed import QUERY_SETS, RETIRED_GRAPH_SETS
 from appsec_review.storage import file_sha256
 
@@ -380,7 +382,7 @@ def _build_build_provenance(context: ProductContext, selected: tuple[Mapping[str
                     "link_input_count": len(links_into.get(identity, ())),
                     "observations": observations[:8], "observation_count": len(observations)})
         derived.entities.append(fact_record)
-        for target in (*sources[:20], *observations[:8]):
+        for target in (*sources[:20], *observations):
             derived.relations.append(RelationRecord(RelationKind.DERIVED_FROM, fact_record.identity.value, target,
                                                     True, 1.0, None, {"query_set": name}))
     for gap in _coverage_gaps(shards, link_shards, 5):
@@ -1057,7 +1059,7 @@ def _build_dependency_advisories(context: ProductContext, selected: tuple[Mappin
                         "observation_count": len(set(entry["observations"])), "intelligence": intelligence,
                         **reference})
             derived.entities.append(record_fact)
-            for observation in sorted(set(entry["observations"]))[:8]:
+            for observation in sorted(set(entry["observations"])):
                 derived.relations.append(RelationRecord(RelationKind.DERIVED_FROM, record_fact.identity.value,
                                                         observation, True, 1.0, None, {"query_set": name}))
     finally:
@@ -1166,7 +1168,7 @@ def _build_reference_intelligence(context: ProductContext, selected: tuple[Mappi
                         "observations": observations[:8], "tools": sorted(entry["tools"])[:10],
                         "rules": sorted(entry["rules"])[:10]})
             derived.entities.append(record_fact)
-            for observation in observations[:8]:
+            for observation in observations:
                 derived.relations.append(RelationRecord(RelationKind.DERIVED_FROM, record_fact.identity.value,
                                                         observation, True, 1.0, None, {"query_set": name}))
     finally:
@@ -1437,7 +1439,7 @@ def _build_history_context(context: ProductContext, selected: tuple[Mapping[str,
                         "source_file": link["target_id"], "exact": link["exact"],
                         "mapping_method": link["payload"].get("mapping_method")}})
         derived.entities.append(record_fact)
-        for target in sorted(set(entry["records"]))[:12]:
+        for target in sorted(set(entry["records"])):
             derived.relations.append(RelationRecord(RelationKind.DERIVED_FROM, record_fact.identity.value, target,
                                                     True, 1.0, None, {"query_set": name}))
     if len(candidates) > context.max_facts:
@@ -1898,6 +1900,13 @@ def _str_items(value: Any) -> tuple[str, ...]:
     return ()
 
 
+# File, component and document membership is a lookup key, so it is kept whole up to this safety limit; the
+# retrieval layer shortens what it shows. The other boundary details are samples with their own counts.
+_BOUNDARY_MEMBER_LIMIT = 10_000
+_BOUNDARY_LINK_LIMIT = 10_000
+_BOUNDARY_TEXT_PATHS = 32
+
+
 def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[str, Any], ...]) -> Derived:
     """Index generated DFD/threat-model trust boundaries, cross-boundary flows, entry points, and threats."""
     name = "threat_boundaries"
@@ -1961,6 +1970,7 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                 "cross_boundary_flows": [],
                 "threats": [],
                 "source_paths": set(),
+                "evidence_paths": set(),
                 "source_identities": set(),
                 "evidence_refs": set(),
                 "citations": {},
@@ -1976,11 +1986,13 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                 entry["trust_level"] = trust_level[:64]
         return entry
 
-    def _record_source_path(raw_path: Any, file_sha: Any, bucket: dict[str, Any]) -> None:
-        if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path:
+    def _record_source_path(raw_path: Any, file_sha: Any, bucket: dict[str, Any], *, direct: bool) -> None:
+        if not isinstance(raw_path, str) or not raw_path:
             return
-        norm = raw_path.replace("\\", "/").lstrip("./")
-        if not norm or norm.startswith("/") or ".." in norm.split("/"):
+        try:
+            norm = normalize_relative_path(re.sub(r"^(?:\.?/)+", "", raw_path.replace("\\", "/")))
+        except ValueError:
+            derived.count("unusable_boundary_source_paths")
             return
         if context.source_dispositions.configured and (
             context.source_dispositions.classify(norm) != FIRST_PARTY
@@ -1988,12 +2000,15 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             derived.count("excluded_non_first_party_boundary_sources")
             return
         bucket["source_paths"].add(norm)
+        if direct:
+            bucket["evidence_paths"].add(norm)
         if isinstance(file_sha, str) and re.fullmatch(r"[0-9a-f]{64}", file_sha):
             source = sources_by_location.get((norm, file_sha))
             if source:
                 bucket["source_identities"].add(source)
 
-    def _collect_evidence(items: Any, bucket: dict[str, Any]) -> None:
+    def _collect_evidence(items: Any, bucket: dict[str, Any], *, direct: bool = True) -> None:
+        """``direct`` evidence is about the boundary itself, not about an element that merely belongs to it."""
         if not isinstance(items, (list, tuple)):
             return
         for raw_item in items:
@@ -2053,11 +2068,12 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                                           int(match[4]) if match[4] else None, int(match[5]) if match[5] else None)
                     except ValueError:
                         continue
-                    _record_source_path(span.path, span.file_sha256, bucket)
+                    _record_source_path(span.path, span.file_sha256, bucket, direct=direct)
                 elif isinstance(item.get("path"), str) and item.get("path"):
-                    _record_source_path(item.get("path"), item.get("file_sha256") or item.get("content_sha256"), bucket)
+                    _record_source_path(item.get("path"), item.get("file_sha256") or item.get("content_sha256"),
+                                        bucket, direct=direct)
                 elif location is not None and location.get("path") and location.get("file_sha256"):
-                    _record_source_path(location["path"], location["file_sha256"], bucket)
+                    _record_source_path(location["path"], location["file_sha256"], bucket, direct=direct)
 
     def _attach_element(elem_id: str, bucket: dict[str, Any], *, include_member: bool) -> None:
         if include_member:
@@ -2077,8 +2093,8 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             *_str_items(attrs.get("source_modules")),
             *_str_items(attrs.get("path")),
         ):
-            _record_source_path(src_p, None, bucket)
-        _collect_evidence(elem.get("evidence"), bucket)
+            _record_source_path(src_p, None, bucket, direct=False)
+        _collect_evidence(elem.get("evidence"), bucket, direct=False)
 
     def _retain(bucket: dict[str, Any], field: str, key: str, item: dict[str, Any]) -> None:
         seen = bucket["seen_details"][field]
@@ -2319,7 +2335,8 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             for pid in _str_items(threat.get("piece_ids") or threat.get("piece_id")):
                 inferred_t_bids.update(piece_to_boundaries.get(pid, ()))
             if not inferred_t_bids and isinstance(threat.get("evidence"), (list, tuple)):
-                probe = {"source_paths": set(), "source_identities": set(), "evidence_refs": set(),
+                probe = {"source_paths": set(), "evidence_paths": set(), "source_identities": set(),
+                         "evidence_refs": set(),
                          "citations": {}, "projection_gaps": set(), "component_ids": set()}
                 _collect_evidence(threat.get("evidence"), probe)
                 for sid in probe["source_identities"]:
@@ -2386,6 +2403,7 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             b_entry["doc_identities"].add(row["identity"])
             if isinstance(loc_path, str):
                 b_entry["source_paths"].add(loc_path)
+                b_entry["evidence_paths"].add(loc_path)
         elif kind == "threat_model" and subtype == "threat":
             for bid in fields.get("boundaries") or ():
                 if isinstance(bid, str) and bid:
@@ -2399,6 +2417,7 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                     })
                     if isinstance(loc_path, str):
                         b_entry["source_paths"].add(loc_path)
+                        b_entry["evidence_paths"].add(loc_path)
 
     upstream = _upstream(selected)
     model_pin = []
@@ -2410,21 +2429,27 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
     ordered_ids = sorted(boundaries)
     for bid in ordered_ids[:context.max_facts]:
         b_entry = boundaries[bid]
-        comp_ids = sorted(b_entry["component_ids"])[:16]
-        src_paths = sorted(b_entry["source_paths"])[:16]
+        comp_ids = sorted(b_entry["component_ids"])[:_BOUNDARY_MEMBER_LIMIT]
+        # At the safety limit the files the boundary's own evidence names are the ones to keep.
+        src_paths = sorted(sorted(b_entry["source_paths"], key=lambda path: (path not in b_entry["evidence_paths"], path))
+                           [:_BOUNDARY_MEMBER_LIMIT])
+        ev_paths = sorted(b_entry["evidence_paths"])[:_BOUNDARY_MEMBER_LIMIT]
         ev_refs = sorted(b_entry["evidence_refs"])[:24]
-        doc_ids = sorted(b_entry["doc_identities"])[:16]
+        doc_ids = sorted(b_entry["doc_identities"])[:_BOUNDARY_MEMBER_LIMIT]
         subj_id = next((components_by_native[cid] for cid in comp_ids if cid in components_by_native), None)
         if subj_id is None:
             subj_id = min(b_entry["source_identities"], default=None)
         if subj_id is None and doc_ids:
             subj_id = doc_ids[0]
-        subj_path = src_paths[0] if src_paths else None
+        subj_path = next(iter(ev_paths or src_paths), None)
+        text_paths = list(dict.fromkeys((*ev_paths, *src_paths)))
+        text_omitted = max(0, len(b_entry["source_paths"]) - _BOUNDARY_TEXT_PATHS)
         row_gaps: list[str] = sorted(b_entry["projection_gaps"])
         for gap in row_gaps:
             derived.gap(f"{bid}: {gap}")
-        for field, bound in (("element_ids", 32), ("component_ids", 16), ("source_paths", 16),
-                             ("evidence_refs", 24), ("doc_identities", 16), ("entry_points", 16),
+        for field, bound in (("element_ids", 32), ("component_ids", _BOUNDARY_MEMBER_LIMIT),
+                             ("source_paths", _BOUNDARY_MEMBER_LIMIT), ("evidence_refs", 24),
+                             ("doc_identities", _BOUNDARY_MEMBER_LIMIT), ("entry_points", 16),
                              ("cross_boundary_flows", 16), ("threats", 16)):
             total = len(b_entry["seen_details"].get(field, b_entry[field]))
             omitted = max(0, total - bound)
@@ -2442,8 +2467,9 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
             {"boundary_id": bid},
             name=f"boundary {bid} {b_entry['name']}"[:256],
             text=(f"threat boundary {bid} {b_entry['name']} {b_entry['trust_level']} "
-                  + " ".join(src_paths) + " "
-                  + " ".join(t["category"] for t in b_entry["threats"])),
+                  + " ".join(t["category"] for t in b_entry["threats"]) + " "
+                  + " ".join(text_paths[:_BOUNDARY_TEXT_PATHS])
+                  + (f" (+{text_omitted} more files)" if text_omitted else "")),
             subject_identity=subj_id,
             subject_path=subj_path,
             status="partial" if row_gaps else "complete",
@@ -2461,6 +2487,8 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
                 "element_ids": sorted(b_entry["element_ids"])[:32],
                 "component_ids": comp_ids,
                 "source_paths": src_paths,
+                "source_path_count": len(b_entry["source_paths"]),
+                "evidence_paths": ev_paths,
                 "entry_points": b_entry["entry_points"][:16],
                 "cross_boundary_flows": b_entry["cross_boundary_flows"][:16],
                 "threats": b_entry["threats"][:16],
@@ -2480,13 +2508,13 @@ def _build_threat_boundaries(context: ProductContext, selected: tuple[Mapping[st
         linked_targets.extend(doc_ids)
         linked_targets.extend(sorted(b_entry["citations"]))
         linked_targets = list(dict.fromkeys(linked_targets))
-        if len(linked_targets) > 16:
-            gap = f"truncated: {bid}: {len(linked_targets) - 16} boundary provenance links omitted"
+        if len(linked_targets) > _BOUNDARY_LINK_LIMIT:
+            gap = f"truncated: {bid}: {len(linked_targets) - _BOUNDARY_LINK_LIMIT} boundary provenance links omitted"
             derived.gap(gap)
             record_fact.payload["gaps"] = bounded_gaps([*record_fact.payload["gaps"], gap])
             record_fact.payload["coverage_status"] = "partial"
-            derived.count("omitted_provenance_links", len(linked_targets) - 16)
-        for target_id in linked_targets[:16]:
+            derived.count("omitted_provenance_links", len(linked_targets) - _BOUNDARY_LINK_LIMIT)
+        for target_id in linked_targets[:_BOUNDARY_LINK_LIMIT]:
             derived.relations.append(
                 RelationRecord(RelationKind.DERIVED_FROM, record_fact.identity.value, target_id,
                                True, 1.0, None, {
@@ -2713,24 +2741,24 @@ def _build_document_context(context: ProductContext, selected: tuple[Mapping[str
 
 
 PRODUCT_RULES: tuple[ProductRule, ...] = (
-    ProductRule("build_provenance", "build-provenance/1", _select_build_provenance, _build_build_provenance,
+    ProductRule("build_provenance", "build-provenance/2", _select_build_provenance, _build_build_provenance,
                 links=("representation",)),
     ProductRule("artifact_inventory", "artifact-inventory/1", _select_artifact_inventory, _build_artifact_inventory),
-    ProductRule("dependency_advisories", "dependency-advisories/4", _select_dependency_advisories,
+    ProductRule("dependency_advisories", "dependency-advisories/5", _select_dependency_advisories,
                 _build_dependency_advisories, links=("package_advisory",), feeds=REFERENCE_FEEDS),
     ProductRule("scanner_correlation", "scanner-correlation/2", _select_scanner_correlation,
                 _build_scanner_correlation),
     ProductRule("ci_trust", "ci-trust/1", _select_ci_trust, _build_ci_trust),
-    ProductRule("history_context", "history-context/1", _select_history_context, _build_history_context,
+    ProductRule("history_context", "history-context/2", _select_history_context, _build_history_context,
                 links=("history_code",)),
     ProductRule("control_evidence", "control-evidence/5", _select_control_evidence, _build_control_evidence,
                 owasp=True),
-    ProductRule("reference_intelligence", "reference-intelligence/2", _select_reference,
+    ProductRule("reference_intelligence", "reference-intelligence/3", _select_reference,
                 _build_reference_intelligence, feeds=("mitre",)),
     ProductRule("symbol_links", "symbol-links/1", _select_symbol_links, _build_symbol_links,
                 links=("symbol_syntax",)),
     ProductRule("document_context", "document-context/2", _select_document_context, _build_document_context),
-    ProductRule("threat_boundaries", "threat-boundaries/4", _select_threat_boundaries, _build_threat_boundaries,
+    ProductRule("threat_boundaries", "threat-boundaries/5", _select_threat_boundaries, _build_threat_boundaries,
                 threat_model=True),
 )
 assert tuple(rule.query_set for rule in PRODUCT_RULES) == FIRST_STAGE_SETS

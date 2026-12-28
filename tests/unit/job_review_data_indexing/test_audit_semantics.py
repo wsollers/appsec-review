@@ -278,6 +278,65 @@ def test_threat_nested_bounds_preserve_totals_and_qualify_omissions(tmp_path, co
     jsonschema.validate(result, json.loads((ROOT / "docs/schemas/indexing/threat-boundary-index.schema.json").read_text()))
 
 
+def test_every_file_of_a_boundary_finds_it_and_the_record_shown_stays_short(tmp_path):
+    files = [f"src/net/part{i:03}.c" for i in range(300)]
+    entry_file = "src/net/zz_listener.c"
+    state = {
+        "status": "accepted", "handoff_sha256": "b" * 64, "gaps": [],
+        "dfd": {
+            "elements": [{"id": "server", "kind": "process", "attributes": {
+                "source_paths": [path.replace("/", "\\") for path in (*files, entry_file)]}}],
+            "boundaries": [
+                {"id": "a-wide", "inside": ["server"]},
+                {"id": "z-network", "inside": ["server"], "evidence": [{"path": entry_file}]}],
+        },
+        "threat_model": {},
+    }
+    context = products.ProductContext(tmp_path, SNAPSHOT, ShardSet(tmp_path, ()), {}, {}, {}, 100, threat_model=state)
+    built = {row.payload["result"]["boundary_id"]: row
+             for row in products.product_rule("threat_boundaries").build(context, ()).entities
+             if "boundary_id" in row.payload["result"]}
+    network = built["z-network"].payload
+    assert network["result"]["source_paths"] == [*files, entry_file]
+    assert network["result"]["evidence_paths"] == [entry_file] and network["subject_path"] == entry_file
+    assert not any("source_paths" in gap for gap in network["gaps"])
+    assert "(+269 more files)" in built["z-network"].text and len(built["z-network"].text) < 1_500
+
+    core, _ = _core(tmp_path, results=[built[key].payload["result"] for key in ("a-wide", "z-network")])
+    schema = json.loads((ROOT / "docs/schemas/indexing/threat-boundary-index.schema.json").read_text())
+    for asked, order in ((entry_file, ["z-network", "a-wide"]), (files[200], None)):
+        rows = core.query_threat_boundaries(path=asked)["results"]
+        found = [row["payload"]["result"] for row in rows]
+        assert sorted(item["boundary_id"] for item in found) == ["a-wide", "z-network"]
+        assert order is None or [item["boundary_id"] for item in found] == order
+        for item in found:
+            assert item["source_paths"][0] == asked and len(item["source_paths"]) == 16
+            assert (item["source_path_count"], item["source_paths_omitted"]) == (301, 285)
+            jsonschema.validate(item, schema)
+        assert len(core.query_precomputed(query_set="threat_boundaries", path=asked)["results"]) == 2
+    shown = core.query_threat_boundaries(boundary_id="z-network")["results"][0]["payload"]["result"]
+    assert shown["source_paths"][0] == entry_file and shown["source_paths_omitted"] == 285
+
+
+def test_boundary_pages_follow_relevance_order_and_read_records_without_the_new_fields(tmp_path):
+    def record(name, extra, evidence=None):
+        paths = ["src/app.c", *(f"src/{name}{i}.c" for i in range(extra))]
+        added = {} if evidence is None else {"evidence_paths": evidence, "source_path_count": len(paths)}
+        return {"boundary_id": name, "source_paths": paths, **added}
+
+    core, _ = _core(tmp_path, shards=2, results=[
+        record("old-wide", 40), record("wide", 30, []), record("small", 2, ["src/small0.c"]),
+        record("named", 50, ["src/app.c"]), record("old-small", 1)])
+    seen, cursor = [], None
+    while True:
+        page = core.query_threat_boundaries(path="src/app.c", limit=1, cursor=cursor)
+        seen += [row["payload"]["result"]["boundary_id"] for row in page["results"]]
+        cursor = page["pagination"]["next_cursor"]
+        if cursor is None:
+            break
+    assert seen == ["named", "old-small", "small", "wide", "old-wide"]
+
+
 def test_canonical_threat_producer_flow_counts_survive_index_and_reader(tmp_path):
     from dataclasses import replace
     from appsec_review.threat_model.assemble import Assembly

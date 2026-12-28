@@ -385,13 +385,13 @@ admissibility, job topology and implementation plan.
 |---|---|---|---|
 | `build_provenance` | capture, plans, compiled and artifact indices | source/build action/compiler flags class/artifact chain | missing capture, non-replayable build, redacted exact argv |
 | `artifact_inventory` | build and artifact indices, SBOM | package/member/binary inventory by build unit | unrecognized format or truncated extraction |
-| `dependency_advisories` | SBOM, scanner output, pinned OSV, NVD, KEV and EPSS snapshots (`dependency-advisories/4`) | package/version→advisory matches with evidence and fix range; CVE ids from the advisory id or OSV aliases joined to NVD (CVSS, CWEs, description, status, dates), KEV (listed, date added, due date, ransomware use) and EPSS (score, percentile, date), each with its feed reference | per feed and per join: feed unavailable, identity mismatch, stale feed, rejected CVE, no CVE identity; uncertain package identity, missing version. Joins are bounded (4 CVEs per advisory); a failed join publishes `partial`, never a complete empty fact |
+| `dependency_advisories` | SBOM, scanner output, pinned OSV, NVD, KEV and EPSS snapshots (`dependency-advisories/5`) | package/version→advisory matches with evidence and fix range; CVE ids from the advisory id or OSV aliases joined to NVD (CVSS, CWEs, description, status, dates), KEV (listed, date added, due date, ransomware use) and EPSS (score, percentile, date), each with its feed reference | per feed and per join: feed unavailable, identity mismatch, stale feed, rejected CVE, no CVE identity; uncertain package identity, missing version. Joins are bounded (4 CVEs per advisory); a failed join publishes `partial`, never a complete empty fact |
 | `scanner_correlation` | SAST, artifact scanners, CodeQL, suppression and tags | deduplicated leads with independent supporting observations | conflicting locations or rules, unavailable scanners |
 | `ci_trust` | CI graph, build artifacts, deployment metadata | untrusted trigger→permission/secret/build/deploy paths | dynamic expression or external workflow |
 | `redacted_secret_exposure` | secret scanners and safe build/CI facts | location, sink and redacted fingerprint only | scanner unavailable; never return secret bytes |
 | `history_context` | Git, review/deployment data, SII and change context | bounded change/owner/fix/test context per file or symbol | missing VCS/review metadata or attribution |
 | `control_evidence` | Accepted OWASP assessment publication and typed original evidence | scoped control→evidence/disposition links with hash-pinned authority, counterevidence and dissent; indirect for every final predicate | assessment unavailable, qualification-only, unsupported procedure, unresolved evidence or validator gap |
-| `reference_intelligence` | pinned MITRE feed (`reference-intelligence/2`) | CWE identities of accepted observations joined to the pinned catalog with name and abstraction | feed freshness or identity mismatch; CAPEC/ATT&CK relationships not normalized |
+| `reference_intelligence` | pinned MITRE feed (`reference-intelligence/3`) | CWE identities of accepted observations joined to the pinned catalog with name and abstraction | feed freshness or identity mismatch; CAPEC/ATT&CK relationships not normalized |
 | `document_context` | accepted OpenAPI, Postman, unit-test, STRIDE and DFD records | exact method/route and trust-boundary groups with source identities | unsupported formats, unmatched declarations, bounded truncation; intent never proves enforcement |
 | `threat_boundaries` | admitted generated DFD/threat-model documents and target DFD/STRIDE records | bounded boundary, flow, entry-point and threat context with resolving source/citation identities | missing documents, unresolved citations, unassigned threats and counted detail omissions; not deployment or predicate proof |
 | `contract_enforcement` | future API/IDL contracts, handlers, validators | declaration→handler→enforcement chain | contract unavailable or declaration not enforced |
@@ -688,6 +688,13 @@ inference jobs never scan raw target trees:
   DFD trust boundaries, data flows, entrypoints, and threat-hypothesis pointers from
   `job_threat_model_generation`. A threat without a declared or resolved boundary remains a
   named `unassigned_threat` coverage gap; it is never attached to an arbitrary boundary.
+  Each record keeps every file, component and document that belongs to the boundary (up to 10,000 of
+  each, with a counted gap beyond that), so a path lookup finds the boundary from any of its files.
+  `evidence_paths` names the files that the boundary's own evidence points to. `RetrievalCore` shows
+  at most 16 of each list, the requested file first, and reports the rest in `source_paths_omitted`,
+  `component_ids_omitted` and `evidence_paths_omitted`. A path query lists the boundaries whose own
+  evidence is in that file first, then the ones that cover the fewest files. A record written before
+  these fields existed is still readable but holds only the 16 files it was built with.
 - `owasp-control-gaps.json` (`appsec-review/owasp-control-gap/1`): independently assessed
   `not_satisfied` control results from `job_owasp_control_assessment`, each with at least one
   re-resolved subject span and its full source/publication/content identity. Missing evidence

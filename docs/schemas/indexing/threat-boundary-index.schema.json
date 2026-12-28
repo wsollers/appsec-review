@@ -58,11 +58,39 @@
         "type": "string"
       }
     },
+    "component_ids_omitted": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Added by a query response that lists only some components."
+    },
     "source_paths": {
       "type": "array",
       "items": {
         "type": "string"
-      }
+      },
+      "description": "Every file of the boundary in the index; a query response lists some of them."
+    },
+    "source_path_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Number of files of the boundary before any limit."
+    },
+    "source_paths_omitted": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Added by a query response that lists only some files."
+    },
+    "evidence_paths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The source_paths named by evidence about the boundary itself, not only by an element inside it."
+    },
+    "evidence_paths_omitted": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Added by a query response that lists only some evidence files."
     },
     "entry_points": {
       "type": "array",

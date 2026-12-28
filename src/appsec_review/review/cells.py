@@ -2906,6 +2906,9 @@ def _grant_exploration_row(
         location = row.get("location") if isinstance(row.get("location"), Mapping) else {}
         subj = payload.get("subject_identity") or payload.get("subject")
         row_paths = {p for p in (location.get("path"), payload.get("subject_path"), payload.get("path")) if isinstance(p, str) and p}
+        if tool == "query_threat_boundaries" and isinstance(payload.get("result"), Mapping):
+            # A boundary covers many files; it is in scope through any of the ones it shows.
+            row_paths.update(p for p in payload["result"].get("source_paths") or () if isinstance(p, str))
         in_scope = (
             capability.entity_in_scope(identity)
             or (isinstance(subj, str) and (capability.entity_in_scope(subj) or subj in seen or subj in granted))
