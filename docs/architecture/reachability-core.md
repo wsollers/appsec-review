@@ -547,8 +547,10 @@ longer count for.
 
 Each of these has a `via` that names its source, such as
 `bin/server sha256 1111... (example-reader 1.0), candidate: address-taken functions of this type`. After the bracket comes
-`proven`, `candidate`, `reference`, `inlined copy` or `not in the binary`. If the export has a call from the same function to the
-same target, the export's call is kept and the binary's isn't added.
+`proven`, `candidate`, `reference`, `inlined copy` or `not in the binary`. The export's calls always stay. If the export
+has a call from the same function to the same target, the binary's isn't added when the export's is certain or in the same
+place, or when the binary has only a reference and the export takes the address there. Otherwise both stay, and a question to a
+model about the pair names both.
 
 A `binary_call` is possible, never certain, also if it is `proven`. A path has one only if no path of the same strength does
 without, and `binary_edges` in the answer counts them. `callers_known_from` cites the evidence that lifted the

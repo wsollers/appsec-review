@@ -319,6 +319,24 @@ def test_only_pointer_and_virtual_calls_can_be_closed(program, kind):
     assert program.pair("helper", "second")["result"] == "unknown"
 
 
+@pytest.mark.parametrize(("kind", "line", "added"), [
+    ("direct", 8, 0), ("function_pointer", 9, 0), ("function_pointer", 8, 1), ("virtual", 9, 0), ("virtual", 8, 1),
+    ("address_taken", 9, 1), ("callback", 9, 1)])
+def test_a_call_of_the_binary_stays_beside_a_possible_call_in_another_place(program, kind, line, added):
+    """An answer about the source's call says nothing about the other one."""
+    calls = [row("parse", target, kind, line) for target in ("helper", "idle")]
+    found = program.load((ONE, [call_targets("parse", ["helper"], line=9, complete=False)]), calls=calls)
+    assert found["edges_added"] == added
+
+
+@pytest.mark.parametrize(("kind", "added"), [("direct", 0), ("address_taken", 0), ("callback", 0), ("function_pointer", 1), ("virtual", 1)])
+def test_a_reference_of_the_binary_is_dropped_if_the_source_explains_it(program, kind, added):
+    """A call through a pointer or a vtable is no reference to the function that it runs."""
+    calls = [row("parse", target, kind) for target in ("helper", "idle")]
+    found = program.load((ONE, [no_other_callers("helper", ["parse"])]), calls=calls)
+    assert found["edges_added"] == added
+
+
 def test_a_row_about_no_open_call_only_adds_calls(program):
     found = program.load((ONE, [call_targets("parse", ["first"], line=8), call_targets("parse", ["first"], path="src/none.cpp"),
                                 call_targets("nobody", ["first"])]))

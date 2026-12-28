@@ -501,6 +501,42 @@ def test_a_possible_call_is_asked_about_with_its_target(tmp_path):
     assert finding["address_taken_at"] == [{"path": "table.cpp", "line": 7}] and finding["line"] == 5
 
 
+@pytest.mark.parametrize(("path", "line"), [("reader.cpp", 7), ("", 0), ("other.h", 7)])
+def test_a_question_names_the_call_that_only_the_compiled_program_shows(tmp_path, path, line):
+    """The reader takes the handler's address on line 5. A no must also be about the call that the binary has, and doesn't
+    count if the reader's source can't show it: neither for this step nor for the handler as a whole."""
+    store = tmp_path / "a.sqlite"
+    with Builder(store, build="server", producer="test") as builder:
+        builder.add_functions([Function(key, key, f"{key}.cpp", 1, 9, True, False) for key in ("main", "reader", "handler")])
+        builder.add_edges([Edge("main", "reader", "direct_call", "main.cpp", 5), Edge("reader", "handler", "address_taken", "reader.cpp", 5),
+                           Edge("reader", "handler", "binary_call", path, line)])
+        builder.add_roots((MAIN, READER))
+        builder.finish(complete=True)
+    model = Model(lambda *_: "no")
+    decisions, _ = judge(store, model, "handler")
+    finding = model.requests[0].task_input["findings"][0]
+    place = "line 7" if path == "reader.cpp" else "an unknown place"
+    assert (finding["line"], finding["step"]) == (5, "the target's address is taken here; the compiled program also has a call or "
+                                                     f"a reference that may run the target, at {place}")
+    assert states(decisions)["handler"] == (ASIDE if path == "reader.cpp" else KEPT)
+    assert set(model.asked) == {("call", "handler")}
+
+
+@pytest.mark.parametrize("line", [7, 0])
+def test_a_no_about_a_function_counts_only_if_the_source_shows_the_call_of_the_binary(tmp_path, line):
+    """The first question stays open, so the function as a whole is asked about."""
+    edges = [("main", "reader", "direct_call"), ("reader", "handler", "binary_call")]
+    with Builder(tmp_path / "a.sqlite", build="server", producer="test") as builder:
+        builder.add_functions([Function(key, key, f"{key}.cpp", 1, 9, True, False) for key in ("main", "reader", "handler")])
+        builder.add_edges([Edge(*edge, f"{edge[0]}.cpp" if line else "", line) for edge in edges])
+        builder.add_roots((MAIN, READER))
+        builder.finish(complete=True)
+    model = Model(lambda question, _look: "cannot_tell" if question[0] == "call" else "no")
+    decisions, _ = judge(tmp_path / "a.sqlite", model, "handler")
+    assert states(decisions)["handler"] == (ASIDE if line else KEPT)
+    assert (("item", "handler") in model.asked) == bool(line)
+
+
 def test_the_registered_guidance_loads_and_its_answer_format_is_the_schema(tmp_path):
     model = Model(lambda *_: "yes")
     judge(build(tmp_path / "a.sqlite"), model, "parse0")

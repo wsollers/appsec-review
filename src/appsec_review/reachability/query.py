@@ -82,7 +82,7 @@ class View:
             "SELECT p.path,u.line FROM unresolved u JOIN files p ON p.id=u.file WHERE u.function=? AND u.short<>'' AND "
             "(u.short=? OR (u.short GLOB '~*' AND ? GLOB '~*')) ORDER BY u.short<>?,p.path,u.line LIMIT 1",
             (source, short, short, short)).fetchone()
-        return self.program.set_edge(source, target) if row is None else {
+        return next(self.program.set_edges(source, target), None) if row is None else {
             "edge": "call_by_name", "certain": False, "via": None, "call_path": row[0] or None, "call_line": row[1] or None}
 
     def _step(self, source: int, target: int) -> Answer:

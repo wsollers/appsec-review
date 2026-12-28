@@ -43,6 +43,7 @@ BINARY = CODES["binary_call"]
 BY_SITE = len(KINDS)
 _STAGED = {**CODES, "virtual_call_by_site": BY_SITE}
 _HANDS_BACK = frozenset(range(1, CODES["thread_start"]))  # certain calls whose caller gets what the function returns
+_CALLED = frozenset((CODES["virtual_call"], CODES["pointer_call"]))
 # What a binary refers to wherever it has the code of the caller.
 _REFERRED = frozenset(CODES[kind] for kind in ("direct_call", "constructor_call", "destructor_call", "import_call", "thread_start",
                                                "callback", "address_taken"))
@@ -628,14 +629,24 @@ def _by_site(edges: list[tuple[int, ...]]) -> list[tuple[int, ...]]:
 
 
 def _beside_source(edges: list[tuple[int, ...]], compared: FromBinaries) -> list[tuple[int, ...]]:
-    """Without the calls of a binary that the source has too, in whatever way."""
+    """Without the calls of a binary that the first call of the source to the same function covers: that is the one which
+    answers and questions show."""
     referring = compared.references | compared.copies
     listed = {edge[1] for edge in edges if edge[0] == BINARY and edge[4] in referring}
-    source = {edge[1] for edge in edges if edge[0] not in (RETURNED, RETURNED_POSSIBLE, BINARY)}
-    for kind, target, *_ in edges:
-        if kind in _REFERRED and target not in listed:
-            compared.doubted[target] = 1
-    return [edge for edge in edges if edge[0] != BINARY or edge[1] not in source]
+    source: dict[int, tuple[int, ...]] = {}
+    for edge in edges:
+        if edge[0] not in (RETURNED, RETURNED_POSSIBLE, BINARY):
+            source.setdefault(edge[1], edge)
+        if edge[0] in _REFERRED and edge[1] not in listed:
+            compared.doubted[edge[1]] = 1
+
+    def covered(target: int, file: int, line: int, via: int) -> bool:
+        kind, _, *place, _ = source.get(target, (BINARY, 0, 0, 0, 0))
+        if kind < FIRST_POSSIBLE:
+            return True
+        return bool(line) and place == [file, line] if kind in _CALLED else kind != BINARY and via in compared.references
+
+    return [edge for edge in edges if edge[0] != BINARY or not covered(*edge[1:])]
 
 
 def content_hash(store: sqlite3.Connection, meta: dict[str, Any]) -> str:
@@ -719,14 +730,13 @@ class Program:
     def _set(self, number: int) -> frozenset[int]:
         return frozenset(numbers(self.store.execute("SELECT targets FROM target_sets WHERE id=?", (number,)).fetchone()[0]))
 
-    def set_edge(self, source: int, target: int) -> dict[str, Any] | None:
-        """The first call whose set of targets, listed from a binary, has the target."""
+    def set_edges(self, source: int, target: int) -> Iterator[dict[str, Any]]:
+        """The calls whose set of targets, listed from a binary, has the target."""
         for number, file, line, via in self.store.execute(
                 "SELECT target_set,file,line,via FROM set_calls WHERE function=? ORDER BY rowid", (source,)):
             if target in self.target_set(number):
-                return {"edge": KINDS[BINARY], "certain": False, "via": self.text("vias", "text", via),
-                        "call_path": self.text("files", "path", file) or None, "call_line": line or None}
-        return None
+                yield {"edge": KINDS[BINARY], "certain": False, "via": self.text("vias", "text", via),
+                       "call_path": self.text("files", "path", file) or None, "call_line": line or None}
 
     def by_key(self, key: str) -> int | None:
         row = self.store.execute("SELECT id FROM functions WHERE key=?", (key,)).fetchone()
@@ -771,8 +781,13 @@ class Program:
         return sorted((number, functions[outermost[place]][0][1]) for place, found in functions.items()
                       if place not in passed and outermost[place] in innermost for number, _ in found)
 
-    def edge(self, source: int, target: int, calls_only: bool = False) -> dict[str, Any] | None:
-        """The strongest edge between two functions."""
+    def binary_edges(self, source: int, target: int) -> list[dict[str, Any]]:
+        """The calls and references that a binary has, also beside one of the source."""
+        found = self.edge(source, target, binary=True)
+        return [*([found] if found else ()), *self.set_edges(source, target)]
+
+    def edge(self, source: int, target: int, calls_only: bool = False, binary: bool = False) -> dict[str, Any] | None:
+        """The strongest edge between two functions. ``binary``: only one that a binary added."""
         row = self.store.execute("SELECT certain,targets,kinds,sites FROM calls WHERE source=?", (source,)).fetchone()
         if row is None:
             return None
@@ -781,7 +796,7 @@ class Program:
         try:
             while True:
                 at = targets.index(target, at + 1)
-                if not calls_only or kinds[at] not in (RETURNED, RETURNED_POSSIBLE):
+                if kinds[at] == BINARY or not binary and (not calls_only or kinds[at] not in (RETURNED, RETURNED_POSSIBLE)):
                     break
         except ValueError:
             return None
