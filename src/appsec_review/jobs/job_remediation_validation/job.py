@@ -559,8 +559,10 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             apply_exact(patch, scratch / "patched", build.workspace_manifest, configured.bounds)
             baseline_manifest = manifest(scratch / "baseline", configured.bounds)
             patched_manifest = manifest(scratch / "patched", configured.bounds)
-        except (CopyDoesNotFit, WorkspaceLimit) as exc:
-            checks["build"] = _check("unavailable", str(exc))
+        except (CopyDoesNotFit, WorkspaceLimit, OSError) as exc:
+            # The disk can also be filled by something other than a copy while the files are written.
+            checks["build"] = _check("unavailable", str(exc) if not isinstance(exc, OSError) else (
+                f"the build workspace could not be copied: {type(exc).__name__}: {exc.strerror or exc}"))
             result.update(reason="build_unavailable_static_checks_only")
             return
         if (baseline_manifest != dict(build.workspace_manifest)

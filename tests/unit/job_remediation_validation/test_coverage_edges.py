@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import replace
+import errno
 import hashlib
 from pathlib import Path
 import shutil
@@ -658,22 +659,31 @@ def test_validate_patch_semantic_adapter_and_integrity_branches(tmp_path: Path, 
     # Room for one of the two copies only -> the build check is unavailable, the finished review stays
     accepted = env.builds.locate("native/src/parse.c").unit
     size = sum((accepted.workspace / name).stat().st_size for name in accepted.workspace_manifest)
-    with monkeypatch.context() as full_disk:
-        full_disk.setattr(buildctx.shutil, "disk_usage", lambda _path: SimpleNamespace(free=2 * size - 1))
-        res_wslim = build_job(
-            infer=support.Writer(semantic="supported"),
-            executor_factory=lambda _u, _p: support.Executor(),
-            builds_factory=lambda _r: env.builds,
-        ).execute(_val_ctx(env.root, support.validation_settings(), "att-wslim"))
-    sum_wslim = read_bound_json(env.root, res_wslim["outputs"]["acceptance.publish_handoff"]["artifact"])
-    refused = sum_wslim["items"][0]
-    assert (refused["status"], refused["reason"]) == (
-        Status.STATIC_CHECKED.value, "build_unavailable_static_checks_only")
-    checks = read_bound_json(env.root, refused["validation"])["checks"]
-    assert (checks["build"]["status"], checks["build"]["reason"]) == ("unavailable", (
-        f"not enough free disk space: the accepted workspace has {size} bytes, 2 copies of it are needed together, "
-        f"{2 * size - 1} bytes are free"))
-    assert checks["semantic_review"]["status"] == "analyst_supported"
+
+    def filled_meanwhile(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device", "/scratch/patched/parse.c")
+
+    for attempt, module, name, replacement, reason in (
+        ("att-wslim", buildctx.shutil, "disk_usage", lambda _path: SimpleNamespace(free=2 * size - 1),
+         f"not enough free disk space: the accepted workspace has {size} bytes, 2 copies of it are needed together, "
+         f"{2 * size - 1} bytes are free"),
+        ("att-filled", validation_job, "materialize", filled_meanwhile,
+         "the build workspace could not be copied: OSError: No space left on device"),
+    ):
+        with monkeypatch.context() as full_disk:
+            full_disk.setattr(module, name, replacement)
+            res_wslim = build_job(
+                infer=support.Writer(semantic="supported"),
+                executor_factory=lambda _u, _p: support.Executor(),
+                builds_factory=lambda _r: env.builds,
+            ).execute(_val_ctx(env.root, support.validation_settings(), attempt))
+        sum_wslim = read_bound_json(env.root, res_wslim["outputs"]["acceptance.publish_handoff"]["artifact"])
+        refused = sum_wslim["items"][0]
+        assert (refused["status"], refused["reason"]) == (
+            Status.STATIC_CHECKED.value, "build_unavailable_static_checks_only")
+        checks = read_bound_json(env.root, refused["validation"])["checks"]
+        assert (checks["build"]["status"], checks["build"]["reason"]) == ("unavailable", reason)
+        assert checks["semantic_review"]["status"] == "analyst_supported"
 
     # Mutating compiler -> IntegrityError
     res_mut = build_job(
