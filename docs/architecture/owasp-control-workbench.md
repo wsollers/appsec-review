@@ -468,6 +468,9 @@ actual guidance, contracts and limits. It hoists shared evidence/component conte
 and common procedure fields across each row's obligations, not all procedure text across rows.
 Oversized multi-row batches bisect recursively. An oversized singleton trims graph context,
 nonclassifying routing context, shared limitations and uncited evidence, in that order.
+A list of more than 12 coverage gaps enters a request as a count per reason, plus the few gaps on the lines of an
+asked function (`gap_counts.py`). The finding package and the row's published limitations keep every line. For
+Copilot requests this changes nothing: their wire form never carried the gap lists.
 Typed subjects/references remain; every trim or undispatched row records estimates, its limit
 and a gap. Recovery of omitted evidence uses only that part's admitted bounded expansion.
 Each part has its own turn/query budget and receipt; row completion and attempt counts do not

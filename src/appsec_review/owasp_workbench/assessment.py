@@ -69,6 +69,7 @@ from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, co
 from .control_groups import for_cheaper_model
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .first_pass import mark_set_aside, run_first_pass
+from .gap_counts import asked_places, with_condensed_gaps
 from .guidance import compose, pin_bundle
 from .obligations import CALLER_RULES, VERSION, procedure_for, subjects
 from .read_budget import (
@@ -2118,7 +2119,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 **retrieval, "duration_ms": max(0, int((time.monotonic() - query_started) * 1000)),
                 "truncated": bool(responses[-1].get("truncated"))})
         stopped = terminal in {"retrieval_budget", "execution_deadline"}
-        safe_responses = _clean(responses)
+        asked_about = asked_places(packages)
+        safe_responses = [with_condensed_gaps(answer, asked_about) for answer in _clean(responses)]
         evidence = safe_responses
         if not stopped and any("reference" in answer for answer in safe_responses):
             can_read_again = (not staged and turn + 2 < round_limit

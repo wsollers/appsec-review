@@ -24,6 +24,7 @@ from appsec_review.inference.request import ReviewModelRequest, review_prompt
 from appsec_review.storage import canonical_json
 
 from .call_context import keep_links
+from .gap_counts import asked_places, condensed, condensed_reason, with_condensed_gaps
 
 REQUEST_RULE = "appsec-review/owasp-request-assembly/2"
 # Package fields that hold batch-shared material and leave the row view.
@@ -86,6 +87,7 @@ def assemble(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         cid: _common([tuple(str(item) for item in pkg.get("limitations", ())) for pkg in group])
         for cid, group in packages_by_cid.items()
     }
+    asked = asked_places(packages)
 
     def _merge_component_records(group: Sequence[Mapping[str, Any]], field_name: str) -> list[Any]:
         seen: set[bytes] = set()
@@ -107,7 +109,7 @@ def assemble(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
                 **{key: component[key] for key in _SHARED_COMPONENT_KEYS if key in component},
                 "routing_context": _merge_component_records(group, "routing_context"),
                 "graph_context": _merge_component_records(group, "graph_context"),
-                "limitations": limitations_by_cid[cid],
+                "limitations": condensed(limitations_by_cid[cid], asked, prefix=f"{cid}: "),
             }
         manifest = without_location(package.get("retrieval_manifest"))
         if manifest is not None and manifest not in manifests:
@@ -118,7 +120,8 @@ def assemble(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             if not isinstance(identity, str) or not identity:
                 # Accepted records carry evidence_id; a record without one is keyed by its own content.
                 identity = "content:" + hashlib.sha256(canonical_json(record)).hexdigest()
-            evidence.setdefault(identity, record)
+            if identity not in evidence:
+                evidence[identity] = with_condensed_gaps(record, asked)
             if identity not in evidence_ids:
                 evidence_ids.append(identity)
         obligations = list(package.get("proof_obligations", ()))
@@ -132,10 +135,11 @@ def assemble(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             "component": {key: component[key] for key in _ROW_COMPONENT_KEYS if key in component},
             "evidence_ids": evidence_ids,
             "procedure": procedure,
-            "proof_obligations": [{key: value for key, value in item.items() if key not in procedure}
-                                  for item in obligations],
-            "limitations": [item for item in package.get("limitations", ())
-                            if str(item) not in limitations_by_cid[cid]],
+            "proof_obligations": [
+                {key: condensed_reason(value, asked) if key == "reason" and isinstance(value, str) else value
+                 for key, value in item.items() if key not in procedure} for item in obligations],
+            "limitations": condensed([item for item in package.get("limitations", ())
+                                      if str(item) not in limitations_by_cid[cid]], asked, prefix=f"{cid}: "),
         })
     view: dict[str, Any] = {
         "rule": REQUEST_RULE, "reading_rule": READING_RULE,
