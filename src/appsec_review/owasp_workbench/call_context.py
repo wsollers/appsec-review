@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 import json
+from pathlib import PurePosixPath
 import re
 import sqlite3
 from typing import Any
@@ -32,7 +33,7 @@ from appsec_review.retrieval.graph import _short_name
 from appsec_review.storage import canonical_json
 
 from . import c_subjects, request_code
-from .build_files import NOT_COMPILED
+from .build_files import HEADER_SUFFIXES, NOT_COMPILED
 from .obligations import CALLERS
 
 # Controls whose reviewed procedure asks for the callers of the asked function.
@@ -43,6 +44,7 @@ MAX_FUNCTIONS = 3  # per question
 MAX_CALLEES = 4  # per question
 NEAR_CALLERS, NEAR_CALLEES = 2, 3  # per question of any other control
 NEAR_BYTES = 6_000  # of each of the two, per question of any other control
+MAX_NEAR_FILES = 8  # per question, listed as readable without their source
 _NAME_ONLY = 3  # rank of a link that rests on the name alone
 MAX_BYTES = 16_000  # of their evidence records, per question
 _MAX_CALLS = 400  # calls of one function read from one index part
@@ -167,6 +169,8 @@ class CallContext:
         links: dict[str, dict[str, Any]] = {}
         unknown: dict[str, str] = {}
         added: dict[str, dict[str, Any]] = {}
+        near_files: dict[str, list[str]] = {}
+        paths: dict[str, str] = {}
         for item in package["proof_obligations"]:
             if not item.get("supported"):
                 continue
@@ -175,13 +179,15 @@ class CallContext:
             if primary is None:
                 continue
             found: list[Any] = []
+            absent: list[Any] = []
+            missing: list[Any] = []
             if not near or item.get("caller_dependence") == CALLERS:
                 found, missing = self._linked("caller", primary, component_id, near=near)
                 self._count(self._causes, missing, primary, (component_id, control))
                 if not found:
                     unknown[primary["evidence_id"]] = "; ".join(_UNKNOWN[name] for name, _ in missing)
             if not checks:
-                found = [*self._linked("callee", primary, component_id, near=True)[0], *found]
+                called, absent = self._linked("callee", primary, component_id, near=True)
             else:
                 called, absent = self._linked("callee", primary, component_id)
                 self._count(self._callee_causes, absent, primary, (component_id, control))
@@ -190,11 +196,17 @@ class CallContext:
                     reasons.append("called functions: " + "; ".join(_UNKNOWN_CALLEE[name] for name, _ in absent))
                 if reasons:
                     unknown[primary["evidence_id"]] = ". ".join(reasons)
-                found = [*called, *found]
-            for record, link in found:
+            if files := self._near_files(primary, component_id, [*missing, *absent]):
+                near_files[primary["evidence_id"]] = list(files)
+                paths.update(files)
+            for record, link in [*called, *found]:
                 links.setdefault(canonical_json(link).decode(), link)
                 if record["evidence_id"] not in records:
                     added[record["evidence_id"]] = record
+        if near_files:
+            package["near_files"] = near_files
+            package["expansion_paths"] = {**package.get("expansion_paths", {}), **paths}
+            package["expansion_identities"] = sorted({*package.get("expansion_identities", ()), *paths})
         if not links and not unknown:
             return
         rule = CHECK_RULE if checks else NEAR_RULE if any(
@@ -206,6 +218,35 @@ class CallContext:
         package["expansion_identities"] = sorted({
             *package.get("expansion_identities", ()),
             *(record["reference"]["source_identity"] for record in added.values())})
+
+    def _near_files(self, primary: Mapping[str, Any], component_id: str, missing: Iterable[Any]) -> dict[str, str]:
+        """Readable files around the asked function whose source is not sent: the header or source file that goes with
+        its own, then those of callers and called functions that were left out."""
+        self._start()
+        own = PurePosixPath(primary["reference"]["locator"]["path"])
+        header = own.suffix.lower() in HEADER_SUFFIXES
+        partners = [path for path in self._stems.get(own.stem.casefold(), ())
+                    if (path.suffix.lower() in HEADER_SUFFIXES) != header]
+        beside = [path for path in partners if path.parent == own.parent]
+        # The same name in another folder can be another unit, so it counts only while it is nearly unique.
+        apart = [path for path in partners if path.parent != own.parent]
+        named = sorted({item[0] for cause, functions in missing if cause in {"bound", "source"}
+                        for _, item in functions if item[0]})
+        files: dict[str, str] = {}
+        for path in (*beside, *(apart if len(apart) <= 2 else ()), *named):
+            file = self._files.get(_spelling(str(path)))
+            if file is not None and file.path != str(own) and len(files) < MAX_NEAR_FILES \
+                    and self._readable(file, component_id):
+                files[file.identity] = file.path
+        return files
+
+    def _readable(self, file: Any, component_id: str) -> bool:
+        resolver = self._resolver
+        try:
+            return bool(resolver._is_first_party(file.path)
+                        and resolver._component(resolver._entity(file.identity), component_id) == component_id)
+        except ValueError:
+            return False
 
     def gaps(self) -> dict[str, set[tuple[str, str]]]:
         """One counted gap per cause, with the components and controls it concerns."""
@@ -245,6 +286,10 @@ class CallContext:
                 database.set_progress_handler(lambda: int(core.clock() > self._deadline), 10_000)
                 opened.append(database)
         self._files = {_spelling(item.path): item for item in self._resolver.scope.source_files}
+        self._stems: dict[str, list[PurePosixPath]] = {}
+        for path in sorted(item.path for item in self._resolver.scope.source_files):
+            if (path := PurePosixPath(path)).suffix.lower() in c_subjects.SUFFIXES | HEADER_SUFFIXES:
+                self._stems.setdefault(path.stem.casefold(), []).append(path)
         self._records = {(item.get("component_id"), item["evidence_id"]): item for item in self._evidence
                          if item.get("evidence_id") and not c_subjects.only_apart(item)}
         # Files left out of the evidence can still hold callers; those keep their label.

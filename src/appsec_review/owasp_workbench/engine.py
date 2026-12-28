@@ -705,6 +705,11 @@ def _importance(binding: Mapping[str, Any], record: Mapping[str, Any]) -> int:
     return {0: 0, 1: 2}.get(called_function(record["source_subject"]["name"]), 3)
 
 
+def _paths(references: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    return {item["source_identity"]: item["locator"]["path"] for item in references
+            if (item.get("locator") or {}).get("path")}
+
+
 def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str, Any]],
                            controls: Sequence[Mapping[str, Any]],
                            classifications: Sequence[Mapping[str, Any]],
@@ -814,9 +819,10 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
                     continue
                 kept.append(item)
                 used += size
-            package["expansion_identities"] = sorted({
-                item["reference"]["source_identity"] for item in observations
-                if isinstance(item.get("reference"), Mapping) and item["reference"].get("source_identity")})
+            references = [item["reference"] for item in observations
+                          if isinstance(item.get("reference"), Mapping) and item["reference"].get("source_identity")]
+            package["expansion_identities"] = sorted({item["source_identity"] for item in references})
+            package["expansion_paths"] = _paths(references)
             dropped = len(observations) - len(kept)
             package["evidence_references"] = kept
             if dropped:

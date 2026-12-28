@@ -62,6 +62,7 @@ from .batching import (
     estimate_tokens,
     halve_part,
     plan_parts,
+    reading_order,
     trim,
 )
 from .call_context import exact_link
@@ -1329,7 +1330,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     allowed = {item["reference"]["source_identity"]: package["component"]["component_id"]
                for package in packages for item in package["evidence_references"]}
     for package in packages:
-        for identity in package.get("expansion_identities", ()):
+        for identity in reading_order(package):
             allowed.setdefault(identity, package["component"]["component_id"])
     queries = 0
     refunded = 0  # Reads that were not returned for lack of room; they may be asked again.

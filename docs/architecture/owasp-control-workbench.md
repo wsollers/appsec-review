@@ -452,7 +452,11 @@ Each package carries the evidence its obligations cite first, then other accepte
 component until a per-request byte budget (half the worker's `max_input_tokens`, four bytes per
 token, shared by the batch's packages); every accepted record of the component stays reachable
 through bounded expansion by identity (`expansion_identities`), and the omitted count is a package
-limitation. Before this a package repeated the whole component evidence set, so a 12-row C/C++ batch
+limitation. For C/C++ questions the list also has the header that goes with an asked source file (or the source file
+of an asked header) and the files of callers and called functions that were found but not sent, at most 8 files per
+question. A file of the same name in another folder counts only if there are at most two. A row lists its files in
+reading order: those of its questions, those around them, those of its other evidence, the rest. `expansion_paths`
+names the first 24 of each row, also in the compact wire form, where a file is otherwise only an alias. Before this a package repeated the whole component evidence set, so a 12-row C/C++ batch
 never fitted the input budget. The pinned guidance task names the obligation rule version while
 the bounded request carries the actual rows and subjects, keeping the composed prompt under its
 48 KiB bound. Packages pin both role bundles once; investigation verifies and loads those exact

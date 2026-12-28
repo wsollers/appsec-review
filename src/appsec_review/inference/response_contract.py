@@ -701,7 +701,7 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         invariants = (
             "Exact `(row_id, obligation_id)` bijection: `results` (or `assessments`/`questions`/`criteria` in staged mode) MUST cover every supported obligation in scope once and no unlisted IDs.",
             "Decisive evidence rule: `outcome == \"satisfied\"` requires non-empty `supporting` citing complete, unredacted, unambiguous (`decisive_allowed: true`) source evidence; `outcome == \"not_satisfied\"` requires non-empty `contradictory` citing `decisive_allowed: true` source evidence; `outcome == \"not_applicable\"` requires non-empty `supporting` showing what the named code does instead; otherwise use `\"cannot_verify\"`.",
-            "Cite only supplied/retrieved evidence aliases (`E1..Ek`) or complete accepted typed reference objects for that row, and request expansions only from `expansion_identities` (`X1..Xp`).",
+            "Cite only supplied/retrieved evidence aliases (`E1..Ek`) or complete accepted typed reference objects for that row, and request expansions only from `expansion_identities` (`X1..Xp`), whose files `expansion_paths` names.",
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 

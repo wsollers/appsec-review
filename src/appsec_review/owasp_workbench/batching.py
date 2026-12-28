@@ -29,7 +29,8 @@ from .request_code import called_function
 
 REQUEST_RULE = "appsec-review/owasp-request-assembly/2"
 # Package fields that hold batch-shared material and leave the row view.
-_HOISTED = frozenset({"routing_context", "graph_context", "limitations", "retrieval_manifest", "guidance",
+MAX_NAMED_FILES = 24  # of a row's expansion identities, the most useful first
+_HOISTED = frozenset({"expansion_identities", "expansion_paths", "near_files", "routing_context", "graph_context", "limitations", "retrieval_manifest", "guidance",
                       "evidence_references", "proof_obligations", "component", "looked_up"})
 # Per looked-up record the questions it is for, so that a split keeps the record with them.
 SLICED_WITH = "looked_up"
@@ -44,6 +45,7 @@ TRIM_TIERS = ("graph_context", "routing_context", "limitations", "looked_up_sour
               "uncited_evidence")
 READING_RULE = ("Each row cites its evidence by evidence_ids into `evidence`; its component context is under "
                 "`components`; the fields of a row's `procedure` apply to every one of its proof_obligations. "
+                "`expansion_paths` names the files of a row's expansion_identities, nearest to its questions first. "
                 "`trimmed` names material omitted for the input budget; it stays reachable only through the "
                 "retrieve action by identity.")
 
@@ -78,6 +80,20 @@ def _common(values: Sequence[Sequence[str]]) -> list[str]:
     return sorted(shared)
 
 
+def reading_order(package: Mapping[str, Any]) -> list[str]:
+    """The files a package may read: those of its questions, those around them, those of its context, the rest."""
+    listed = package.get("expansion_identities", ())
+    cited = {identity for item in package.get("proof_obligations", ()) for identity in item.get("evidence_ids", ())}
+    first, last = [], []
+    for record in package.get("evidence_references", ()):
+        identity = (record.get("reference") or {}).get("source_identity")
+        (first if record.get("evidence_id") in cited else last).append(identity)
+    near = [identity for primary, files in package.get("near_files", {}).items() if primary in cited
+            for identity in files]
+    known = set(listed)
+    return list(dict.fromkeys([*(item for item in (*first, *near, *last) if item in known), *listed]))
+
+
 def assemble(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """The worker's view of a batch: shared evidence, component context and procedures referenced by id."""
     evidence: dict[str, Any] = {}
@@ -92,6 +108,7 @@ def assemble(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         for cid, group in packages_by_cid.items()
     }
     asked = asked_places(packages)
+    paths: dict[str, str] = {}
 
     def _merge_component_records(group: Sequence[Mapping[str, Any]], field_name: str) -> list[Any]:
         seen: set[bytes] = set()
@@ -134,8 +151,15 @@ def assemble(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             encoded = {canonical_json(item[key]) for item in obligations if key in item}
             if obligations and len(encoded) == 1 and all(key in item for item in obligations):
                 procedure[key] = obligations[0][key]
+        files = reading_order(package)
+        named = {**{record["reference"]["source_identity"]: record["reference"]["locator"]["path"]
+                    for record in package.get("evidence_references", ())
+                    if ((record.get("reference") or {}).get("locator") or {}).get("path")
+                    and record["reference"].get("source_identity")}, **package.get("expansion_paths", {})}
+        paths.update({item: named[item] for item in files[:MAX_NAMED_FILES] if item in named})
         rows.append({
             **{key: value for key, value in package.items() if key not in _HOISTED},
+            **({"expansion_identities": files} if "expansion_identities" in package else {}),
             "component": {key: component[key] for key in _ROW_COMPONENT_KEYS if key in component},
             "evidence_ids": evidence_ids,
             "procedure": procedure,
@@ -149,6 +173,8 @@ def assemble(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "rule": REQUEST_RULE, "reading_rule": READING_RULE,
         "evidence": evidence, "components": components, "packages": rows,
     }
+    if paths:
+        view["expansion_paths"] = paths
     if manifests:
         view["retrieval_manifest"] = manifests[0] if len(manifests) == 1 else manifests
     return view

@@ -1004,6 +1004,10 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
             ev_status_by_id=ev_status_by_id,
         )
 
+        if paths := {codec.exp_to_alias[identity]: path for identity, path in (ti.get("expansion_paths") or {}).items()
+                     if identity in codec.exp_to_alias}:
+            ti["expansion_paths"] = paths
+
     # 4. Compact transcript (gathered evidence & staged products) using registered E-aliases!
     new_transcript: list[Any] = []
     for t_idx, turn_item in enumerate(prompt.get("transcript") or ()):

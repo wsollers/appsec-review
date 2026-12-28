@@ -232,6 +232,37 @@ def test_a_question_that_depends_on_the_callers_gets_them_too_within_smaller_bou
     assert any("1 caller(s) of 1 asked function(s) are over the bound" in reason for reason in provider.gaps())
 
 
+def _listed(view):
+    return [view["expansion_paths"].get(identity) for identity in view["packages"][0]["expansion_identities"]]
+
+
+def test_the_readable_files_name_the_header_and_the_callers_that_were_not_sent(world, monkeypatch):
+    monkeypatch.setitem(NEAR, "src/run.c", NEAR["src/run.c"].replace("system(line)", 'fopen(line, "r") != 0'))
+    for path in ("src/run.h", "src/other.h", "src/user.hpp"):
+        monkeypatch.setitem(NEAR, path, "int run(const char *line);\n")
+    package, _ = _near(world).package("V5.3.2", max_evidence_bytes=100_000)
+    # The caller and the called functions are sent, so only the header is new; the asked file comes first.
+    assert _listed(assemble((package,)))[:2] == ["src/run.c", "src/run.h"]
+    monkeypatch.setattr(call_context, "NEAR_BYTES", 1)
+    package, _ = _near(world).package("V5.3.2", max_evidence_bytes=100_000)
+    listed = _listed(assemble((package,)))
+    assert listed[:4] == ["src/run.c", "src/run.h", "src/parts.cpp", "src/user.cpp"]
+    assert "src/other.h" not in listed
+    wired = _wire(package)
+    alias = {path: name for name, path in wired["expansion_paths"].items()}
+    assert {alias["src/run.h"], alias["src/user.cpp"]} <= set(wired["packages"][0]["expansion_identities"])
+
+
+def test_a_header_of_the_same_name_elsewhere_is_listed_only_while_it_is_nearly_unique(world, monkeypatch):
+    monkeypatch.setitem(NEAR, "include/run.h", "int run(const char *line);\n")
+    package, _ = _near(world).package("V1.2.5")
+    assert "include/run.h" in _listed(assemble((package,)))
+    for folder in ("a", "b"):
+        monkeypatch.setitem(NEAR, f"{folder}/run.h", "int run(const char *line);\n")
+    package, _ = _near(world).package("V1.2.5")
+    assert not [path for path in _listed(assemble((package,))) if path and path.endswith("run.h")]
+
+
 def test_called_checks_and_callers_are_the_last_context_a_full_request_gives_up(world):
     package, _ = _near(world).package("V1.2.5")
     view = assemble((package,))
