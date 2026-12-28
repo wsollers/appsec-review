@@ -531,6 +531,9 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5312 | [Assess session controls in C# and Python code](#t-5312-assess-session-controls-in-c-and-python-code) | review | open |
 | T-5313 | [Ask the remaining controls of network services that are not HTTP](#t-5313-ask-the-remaining-controls-of-network-services-that-are-not-http) | review | open |
 | T-5314 | [Leave out control questions about functions the linker dropped](#t-5314-leave-out-control-questions-about-functions-the-linker-dropped) | evidence | open |
+| T-5315 | [Decide the CodeQL threat model for programs without remote input](#t-5315-decide-the-codeql-threat-model-for-programs-without-remote-input) | codeql | open |
+| T-5316 | [Count the source files in excluded directories](#t-5316-count-the-source-files-in-excluded-directories) | evidence | open |
+| T-5317 | [Analyze Java without a build when no build is usable](#t-5317-analyze-java-without-a-build-when-no-build-is-usable) | codeql | open |
 
 ## Active entries
 
@@ -7036,6 +7039,33 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Decode the link maps of the supported linkers into the functions each program discarded, and give them to the control assessment. Record questions about a function that every program of the reviewed builds discarded as not asked, with that reason. No lists of names.
 - **Done when:** a fixture with a decoded link map gets no question about a discarded function and a counted gap instead, an inlined function keeps its questions, and a run without link maps asks as before.
 - **Refs:** `src/appsec_review/jobs/job_post_build_security_assessment/assessment.py`, `src/appsec_review/owasp_workbench/build_files.py`, `docs/architecture/owasp-control-workbench.md`
+
+### T-5315 — Decide the CodeQL threat model for programs without remote input
+
+- **State:** open
+- **Area:** codeql
+- **Why:** The CodeQL queries run with the default threat model, where only remote input is a source. Command-line tools and desktop programs that pass their arguments, files or environment to a sink get no results, and no gap says so. A synthetic C# tree of 17 command-line programs gave 0 results, and 34 with `--threat-model local`.
+- **Scope:** Decide whether local input is a source for all projects, for selected ones, or not at all. Add the choice as a typed setting, record it with the query results, and include it in the query checkpoint identity.
+- **Done when:** the published results name the threat model that was used, and a fixture with a command-line injection gives a result when local input is on.
+- **Refs:** `src/appsec_review/codeql/runtime.py`, `src/appsec_review/config/codeql.py`, `docs/operations/codeql-analysis.md`
+
+### T-5316 — Count the source files in excluded directories
+
+- **State:** open
+- **Area:** evidence
+- **Why:** A directory that matches an exclusion pattern becomes one `configured_exclusions` entry without the number of files or their languages. The language census counts accepted files only, so a report reader can't see how much code of a language was left out.
+- **Scope:** Count the files per language in each excluded directory, within a limit, and show the totals with the pattern in the coverage part of the report. The exclusion rules stay the same.
+- **Done when:** a fixture with source files in an excluded directory gives the count per language and the reason in the catalog and in the report.
+- **Refs:** `src/appsec_review/jobs/cataloging.py`, `src/appsec_review/jobs/job_target_catalog/job.py`
+
+### T-5317 — Analyze Java without a build when no build is usable
+
+- **State:** open
+- **Area:** codeql
+- **Why:** Java files without a usable build get a gap and no CodeQL scope. CodeQL can also extract Java without a build, as C# now does.
+- **Scope:** Prove source-only Java extraction offline in the `java` build image, then add an explicit fallback like `csharp_source_fallback`. Kotlin has the same language family but no source-only extraction, so its files stay a gap.
+- **Done when:** a Java fixture without a build gives planted findings from a source-only scope without network, and Kotlin files are still named as not assessed.
+- **Refs:** `src/appsec_review/jobs/job_codeql_analysis/planning.py`, `src/appsec_review/codeql/source_only_runner.py`, `docs/operations/codeql-analysis.md`
 
 ## Legacy backlog
 

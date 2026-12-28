@@ -117,7 +117,7 @@ C# files that no usable build covers are put in one source-only scope: executor 
 
 The queries use CodeQL's default threat model, which covers remote input only. Input from the command line, files or
 the environment is not a source, for built and source-only scopes. A command-line tool can therefore have
-no results although it passes its arguments to a shell.
+no results although it passes its arguments to a shell ([T-5315](../TODO.md)).
 
 ## Runtime and checkpoints
 
