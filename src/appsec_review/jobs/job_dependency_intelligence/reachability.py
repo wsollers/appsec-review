@@ -1946,6 +1946,15 @@ def evaluate_sca_reachability(
             else:
                 unresolved_names_global.add(norm_tok)
 
+    names_by_case: dict[tuple[str, str], set[str]] = {}
+    for dep_eco, dep_name in deps_by_eco_name:
+        names_by_case.setdefault((dep_eco, _index_case(dep_name)), set()).add(dep_name)
+
+    def _dependency_name(ecosystem: str, name: str) -> str:
+        """The name as the dependency writes it, if only one dependency has it and only the case differs."""
+        spelled = names_by_case.get((ecosystem, _index_case(name)), set())
+        return next(iter(spelled)) if len(spelled) == 1 else name
+
     merged: dict[tuple[str, ...], dict[str, Any]] = {}
 
     def _merge_candidate(cand: Mapping[str, Any], dependency: Mapping[str, Any] | None = None) -> None:
@@ -1959,6 +1968,8 @@ def evaluate_sca_reachability(
             "name": pkg_name, "version": pkg_ver, "purl": cand.get("purl"),
             "ecosystem": cand.get("ecosystem"),
         })
+        if coordinate:
+            coordinate = (coordinate[0], _dependency_name(*coordinate[:2]), *coordinate[2:])
         matching_deps = list(deps_by_coordinate.get(coordinate, [])) if coordinate else []
         matched_coord = coordinate
         if coordinate and not matching_deps:
@@ -2153,7 +2164,7 @@ def evaluate_sca_reachability(
                     })
                     continue
             elif obs_eco is not None:
-                coord_pkg = purl_pkg_name or _coordinate_name(obs_eco, pkg_name)
+                coord_pkg = _dependency_name(obs_eco, purl_pkg_name or _coordinate_name(obs_eco, pkg_name))
                 candidates_in_eco = deps_by_eco_name.get((obs_eco, coord_pkg), [])
                 if candidates_in_eco:
                     saw_undetermined = False

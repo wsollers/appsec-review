@@ -49723,7 +49723,7 @@
     "src/appsec_review/jobs/job_dependency_intelligence/native_inference_runtime.py": "6ae3a3ed5d936dcad32df78c73cda25c44ca1840a6bd55f006d978a08665c5a5",
     "src/appsec_review/jobs/job_dependency_intelligence/native_sbom_contracts.py": "ca684b3780b342cdee5b1a83cf5840f09ff54a1e7ce6ce0f7b8b451ebf5b3ae4",
     "src/appsec_review/jobs/job_dependency_intelligence/package_versions.py": "1ad8b1ecc7c8893b7b67d4b461399b6298a4aa96bf24c12202f63492606cb692",
-    "src/appsec_review/jobs/job_dependency_intelligence/reachability.py": "c787ab0774bcf9c589f906587f3383afc604269ce480e1dba6606a41efafaf04",
+    "src/appsec_review/jobs/job_dependency_intelligence/reachability.py": "d4dd09009aa007e2f66c7e5de2c2dac6394594479ec20f7e59ccad252de7f73c",
     "src/appsec_review/jobs/job_dependency_intelligence/resolution.py": "f86b322d2aaef97a58bef5f43d32e5eafacd3bfddc84b0c4bdde85b562efe941",
     "src/appsec_review/jobs/job_dependency_intelligence/sbom.py": "f9dd74f7b55efa2aebd5e34bab216ac429be89df3ef5e5cf38f0bed2f96ab9ce",
     "src/appsec_review/jobs/job_dependency_intelligence/scorecard.py": "3850ac8dcc4cf4b730d4861a572d7b1e5e704a6395e0f798f1854ced2f43c0b0",

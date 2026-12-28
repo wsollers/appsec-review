@@ -1280,6 +1280,29 @@ def test_scanner_row_that_states_a_group_joins_only_the_package_of_that_group(tm
         assert f"sca_dependency_binding_unresolved:GHSA-aaaa-aaaa-aaaa:{stated}" in document["gaps"]
 
 
+@pytest.mark.parametrize("row", [
+    {"version": "1.0", "ecosystem": "Go"},
+    {"version": "1.0", "purl": "pkg:golang/example.org/team/codec@1.0"},
+    {"ecosystem": "Go", "fixed_versions": ["2.0"]},
+    {"purl": "pkg:golang/example.org/team/codec", "fixed_versions": ["2.0"]},
+])
+@pytest.mark.parametrize("names,expected", [
+    (["example.org/Team/codec"], {("example.org/Team/codec", ("dep-0",))}),
+    # Which of the two the row means is unknown, so it binds to neither.
+    (["example.org/Team/codec", "example.org/TEAM/codec"], {("example.org/team/codec", ())}),
+])
+def test_scanner_row_that_states_an_ecosystem_joins_the_one_name_that_differs_only_in_case(tmp_path, row, names,
+                                                                                          expected):
+    document = evaluate_sca_reachability(
+        source_fingerprint=SNAPSHOT, repository_root=ROOT, run_root=tmp_path / "run", target_root=None,
+        dependencies=[{"dependency_id": f"dep-{index}", "name": name, "version": "1.0", "ecosystem": "Go",
+                       "purl": f"pkg:golang/{name}@1.0"} for index, name in enumerate(names)],
+        scanner_advisories=[{"package": "example.org/team/codec", "scanner": "scan",
+                             "advisory": "GHSA-aaaa-aaaa-aaaa", **row}])
+    assert {(item["package_name"], tuple(item["dependency_ids"])) for item in document["advisories"]} == expected
+    assert any(gap.startswith("sca_dependency_binding_unresolved") for gap in document["gaps"]) == (len(names) > 1)
+
+
 def test_record_listing_two_cves_supports_both_and_joins_neither(tmp_path):
     both = {"id": "GHSA-aaaa-aaaa-aaaa", "aliases": ["CVE-2020-0001", "CVE-2020-0002"], **_severity("CRITICAL")}
     [alone] = _known(tmp_path / "a", [both])["advisories"]
