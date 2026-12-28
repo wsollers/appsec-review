@@ -687,11 +687,13 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
             package.setdefault("limitations", []).append(
                 f"package evidence bound omitted {omitted} accepted records; no obligations use omitted evidence")
         if assessment_mode == "assessment" and max_evidence_bytes is not None:
-            kept: list[dict[str, Any]] = []
-            used = 0
-            for item in observations:
+            # A question always keeps its own cited source; the byte bound only limits optional context.
+            # Requests are split later, per question, to fit the model's input (batching.plan_parts).
+            kept = list(primary_records)
+            used = sum(len(canonical_json(item)) for item in kept)
+            for item in prereq_records:
                 size = len(canonical_json(item))
-                if kept and used + size > max_evidence_bytes:
+                if used + size > max_evidence_bytes:
                     break
                 kept.append(item)
                 used += size

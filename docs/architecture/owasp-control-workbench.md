@@ -380,11 +380,18 @@ job refuses to start otherwise.
 actual guidance, contracts and limits. It hoists shared evidence/component context per request
 and common procedure fields across each row's obligations, not all procedure text across rows.
 Oversized multi-row batches bisect recursively. An oversized singleton trims graph context,
-nonclassifying routing context, shared limitations, uncited evidence and excerpts, in that order.
+nonclassifying routing context, shared limitations and uncited evidence, in that order.
 Typed subjects/references remain; every trim or undispatched row records estimates, its limit
 and a gap. Recovery of omitted evidence uses only that part's admitted bounded expansion.
 Each part has its own turn/query budget and receipt; row completion and attempt counts do not
 inherit an oversized sibling's result.
+
+A supported question is never sent without its own cited source. The per-package byte bound of
+`build_finding_packages` limits only linked caller/callee context, after the cited records, and no trim
+tier removes a cited excerpt. A row with too much source is split by question, and each part carries
+the records its own questions cite. If one question's source does not fit even alone, that question is
+not sent and its siblings are. The row gets a gap that counts and names the questions left out and says
+nothing is concluded about them; it reaches the job's gaps, and the row's completion stays `input_budget`.
 
 Typed references bind run, target, component, build/environment, accepted producer/index membership,
 content/file hashes, span and custody. The application re-resolves citations and binds them to the

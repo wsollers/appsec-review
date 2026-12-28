@@ -1563,7 +1563,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         nondispatch = []
         settings = parse_settings(unit.job.config.settings)
         # T-5013: half the tighter of worker/reviewer input budgets (4 bytes per token) is shared by the batch's
-        # packages' evidence; the obligations' own records come first and the rest stays reachable through expansion.
+        # packages' evidence. It bounds linked callers and callees only: a question's own cited source is always
+        # kept, and requests are split per question to fit. The rest stays reachable through expansion.
         input_bytes = min(
             int(unit.job.config.settings["model"]["max_input_tokens"]),
             int(unit.job.config.settings["models"][settings.reviewer_profile]["max_input_tokens"]),

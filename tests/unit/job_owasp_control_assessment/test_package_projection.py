@@ -59,3 +59,49 @@ def test_unsupported_indexed_file_cannot_starve_supported_subjects(accepted, set
     assert len(evidence) == 1
     assert evidence[0]["reference"]["locator"]["path"] == "z.py"
     assert any("max_discovery_files" in gap for gap in gaps)
+
+
+def _c_package(accepted, settings, source, control_id, **bounds):
+    fixture = accepted({"src/server.c": source}, languages={"src/server.c": "C"})
+    evidence, _ = component_evidence(fixture.resolver, "api", fixture.files, settings)
+    rule = next(item for item in PROCEDURES if item.control == control_id)
+    identity = f"ASVS:5.0.0:{control_id}"
+    row = {"row_id": "r", "target_id": fixture.scope.target_snapshot, "project_id": "project",
+           "component_id": "api", "standard": "ASVS", "version": "5.0.0", "profile": "L2",
+           "control_identity": identity, "control_id": control_id, "evidence_mode": "static_source",
+           "required_tools": []}
+    control = {"control_identity": identity, "family": "ASVS", "id": control_id, "version": "5.0.0",
+               "title": "control", "text": rule.control_text}
+    result, = build_finding_packages(
+        {"batch_id": "batch", "row_ids": ["r"], "required_tools": []}, [row], [control],
+        [{"component_id": "api", "roles": ["network_service"], "evidence": [],
+          "source_support": {"languages": ["c-cpp"]}}], evidence,
+        retrieval_manifest={}, assessment_mode="assessment", max_subjects=40, **bounds)
+    return result
+
+
+def test_the_byte_bound_never_separates_a_question_from_its_source(accepted, settings):
+    source = "".join(f"int run_{index}(const char *line) {{\n  /* {'x' * 400} */\n  return system(line);\n}}\n"
+                     for index in range(12))
+    unbounded = _c_package(accepted, settings, source, "V1.2.5")
+    bounded = _c_package(accepted, settings, source, "V1.2.5", max_evidence_bytes=1000)
+    supported = [item for item in bounded["proof_obligations"] if item["supported"]]
+    assert len(supported) == 12
+    assert {identity for item in supported for identity in item["evidence_ids"]} == {
+        item["evidence_id"] for item in bounded["evidence_references"]}
+    assert bounded["evidence_references"] == unbounded["evidence_references"]
+    assert not any("package evidence bounded" in note for note in bounded["limitations"])
+
+
+def test_the_byte_bound_still_limits_linked_context_and_says_so(accepted, settings):
+    helpers = "".join(f"int build_{index}(char *out) {{\n  /* {'y' * 400} */\n  out[0] = 0;\n  return 0;\n}}\n"
+                      for index in range(4))
+    calls = "".join(f"  build_{index}(cmd);\n" for index in range(4))
+    source = f"{helpers}int run(void) {{\n  char cmd[64];\n{calls}  return system(cmd);\n}}\n"
+    roomy = _c_package(accepted, settings, source, "V1.2.5", max_evidence_bytes=1_000_000)
+    question, = (item for item in roomy["proof_obligations"] if item["supported"])
+    assert len(roomy["evidence_references"]) == 5
+    tight = _c_package(accepted, settings, source, "V1.2.5", max_evidence_bytes=1)
+    assert [item["evidence_id"] for item in tight["evidence_references"]] == question["evidence_ids"]
+    assert any("4 accepted records are reachable only through expansion" in note for note in tight["limitations"])
+    assert set(tight["expansion_identities"]) == set(roomy["expansion_identities"])
