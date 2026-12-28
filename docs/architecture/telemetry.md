@@ -399,7 +399,8 @@ in-flight request is not zero work or completed coverage. Input-index retrieval,
 source/citation resolution, and model-requested expansion are separate counters; worker metrics carried into independent review
 are read once from the final report, not summed again from intermediate worker events.
 `OWASP_MODEL_REUSED` records verified reuse with no new dispatch, and
-`OWASP_RETRIEVAL_COMPLETED` distinguishes succeeded, denied, failed and budget-skipped requests.
+`OWASP_RETRIEVAL_COMPLETED` distinguishes succeeded, denied, failed and budget-skipped requests. A failed one
+also records what was asked for (`requested`) and the error text (`failure`), both redacted and at most 300 characters.
 
 The additive `review_flow` section retains control-evidence projection and package/lane publication
 milestones, manifest pins, and the latest cell disposition per attempt/cell. Cell metrics distinguish

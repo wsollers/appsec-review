@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -170,7 +171,8 @@ def test_owasp_denied_and_budgeted_retrievals_are_not_source_resolution(tmp_path
     assert args["resolver"].metrics["attempts"] == 0
 
 
-@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("fails", ["", "citation is outside accepted content " + "x " * 900,
+                                  "password = 'example-secret-9'"], ids=["cut", "error", "credential"])
 def test_owasp_expansion_records_truncation_or_error_without_source_text(tmp_path, monkeypatch, fails):
     args = investigate_fixture(tmp_path, monkeypatch)
     args["packages"] = [{"component": {"component_id": "component"}, "evidence_references": [
@@ -190,18 +192,25 @@ def test_owasp_expansion_records_truncation_or_error_without_source_text(tmp_pat
         assert seen[0]["job_id"] == "job_owasp_control_assessment"
         assert seen[0]["caller_kind"] == "owasp_assessment" and seen[0]["role"] == "control_assessor"
         if fails:
-            raise ValueError("private source diagnostic")
+            raise ValueError(fails)
         return {"truncated": True, "excerpt": "private source text"}
     args["resolver"].materialize = materialize
     def infer(*args, **kwargs):
         return ModelResult({"schema": assessment.TURN_SCHEMA, "action": "retrieve", "requests": [
-            {"source_identity": "allowed", "locator": None}]})
+            {"source_identity": "allowed", "locator": {"kind": "artifact", "pointer": "/facts/3"}}]})
     assessment.investigate(**args, infer=infer)
     records, _ = PipelineLog(tmp_path).read()
     retrieval = next(row["details"] for row in records if row["event_type"] == "OWASP_RETRIEVAL_COMPLETED")
     assert retrieval["terminal_status"] == ("FAILED" if fails else "SUCCEEDED")
     assert retrieval["truncated"] == (not fails) and retrieval["duration_ms"] >= 0
-    assert "private source" not in PipelineLog(tmp_path).path.read_text()
+    logged = PipelineLog(tmp_path).path.read_text()
+    assert "private source" not in logged and "example-secret-9" not in logged
+    assert ("failure" in retrieval) == ("requested" in retrieval) == bool(fails)
+    if fails.startswith("citation"):
+        assert retrieval["failure"].startswith("ValueError: citation is outside accepted content")
+        assert len(retrieval["failure"]) == 300
+        assert json.loads(retrieval["requested"]) == {
+            "source_identity": "allowed", "locator": {"kind": "artifact", "pointer": "/facts/3"}}
 
 
 def publication(root, *, attempt="attempt", rows=3):

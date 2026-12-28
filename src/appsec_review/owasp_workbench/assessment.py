@@ -65,7 +65,7 @@ from .batching import (
     trim,
 )
 from .call_context import exact_link
-from .containment import PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
+from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .first_pass import mark_set_aside, run_first_pass
@@ -2099,7 +2099,10 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             except (ValueError, OSError, UnicodeError) as exc:
                 resolver.metrics["denials"] += 1
                 responses.append({"gap": f"{type(exc).__name__}: {exc}"})
-                retrieval.update(terminal_status="FAILED", error_class=type(exc).__name__)
+                retrieval.update(terminal_status="FAILED", error_class=type(exc).__name__,
+                                 # The log blanks a field named "error".
+                                 failure=error_text(exc),
+                                 requested=redact(json.dumps(query, sort_keys=True))[0][:MAX_ERROR_CHARS])
             reads_done.append({
                 **retrieval, "duration_ms": max(0, int((time.monotonic() - query_started) * 1000)),
                 "truncated": bool(responses[-1].get("truncated"))})
