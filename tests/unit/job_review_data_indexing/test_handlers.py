@@ -548,7 +548,6 @@ def _seed_unit_run(
     settings_overrides: dict[str, Any] | None = None,
     include_dropped_shard: bool = False,
     snapshot_override: str | None = None,
-    corrupt_restored_shard: bool = False,
     add_stray_file: bool = False,
     undeclared_provider: bool = False,
     mismatch_provider: bool = False,
@@ -688,8 +687,6 @@ def _seed_unit_run(
             "history.git",
             [],
         )
-        if corrupt_restored_shard:
-            (run_root / dropped_shard.relative_path).write_bytes(b"corrupted")
 
     # Producer manifest includes dropped_shard if requested; accepted manifest omits it so load restores it.
     producer_manifest_path = run_root / "data" / "indices" / "manifests" / "upstream-full.json"
@@ -931,46 +928,44 @@ def test_sixteen_units_execute_end_to_end_via_unit_executor_with_restored_shard(
 def test_load_rejects_snapshot_mismatch_and_corrupted_restored_shard(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    bad_snap_ctx, providers_a, fts_a = _seed_unit_run(
-        tmp_path / "snap", snapshot_override="target-sha256:" + "1" * 64
-    )
-    load_unit = build_job(providers=lambda: providers_a, executor_factory=lambda _u: fts_a).units[0]
-    u_ctx_a = UnitContext(
-        bad_snap_ctx,
-        "load.accepted_inputs",
-        "load",
-        "accepted_inputs",
-        bad_snap_ctx.attempt_root / "steps/load/tasks/accepted_inputs",
-        {},
-    )
-    u_ctx_a.unit_root.mkdir(parents=True, exist_ok=True)
-    with pytest.raises(ValueError, match="accepted index snapshot differs"):
-        load_unit.handler(u_ctx_a)
-
-    corrupt_ctx, providers_b, fts_b = _seed_unit_run(tmp_path / "corrupt")
     import appsec_review.jobs.job_review_data_indexing.job as job_mod
 
-    monkeypatch.setattr(
-        job_mod,
-        "reconcile_shards",
-        lambda _rr, accepted, _h: (
-            list(accepted),
-            [{"name": "history", "shard_id": "git-history", "relative_path": "../escape.sqlite", "sha256": "0" * 64}],
-            [],
-        ),
-    )
-    load_unit_b = build_job(providers=lambda: providers_b, executor_factory=lambda _u: fts_b).units[0]
-    u_ctx_b = UnitContext(
-        corrupt_ctx,
-        "load.accepted_inputs",
-        "load",
-        "accepted_inputs",
-        corrupt_ctx.attempt_root / "steps/load/tasks/accepted_inputs",
-        {},
-    )
-    u_ctx_b.unit_root.mkdir(parents=True, exist_ok=True)
-    with pytest.raises(ValueError, match="restored shard failed verification"):
-        load_unit_b.handler(u_ctx_b)
+    ctx, providers, fts = _seed_unit_run(tmp_path, include_dropped_shard=True)
+    load_unit = build_job(providers=lambda: providers, executor_factory=lambda _u: fts).units[0]
+
+    def load(context: JobContext) -> Any:
+        unit = UnitContext(context, "load.accepted_inputs", "load", "accepted_inputs",
+                           context.attempt_root / "steps/load/tasks/accepted_inputs", {})
+        unit.unit_root.mkdir(parents=True, exist_ok=True)
+        return load_unit.handler(unit)
+
+    with pytest.raises(ValueError, match="accepted index snapshot differs"):
+        load(replace(ctx, source_fingerprint="target-sha256:" + "1" * 64))
+
+    # What the producer's manifest says about the shard that the accepted manifest dropped.
+    original, change = job_mod.handoff_manifests, {}
+
+    def handoff_manifests(run_root: Path, handoff: Any) -> list[dict[str, Any]]:
+        return [{**manifest, "document": {**manifest["document"], "indexes": [
+            {**shard, **change} if shard["name"] == "history" else shard for shard in manifest["document"]["indexes"]
+        ]}} for manifest in original(run_root, handoff)]
+
+    monkeypatch.setattr(job_mod, "handoff_manifests", handoff_manifests)
+    assert load(ctx)["restored"] == 1
+
+    inside = ctx.run_root / "data/indices/other.sqlite"
+    outside = tmp_path / "outside.sqlite"
+    for path in (inside, outside):
+        path.write_bytes(b"other bytes")
+    rejected = pytest.raises(ValueError, match="restored shard failed verification: history/git-history")
+    change.update(relative_path=inside.relative_to(ctx.run_root).as_posix())
+    with rejected:
+        load(ctx)
+    # Its hash is right, so only the place can be the reason.
+    change.update(relative_path="../../outside.sqlite", sha256=file_sha256(outside))
+    assert (ctx.run_root / change["relative_path"]).resolve() == outside.resolve()
+    with rejected:
+        load(ctx)
 
 
 def test_fts_disabled_unpinned_missing_catalog_and_default_container_executor_branch(

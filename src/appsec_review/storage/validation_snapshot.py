@@ -8,12 +8,13 @@ shared-object lock contention and repeated first-principles SHA-256 / SQLite re-
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -22,7 +23,8 @@ import stat
 import threading
 from typing import TYPE_CHECKING, Any
 
-from .atomic import atomic_bytes, canonical_json, file_sha256, timed_fsync
+from .atomic import atomic_chunks, canonical_json, file_sha256, timed_fsync
+from .stored_json import CanonicalReader, StoredJson
 
 if TYPE_CHECKING:
     from appsec_review.indexing.store import AcceptedHandoff
@@ -126,6 +128,17 @@ def _normalize_rel_posix(raw: str) -> str | None:
     return normalized if normalized == raw else None
 
 
+def _canonical_document(document: bytes | StoredJson) -> bytes:
+    return document.read() if isinstance(document, StoredJson) else document.removesuffix(b"\n")
+
+
+def _canonical_with(fields: Mapping[str, Any], name: str, document: bytes | StoredJson) -> Iterator[bytes]:
+    """The canonical form of ``fields`` and the document ``name``, which is copied as it is."""
+    yield canonical_json({key: value for key, value in fields.items() if key < name})[:-2] + f',"{name}":'.encode()
+    yield _canonical_document(document)
+    yield b"," + canonical_json({key: value for key, value in fields.items() if key > name})[1:-1]
+
+
 @dataclass(frozen=True, slots=True)
 class FileValidationRecord:
     """Immutable provenance record for one file at the gather point."""
@@ -169,6 +182,9 @@ class FileValidationRecord:
             "ino": self.ino,
             "mode": self.mode,
         }
+
+    def canonical(self) -> Iterator[bytes]:
+        yield canonical_json(self.to_dict())[:-1]
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "FileValidationRecord":
@@ -229,6 +245,9 @@ class PrevalidatedShardRecord:
             "swift_clean": self.swift_clean,
         }
 
+    def canonical(self) -> Iterator[bytes]:
+        yield canonical_json(self.to_dict())[:-1]
+
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> "PrevalidatedShardRecord":
         return cls(
@@ -269,31 +288,29 @@ class PrevalidatedManifestRecord:
     run_id: str
     target_snapshot: str
     target_root: str
-    document_json: bytes
+    document_json: bytes | StoredJson
     upstream_manifests: tuple[tuple[str, str], ...]
     shard_refs: tuple[tuple[str, str], ...]
     relation_closure_verified: bool
 
     def document_copy(self) -> dict[str, Any]:
-        return json.loads(self.document_json.decode("utf-8"))
+        return json.loads(_canonical_document(self.document_json))
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
+    def canonical(self) -> Iterator[bytes]:
+        return _canonical_with({
             "relative_path": self.relative_path,
             "sha256": self.sha256,
             "content_sha256": self.content_sha256,
             "run_id": self.run_id,
             "target_snapshot": self.target_snapshot,
             "target_root": self.target_root,
-            "document": json.loads(self.document_json.decode("utf-8")),
             "upstream_manifests": [[p, s] for p, s in self.upstream_manifests],
             "shard_refs": [[p, s] for p, s in self.shard_refs],
             "relation_closure_verified": self.relation_closure_verified,
-        }
+        }, "document", self.document_json)
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "PrevalidatedManifestRecord":
-        doc_bytes = canonical_json(data["document"])
+    def from_dict(cls, data: Mapping[str, Any], document: StoredJson) -> "PrevalidatedManifestRecord":
         return cls(
             relative_path=str(data["relative_path"]),
             sha256=str(data["sha256"]),
@@ -301,7 +318,7 @@ class PrevalidatedManifestRecord:
             run_id=str(data["run_id"]),
             target_snapshot=str(data["target_snapshot"]),
             target_root=str(data["target_root"]),
-            document_json=doc_bytes,
+            document_json=document,
             upstream_manifests=tuple(
                 (str(p), str(s)) for p, s in data.get("upstream_manifests", ())
             ),
@@ -317,30 +334,29 @@ class PrevalidatedHandoffRecord:
     job_id: str
     sha256: str
     path: str
-    handoff_json: bytes
+    handoff_json: bytes | StoredJson
     instance_attempts: tuple[tuple[str, str], ...]
     bound_files: tuple[tuple[str, str], ...]
 
     def handoff_copy(self) -> dict[str, Any]:
-        return json.loads(self.handoff_json.decode("utf-8"))
+        return json.loads(_canonical_document(self.handoff_json))
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
+    def canonical(self) -> Iterator[bytes]:
+        return _canonical_with({
             "job_id": self.job_id,
             "sha256": self.sha256,
             "path": self.path,
-            "handoff": json.loads(self.handoff_json.decode("utf-8")),
             "instance_attempts": [[i, a] for i, a in self.instance_attempts],
             "bound_files": [[p, s] for p, s in self.bound_files],
-        }
+        }, "handoff", self.handoff_json)
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "PrevalidatedHandoffRecord":
+    def from_dict(cls, data: Mapping[str, Any], handoff: StoredJson) -> "PrevalidatedHandoffRecord":
         return cls(
             job_id=str(data["job_id"]),
             sha256=str(data["sha256"]),
             path=str(data["path"]),
-            handoff_json=canonical_json(data["handoff"]),
+            handoff_json=handoff,
             instance_attempts=tuple(
                 (str(i), str(a)) for i, a in data.get("instance_attempts", ())
             ),
@@ -682,8 +698,9 @@ class ValidationSnapshot:
             path=pre.path,
         )
 
-    def to_document(self) -> dict[str, Any]:
-        return {
+    def canonical(self) -> Iterator[bytes]:
+        """The snapshot's file, piece by piece."""
+        members: dict[str, Any] = {
             "schema": SNAPSHOT_SCHEMA,
             "run_id": self.run_id,
             "target_root": str(self.target_root) if self.target_root is not None else None,
@@ -691,32 +708,53 @@ class ValidationSnapshot:
             "resolved_config_sha256": self.resolved_config_sha256,
             "swift_enabled": self.swift_enabled,
             "gather_job_id": self.gather_job_id,
-            "files": [self.files[k].to_dict() for k in sorted(self.files)],
-            "target_files": [self.target_files[k].to_dict() for k in sorted(self.target_files)],
-            "shards": [self.shards[k].to_dict() for k in sorted(self.shards)],
-            "manifests": [self.manifests[k].to_dict() for k in sorted(self.manifests)],
-            "handoffs": [self.handoffs[k].to_dict() for k in sorted(self.handoffs)],
+            "files": self.files,
+            "target_files": self.target_files,
+            "shards": self.shards,
+            "manifests": self.manifests,
+            "handoffs": self.handoffs,
         }
+        before = "{"
+        for name in sorted(members):
+            yield f'{before}"{name}":'.encode()
+            before = ","
+            value = members[name]
+            if not isinstance(value, dict):
+                yield canonical_json(value)[:-1]
+                continue
+            separator = b"["
+            for key in sorted(value):
+                yield separator
+                yield from value[key].canonical()
+                separator = b","
+            yield b"]" if value else b"[]"
+        yield b"}\n"
 
     @classmethod
-    def from_document(
-        cls,
-        run_root: Path,
-        document: Mapping[str, Any],
-        *,
-        snapshot_sha256: str,
-    ) -> "ValidationSnapshot":
-        if not isinstance(document, Mapping) or document.get("schema") != SNAPSHOT_SCHEMA:
-            raise ValueError("invalid validation snapshot schema")
+    def read(cls, run_root: Path, reader: CanonicalReader, *, snapshot_sha256: str) -> "ValidationSnapshot":
+        """The snapshot in a file. What the jobs and manifests say stays in it until someone asks for it."""
         resolved_run_root = Path(run_root).resolve()
+        reader.skip(b'{"files":[')
+        files = {rec.path: rec for rec in map(
+            FileValidationRecord.from_dict, reader.records("ctime_ns", b'],"gather_job_id":'))}
+        gather_job_id = json.loads(reader.upto(b',"handoffs":['))
+        handoffs = {}
+        for item, stored in reader.documents("handoff", "instance_attempts"):
+            hrec = PrevalidatedHandoffRecord.from_dict(item, stored)
+            handoffs[hrec.job_id] = hrec
+        reader.skip(b'],"manifests":[')
+        manifests = {}
+        for item, stored in reader.documents("document", "relation_closure_verified"):
+            mrec = PrevalidatedManifestRecord.from_dict(item, stored)
+            manifests[(mrec.relative_path, mrec.sha256)] = mrec
+        reader.skip(b"],")
+        document = json.loads(b"{" + reader.rest())
+        if document.get("schema") != SNAPSHOT_SCHEMA:
+            raise ValueError("invalid validation snapshot schema")
         if document.get("run_id") != resolved_run_root.name:
             raise ValueError("validation snapshot run isolation mismatch")
         raw_target = document.get("target_root")
         target_root = Path(str(raw_target)).resolve() if isinstance(raw_target, str) and raw_target else None
-        files = {}
-        for item in document.get("files", ()):
-            rec = FileValidationRecord.from_dict(item)
-            files[rec.path] = rec
         target_files = {}
         for item in document.get("target_files", ()):
             rec = FileValidationRecord.from_dict(item)
@@ -725,14 +763,6 @@ class ValidationSnapshot:
         for item in document.get("shards", ()):
             srec = PrevalidatedShardRecord.from_dict(item)
             shards[(srec.relative_path, srec.sha256)] = srec
-        manifests = {}
-        for item in document.get("manifests", ()):
-            mrec = PrevalidatedManifestRecord.from_dict(item)
-            manifests[(mrec.relative_path, mrec.sha256)] = mrec
-        handoffs = {}
-        for item in document.get("handoffs", ()):
-            hrec = PrevalidatedHandoffRecord.from_dict(item)
-            handoffs[hrec.job_id] = hrec
         return cls(
             run_id=str(document["run_id"]),
             run_root=resolved_run_root,
@@ -740,7 +770,7 @@ class ValidationSnapshot:
             target_snapshot=str(document.get("target_snapshot") or "none"),
             resolved_config_sha256=str(document.get("resolved_config_sha256") or ""),
             swift_enabled=bool(document.get("swift_enabled", False)),
-            gather_job_id=str(document.get("gather_job_id") or ""),
+            gather_job_id=str(gather_job_id or ""),
             snapshot_sha256=snapshot_sha256,
             files=files,
             target_files=target_files,
@@ -1247,17 +1277,17 @@ def _index_target_source_files(
 
 
 def _write_sealed_snapshot(destination: Path, snapshot: ValidationSnapshot) -> tuple[ValidationSnapshot, Path, str]:
-    payload = canonical_json(snapshot.to_document())
-    sha = hashlib.sha256(payload).hexdigest()
-    atomic_bytes(destination, payload)
-    st = _seal_regular_file(destination)
-    finalized = snapshot.copy()
-    finalized.snapshot_sha256 = sha
-    with _PROTOTYPE_LOCK:
-        if len(_PROTOTYPES) >= _MAX_PROTOTYPES:
-            _PROTOTYPES.pop(next(iter(_PROTOTYPES)))
-        _PROTOTYPES[(os.path.realpath(destination), sha, _stat_tuple(st))] = finalized
-    return finalized.copy(), destination, sha
+    digest = hashlib.sha256()
+
+    def hashed() -> Iterator[bytes]:
+        for piece in snapshot.canonical():
+            digest.update(piece)
+            yield piece
+
+    atomic_chunks(destination, hashed())
+    _seal_regular_file(destination)
+    sha = digest.hexdigest()
+    return load_validation_snapshot_copy(snapshot.run_root, destination, expected_sha256=sha), destination, sha
 
 
 def build_validation_snapshot(
@@ -1462,20 +1492,22 @@ def load_validation_snapshot_copy(
         if cached is not None:
             return cached.copy()
 
-    raw = concrete.read_bytes()
-    actual_sha = hashlib.sha256(raw).hexdigest()
-    if expected_sha256 is not None and actual_sha != expected_sha256:
-        raise ValueError("validation snapshot digest mismatch")
+    with concrete.open("rb") as stream:
+        actual_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        if expected_sha256 is not None and actual_sha != expected_sha256:
+            raise ValueError("validation snapshot digest mismatch")
 
-    with _PROTOTYPE_LOCK:
-        cached = _PROTOTYPES.get((real_path, actual_sha, stamp))
-        if cached is not None:
-            return cached.copy()
+        with _PROTOTYPE_LOCK:
+            cached = _PROTOTYPES.get((real_path, actual_sha, stamp))
+            if cached is not None:
+                return cached.copy()
 
-    document = json.loads(raw.decode("utf-8"))
-    prototype = ValidationSnapshot.from_document(
-        resolved_run_root, document, snapshot_sha256=actual_sha
-    )
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            prototype = ValidationSnapshot.read(
+                resolved_run_root, CanonicalReader(real_path, data), snapshot_sha256=actual_sha
+            )
+        if _stat_tuple(os.fstat(stream.fileno())) != stamp:
+            raise ValueError("validation snapshot changed while it was read")
     with _PROTOTYPE_LOCK:
         if len(_PROTOTYPES) >= _MAX_PROTOTYPES:
             _PROTOTYPES.pop(next(iter(_PROTOTYPES)))

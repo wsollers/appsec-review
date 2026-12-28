@@ -272,6 +272,10 @@ Python job process (`JobContext.validation_snapshot_copy()`), worker thread
 (`OperatorMcpAdapter` / `RetrievalMcpAdapter`) receives an independent `dict` copy over frozen
 records, verifying provenance via O(1) stat-stamp checks without shared-lock contention or
 first-principles re-hashing while failing closed on tampering.
+Reading the file keeps only its records in memory. The bodies of handoffs, manifests and shards stay in
+the sealed file (`src/appsec_review/storage/stored_json.py`) and are read when one is asked for; asking for
+one job's body still parses that whole body. Writing streams the same canonical bytes, so the
+digest doesn't depend on how the snapshot was built or read.
 
 Managed inventory accounts for accepted publications rather than walking arbitrary scratch.
 Its report says `audit_scope = "accepted_publications"` and `scratch_audited = false`; those are

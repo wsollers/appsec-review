@@ -1,9 +1,13 @@
 """Focused unit tests for the gather-point ValidationSnapshot passed by copy."""
 from __future__ import annotations
 
+from dataclasses import replace
+import hashlib
 import json
 import os
 from pathlib import Path
+import tracemalloc
+from typing import Any
 
 import pytest
 
@@ -33,11 +37,13 @@ from appsec_review.runtime.artifacts import (
     write_instance_status,
     write_run_metadata,
 )
-from appsec_review.storage import atomic_bytes, atomic_json, file_sha256, verify_run_artifact
+from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256, verify_run_artifact
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from appsec_review.storage.validation import current_validation, validation_scope
+from appsec_review.storage.stored_json import StoredJson
 from appsec_review.storage.validation_snapshot import (
     SNAPSHOT_SCHEMA,
+    _write_sealed_snapshot,
     build_validation_snapshot,
     extend_validation_snapshot,
     load_validation_snapshot_copy,
@@ -47,6 +53,8 @@ from appsec_review.storage.validation_snapshot import (
 RUN_ID = "2026-12-12-0001"
 SNAPSHOT = "target-sha256:" + "a" * 64
 CONFIG_SHA = "b" * 64
+TIMES: dict[str, Any] = {
+    "started_at": "2026-12-12T00:00:00Z", "completed_at": "2026-12-12T00:00:01Z", "duration_ms": 1000}
 
 
 def _seed_gather_point_run(tmp_path: Path) -> tuple[Path, Path, str]:
@@ -130,6 +138,7 @@ def _seed_gather_point_run(tmp_path: Path) -> tuple[Path, Path, str]:
         terminal_status="SUCCEEDED",
         source_fingerprint=SNAPSHOT,
         resolved_config_sha256=resolved_sha,
+        **TIMES,
     )
     seal_tree(cat_attempt)
     flip_current_symlink(cat_attempt.parent, "attempt_0001")
@@ -193,6 +202,7 @@ def _seed_gather_point_run(tmp_path: Path) -> tuple[Path, Path, str]:
         terminal_status="SUCCEEDED",
         source_fingerprint=SNAPSHOT,
         resolved_config_sha256=resolved_sha,
+        **TIMES,
     )
     seal_tree(idx_attempt)
     flip_current_symlink(idx_attempt.parent, "attempt_0001")
@@ -214,7 +224,7 @@ def test_snapshot_records_dates_hashes_sizes_and_passes_isolated_copies(
     assert snap_a.target_files is not snap_b.target_files
     assert snap_a.shards is not snap_b.shards
     assert snap_a.manifests is not snap_b.manifests
-    assert snap_a.to_document()["schema"] == SNAPSHOT_SCHEMA
+    assert json.loads(snap_path.read_bytes())["schema"] == SNAPSHOT_SCHEMA
 
     src_rec = snap_a.target_files["src/auth.c"]
     assert src_rec.size_bytes > 0
@@ -350,6 +360,7 @@ def test_extended_document_snapshot_and_tamper_fail_closed(tmp_path: Path) -> No
         attempt_id="attempt_0001",
         terminal_status="COMPLETED_WITH_GAPS",
         source_fingerprint=SNAPSHOT,
+        **TIMES,
     )
     seal_tree(doc_attempt)
     flip_current_symlink(doc_attempt.parent, "attempt_0001")
@@ -380,3 +391,103 @@ def test_extended_document_snapshot_and_tamper_fail_closed(tmp_path: Path) -> No
     shard_file.write_bytes(b"corrupted-sqlite")
     with pytest.raises(ValueError):
         RetrievalCore(runs_dir, RUN_ID)
+
+
+def _with_handoffs(run_root: Path, path: Path, bodies: dict[str, Any]) -> str:
+    """Write the run's snapshot to ``path`` with these jobs' results in it."""
+    document = json.loads(resolve_run_validation_snapshot_copy(run_root)[1].read_bytes())
+    document["handoffs"] = [{
+        "job_id": job, "sha256": "c" * 64, "path": f"jobs/{job}/status.json", "handoff": body,
+        "instance_attempts": [["default", "attempt_0001"]], "bound_files": [["out/a}.json", "d" * 64]],
+    } for job, body in sorted(bodies.items())]
+    path.write_bytes(canonical_json(document))
+    return file_sha256(path)
+
+
+def test_a_snapshot_read_record_by_record_says_what_its_file_says(tmp_path: Path) -> None:
+    _, run_root, _ = _seed_gather_point_run(tmp_path)
+    lookalike = {"bound_files": [], "handoff": {}, "instance_attempts": [["x", "y"]], "job_id": "inner", "path": "p"}
+    bodies = {
+        "job_a": {"outputs": [lookalike, {"handoff": lookalike}], "instance_attempts": [], "relation_closure_verified": 1},
+        "job_b": {"text": '},{"bound_files":[],"instance_attempts":[ \\', "end": "\\\"}{", "other": "\u00e4\n\u2028"},
+        "job_c": {},
+        "job_d": {"instance_attempts": {"instance_attempts": "{{{"}, "z": [{}, [], None, True, 1.5]},
+    }
+    path = run_root / "jobs" / "other.json"
+    sha = _with_handoffs(run_root, path, bodies)
+
+    snapshot = load_validation_snapshot_copy(run_root, path, expected_sha256=sha)
+
+    document = json.loads(path.read_bytes())
+    assert {job: record.handoff_copy() for job, record in snapshot.handoffs.items()} == bodies
+    assert [record.document_copy() for record in snapshot.manifests.values()] == [
+        item["document"] for item in document["manifests"]] != []
+    assert [record.to_dict() for record in snapshot.files.values()] == document["files"] != []
+    assert b"".join(snapshot.canonical()) == path.read_bytes()
+
+
+def test_large_job_results_stay_in_the_snapshot_file_until_one_is_asked_for(tmp_path: Path) -> None:
+    _, run_root, _ = _seed_gather_point_run(tmp_path)
+    path = run_root / "jobs" / "large.json"
+    large = {"outputs": [{"path": f"out/{number}", "sha256": "e" * 64} for number in range(60_000)]}
+    sha = _with_handoffs(run_root, path, {f"job_{name}": large for name in "abc"} | {"job_small": {"outputs": 7}})
+    assert path.stat().st_size > 15_000_000
+
+    tracemalloc.start()
+    try:
+        snapshot = load_validation_snapshot_copy(run_root, path, expected_sha256=sha)
+        assert snapshot.handoffs["job_small"].handoff_copy() == {"outputs": 7}
+        kept, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert kept < 1_000_000 and peak < 8_000_000
+    assert snapshot.handoffs["job_b"].handoff_copy() == large
+
+
+def test_a_snapshot_written_again_copies_the_stored_job_results(tmp_path: Path) -> None:
+    _, run_root, _ = _seed_gather_point_run(tmp_path)
+    path = run_root / "jobs" / "first.json"
+    _with_handoffs(run_root, path, {"job_a": {"outputs": {"x": 1}}})
+    snapshot = load_validation_snapshot_copy(run_root, path)
+    stored = snapshot.handoffs["job_a"]
+    assert isinstance(stored.handoff_json, StoredJson)
+    snapshot.handoffs["job_b"] = replace(stored, job_id="job_b", handoff_json=canonical_json({"outputs": {"y": 2}}))
+    again = run_root / "jobs" / "again.json"
+
+    written, _, sha = _write_sealed_snapshot(again, snapshot)
+
+    raw = again.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == sha == written.snapshot_sha256
+    assert raw == canonical_json(json.loads(raw))
+    assert {job: record.handoff_copy() for job, record in written.handoffs.items()} == {
+        "job_a": {"outputs": {"x": 1}}, "job_b": {"outputs": {"y": 2}}}
+    assert all(isinstance(record.handoff_json, StoredJson) for record in written.handoffs.values())
+
+
+def test_a_snapshot_changed_after_it_was_read_is_refused(tmp_path: Path) -> None:
+    _, run_root, _ = _seed_gather_point_run(tmp_path)
+    path = run_root / "jobs" / "changed.json"
+    sha = _with_handoffs(run_root, path, {"job_a": {"outputs": "accepted"}})
+    record = load_validation_snapshot_copy(run_root, path, expected_sha256=sha).handoffs["job_a"]
+
+    path.write_bytes(path.read_bytes().replace(b'"accepted"', b'"modified"'))
+
+    with pytest.raises(ValueError, match="changed after it was indexed"):
+        record.handoff_copy()
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda raw: raw[:-40],
+    lambda raw: raw.replace(b'"instance_attempts":', b'"instance_attempt":'),
+    lambda raw: json.dumps(json.loads(raw), indent=1).encode(),
+    lambda raw: b"",
+], ids=["cut-off", "member-missing", "not-canonical", "empty"])
+def test_a_snapshot_in_another_form_is_refused(tmp_path: Path, spoil: Any) -> None:
+    _, run_root, _ = _seed_gather_point_run(tmp_path)
+    path = run_root / "jobs" / "spoilt.json"
+    _with_handoffs(run_root, path, {"job_a": {"outputs": {"x": 1}}})
+    path.write_bytes(spoil(path.read_bytes()))
+
+    with pytest.raises(ValueError):
+        load_validation_snapshot_copy(run_root, path)
