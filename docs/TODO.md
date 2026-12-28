@@ -197,6 +197,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-175 | [Gate dynamic PoC and sanitizer execution on sandboxing architecture review](#t-175-gate-dynamic-poc-and-sanitizer-execution-on-sandboxing-architecture-review) | testing | blocked |
 | T-176 | [Expand radar dimensions to 12 axes and redesign executive reports and dossiers](#t-176-expand-radar-dimensions-to-12-axes-and-redesign-executive-reports-and-dossiers) | review | done (2026-11-17, 4c9cb5ef2, docs/tasks/2026-11-17-t176-executive-report-dossier-and-12axis-radar.md) |
 | T-177 | [Rebuild and register container images compile CodeQL packs and refresh Dagster pins](#t-177-rebuild-and-register-container-images-compile-codeql-packs-and-refresh-dagster-pins) | images | done (2026-11-17, docs/tasks/2026-11-17-t177-wsl-container-dagster-smoke-readiness.md) |
+| T-178 | [Publish the delay-load imports of built Windows programs](#t-178-publish-the-delay-load-imports-of-built-windows-programs) | binary | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -527,6 +528,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5309 | [Find the vulnerable function of more library CVEs](#t-5309-find-the-vulnerable-function-of-more-library-cves) | data | open |
 | T-5310 | [Report a library CVE once and export it without a dependency bundle](#t-5310-report-a-library-cve-once-and-export-it-without-a-dependency-bundle) | evidence | open |
 | T-5311 | [Record the compiler's own options in a Windows project build](#t-5311-record-the-compilers-own-options-in-a-windows-project-build) | windows | open |
+| T-5312 | [Assess session controls in C# and Python code](#t-5312-assess-session-controls-in-c-and-python-code) | review | open |
 
 ## Active entries
 
@@ -3143,6 +3145,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** in WSL `/home/wsollers/projects/appsec-review` (`ssh wsl-ubuntu`), verify the 9 smoke targets (`targets/appsec-review-smoke-<lang>` at `v1.0.0`) and external `appsec-review-smoke-guide`, rebuild and smoke all enabled non-manual catalog images plus `tool-report-latex`, run `scripts/compile-codeql-queries.sh`, rebuild the Dagster stack image (`scripts/stack-rebuild.sh`), refresh and operator-sign `deploy/dagster/host-pins.toml`, and verify `job_image_pin_verification` readiness without starting an unauthorized live review run.
 - **Done when:** every active catalog image and the Dagster application image build and pass smoke probes in WSL, CodeQL packs compile cleanly, `deploy/dagster/host-pins.toml` and its signature verify against the operator key, and readiness status is recorded in `docs/tasks/2026-11-17-t177-wsl-container-dagster-smoke-readiness.md`.
 - **Refs:** T-050, T-051, T-057, T-145, T-168, `containers/catalog.toml`, `containers/build.py`, `scripts/compile-codeql-queries.sh`, `scripts/stack-rebuild.sh`, `deploy/dagster/host-pins.toml`, `docs/operations/run-readiness.md`, `docs/operations/test-targets.md`, `docs/tasks/2026-11-17-t177-wsl-container-dagster-smoke-readiness.md`.
+
+### T-178 — Publish the delay-load imports of built Windows programs
+
+- **State:** open
+- **Area:** binary
+- **Why:** The threat model ties a library to a program by the import table that `job_post_build_security_assessment` publishes in `build_security`. For Windows files that job reads only the normal import directory. A library that a program imports only with delay load therefore gives no link, and nothing says so.
+- **Scope:** read the delay-load import directory in the PE inspection, within the same bounds as the normal imports, and publish the names marked as delay-loaded. Let the threat model's structure lane use them as `import_table` links.
+- **Done when:** a unit test with a PE file that has only a delay-load import of a library shows the name in the inspection record, and a structure lane test shows the link.
+- **Refs:** `src/appsec_review/jobs/job_post_build_security_assessment/`, `src/appsec_review/threat_model/lanes/structure.py`, `docs/architecture/dfd-and-threat-model-generation.md` section 6.2.
 
 ### T-5000 — Hunt packages reference their unit's context once
 
@@ -6996,6 +7007,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Make the Windows build runner publish the arguments it can see for each compiler process: the MSBuild tracking logs (`*.command.*.tlog`, UTF-16), response files, and standard input when the build uses it. Publish them as a protected compile database with the source prefix of the build, and let `indexing/compile_facts.py` map its drive paths. The runner is part of the Windows CodeQL image, so this needs an image build.
 - **Done when:** a fresh Windows build that passes its arguments by standard input has `compile_flags` facts with `native_options_recorded: true`, and the counted gap for those files is gone.
 - **Refs:** `containers/tools/codeql/windows_codeql_runner.ps1`, `src/appsec_review/jobs/job_language_build/windows.py`, `src/appsec_review/indexing/compile_facts.py`
+
+### T-5312 — Assess session controls in C# and Python code
+
+- **State:** open
+- **Area:** review
+- **Why:** Only C and C++ source has a recogniser for session code. No C# source is read at all, and Python has no session procedure, so `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2` and `V7.4.1` are not assessed for a C# or Python component even when it creates, checks and ends sessions itself. The row says so, but nobody looks at the code.
+- **Scope:** Recognise functions, methods and types that create, keep or end a session in C# and Python, with the phases of `session_code.py`, and add reviewed procedures for the five controls. Include sessions that the framework manages through configuration. Do not add a word match: an id getter, a telemetry session and an issue tracker's ticket stay out.
+- **Done when:** a C# and a Python component with session code get questions for each phase their code has, each with its own source, and a component without session code still gets none and says why.
+- **Refs:** T-5011, T-5013, `src/appsec_review/owasp_workbench/session_code.py`, `src/appsec_review/owasp_workbench/c_procedures.py`, `src/appsec_review/owasp_workbench/engine.py`, `docs/architecture/owasp-control-workbench.md`
 
 ## Legacy backlog
 

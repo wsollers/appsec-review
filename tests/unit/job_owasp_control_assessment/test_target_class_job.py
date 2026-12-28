@@ -146,6 +146,16 @@ CPP_SERVER = (
     "  Session session = {};\n"
     "  return handle_request(line, (size_t)n, sock, &session);\n"
     "}\n"
+    "\n"
+    "Session *create_session(const char *name) {\n"
+    "  Session *session = (Session *)calloc(1, sizeof(Session));\n"
+    "  strncpy(session->name, name, sizeof(session->name) - 1);\n"
+    "  return session;\n"
+    "}\n"
+    "\n"
+    "void close_session(Session *session) {\n"
+    "  free(session);\n"
+    "}\n"
 )
 ADMITTED = {"V1", "V2", "V5", "V7", "V16"}
 
@@ -199,7 +209,7 @@ def test_cpp_network_service_is_assessed_through_the_worker_pool(tmp_path) -> No
             for item in supported:
                 assert item["subject"]["language"] == "c-cpp" and item["subject"]["sites"]["recogniser"]
                 assert item["procedure"]["language"] == "c-cpp"
-    assert supported_by_control["V1.2.5"] >= 2 and supported_by_control["V7.4.1"] >= 1
+    assert supported_by_control["V1.2.5"] >= 2 and supported_by_control["V7.4.1"] == 1
     assert supported_by_control["V1.4.1"] >= 1 and supported_by_control["V16.4.1"] >= 1
     # The reviewer profile and the worker both ran, over C/C++ packages only for the native component.
     roles = {request.role for request in transport.calls}
@@ -207,21 +217,16 @@ def test_cpp_network_service_is_assessed_through_the_worker_pool(tmp_path) -> No
     assert all(request.model == settings["model"]["model"] for request in transport.calls if request.role == "control_assessor")
     joined = outputs["join.deterministic_join"]["joined"]["results"]
     assessed = [row for row in joined if row["component_id"] == "component:0002" and row["control_status"] == "not_satisfied"]
-    # Run 2026-11-17-0003: every batch is now dispatched (split into request-sized parts), so the twelve-row
-    # batch's rows reach the worker too. Their per-package evidence bound (half the input budget shared by
-    # twelve packages) can leave a supported obligation without its record in the request; the honest double
-    # answers cannot_verify for that obligation, so the row is adverse on its evidenced subject and unresolved
-    # on the other, never silently independently_assessed.
-    assert assessed and {row["verification_status"] for row in assessed} <= {"independently_assessed", "unresolved"}
-    assert any(row["verification_status"] == "independently_assessed" for row in assessed)
-    for row in assessed:
-        if row["verification_status"] == "unresolved":
-            assert any("package evidence bounded" in note for note in row["limitations"])
-            assert any(item["final_outcome"] == "cannot_verify" for item in row["obligations"])
+    # Every question travels with its own source however many rows share the batch, so none is left unresolved.
+    assert assessed and {row["verification_status"] for row in assessed} == {"independently_assessed"}
+    assert not any("package evidence bounded" in note for row in assessed for note in row["limitations"])
     assert all(row["evidence_used"] and row["obligations"] for row in assessed)
     assert all(row["worker_attempt_count"] >= 1 for row in joined if row["component_id"] == "component:0002"
                and any(item["obligation"].get("supported") for item in row["obligations"]))
     assert outputs["join.deterministic_join"]["joined"]["accounting"]["exactly_once"]
+    # Callers the graph cannot name are a counted gap of the job, not a silent omission.
+    callers = [gap for gap in outputs["join.deterministic_join"]["gaps"] if gap["reason"].startswith("caller context: ")]
+    assert callers and "asked function(s)" in callers[0]["reason"], callers
 
 
 def test_failed_cell_leaves_cpp_rows_cannot_verify_with_a_gap(tmp_path) -> None:

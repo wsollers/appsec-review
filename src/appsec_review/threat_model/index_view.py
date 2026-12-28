@@ -65,7 +65,9 @@ from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import observed_digest, validation_scope
 from appsec_review.threat_model.contract import EvidenceRecord, EvidenceRef, InputState, Publication, SourceSpan
 from appsec_review.threat_model.msbuild_projects import read_build_projects
-from appsec_review.threat_model.view import BuildProject, CallArgument, CapturedBuild, InputStatus, Page
+from appsec_review.threat_model.view import (
+    BuildProject, CallArgument, CapturedBuild, CapturedText, InputStatus, Page,
+)
 
 
 class UpstreamIntegrityError(ValueError):
@@ -76,6 +78,7 @@ CODEQL_PLAN_INPUT = ("job_codeql_analysis", "codeql_plan_and_summary")
 CODEQL_DATABASE_INPUT = ("job_codeql_analysis", "codeql_database")
 CATALOG_DOCUMENTS_INPUT = ("job_target_catalog", "catalog_documents")
 CAPTURE_INPUTS = (BUILD_RECEIPTS_INPUT, CODEQL_DATABASE_INPUT, CODEQL_PLAN_INPUT)
+BINARY_INSPECTION_INPUT = ("job_post_build_security_assessment", "build_security")
 BASE_DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_target_catalog", "build_units"),
     ("job_target_catalog", "components"),
@@ -94,6 +97,7 @@ BASE_DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_binary_evidence_indexing", "binary_functions"),
     # Security tags point at these observations, so the merged index is not closed without them.
     ("job_artifact_security_analysis", "artifact_security_observations"),
+    BINARY_INSPECTION_INPUT,
     *CAPTURE_INPUTS,
 )
 OWASP_STANDALONE_INPUTS: tuple[tuple[str, str], ...] = (
@@ -211,6 +215,7 @@ _DEFAULT_SQLITE_INDEX_BY_ARTIFACT: Mapping[tuple[str, str], str] = MappingProxyT
     ("job_svf_alias_analysis", "svf_alias_sets"): "analysis",
     ("job_binary_evidence_indexing", "binary_functions"): "compiled",
     ("job_artifact_security_analysis", "artifact_security_observations"): "observations",
+    BINARY_INSPECTION_INPUT: "build_security",
     ("job_dependency_intelligence", "dependency_context"): "inventory",
     ("job_dependency_intelligence", "native_advisory_observations"): "observations",
     ("job_security_tagging", "tag_assignments"): "tags",
@@ -963,19 +968,47 @@ class IndexEvidenceView:
         found = None if catalog is None else self._document(catalog, CATALOG_DOCUMENTS_INPUT, "build-targets.json")
         return () if found is None else read_build_projects(*found)
 
+    def captured_sources(self, scope_id: str, paths: tuple[str, ...]) -> CapturedText:
+        """The text of these target files in the scope's database.
+
+        The database has no published digest, so a file counts only when its bytes have the SHA-256
+        the digest-checked plan recorded for that target file.
+        """
+        from appsec_review.jobs.job_codeql_analysis.source_coverage import archived_texts
+
+        for key in (CODEQL_DATABASE_INPUT, CODEQL_PLAN_INPUT):
+            self._declared(*key)
+        codeql = self._producer(CODEQL_PLAN_INPUT[0])
+        plan = None if codeql is None else self._document(codeql, CODEQL_PLAN_INPUT, "plan.json")
+        scope = next((item for item in (() if plan is None else _maps(plan[0], "scopes"))
+                      if item.get("scope_id") == scope_id), None)
+        found = None if codeql is None or scope is None else self._scope_database(codeql, scope)
+        asked = set(paths)
+        if scope is None or found is None:
+            return CapturedText({}, len(asked))
+        digests = {str(item["path"]): str(item["sha256"]) for item in _maps(scope, "files")
+                   if item.get("path") in asked and isinstance(item.get("sha256"), str)}
+        texts = archived_texts(found[0], digests, source_prefix=found[1])
+        return CapturedText(texts, len(asked) - len(texts))
+
     @staticmethod
-    def _captured_paths(codeql: _Producer, scope: Mapping[str, Any],
+    def _scope_database(codeql: _Producer, scope: Mapping[str, Any]) -> tuple[Path, str | None] | None:
+        """The scope's published CodeQL database and the prefix of its source files."""
+        folder = codeql.directories.get(CODEQL_DATABASE_INPUT[1], {}).get(sanitize_instance_slug(scope["scope_id"]))
+        prefix = scope.get("external_source_prefix")
+        return None if folder is None else (folder / "database", prefix if isinstance(prefix, str) else None)
+
+    def _captured_paths(self, codeql: _Producer, scope: Mapping[str, Any],
                         recorded: list[Mapping[str, Any]]) -> tuple[tuple[str, ...], str | None]:
         """The scope's target files its database archived, or none and why the list cannot be used."""
         from appsec_review.jobs.job_codeql_analysis.source_coverage import target_files_in_database
 
-        folder = codeql.directories.get(CODEQL_DATABASE_INPUT[1], {}).get(sanitize_instance_slug(scope["scope_id"]))
-        if folder is None:
+        found = self._scope_database(codeql, scope)
+        if found is None:
             return (), "its CodeQL database was not published"
-        prefix = scope.get("external_source_prefix")
         held, problem = target_files_in_database(
-            folder / "database", (str(item.get("path")) for item in _maps(scope, "files")),
-            source_prefix=prefix if isinstance(prefix, str) else None, recorded=recorded)
+            found[0], (str(item.get("path")) for item in _maps(scope, "files")),
+            source_prefix=found[1], recorded=recorded)
         return tuple(sorted(held)), problem
 
     # -- citation resolver -----------------------------------------------------------------------

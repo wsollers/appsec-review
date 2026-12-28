@@ -16,6 +16,7 @@ import time
 from typing import Any
 from uuid import uuid4
 
+from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.config.owasp import AssessmentMode, parse_resolved_settings as parse_settings
 from appsec_review.applicability import resolved_configuration_identity
 from appsec_review.inference import Infer
@@ -40,6 +41,7 @@ from appsec_review.owasp_workbench import (
     partition_work, publish_manifest, publish_shard, select_profiles,
     standards_manifest, target_class_ledger, verify_results,
 )
+from appsec_review.owasp_workbench.call_context import CallContext
 from appsec_review.jobs.artifacts import (
     ALTERNATE_CPG_INDEX,
     ANALYSIS_PLAN,
@@ -94,6 +96,7 @@ from appsec_review.jobs.artifacts import (
 from appsec_review.jobs.job_owasp_control_assessment.build_files import accepted_build_files
 import sqlite3
 from appsec_review.owasp_workbench.assessment import (
+    DISPUTED,
     DYNAMIC_POOL_MAX_WORKERS,
     MAX_PART_WORKERS,
     gaps_before_review,
@@ -101,6 +104,10 @@ from appsec_review.owasp_workbench.assessment import (
     run_batch,
 )
 from appsec_review.owasp_workbench.build_files import name_uncompiled_citations
+from appsec_review.owasp_workbench.containment import (
+    EARLY_STOP_MINIMUM, FailureTally, containable_failure, error_text, failed_batch, require_mostly_assessed,
+    unreviewed_batch,
+)
 from appsec_review.owasp_workbench.engine import (
     DEFAULT_MAX_WORKERS,
     MAX_OPEN_BATCHES,
@@ -580,7 +587,8 @@ def _core(unit: UnitContext) -> tuple[RetrievalCore, Path]:
     safe_path(unit.job.run_root, Path(unit.job.input_manifest_path).relative_to(unit.job.run_root).as_posix())
     path, sha256 = resolve_context_manifest(unit.job)
     return RetrievalCore(unit.job.run_root.parent, unit.job.run_id, manifest_path=path,
-                         manifest_sha256=sha256, selection=SOURCE_SELECTION), path
+                         manifest_sha256=sha256, selection=SOURCE_SELECTION,
+                         limits=retrieval_limits(unit.job)), path
 
 
 def _resolver(unit: UnitContext) -> EvidenceResolver:
@@ -915,6 +923,7 @@ class _EarlyReviews:
         self._own_parts: CapacityExecutor | None = None
         self._resolver: Any = None
         self._stopped = threading.Event()
+        self._stop_error: Exception | None = None
 
     def open(self, resolver: Any, part_pool: CapacityExecutor | None, *, limit: int | None) -> None:
         if part_pool is None:
@@ -972,14 +981,21 @@ class _EarlyReviews:
                 "batch_id": batch["batch_id"], "launched": True, "result": reviewed})
         except Exception as error:
             if is_fail_closed_exception(error):
+                self._stop_error = self._stop_error or error
                 raise
             PipelineLog(self._unit.job.run_root).write(
                 "OWASP_EARLY_REVIEW_LEFT_TO_VERIFICATION", run_id=self._unit.job.run_id,
                 job_id="job_owasp_control_assessment", attempt_id=self._unit.job.attempt_id,
                 step_id="validation", task_id="independent_review",
-                details={"batch_id": batch["batch_id"], "error_class": type(error).__name__})
+                details={"batch_id": batch["batch_id"], "error_class": type(error).__name__,
+                         "error": error_text(error)})
         finally:
             self._release(pos)
+
+    def check(self) -> None:
+        """Raise a started review's failure that must stop the job, without waiting for the others."""
+        if self._stop_error is not None:
+            raise self._stop_error
 
     def finish(self) -> None:
         """Wait for the started reviews; only a failure that must stop the review is raised."""
@@ -1012,6 +1028,25 @@ def _independent_review(unit: UnitContext, *, batch: Mapping[str, Any], packages
         resolver=resolver, infer=infer, worker_result=validated["worker"],
         validation_retrieval=validated["metrics"].get("retrieval"), part_pool=part_pool,
         attempt_id=unit.job.attempt_id, unit_id=unit_id)
+
+
+def _log_contained(unit: UnitContext, *, step_id: str, batch_id: str, error: Exception) -> None:
+    PipelineLog(unit.job.run_root).write(
+        "OWASP_BATCH_FAILED", run_id=unit.job.run_id, job_id="job_owasp_control_assessment",
+        attempt_id=unit.job.attempt_id, step_id=step_id, task_id="contained_failure",
+        details={"batch_id": batch_id, "error_class": type(error).__name__, "error": error_text(error)})
+
+
+def _contained_review(unit: UnitContext, *, batch: Mapping[str, Any], validated: Mapping[str, Any],
+                      **arguments: Any) -> dict[str, Any]:
+    """The independent review; one that fails on its own leaves the first pass unreviewed, by name."""
+    try:
+        return _independent_review(unit, batch=batch, validated=validated, **arguments)
+    except Exception as error:
+        if not containable_failure(error):
+            raise
+        _log_contained(unit, step_id="verification", batch_id=batch["batch_id"], error=error)
+        return unreviewed_batch(validated, error)
 
 
 def batch_lpt_priority(
@@ -1562,23 +1597,35 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         nondispatch = []
         settings = parse_settings(unit.job.config.settings)
         # T-5013: half the tighter of worker/reviewer input budgets (4 bytes per token) is shared by the batch's
-        # packages' evidence; the obligations' own records come first and the rest stays reachable through expansion.
+        # packages' evidence. It bounds linked callers and callees only: a question's own cited source is always
+        # kept, and requests are split per question to fit. The rest stays reachable through expansion.
         input_bytes = min(
             int(unit.job.config.settings["model"]["max_input_tokens"]),
             int(unit.job.config.settings["models"][settings.reviewer_profile]["max_input_tokens"]),
         ) * 4
+        # Callers from the code graph have a bound of their own, per question.
+        callers = (CallContext(lambda: _resolver(unit), loaded["evidence"])
+                   if loaded["assessment_mode"] == "assessment" else None)
+        built = {}
+        try:
+            for batch in unit.output("batching.partition_work")["work"]["batches"]:
+                built[batch["batch_id"]] = [
+                    scope_package_context(pkg)
+                    for pkg in build_finding_packages(
+                        batch, rows, controls, classifications,
+                        loaded["evidence"], retrieval_manifest=loaded["retrieval_manifest"],
+                        assessment_mode=loaded["assessment_mode"],
+                        max_subjects=settings.max_subjects_per_control,
+                        max_evidence=settings.max_evidence_per_component,
+                        max_evidence_bytes=max(1, input_bytes // 2 // max(1, len(batch["row_ids"]))),
+                        call_context=callers,
+                    )
+                ]
+        finally:
+            if callers is not None:
+                callers.close()
         for batch in unit.output("batching.partition_work")["work"]["batches"]:
-            values = [
-                scope_package_context(pkg)
-                for pkg in build_finding_packages(
-                    batch, rows, controls, classifications,
-                    loaded["evidence"], retrieval_manifest=loaded["retrieval_manifest"],
-                    assessment_mode=loaded["assessment_mode"],
-                    max_subjects=settings.max_subjects_per_control,
-                    max_evidence=settings.max_evidence_per_component,
-                    max_evidence_bytes=max(1, input_bytes // 2 // max(1, len(batch["row_ids"]))),
-                )
-            ]
+            values = built[batch["batch_id"]]
             guidance = prepare_guidance(unit.job.repository_root, unit.job.run_root, batch, settings.review_flow)
             for value in values:
                 value["guidance"] = guidance["control_assessor"]
@@ -1592,6 +1639,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         value = {"schema": "appsec-review/finding-package-set/1", "batches": output}
         return {"packages": output, "artifact": _artifact(unit, "finding-packages.json", value),
                 "non_dispatch_dispositions": sorted(nondispatch, key=lambda item: item["row_id"]),
+                "gaps": _gap_records(unit, callers.gaps() if callers is not None else {}),
                 "package_count": sum(len(items) for items in output.values())}
 
     def make_cell(cell_id: str):
@@ -1651,6 +1699,13 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             part_pool=part_pool,
                             attempt_id=unit.job.attempt_id, unit_id=_uid))
                         if typed.mode is AssessmentMode.ASSESSMENT else None)
+                except Exception as error:
+                    if typed.mode is not AssessmentMode.ASSESSMENT or not containable_failure(error):
+                        raise
+                    _log_contained(unit, step_id="validation", batch_id=batch["batch_id"], error=error)
+                    result = failed_batch(assess_batch(
+                        batch, packages_by_batch[batch["batch_id"]], fail=True,
+                        assessment_mode=typed.mode.value), error)
                 finally:
                     _close_resolver_thread_pool(batch_resolver)
                 if ready and not is_admitted:
@@ -1667,6 +1722,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 reviews: "_EarlyReviews | None" = None,
             ) -> dict[int, dict[str, Any]]:
                 limit = _retry_limit(call_limit)
+                tally = FailureTally()
                 outcomes: dict[int, dict[str, Any]] = {}
                 remaining_positions: list[int] = []
                 for pos in positions:
@@ -1696,6 +1752,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                         reviews.open(base_resolver, shared_part_pool, limit=limit)
 
                     def _process_one(pos: int) -> dict[str, Any] | None:
+                        if reviews is not None:
+                            reviews.check()
                         if batches_dir is not None:
                             existing = _read_spool_record(
                                 batches_dir / f"batch_{pos:06d}.json", key_sha=key_sha,
@@ -1717,6 +1775,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                 _atomic_spool_json(batches_dir / f"batch_{pos:06d}.json", record)
                             if review:
                                 reviews.start(pos, record)
+                            tally.add(record["result"])
+                            tally.check(minimum=EARLY_STOP_MINIMUM)
                             return record
                         finally:
                             if claim_path is not None:
@@ -2006,7 +2066,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     bid = batch["batch_id"]
                     batch_resolver = _clone_resolver(base_resolver)
                     try:
-                        return _independent_review(
+                        return _contained_review(
                             unit, batch=batches_by_id[bid], packages=packages_by_batch[bid], validated=batch,
                             settings=settings, typed=typed, resolver=batch_resolver, infer=transport(),
                             part_pool=review_part_pool, unit_id=unit.unit_id)
@@ -2170,7 +2230,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     batch_res = _clone_resolver(base_res)
                     canonical_cell = CELLS[pos % len(CELLS)]
                     try:
-                        reviewed = _independent_review(
+                        reviewed = _contained_review(
                             unit, batch=batches_by_id[bid], packages=packages_by_batch[bid], validated=val_b,
                             settings=settings, typed=typed, resolver=batch_res, infer=transport(),
                             part_pool=part_pool, unit_id=f"verification.{canonical_cell}")
@@ -2467,6 +2527,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "confirmed_observation_count": states.count("confirmed"),
             "refuted_observation_count": states.count("refuted"),
             "pending_independent_verification_count": states.count("awaiting_independent_verification"),
+            "disputed_observation_count": states.count(DISPUTED),
             "gap_count": gap_count})
         value = {"schema": "appsec-review/verified-control-results/1", "results": verified}
         return {"verified_results": verified, "artifact": _artifact(unit, "verified-results.json", value),
@@ -2480,14 +2541,15 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             unit.output("applicability.build_matrix")["rows"],
             name_uncompiled_citations(review["verified_results"],
                                       unit.output("characterization.load_inputs").get("evidence", ())))
-        gaps = _characterization_gaps(unit)
-        gapped = bool(gaps) or any(item["gaps"] for item in joined["results"])
+        caller_gaps = unit.output("batching.build_packages").get("gaps", ())
+        gapped = bool(_characterization_gaps(unit)) or bool(caller_gaps) or any(item["gaps"] for item in joined["results"])
         disposition = coverage_disposition(joined["results"], gaps=gapped)
         return {"joined": joined, "artifact": _artifact(unit, "control-results.json", joined),
                 "result_count": len(joined["results"]),
                 "gaps": _distinct_gaps([
                     *unit.output("characterization.load_inputs").get("gaps", ()),
                     *unit.output("characterization.classify_components").get("gaps", ()),
+                    *caller_gaps,
                     *_row_gaps(unit, joined["results"], _row_places(joined["results"]), [
                         (review["verified_results"], review.get("gaps", ()))])]),
                 "coverage_disposition": disposition,
@@ -2567,6 +2629,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 "invocation_guidance": invocation_guidance}
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:
+        require_mostly_assessed(unit.output("verification.independent_review").get("batch_results", []))
         joined = unit.output("join.deterministic_join")["joined"]
         validation = {cell: unit.output(f"validation.{cell}")["failed_batch_count"] for cell in CELLS}
         value = {"schema": SCHEMA, "selection": unit.output("standards_selection.select_profiles")["selection"],
@@ -2608,6 +2671,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         value["target_class_ledger"] = unit.output("applicability.build_matrix")["ledger"]
         value["gaps"] = sorted(set([*value["gaps"],
                                     *_characterization_gaps(unit),
+                                    *(gap["reason"] for gap in
+                                      unit.output("batching.build_packages").get("gaps", ())),
                                     *unit.output("standards_selection.ingest_catalogs")["manifest"]["gaps"]]))
         # D5: the typed coverage disposition is part of the recorded result and of its receipt.
         disposition = coverage_disposition(results, gaps=bool(value["gaps"]), failed=any(validation.values()))

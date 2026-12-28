@@ -178,7 +178,7 @@ and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the j
 | `max_tag_records` | 500000 | 1–5000000 | `tag_assignment` rows read from the `tags` index for classification; reaching it is a gap |
 | `max_source_lines` | 120 (`800` in `copilot-prod-hybrid`) | 1–2000 | Source materialization cap, recorded in publication `assessment_bounds` |
 | `max_subjects_per_control` | 8 (`32` in `copilot-prod-hybrid`) | 1–64 | Named proof subjects per control |
-| (derived) package evidence budget | `model.max_input_tokens` × 4 ÷ 2 ÷ rows in the batch | bytes | Evidence excerpts carried per package; obligations' own records first, the rest through expansion |
+| (derived) package evidence budget | `model.max_input_tokens` × 4 ÷ 2 ÷ rows in the batch | bytes | Linked caller/callee excerpts carried per package beside the records its questions cite, which are always carried; the rest through expansion |
 | `max_batches` | 10000 | 1–100000 | Admitted validation batches (dispatched via dynamic `deque` work-stealing across `validation.cell_01..cell_04` with parallel request-part execution, one more try of a timed-out or failed worker part with the reviewer profile's model when that is a different one, opposing-polarity dissent gating, and as many calls at once as the [shared capacity](job-tuning.md#pools-for-model-calls) allows); excluded work remains gaps |
 | `max_turns` | 4 | 4–16 staged assessment; 1–16 otherwise | Model-turn ceiling per role and part, excluding bounded same-turn retries |
 | `max_queries` | 12 (`24` in `copilot-prod-hybrid`) | 1–100 | Model-requested retrieval budget per investigation |

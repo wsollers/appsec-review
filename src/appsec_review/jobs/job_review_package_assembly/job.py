@@ -9,6 +9,7 @@ from pathlib import Path
 import tomllib
 from typing import Any, Mapping
 
+from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.accepted_review import SOURCE_CONTEXT_ARTIFACTS
@@ -392,7 +393,8 @@ def _core(unit: UnitContext) -> tuple[RetrievalCore, Path, str]:
     if validation is not None and key in validation.records:
         return validation.records[key], manifest_path, manifest_sha
     core = RetrievalCore(unit.job.run_root.parent, unit.job.run_id,
-                         manifest_sha256=manifest_sha, manifest_path=manifest_path)
+                         manifest_sha256=manifest_sha, manifest_path=manifest_path,
+                         limits=retrieval_limits(unit.job))
     if validation is not None:
         validation.records[key] = core
     return core, manifest_path, manifest_sha

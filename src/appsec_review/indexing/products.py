@@ -1484,8 +1484,9 @@ def _control_resolver(run_root: Path, snapshot: str, publication: Mapping[str, A
 
     upstream = publication["accepted_upstream_manifest"]
     path = safe_path(run_root, upstream["path"])
+    from appsec_review.config.timeouts import retrieval_limits
     core = RetrievalCore(run_root.parent, run_root.name, manifest_path=path,
-                         manifest_sha256=upstream["sha256"])
+                         manifest_sha256=upstream["sha256"], limits=retrieval_limits(None))
     if core.manifest["target_snapshot"] != snapshot:
         core.close()
         raise ValueError("OWASP publication concerns a different target snapshot")
@@ -1575,9 +1576,13 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
                               for item in original.get("evidence") or ()]
     adverse = {item["obligation"]["obligation_id"]: item for item in obligations
                if item.get("final_outcome") == "not_satisfied"}
+    # The assessor passed these and the independent reviewer failed them: only the reviewer's evidence counts.
+    disputed = {item["obligation"]["obligation_id"]: item["independent_assessment"] for item in obligations
+                if item.get("disposition") == "dissent" and item.get("outcome") == "satisfied"
+                and (item.get("independent_assessment") or {}).get("outcome") == "not_satisfied"}
     anchored = []
     for observation in observations:
-        obligation = adverse.get(observation.get("obligation_id"))
+        obligation = (disputed if observation.get("dispute") else adverse).get(observation.get("obligation_id"))
         contradictions = {digest(item) for item in (obligation or {}).get("contradictory", ())}
         if (isinstance(observation.get("mechanism"), str) and observation["mechanism"].strip()
                 and any(digest(item) in contradictions and categories.get(digest(item)) in {
@@ -1586,12 +1591,15 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
             anchored.append(observation)
     mode = (record.get("assessment_mode", "qualification")
             if publication.get("assessment_mode") == "assessment" else "qualification")
+    disputes = [item for item in anchored if item.get("dispute")]
     eligible = bool(mode == publication.get("assessment_mode") == "assessment"
                     and record.get("lead_eligible") is True and evidence and not unresolved and anchored
                     and record.get("applicability") in {"applicable", "conditional"}
-                    and record.get("control_status") == "not_satisfied"
-                    and record.get("verification_status") in {
-                        "independently_assessed", "dissent", "pending", "unresolved"})
+                    and ((record.get("control_status") == "not_satisfied"
+                          and record.get("verification_status") in {
+                              "independently_assessed", "dissent", "pending", "unresolved"})
+                         or (record.get("control_status") == "cannot_verify"
+                             and record.get("verification_status") == "dissent" and disputes)))
     gaps = clean(list(record.get("gaps") or ()))
     if not evidence:
         gaps.append("assessment_unavailable: no resolving evidence was supplied for this control")
@@ -1617,7 +1625,9 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
         "evidence": evidence, "obligations": obligations, "observations": observations,
         "disagreements": clean(record.get("disagreements") or []),
         "limitations": clean(record.get("limitations") or []), "gaps": gaps,
-        "message": "; ".join(item["mechanism"] for item in anchored)[:1024],
+        "message": "; ".join(("Disputed, the assessor passed this and the independent reviewer failed it: "
+                              if item.get("dispute") else "") + item["mechanism"] for item in anchored)[:1024],
+        **({"dispute": dict(disputes[0]["dispute"])} if disputes else {}),
         "interpretation": "analyst-assessed context, never direct vulnerability or component-safety proof",
         "rule_cwe": list(CONTROL_CWE_IDS.get(str(record.get("control_identity", "")).split(":")[-1], ())),
         "evidence_truncated": 0, "unresolved_evidence": unresolved,

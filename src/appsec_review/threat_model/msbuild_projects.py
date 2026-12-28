@@ -4,6 +4,11 @@
 points and, in ``descriptor_package.documents``, the text of its project files. This module reads
 that document and nothing else. It never opens a file of the target and never evaluates MSBuild.
 
+A Makefile project hands its build to another tool, so ``TargetName`` does not name its product. The file
+name in ``NMakeOutput`` does, one per configuration. A property in that name is replaced only when the
+file, or the condition the entry stands under, gives it one value. An output whose name stays open is
+counted in ``unread_outputs``.
+
 Only what a project file settles by itself is used. A reference with a condition is kept apart in
 ``conditional_references``. It is also counted in ``unused_references``, together with references that
 have a macro or a pattern in their path or name a project the catalog does not hold.
@@ -23,6 +28,12 @@ MSBUILD_SYSTEMS = frozenset({"msbuild", "dotnet", "vcbuild"})
 _PROJECT_FILE = re.compile(r"\.(?:vcx|cs|vb|fs|vc)proj$", re.IGNORECASE)
 _KINDS = {"application": FactKind.PROCESS, "exe": FactKind.PROCESS, "winexe": FactKind.PROCESS,
           "staticlibrary": FactKind.LIBRARY, "dynamiclibrary": FactKind.LIBRARY, "library": FactKind.LIBRARY}
+_OUTPUT_KINDS = {".exe": FactKind.PROCESS, ".dll": FactKind.LIBRARY, ".lib": FactKind.LIBRARY, ".a": FactKind.LIBRARY,
+                 ".so": FactKind.LIBRARY, ".dylib": FactKind.LIBRARY}
+_OUTPUT_SUFFIX = re.compile(r"(\.exe|\.dll|\.lib|\.a|\.so|\.dylib)$", re.IGNORECASE)
+_MACRO = re.compile(r"\$\((\w+)\)")
+_FOLDER_MACROS = re.compile(r"^(?:\$\(\w*(?:dir|directory|path|folder|root)\))+", re.IGNORECASE)
+_CONFIGURED = re.compile(r"'\$\(Configuration\)\|\$\(Platform\)'\s*==\s*'([^'|$]+)\|([^'|$]+)'", re.IGNORECASE)
 # Either one set to false: the project is built first, but its output is not used.
 _LINK_SWITCHES = frozenset({"ReferenceOutputAssembly", "LinkLibraryDependencies"})
 
@@ -44,14 +55,28 @@ def _tag(node: ET.Element) -> str:
     return node.tag.rsplit("}", 1)[-1] if isinstance(node.tag, str) else ""
 
 
-def _walk(root: ET.Element) -> Iterator[tuple[ET.Element, str, bool]]:
-    """Every element with the name of its parent and whether a condition decides that it counts."""
-    waiting = [(child, "", False) for child in reversed(root)]
+def _walk(root: ET.Element) -> Iterator[tuple[ET.Element, str, tuple[str, ...]]]:
+    """Every element with the name of its parent and the conditions that decide whether it counts."""
+    waiting: list[tuple[ET.Element, str, tuple[str, ...]]] = [(child, "", ()) for child in reversed(root)]
     while waiting:
-        node, group, conditional = waiting.pop()
-        conditional = conditional or "Condition" in node.attrib or _tag(node) in {"When", "Otherwise"}
-        yield node, group, conditional
-        waiting.extend((child, _tag(node), conditional) for child in reversed(node))
+        node, group, conditions = waiting.pop()
+        if "Condition" in node.attrib or _tag(node) in {"When", "Otherwise"}:
+            conditions = (*conditions, node.attrib.get("Condition", ""))
+        yield node, group, conditions
+        waiting.extend((child, _tag(node), conditions) for child in reversed(node))
+
+
+def _output_name(text: str, conditions: tuple[str, ...], values: Mapping[str, set[str]]) -> str | None:
+    """The file name an ``NMakeOutput`` entry ends in, or ``None`` when a property keeps it open."""
+    known = {name: next(iter(found)) for name, found in values.items() if len(found) == 1}
+    for match in (match for condition in conditions for match in _CONFIGURED.finditer(condition)):
+        known.update(configuration=match[1], platform=match[2])
+    name = _FOLDER_MACROS.sub("", re.split(r"[\\/]", text.strip().strip('"'))[-1])
+    for _ in range(3):  # a value can be written with another property
+        name = _MACRO.sub(lambda match: known.get(match[1].lower(), match[0]), name)
+    if name.lower().endswith("$(targetext)"):
+        name = name[:-len("$(targetext)")]
+    return name if name.strip(". ") and not re.search(r"[$%@*?;<>|:\"\\/]", name) else None
 
 
 def _unlinked(reference: ET.Element) -> bool | None:
@@ -75,11 +100,17 @@ class _File:
         own = {"projectname": name, "msbuildprojectname": name}
         here = posixpath.dirname(path)
         kinds, products, off, removed = set(), set(), False, set()
+        values: dict[str, set[str]] = {}
+        outputs: list[tuple[str, tuple[str, ...]]] = []
         self.renamed = False
         written: list[tuple[str, str, bool, bool | None]] = []
-        for node, group, conditional in _walk(root):
-            tag, text = _tag(node), (node.text or "").strip()
+        for node, group, conditions in _walk(root):
+            tag, text, conditional = _tag(node), (node.text or "").strip(), bool(conditions)
             if group == "PropertyGroup":
+                if tag == "NMakeOutput" and text:
+                    outputs.append((text, conditions))
+                elif text:
+                    values.setdefault(tag.lower(), set()).add(text)
                 if tag == "ProjectGuid":
                     self.guid = _guid(text)
                 elif tag == "ProjectName" and text and "$(" not in text and not conditional:
@@ -101,6 +132,18 @@ class _File:
             elif tag == "ProjectReference":  # the default of an ItemDefinitionGroup
                 off = off or bool(_unlinked(node))
         self.builds = next(iter(kinds)) if len(kinds) == 1 else None
+        self.unread_outputs = 0
+        if outputs and not kinds - {None}:
+            values.setdefault("projectname", set()).add(own["projectname"])
+            values["msbuildprojectname"] = {name}
+            values.setdefault("targetname", {own["projectname"]})
+            named = {output: _output_name(*output, values) for output in outputs}
+            made = {item for item in named.values() if item is not None}
+            self.unread_outputs = sum(item is None for item in named.values())
+            products.update(_OUTPUT_SUFFIX.sub("", item) for item in made)
+            self.renamed = self.renamed or bool(made) and not self.unread_outputs
+            makes = {_OUTPUT_KINDS[found[1].lower()] for item in made if (found := _OUTPUT_SUFFIX.search(item))}
+            self.builds = next(iter(makes)) if len(makes) == 1 else None
         self.products = products if self.renamed else {own["projectname"], *products}
         for item, guid, conditional, unlinked in written:
             if (off if unlinked is None else unlinked) or item.casefold() in removed:
@@ -168,5 +211,6 @@ def read_build_projects(document: Any, evidence: EvidenceRecord) -> tuple[BuildP
             file.builds if file is not None else None,
             tuple(sorted(references)),
             tuple(sorted({item for item, _ in found if item is not None} - references)),
-            sum(item is None or conditional for item, conditional in found)))
+            sum(item is None or conditional for item, conditional in found),
+            file.unread_outputs if file is not None else 0))
     return tuple(projects[key] for key in sorted(projects, key=lambda key: (key[0], key[1], key[2] or "")))

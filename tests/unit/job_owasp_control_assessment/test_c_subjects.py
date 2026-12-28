@@ -82,13 +82,14 @@ def test_scan_names_complete_definitions_with_exact_line_spans() -> None:
 
 def test_families_and_lines_match_the_recognised_calls() -> None:
     functions = by_name(SERVER)
-    assert functions["Session"].families == {c.SESSION_STATE: (9,)}
+    assert functions["Session"].families == {}
     assert functions["log_message"].families == {c.FORMAT_SINK: (16,), c.LOG_SINK: (16, 17)}
     assert functions["serve_file"].families == {c.ERROR_PATH: (25,), c.FILE_PATH: (23,), c.INPUT_ENTRY: (27,)}
     assert functions["serve_file"].entries == (27,)
     assert functions["handle_request"].families == {
         c.ALLOCATION_SIZE: (37,), c.COMMAND_SINK: (35,), c.COPY_SINK: (38,), c.LOG_SINK: (41,),
-        c.MEMORY_RELEASE: (39,), c.SESSION_STATE: (32,)}
+        c.MEMORY_RELEASE: (39,)}
+    assert functions["handle_request"].mentions == {c.SESSION_STATE: (32,)}
     assert functions["serve_once"].families == {c.ERROR_PATH: (49,), c.INPUT_ENTRY: (47,)}
 
 
@@ -115,8 +116,8 @@ def test_families_and_lines_match_the_recognised_calls() -> None:
     (c.FILE_PATH, "bool o(const std::string &n) {\n  std::ifstream in(n);\n  return in.good();\n}\n",
      "bool o() {\n  std::ifstream in(\"fixed.txt\");\n  return in.good();\n}\n"),
     (c.SESSION_STATE, "void session_reset(void) {\n}\n", "void frame_reset(void) {\n}\n"),
-    (c.SESSION_STATE, "int use(Token *token) {\n  return token->id;\n}\n", "int use(Frame *frame) {\n  return frame->id;\n}\n"),
-    (c.SESSION_STATE, "struct Cookie {\n  int id;\n};\n", "struct Frame {\n  int id;\n};\n"),
+    (c.SESSION_STATE, "void end(Session *s) {\n  delete s;\n}\n", "int use(Token *token) {\n  return token->id;\n}\n"),
+    (c.SESSION_STATE, "struct Session {\n  long expires_at;\n};\n", "struct Cookie {\n  int id;\n};\n"),
     (c.LOG_SINK, "void w(const char *m) {\n  syslog(LOG_INFO, \"%s\", m);\n}\n", "void w(const char *m) {\n  puts(m);\n}\n"),
     (c.LOG_SINK, "void audit_write(const char *m) {\n  puts(m);\n}\n", "void write_all(const char *m) {\n  puts(m);\n}\n"),
     (c.LOG_SINK, "void w(const char *m) {\n  std::cerr << m;\n}\n", "void w(const char *m) {\n  std::cout << m;\n}\n"),
@@ -285,8 +286,8 @@ def test_session_types_are_found_across_a_long_comment_without_slowing_down() ->
         f"int plain(Frame {comment} count) {{\n  long {comment} 7;\n  return 0;\n}}\n"
         f"int held(Token {comment} * {comment} & {comment} token) {{\n  return 0;\n}}\n")
     assert time.perf_counter() - started < 5
-    assert c.SESSION_STATE not in functions["plain"].families
-    assert c.SESSION_STATE in functions["held"].families
+    assert c.SESSION_STATE not in functions["plain"].mentions
+    assert c.SESSION_STATE in functions["held"].mentions
 
 
 def test_the_subjects_and_the_gaps_of_one_file_share_one_scan(monkeypatch):

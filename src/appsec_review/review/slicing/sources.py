@@ -83,10 +83,12 @@ class AcceptedSliceSources:
     def _reader(self) -> ReadSource:
         if self._read_source is None:
             if self._core is None:
+                from appsec_review.config.timeouts import retrieval_limits
                 from appsec_review.retrieval.core import RetrievalCore
                 self._core = RetrievalCore(self.scope.run_root.parent, self.scope.run_id,
                                            manifest_sha256=self.scope.manifest_sha256,
-                                           manifest_path=self.scope.manifest_path)
+                                           manifest_path=self.scope.manifest_path,
+                                           limits=retrieval_limits(None))
                 self._owns_core = True
             core = self._core
             self._read_source = lambda identity: core.read_source_lines(identity=identity)

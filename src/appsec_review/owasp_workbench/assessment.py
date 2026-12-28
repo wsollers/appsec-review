@@ -64,6 +64,8 @@ from .batching import (
     plan_parts,
     trim,
 )
+from .call_context import exact_link
+from .containment import PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .guidance import compose, pin_bundle
 from .obligations import VERSION, procedure_for, subjects
@@ -969,28 +971,28 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
     part_metrics_by_index: dict[int, Mapping[str, int]] = {}
     dispatchable_indices = [idx for idx, part in enumerate(parts) if part.dispatch]
 
+    def _contained_part(idx: int, part_resolver: EvidenceResolver) -> dict[str, Any]:
+        """One part's outcome; a failure of its own leaves its rows unassessed and its siblings running."""
+        try:
+            return _investigate_part(
+                parts[idx], number=idx, parts=len(parts), run_root=run_root, batch=batch, role=role,
+                profile=profile, settings=settings, resolver=part_resolver, infer=infer, guidance=guidance,
+                text=text, log=log, correlation=correlation, rescue_profile=rescue_profile,
+                response_remediation_attempts=response_remediation_attempts, avoid_models=avoid_models)
+        except Exception as error:
+            if not containable_failure(error):
+                raise
+            reason, row_ids = error_text(error), list(parts[idx].row_ids)
+            log.write("OWASP_PART_FAILED", **correlation, details={
+                "batch_id": batch["batch_id"], "role": role, "part": idx, "row_ids": row_ids,
+                "error_class": type(error).__name__, "error": reason})
+            return {"status": PART_FAILED, "proposal": None, "attempts": [], "retrieval_requests": 0,
+                    "split_gaps": {row_id: [reason] for row_id in row_ids}}
+
     def _run_one_part(idx: int) -> tuple[dict[str, Any], Mapping[str, int] | None]:
         part_resolver = _clone_part_resolver(resolver)
         try:
-            out = _investigate_part(
-                parts[idx],
-                number=idx,
-                parts=len(parts),
-                run_root=run_root,
-                batch=batch,
-                role=role,
-                profile=profile,
-                settings=settings,
-                resolver=part_resolver,
-                infer=infer,
-                guidance=guidance,
-                text=text,
-                log=log,
-                correlation=correlation,
-                rescue_profile=rescue_profile,
-                response_remediation_attempts=response_remediation_attempts,
-                avoid_models=avoid_models,
-            )
+            out = _contained_part(idx, part_resolver)
             metrics_snap = (
                 dict(part_resolver.metrics)
                 if part_resolver is not resolver and hasattr(part_resolver, "metrics")
@@ -1041,25 +1043,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
         effective_part_workers = _effective_part_workers(profile, max_part_workers=max_part_workers)
         if len(parts) <= 1 or len(dispatchable_indices) <= 1 or effective_part_workers <= 1:
             for idx in dispatchable_indices:
-                outcomes_by_index[idx] = _investigate_part(
-                    parts[idx],
-                    number=idx,
-                    parts=len(parts),
-                    run_root=run_root,
-                    batch=batch,
-                    role=role,
-                    profile=profile,
-                    settings=settings,
-                    resolver=resolver,
-                    infer=infer,
-                    guidance=guidance,
-                    text=text,
-                    log=log,
-                    correlation=correlation,
-                    rescue_profile=rescue_profile,
-                    response_remediation_attempts=response_remediation_attempts,
-                    avoid_models=avoid_models,
-                )
+                outcomes_by_index[idx] = _contained_part(idx, resolver)
         else:
             part_worker_count = min(len(parts), len(dispatchable_indices), effective_part_workers)
             part_queue: deque[int] = deque(dispatchable_indices)
@@ -1185,6 +1169,18 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
     return value
 
 
+def _publish_receipt(run_root: Path, receipt: Path, payload: bytes, *, key: str) -> Path:
+    """Save an answer; one that differs from an earlier, unusable answer is saved beside it."""
+    try:
+        publish_named(run_root, receipt, payload, namespace="owasp-shard", computation={"key": key})
+    except ValueError as error:
+        if "immutable shared artifact conflicts" not in str(error):
+            raise
+        receipt = receipt.with_name(f"{key}.{hashlib.sha256(payload).hexdigest()[:12]}.json")
+        publish_named(run_root, receipt, payload, namespace="owasp-shard", computation={"key": key})
+    return receipt
+
+
 def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, batch: Mapping[str, Any],
                       role: str, profile: Mapping[str, Any], settings: OwaspSettings,
                       resolver: EvidenceResolver, infer: Infer, guidance: Mapping[str, str], text: str,
@@ -1233,10 +1229,12 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         )
         _lpath = safe_path(run_root, _lrel)
         _receipt_candidates.append((_lkey, _lpath))
+        _receipt_candidates.extend((_lkey, _other) for _other in sorted(_lpath.parent.glob(f"{_lkey}.*.json")))
         if not _whole_job:
             _receipts_root = safe_path(run_root, "data/indexes/owasp/receipts")
             if _receipts_root.is_dir():
-                for _candidate in sorted(_receipts_root.glob(f"*/{_lkey}.json"), reverse=True):
+                for _candidate in sorted([*_receipts_root.glob(f"*/{_lkey}.json"),
+                                          *_receipts_root.glob(f"*/{_lkey}.*.json")], reverse=True):
                     if (_lkey, _candidate) not in _receipt_candidates:
                         _receipt_candidates.append((_lkey, _candidate))
             _legacy_receipt = safe_path(run_root, f"data/indexes/owasp/receipts/{_lkey}.json")
@@ -1249,7 +1247,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         cached = json.loads(_candidate.read_text(encoding="utf-8"))
         if (cached.get("key") != _expected_key or cached.get("mode") != "assessment"
                 or cached.get("review_flow", ReviewFlow.DIRECT.value) != settings.review_flow):
-            raise ValueError("OWASP reuse receipt has incompatible mode or identity")
+            raise ReceiptIntegrityError("OWASP reuse receipt has incompatible mode or identity")
         try:
             validate_final(cached["proposal"], packages, settings)
             proposal = _rebind(cached["proposal"], resolver, packages)
@@ -1258,8 +1256,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             # A changed reference is a reuse denial, never permission to copy prior conclusions.
             resolver.metrics["denials"] += 1
             log.write("OWASP_REUSE_DENIED", **correlation, details={
-                "batch_id": batch["batch_id"], "role": role, "error_class": type(exc).__name__})
-            break
+                "batch_id": batch["batch_id"], "role": role, "error_class": type(exc).__name__,
+                "error": error_text(exc), "receipt_path": _candidate.relative_to(run_root).as_posix()})
+            continue
         else:
             log.write("OWASP_MODEL_REUSED", **correlation, details={
                 "batch_id": batch["batch_id"], "role": role, "receipt_sha256": file_sha256(_candidate),
@@ -1967,12 +1966,12 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 staged.products.append({"schema": STAGE_SCHEMA, "action": Stage.CONCLUDE.value,
                                         "proposal_sha256": digest(safe)})
                 trace = {"stage_products": staged.products}
-            publish_named(run_root, receipt, canonical_json({
+            receipt = _publish_receipt(run_root, receipt, canonical_json({
                 "schema": "appsec-review/owasp-model-receipt/1", "key": key, "mode": "assessment",
                 "review_flow": settings.review_flow.value, **trace,
                 "proposal": safe, "attempts": [*(dict(a) for a in prior_attempts), *attempts],
                 "retrieval_requests": queries,
-            }), namespace="owasp-shard", computation={"key": key})
+            }), key=key)
             return {"status": "succeeded", "proposal": safe, "attempts": attempts,
                     "receipt": receipt.relative_to(run_root).as_posix(), "retrieval_requests": queries,
                     "unread_sources": len(unread),
@@ -2174,6 +2173,9 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                     bindings = []
                     reasons = []
                     for subject in primary:
+                        if linked := exact_link(package.get("call_context"), subject, resolved):
+                            bindings.append(linked)
+                            continue
                         try:
                             bindings.append(prerequisite_binding(subject, resolved))
                         except ValueError as exc:
@@ -2323,6 +2325,9 @@ def gaps_before_review(row: Mapping[str, Any]) -> list[str]:
     return [gap for gap in row.get("gaps", ()) if gap not in waiting]
 
 
+DISPUTED = "disputed"
+
+
 def _observations(package: Mapping[str, Any], obligation: Mapping[str, Any], disposition: str) -> list[dict[str, Any]]:
     """What a failed obligation says is wrong, and where.
 
@@ -2342,6 +2347,21 @@ def _observations(package: Mapping[str, Any], obligation: Mapping[str, Any], dis
         "obligation_id": obligation_id,
         "evidence": obligation["contradictory"], "verification_outcome": disposition,
     } for hypothesis in hypotheses]
+
+
+def _disputed_observations(package: Mapping[str, Any], obligation: Mapping[str, Any],
+                           review: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """What the reviewer says is wrong with an obligation that the assessor passed, on the reviewer's evidence.
+
+    The obligation itself stays unverified; only the lead is added, and it says that it is disputed.
+    """
+    if (obligation["outcome"], review["outcome"]) != ("satisfied", "not_satisfied"):
+        return []
+    dispute = {"assessor": obligation["outcome"], "independent_reviewer": review["outcome"]}
+    return [{**item, "observation_id": digest({"observation": item["observation_id"], "dispute": dispute,
+                                               "obligation": item["obligation_id"]}),
+             "state": DISPUTED, "dispute": dispute}
+            for item in _observations(package, review, "dissent")]
 
 
 def _named_obligations(items: Sequence[Mapping[str, Any]]) -> str:
@@ -2458,6 +2478,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             if row_reviewer["status"] != "not_dispatched":
                 gaps.extend(second["gaps"])
             observations.extend(_observations(package, first, disposition))
+            if disposition == "dissent":
+                observations.extend(_disputed_observations(package, first, second))
         status = ("not_satisfied" if "not_satisfied" in states else "satisfied"
                   if states and all(item == "satisfied" for item in states) else "cannot_verify")
         supported_items = [item for item in assessed if item["obligation"].get("supported")]
@@ -2516,6 +2538,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         "fingerprint": batch["fingerprint"], "terminal_state": "succeeded"
         if worker["status"] in {"succeeded", "reused"} else "failed"
         if worker["proposal"] is not None or any(item.get("dispatched") for item in worker["attempts"])
+        or any(part.get("status") == PART_FAILED for part in worker.get("parts", ()))
         else "not_dispatched",
         "results": results, "worker": worker, "independent_review": reviewer,
         "metrics": {**_calibration(attempts), "model_calls": sum(item.get("dispatched", True) for item in calls), "attempts": attempts,

@@ -58,12 +58,16 @@ class SourceSubject:
     # Recogniser family -> lines of the recognised code; ``entries`` (C/C++ only) are the input-entry lines.
     families: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     entries: tuple[int, ...] = ()
+    # C/C++ only: lines that merely resemble a family; recorded with it, never a reason to select the subject.
+    mentions: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
 
     def record(self) -> dict[str, Any]:
         value = {"rule": SELECTION_RULE, "kind": self.kind, "name": self.name,
                  "lines": [self.first, self.last], "ast_sha256": self.ast_sha256, "language": self.language}
         if self.language == C_CPP:
-            value["recognisers"] = {family: list(lines) for family, lines in sorted(self.families.items())}
+            value["recognisers"] = {
+                family: sorted({*self.families.get(family, ()), *self.mentions.get(family, ())})
+                for family in sorted({*self.families, *self.mentions})}
             value["entries"] = list(self.entries)
             value["recogniser_version"] = c_subjects.RECOGNISER_VERSION
         return value
@@ -89,7 +93,7 @@ def _parse_c(text: str) -> tuple[SourceSubject, ...]:
     for item in scan.functions:
         result.append(SourceSubject(item.kind, item.name, item.first, item.last,
                                     digest({"c": c_subjects.normalized(text, item)}), item.recognized,
-                                    C_CPP, dict(item.families), item.entries))
+                                    C_CPP, dict(item.families), item.entries, dict(item.mentions)))
     return tuple(sorted(result, key=lambda item: (item.first, item.last, item.kind, item.name)))
 
 

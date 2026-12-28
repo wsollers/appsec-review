@@ -7,7 +7,7 @@ so every lane reports absence the same way.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Iterator, Mapping, Protocol
 
 from appsec_review.interchange import GapCode, producer_gap
@@ -59,7 +59,8 @@ class BuildProject:
 
     ``path`` is unknown when the catalog does not say which file the project is. ``products`` are the
     names its output can have, ``builds`` is ``None`` when the file does not settle the kind.
-    References are paths of other projects whose output it links.
+    References are paths of other projects whose output it links. ``unread_outputs`` counts the outputs
+    of a Makefile project whose file name depends on a build setting.
     """
     build_unit_id: str
     name: str
@@ -71,6 +72,14 @@ class BuildProject:
     references: tuple[str, ...] = ()
     conditional_references: tuple[str, ...] = ()
     unused_references: int = 0
+    unread_outputs: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class CapturedText:
+    """Source text by target path. ``unread`` files were asked for and are not in ``texts``."""
+    texts: Mapping[str, str] = field(default_factory=dict)
+    unread: int = 0
 
 
 class EvidenceView(Protocol):
@@ -107,6 +116,12 @@ class EvidenceView(Protocol):
 
     def build_projects(self) -> tuple[BuildProject, ...]:
         """The MSBuild projects of the target catalog; none when it holds none or was not read."""
+
+    def captured_sources(self, scope_id: str, paths: tuple[str, ...]) -> CapturedText:
+        """The text of these target files as the scope's CodeQL database kept it, within fixed bounds.
+
+        A file whose bytes are not the ones the accepted CodeQL plan recorded is left out.
+        """
 
 
 @dataclass(frozen=True, slots=True)

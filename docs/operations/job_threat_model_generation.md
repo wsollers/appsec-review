@@ -37,16 +37,16 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `assembly` | `assembly.dfd` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L658) |
-| `assembly` | `assembly.pieces` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L675) |
-| `facts` | `facts.declarations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L640) |
-| `facts` | `facts.interactions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L634) |
-| `facts` | `facts.structure` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L629) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L584) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L779) |
-| `publication` | `publication.render` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L763) |
-| `threats` | `threats.enumerate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L693) |
-| `validation` | `validation.resolve_citations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L728) |
+| `assembly` | `assembly.dfd` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L662) |
+| `assembly` | `assembly.pieces` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L679) |
+| `facts` | `facts.declarations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L644) |
+| `facts` | `facts.interactions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L638) |
+| `facts` | `facts.structure` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L633) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L588) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L783) |
+| `publication` | `publication.render` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L767) |
+| `threats` | `threats.enumerate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L697) |
+| `validation` | `validation.resolve_citations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L732) |
 
 ### Accepted input declarations
 
@@ -84,6 +84,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_language_build` | `language_build_receipts` | `appsec-review/language-build-handoff/2` | current_out | required | reject |
 | `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | current_out | required | reject |
 | `job_codeql_analysis` | `codeql_database` | `appsec-review/codeql-database-dir/1` | current_out | optional | gap |
+| `job_post_build_security_assessment` | `build_security` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 
 ### Published dataset declarations
 
@@ -285,6 +286,11 @@ flowchart LR
   input_schema31["appsec-review/codeql-database-dir/1"]
   producer31 --> input31 --> job
   input31 -. schema .-> input_schema31
+  producer32["job_post_build_security_assessment"]
+  input32["build_security"]
+  input_schema32["appsec-review/retrieval-index/2"]
+  producer32 --> input32 --> job
+  input32 -. schema .-> input_schema32
   output0["generated_dfd"]
   output_schema0["appsec-review/generated-dfd/1"]
   job --> output0
@@ -508,7 +514,7 @@ repair upstream coverage. **Nonretryable does not mean advisory.** See
 | `truncated` | With the number left out where it is known: named query, element/role/assumption/piece/threat/bundle bound, SVG/render node-edge limit, or `.tm7` export cap. |
 | `empty_result` | Fact lane read inputs but established no facts, or a published input gave zero records. |
 | `provenance_unavailable` | Structure names/paths were redacted or truncated by the index; affected processes are identified by record instead of name. Also: the files a captured build compiled could not be established. |
-| `location_unresolved` | Fact lacks a usable location; interaction sites belong to no known process (`assembly.unowned_interactions`) or only to a build of several programs (`assembly.build_wide_interactions`); assets have no known holder (`assembly.assets_without_holder`); assumptions name no known element (`assembly.assumptions_without_subject`); or final cited record is demoted during citation validation. |
+| `location_unresolved` | Fact lacks a usable location; interaction sites belong to no known process (`assembly.unowned_interactions`); sites that several programs of a build could contain are given to none and counted once (`assembly.build_wide_interactions`); assets have no known holder (`assembly.assets_without_holder`); assumptions name no known element (`assembly.assumptions_without_subject`); or final cited record is demoted during citation validation. For programs and libraries: a product name that is unknown or named twice (`structure.project_products`), an imported library name that fits several files (`structure.imported_libraries`), source files not read for run-time loaded libraries (`structure.runtime_libraries`), and programs whose source files are unknown (`structure.programs_without_sources`). |
 
 A step that faults is retried once. A second fault fails the job and stops the review
 (`Job.stop_on_fault`), so a failed publication is never sealed as `COMPLETED_WITH_GAPS` with nothing

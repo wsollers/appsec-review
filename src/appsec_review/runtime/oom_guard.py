@@ -73,6 +73,7 @@ _FAIL_CLOSED_CLASS_SUFFIXES = (
     "PackageAssemblyError",
     "SecurityTaggingError",
     "LeadCheckOutageError",
+    "OwaspAssessmentError",
 )
 
 _FAIL_CLOSED_VALUE_ERROR_SUBSTRINGS = (

@@ -15,6 +15,7 @@ from appsec_review.start_refusal import SteadyThreadPoolExecutor
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
+from .call_context import CallContext
 from .guidance import assign, load_registry
 from .standards import StandardCatalog, control_records, digest
 
@@ -130,6 +131,7 @@ _NO_CLASS = "collation assigned no target class to this component; applicability
 _CLASS_NOT_READ = "target class not read: routing cap omitted tag records; applicability cannot be determined"
 _CLASS_GAPS = (_NO_CLASS, _CLASS_NOT_READ)
 _MAX_NAMED_COMPONENTS = 40
+INHERITED_BASIS = "inherited"
 _ROUTING_BASES = frozenset({"declared", "invoked", "derived", "reported"})
 _FACET_NAMESPACES = frozenset({"role", "exposure", "trust", "mechanism", "asset", "state"})
 
@@ -160,6 +162,8 @@ def classify_components(
     No target tree is read and nothing is inferred: ``target:*`` and facet assignments of the tags
     index (``routing_context``) are the only source, each cited by identity and assignment id. A
     component without a target class is ``low`` confidence and records the gap; it never guesses.
+    ``inherited_target_classes`` (:mod:`.linked_classes`) are the classes of the programs that contain a
+    library; each is cited with its program and the build facts, and adds no role.
     """
     if not 1 <= len(components) <= max_components:
         raise ValueError("component characterization input exceeds its configured bound")
@@ -202,7 +206,14 @@ def classify_components(
                 tag_citations.append({"tag": tag, "basis": basis, "identity": record.get("identity"),
                                       "assignment_id": resolved_aid,
                                       "usage": "routing_only"})
-        target_classes = sorted(tag for tag in tags if tag.startswith("target:"))
+        inherited = [item for item in raw.get("inherited_target_classes", ()) if item["tag"] not in tags]
+        for item in inherited:
+            tag_citations.append({
+                "tag": item["tag"], "basis": INHERITED_BASIS, "identity": None,
+                "assignment_id": f"contained in program {item['program']} ({', '.join(item['program_components'])})",
+                "usage": "routing_only", **{key: item[key] for key in (
+                    "program", "program_components", "program_count", "program_class_basis", "facts")}})
+        target_classes = sorted({tag for tag in tags if tag.startswith("target:")} | {item["tag"] for item in inherited})
         facets = sorted(tag for tag in tags if tag.split(":", 1)[0] in _FACET_NAMESPACES)
         roles: set[str] = set()
         reasons: list[str] = []
@@ -237,6 +248,7 @@ def classify_components(
             "graph_context": list(raw.get("graph_context", ())),
             "source_support": dict(raw["source_support"]) if isinstance(raw.get("source_support"), Mapping) else None,
             "target_class_unread": bool(unread and not target_classes),
+            **({"target_class_links": dict(raw["target_class_links"])} if raw.get("target_class_links") else {}),
             "evidence_fingerprint": raw.get("evidence_fingerprint"),
             "limitations": list(raw.get("limitations", ())),
             "ambiguity": list(gaps),
@@ -276,6 +288,23 @@ def classification_gaps(classifications: Sequence[Mapping[str, Any]]) -> list[st
     return sorted(result)
 
 
+def _inherits(citations: Iterable[Mapping[str, Any]]) -> bool:
+    return any(item.get("basis") == INHERITED_BASIS for item in citations)
+
+
+def _link_reason(component: Mapping[str, Any]) -> str:
+    """Why no program's class reached an unclassified library, or nothing when that was not looked at."""
+    links = component.get("target_class_links")
+    if not links:
+        return ""
+    count = links["programs_without_class_count"]
+    if not count:
+        return ", and no accepted build fact puts it into a program that has one"
+    more = count - len(links["programs_without_class"])
+    return (", and these programs that contain it have none either: " + ", ".join(links["programs_without_class"])
+            + (f" and {more} more" if more else ""))
+
+
 def target_class_ledger(classifications: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]]
                         ) -> dict[str, Any]:
     """``target-class-ledger/1``: per component and control family, whether the class admits the family.
@@ -303,9 +332,11 @@ def target_class_ledger(classifications: Sequence[Mapping[str, Any]], rows: Sequ
                 "basis_class": required if required in classes else basis,
                 "admitted_chapters": sorted(partial[basis], key=_chapter_order) if basis else None,
                 "reason": ("target class not read: routing cap omitted tag records" if component.get("target_class_unread")
-                           else "collation assigned no target class") if not classes else
+                           else "collation assigned no target class" + _link_reason(component)) if not classes else
                           f"class {required if required in classes else basis or ', '.join(classes)} decides {family}; "
-                          "the class assignment is cited, not inferred",
+                          + ("the class is inherited from the programs that contain this library, with the build facts "
+                             "cited" if _inherits(component.get("tag_citations", ())) else
+                             "the class assignment is cited, not inferred"),
                 "outcomes": dict(sorted(outcomes.items())), "selected_controls": len(family_rows),
                 "citations": [item for item in component.get("tag_citations", ()) if item["tag"].startswith("target:")],
             })
@@ -385,7 +416,8 @@ def build_applicability(catalogs: Mapping[str, StandardCatalog],
                 # D9: an unread class (routing cap) is named as such, never as an unassigned one.
                 reason = ("component target class not read: routing cap omitted tag records"
                           if component.get("target_class_unread") else
-                          "component target class is unresolved: collation assigned no target tag")
+                          "component target class is unresolved: collation assigned no target tag"
+                          + _link_reason(component))
                 gaps = ["target class unresolved; no control of this component is dispatched"]
             elif not admitted and admitted_chapters is None:
                 outcome = "not_applicable"
@@ -511,6 +543,8 @@ def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_ba
     registry = load_registry(repository_root)
     dispatchable = [row for row in rows if row["outcome"] in {"applicable", "conditional"}]
     nondispatch = [row for row in rows if row["outcome"] not in {"applicable", "conditional"}]
+    # Batches of libraries that inherited their class come last, so the others keep their place and cell.
+    late = {row["component_id"] for row in dispatchable if _inherits(row.get("target_class_citations", ()))}
     grouped: dict[tuple[Any, ...], list[Mapping[str, Any]]] = defaultdict(list)
     for row in dispatchable:
         assignment = assign(registry, role="control_assessor", domain=str(row["domain"]))
@@ -545,7 +579,7 @@ def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_ba
         raise ValueError("batch partitioning failed exactly-once dispatch accounting")
     return {
         "schema": WORK_SCHEMA,
-        "batches": sorted(batches, key=lambda item: item["batch_id"]),
+        "batches": sorted(batches, key=lambda item: (not late.isdisjoint(item["component_ids"]), item["batch_id"])),
         "non_dispatch_dispositions": [
             {"row_id": row["row_id"], "outcome": row["outcome"], "reason": row["reason"]}
             for row in sorted(nondispatch, key=lambda item: item["row_id"])
@@ -570,7 +604,8 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
                            retrieval_manifest: Mapping[str, Any],
                            assessment_mode: str = "qualification",
                            max_subjects: int = 8, max_evidence: int = 200,
-                           max_evidence_bytes: int | None = None) -> tuple[dict[str, Any], ...]:
+                           max_evidence_bytes: int | None = None,
+                           call_context: CallContext | None = None) -> tuple[dict[str, Any], ...]:
     if max_evidence_bytes is not None and (type(max_evidence_bytes) is not int or max_evidence_bytes < 1):
         raise ValueError("package evidence byte budget must be a positive integer")
     evidence_cap = 200 if max_evidence_bytes is None else 1000
@@ -654,11 +689,13 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
             package.setdefault("limitations", []).append(
                 f"package evidence bound omitted {omitted} accepted records; no obligations use omitted evidence")
         if assessment_mode == "assessment" and max_evidence_bytes is not None:
-            kept: list[dict[str, Any]] = []
-            used = 0
-            for item in observations:
+            # A question always keeps its own cited source; the byte bound only limits optional context.
+            # Requests are split later, per question, to fit the model's input (batching.plan_parts).
+            kept = list(primary_records)
+            used = sum(len(canonical_json(item)) for item in kept)
+            for item in prereq_records:
                 size = len(canonical_json(item))
-                if kept and used + size > max_evidence_bytes:
+                if used + size > max_evidence_bytes:
                     break
                 kept.append(item)
                 used += size
@@ -671,6 +708,8 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
                 package.setdefault("limitations", []).append(
                     f"package evidence bounded to {max_evidence_bytes} bytes per request; {dropped} accepted "
                     "records are reachable only through expansion by identity")
+        if call_context is not None:
+            call_context.attach(package)
         package["package_id"] = f"package-{_hash(package)[:24]}"
         packages.append(package)
     return tuple(packages)
@@ -1145,7 +1184,7 @@ def extract_verified_control_gaps(
         asvs_id = control_identity.split(":")[-1] if ":" in control_identity else control_identity
         cwe_ids = set(CONTROL_CWE_IDS.get(asvs_id, ()))
         for obs in row.get("observations", ()):
-            if isinstance(obs, Mapping):
+            if isinstance(obs, Mapping) and not obs.get("dispute"):
                 cwe_ids.update(str(cwe) for cwe in obs.get("cwe_ids") or ())
         row_id = str(row["row_id"])
         gaps.append({

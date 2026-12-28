@@ -25,6 +25,8 @@ from typing import Mapping, Sequence
 from appsec_review.process_launch import PROCESS_LAUNCHES
 from appsec_review.sql_execution import SQL_CALL_NAMES, SQL_TEXT, is_sql_execution, query_position
 
+from . import session_code
+
 
 LANGUAGE = "c-cpp"
 RECOGNISER_VERSION = "c-cpp-source-subjects/1"
@@ -97,6 +99,10 @@ _LOG_CALLS = frozenset({"syslog", "vsyslog", "openlog", "perror", "err", "errx",
 _STDOUT_CALLS = frozenset({"printf", "vprintf", "puts", "fputs", "fprintf", "vfprintf", "putchar", "fwrite",
                            "fputc", "putc", "dprintf"})
 _LOG_NAME = re.compile(r"(?i)(?:^|_)(?:log|audit|trace|debug|warn|err)[a-z0-9]*(?:_|$)")
+# Words that begin like a logging name but are about signing in, logic or the logarithm.
+_NOT_LOGGING = frozenset({"login", "logins", "logout", "logon", "logoff", "logged", "logic", "logical", "logically",
+                          "logistic", "logo", "logos"})
+_LOGARITHM = re.compile(r"log(?:2|10|1p|b)[fl]?")
 _SESSION_NAME = re.compile(r"(?i)session|token|cookie")
 _ERROR_RETURN = re.compile(r"\breturn\s+(?:-\s*1|-\s*[A-Z][A-Z0-9_]+|NULL|nullptr|false|EXIT_FAILURE)\s*;")
 _ERROR_CALLS = frozenset({"exit", "_exit", "_Exit", "abort", "quick_exit", "perror", "strerror", "strerror_r"})
@@ -125,6 +131,10 @@ class CFunction:
     entries: tuple[int, ...] = ()
     # SQL execution only: the lines that declare, assign or extend a variable the query argument names.
     query_lines: tuple[int, ...] = ()
+    # Lines whose names only resemble a family. They describe the subject in its record and select nothing.
+    mentions: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    # Session state only: whether the code creates, keeps or ends the session (``session_code.PHASES``).
+    session_phases: frozenset[str] = frozenset()
 
     @property
     def recognized(self) -> bool:
@@ -354,9 +364,11 @@ def _scan_region(text: str, blanked: str, start: int, end: int, out: list[CFunct
             else:
                 name = _function_name(head)
                 if name is not None:
+                    written = name
                     if owner and "::" not in name:
                         name = owner + name
-                    out.append(_function(text, blanked, name, first_line, last_line, first_offset, close + 1))
+                    out.append(_function(text, blanked, name, first_line, last_line, first_offset, close + 1,
+                                         written))
                 elif compact and not nested and "=" not in compact and "enum" not in compact.split():
                     gaps.append(f"line {first_line}: unrecognised block head; 1 block omitted")
             i = close + 1
@@ -527,16 +539,27 @@ def _argument_spans(body: str, open_index: int) -> list[tuple[int, int]] | None:
     return spans
 
 
-def _function(text: str, blanked: str, name: str, first: int, last: int, start: int, end: int) -> CFunction:
+def _logging_name(name: str) -> bool:
+    for part in name.split("_"):
+        if _LOG_NAME.search(part) and _LOGARITHM.fullmatch(part) is None:
+            words = session_code.words(part)
+            if words[0] not in _NOT_LOGGING or words[0] == "logon" and len(words) > 1:  # ``LogOnError`` logs.
+                return True
+    return False
+
+
+def _function(text: str, blanked: str, name: str, first: int, last: int, start: int, end: int,
+              written_name: str) -> CFunction:
     body = blanked[start:end]
     lines_offset = _line_of(text, start)
     families: dict[str, list[int]] = {}
+    mentions: dict[str, list[int]] = {}
     entries: list[int] = []
     bare = name.rsplit("::", 1)[-1]
 
-    def mark(family: str, offset: int) -> None:
+    def mark(family: str, offset: int, found: dict[str, list[int]] = families) -> None:
         line = lines_offset + body.count("\n", 0, offset)
-        values = families.setdefault(family, [])
+        values = found.setdefault(family, [])
         if line not in values:
             values.append(line)
 
@@ -573,11 +596,11 @@ def _function(text: str, blanked: str, name: str, first: int, last: int, start: 
                                    and any("stderr" in argument for argument in arguments)):
             mark(LOG_SINK, offset)
         elif short in _STDOUT_CALLS and logging_function:
-            mark(LOG_SINK, offset)
+            mark(LOG_SINK, offset, families if _logging_name(bare) else mentions)
         elif short not in _STDOUT_CALLS and _LOG_NAME.search(short) and short != bare:
-            mark(LOG_SINK, offset)
+            mark(LOG_SINK, offset, families if _logging_name(short) else mentions)
         if _SESSION_NAME.search(short) and short != bare:
-            mark(SESSION_STATE, offset)
+            mark(SESSION_STATE, offset, mentions)
         if short in _ERROR_CALLS:
             mark(ERROR_PATH, offset)
     for match in _STREAM_OPEN.finditer(body):
@@ -601,23 +624,30 @@ def _function(text: str, blanked: str, name: str, first: int, last: int, start: 
     sql_calls, query_builds = _sql_calls(text[start:end], body)
     for offset in sql_calls:
         mark(SQL_SINK, offset)
+    session_sites = session_code.function_sites(text[start:end], body, written_name, callee=_callee,
+                                                keywords=_KEYWORDS)
+    for offset in session_sites:
+        mark(SESSION_STATE, offset)
     if session_function:
-        mark(SESSION_STATE, 0)
+        mark(SESSION_STATE, 0, mentions)
     else:
-        # A parameter or local of a session/token/cookie type is a use of that state.
+        # A parameter or local of a session/token/cookie type mentions that state.
         for match in re.finditer(r"\b(" + _IDENT + r")(?:\s*\*)?(?:\s*&)?\s*" + _IDENT + r"\s*[,;=)]", body):
             if _SESSION_NAME.search(match.group(1)) and match.group(1) not in {"return", "sizeof"}:
-                mark(SESSION_STATE, match.start())
+                mark(SESSION_STATE, match.start(), mentions)
                 break
     return CFunction("function", name, first, last, start, end,
                      {family: tuple(sorted(lines)) for family, lines in sorted(families.items())},
                      tuple(sorted(set(entries))),
-                     tuple(sorted({lines_offset + body.count("\n", 0, offset) for offset in query_builds})))
+                     tuple(sorted({lines_offset + body.count("\n", 0, offset) for offset in query_builds})),
+                     {family: tuple(sorted(lines)) for family, lines in sorted(mentions.items())},
+                     frozenset().union(*session_sites.values()))
 
 
 def _type(text: str, blanked: str, name: str, first: int, last: int, start: int, end: int) -> CFunction:
-    families = {SESSION_STATE: (first,)} if _SESSION_NAME.search(name) else {}
-    return CFunction("type", name, first, last, start, end, families, ())
+    phases = session_code.type_phases(name, blanked[start:end])
+    return CFunction("type", name, first, last, start, end, {SESSION_STATE: (first,)} if phases else {}, (),
+                     session_phases=phases)
 
 
 def normalized(text: str, item: CFunction) -> str:

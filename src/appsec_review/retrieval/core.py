@@ -1966,7 +1966,8 @@ class RetrievalCore:
             timed_out = (isinstance(exc, RetrievalGap) and isinstance(exc.__cause__, sqlite3.OperationalError)
                          and "interrupted" in str(exc.__cause__).lower())
             self._audit(work, parent, filters, {"status": "timeout" if timed_out else "error",
-                        "truncated": timed_out, "coverage_gaps": [str(exc)] if timed_out else []})
+                        "truncated": timed_out, "coverage_gaps": [str(exc)] if timed_out else [],
+                        "error_class": type(exc).__name__, "error": str(exc)[:AUDIT_GAP_CHARS]})
             raise
         else:
             if work.response.get("status") != "timeout":
@@ -1999,6 +2000,7 @@ class RetrievalCore:
                        orchestrator="retrieval", details={
                             **caller, **work.metrics(), **(work.diagnostics or {}), "status": response.get("status", "ok"),
                             **({} if work.worker_wait_ms is None else {"worker_wait_ms": work.worker_wait_ms}),
+                            **{key: response[key] for key in ("error_class", "error") if response.get(key)},
                             "mcp_tool": work.tool, "manifest_sha256": self.manifest_sha256,
                             "query_sha256": work.request_hash, "filters": filters,
                             "result_count": len(response.get("results", ())) if result_count is None else result_count,

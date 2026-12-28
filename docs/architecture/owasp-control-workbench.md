@@ -168,7 +168,7 @@ Python (`subject_selection.py`, AST sites):
 | `V8.3.1` | Trusted-service authorization enforcement over a literal implemented HTTP route |
 
 C and C++ (`c_subjects.py` recogniser families, `c_procedures.py` procedures; T-5013). The subject is
-one complete function definition (or one named `*session*`/`*token*`/`*cookie*` type) with the
+one complete function definition (or one type that holds an authenticated session) with the
 recognised call lines and the input-entry lines inside it (`subject.sites`), so the worker sees the
 entry and the sink of the same function. The scanner blanks comments, literals and preprocessor
 lines, matches brace blocks and takes a block whose head ends in a parameter list as a function; it
@@ -186,9 +186,27 @@ parenthesis); macro bodies, K&R definitions and unbalanced braces are named scan
 | `c_allocation_size/1` | `malloc`/`calloc`/`realloc`/`alloca`/`new[]` with a computed size | `V1.4.2` |
 | `c_memory_release/1` | `free`/`delete` | `V1.4.3` |
 | `c_file_path/1` | `fopen`/`open`/`realpath`/`stat`/`unlink`-family and `fstream` on a non-literal path | `V5.3.2` |
-| `c_session_state/1` | functions and types named `*session*`/`*token*`/`*cookie*`, their callers and users | `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2`, `V7.4.1` |
-| `c_log_sink/1` | `syslog`, `fprintf(stderr, ...)`, `std::cerr`, output calls in `log*`/`audit*` functions and calls to them | `V16.2.1`, `V16.2.5`, `V16.4.1` |
+| `c_session_state/1` | functions that create, refresh, validate, expire or destroy an authenticated session, by their own name, a call they make or the session state they write or test; types that hold a session's lifetime or tie it to a user (`session_code.py`) | `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2`, `V7.4.1` |
+| `c_log_sink/1` | `syslog`, `fprintf(stderr, ...)`, `std::cerr`, output calls in `log*`/`audit*` functions and calls to them (not `login`, `logout`, `logical` or `log2`) | `V16.2.1`, `V16.2.5`, `V16.4.1` |
 | `c_error_path/1` | error returns (`-1`, `NULL`, `false`, `EXIT_FAILURE`), `exit`/`abort`, `throw`, `errno`/`perror` | `V16.3.4`, `V16.5.1`, `V16.5.3` |
+
+The word session, token, ticket or cookie alone does not make a function a session subject. An id
+getter, a telemetry or TLS session, a text tokenizer, an issue tracker's ticket and a function that only
+takes a session parameter are not asked about; the record of a subject still lists such mentions under
+`recognisers`, and they select nothing. A token, ticket or cookie needs an action such as issue, validate
+or revoke, or sign-in evidence in the function. When a component has no session subject, the session
+controls are `unsupported_missing_evidence`: nothing is dispatched, and the gap says that the control is not
+assessed and that nothing is concluded about it. Recognition is lexical, so session code under names that
+say nothing about sessions is missed.
+
+Each session control asks only about the subjects that do what it is about: `V7.2.2` and `V7.2.3` about code
+that creates a session or gives it a new identifier or token, `V7.3.1` and `V7.3.2` about code that renews,
+looks up, validates or expires one, `V7.4.1` about code that ends one. A subject that does several is asked
+about by each. An expiring function counts as both keeping and ending, and a type that ties a session to a
+user as both creating and keeping, because such a type without a lifetime is what the timeout controls look
+for. A control whose own kind is missing is not assessed, and its gap names the kind. Which functions are
+selected as evidence does not depend on this split, so the counts of subjects left out by the evidence
+limit are for session code as a whole.
 
 The shared rule in `sql_execution.py` decides which C/C++ calls are SQL executions. A `V1.2.4` subject
 also carries `subject.sites.query_lines`: the lines of the same function that declare, assign, extend or
@@ -317,6 +335,12 @@ recogniser reads (Python and C/C++ are read; T-5013) gets `unsupported_missing_e
 reason "no supported source language for this component" on every admitted row. A component with
 no class is `cannot_determine`, not N/A, and is not dispatched.
 
+Collation derives a class from what a component's own files do, so a library that only offers functions gets
+none. `owasp_workbench/linked_classes.py` gives such a first-party library the classes of the programs that contain
+it, from CMake, Make, Automake and Visual Studio build files and recorded build links, following library-to-library
+links. Every inherited class is cited with its program and the build facts, under the basis `inherited`. Tools and
+tests hand down only their own class, and nothing is inherited without a build fact.
+
 ### Shared limits of the priority and graph context
 
 `graph_context` holds at most `max_evidence_per_component` records of a component, and all components together
@@ -374,11 +398,18 @@ job refuses to start otherwise.
 actual guidance, contracts and limits. It hoists shared evidence/component context per request
 and common procedure fields across each row's obligations, not all procedure text across rows.
 Oversized multi-row batches bisect recursively. An oversized singleton trims graph context,
-nonclassifying routing context, shared limitations, uncited evidence and excerpts, in that order.
+nonclassifying routing context, shared limitations and uncited evidence, in that order.
 Typed subjects/references remain; every trim or undispatched row records estimates, its limit
 and a gap. Recovery of omitted evidence uses only that part's admitted bounded expansion.
 Each part has its own turn/query budget and receipt; row completion and attempt counts do not
 inherit an oversized sibling's result.
+
+A supported question is never sent without its own cited source. The per-package byte bound of
+`build_finding_packages` limits only linked caller/callee context, after the cited records, and no trim
+tier removes a cited excerpt. A row with too much source is split by question, and each part carries
+the records its own questions cite. If one question's source does not fit even alone, that question is
+not sent and its siblings are. The row gets a gap that counts and names the questions left out and says
+nothing is concluded about them; it reaches the job's gaps, and the row's completion stays `input_budget`.
 
 Typed references bind run, target, component, build/environment, accepted producer/index membership,
 content/file hashes, span and custody. The application re-resolves citations and binds them to the
@@ -394,10 +425,24 @@ or comments, and the original re-resolved qualified subject name cannot be repla
 obtained by rescanning an inline excerpt outside its class.
 Assumed semantics and requested prerequisites still prevent a decisive
 outcome; Python authorization retains its complete-module prerequisite gate.
+
+The error-handling controls whose procedure asks what the callers do (`V16.3.4`, `V16.5.1`, `V16.5.3`) also
+get direct callers from the accepted code graph (`call_context.py`). The asked function is matched to its graph
+symbol by file hash, place and name, so methods, overloads and functions in unnamed namespaces are found. At
+most 3 calling functions and 16,000 bytes go with each question, established calls first. Each has its own
+cited record, and `call_context.links` in the package ties it to its question as `exact` or `possible`. A link
+is `possible`, with the reason, when the graph matched it by name, when an indirect call has several targets, or
+when the call's place is approximate. An `exact` link can support a prerequisite; a `possible` one is only something
+to read, and neither is ever the assessed subject. Callers that are over the bound, in another component or
+without readable source are counted in the job's gaps, and so are questions the graph has no answer for. The
+question is still asked. Packages of all other controls are unchanged by this step.
+
 An authentic but unrelated reference fails binding. Semantic predicate
 entailment remains **analyst-assessed**, not an extractor-proven fact. Documents, declarations and
 tags are context, not proof; downstream/self publications cannot serve as original upstream proof.
-Secret literals are redacted without erasing security-relevant identifiers. Redaction, clipping,
+Secret literals are redacted without erasing security-relevant identifiers, by the shared
+`review/secret_redaction.py` with short literals beside a credential name also hidden; only the text an excerpt can
+show is read. Redaction, clipping,
 ambiguity and omissions remain metadata and coverage gaps.
 
 Assessment dispatches actual configured `Infer` requests over bounded packages. A separate fresh
@@ -418,6 +463,9 @@ validation reason as a row gap rather than throwing away earlier batches in the 
   obligation's rationale is the mechanism and its contradicting citations are the locations; a hypothesis for the
   same place is not doubled. A lead without an independent confirmation keeps the state
   `awaiting_independent_verification`.
+- When the worker judged an obligation `satisfied` and the independent reviewer judged it `not_satisfied`, the row
+  stays `cannot_verify` and also gives a lead in the state `disputed`. Its text says who passed and who failed it,
+  and its locations are the reviewer's citations. A disputed lead is not a verified control gap.
 - A failed row in the control-gap projection takes its spans from its failing obligations, the confirmed ones when
   there are any: contradicting citations first, then what else was cited for them. Code cited only for a satisfied
   obligation is left out. `mechanisms` holds the

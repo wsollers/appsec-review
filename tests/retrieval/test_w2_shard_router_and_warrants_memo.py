@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -869,3 +870,58 @@ def test_thread_safety_of_router_query_cache_and_warrant_memo(tmp_path: Path) ->
         assert core.query_cache.hits > 0
     finally:
         core.close()
+
+
+def test_threads_share_the_query_cache_when_the_keys_hash_in_python() -> None:
+    """A real key holds ``RetrievalLimits``: hashing and comparing it lets other threads in between."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    entry = make_cached_query_entry(
+        results=[{"identity": "a"}], gaps=(), has_more=False, offset=0, operation_truncated=False,
+        page_cursors=None, verified_shards=(), snapshot_hits=0, route_cache_hit=None,
+    )
+    limits = RetrievalLimits()
+    cache = BoundedQueryCache(max_entries=64)
+    threads, rounds, names = 8, 1_500, 96
+
+    def ask(thread: int) -> None:
+        for step in range(rounds):
+            key = ("find", f"{(thread * 7 + step) % names}", None, limits)
+            if cache.get(key) is None:
+                cache.put(key, entry)
+
+    switching = sys.getswitchinterval()
+    sys.setswitchinterval(1e-5)
+    try:
+        with ThreadPoolExecutor(max_workers=threads) as pool:
+            for done in [pool.submit(ask, thread) for thread in range(threads)]:
+                done.result()
+    finally:
+        sys.setswitchinterval(switching)
+
+    stats = cache.stats()
+    assert stats["hits"] + stats["misses"] == threads * rounds
+    assert stats["evictions"] > 0
+    assert stats["entries"] == len(cache) == 64
+    assert stats["total_bytes"] == cache.total_bytes == 64 * max(64, entry.size_bytes)
+
+
+def test_the_query_cache_counts_bytes_through_replacing_evicting_and_clearing() -> None:
+    def entry(pad: int) -> Any:
+        return make_cached_query_entry(
+            results=[{"pad": "x" * pad}], gaps=(), has_more=False, offset=0, operation_truncated=False,
+            page_cursors=None, verified_shards=(), snapshot_hits=0, route_cache_hit=None,
+        )
+
+    small, large = entry(10), entry(1_000)
+    cache = BoundedQueryCache(max_entries=10, max_bytes=large.size_bytes + small.size_bytes)
+    cache.put(("a",), large)
+    cache.put(("a",), small)
+    assert cache.total_bytes == small.size_bytes
+    cache.put(("b",), large)
+    assert cache.total_bytes == small.size_bytes + large.size_bytes
+    cache.put(("c",), small)
+    assert cache.get(("a",)) is None and cache.get(("b",)) is large
+    assert cache.total_bytes == small.size_bytes + large.size_bytes
+    cache.clear()
+    assert (len(cache), cache.total_bytes) == (0, 0)

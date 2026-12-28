@@ -769,7 +769,7 @@ def compact_control_assessment(assessment: Mapping[str, Any], tier: int) -> dict
         for obs in (assessment.get("observations") or ())[:1]:
             if isinstance(obs, Mapping):
                 entry: dict[str, Any] = {}
-                for k in ("observation_id", "obligation_id", "kind", "severity"):
+                for k in ("observation_id", "obligation_id", "kind", "severity", "dispute"):
                     if k in obs:
                         entry[k] = obs[k]
                 if "mechanism" in obs and obs["mechanism"] is not None:
@@ -796,7 +796,7 @@ def compact_control_assessment(assessment: Mapping[str, Any], tier: int) -> dict
         for key in (
             "control_identity", "component_id", "applicability", "production_eligible", "verified_gap",
             "execution_completion", "coverage_completeness", "unresolved_evidence", "evidence_truncated",
-            "rule_cwe", "interpretation",
+            "rule_cwe", "interpretation", "dispute",
         ):
             if key in assessment:
                 minimal[key] = assessment[key]
