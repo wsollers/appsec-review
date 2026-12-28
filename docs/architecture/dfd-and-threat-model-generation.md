@@ -256,6 +256,10 @@ Maps evidence to a closed interaction vocabulary:
 | `environment_read` / `argument_read` | graph `environment`, `argv` sources |
 | `local_ipc` | graph `ipc` sources |
 | `privilege_change` | prioritization `privilege_shift` |
+| `secret_read` | calls that read a stored key or credential, such as `CredRead`, `CryptUnprotectData` and `PEM_read_PrivateKey` |
+
+A call that only encrypts, hashes or computes a checksum has no interaction of its own: it is not
+a secret read and does not create a secret store.
 
 It also holds a dependency-name table (package or library name to `database`, `tls`,
 `compression`, `scripting`, `http_client`, `serialization`), because `dependency_context` has no

@@ -333,3 +333,22 @@ def test_extract_interactions_reads_every_guard_in_batches() -> None:
     result = extract_interactions(view, rules, Limits(max_query_rows=2))
     assert not [gap for gap in result.gaps if gap["code"] == "truncated"]
     assert result.ledger[0].records_read == 3
+
+
+def test_crypto_signal_is_not_a_secret_read_but_credential_calls_are() -> None:
+    rules = load_reference(ROOT)
+    assert rules.interaction_for_signal("sensitive_wrapper", "crypto") is None
+    view = FakeEvidenceView().add(record(
+        *SIGNAL_INPUT, "review_signal", "sig:hash",
+        {"rule_id": "crypto.hash", "basis": "verified_semantic_path", "category": "sensitive_wrapper",
+         "surface": "crypto", "path": "src/checksum.cpp", "function_id": "src/checksum.cpp#sum@9:1"},
+        at=span("src/checksum.cpp", 9)))
+    for line, callee in ((20, "CredReadW"), (31, "CryptUnprotectData")):
+        view.add_call(callee, _call_node(
+            f"call:{callee}", callee, path="src/login_store.cpp", line=line, language="cpp"))
+    result = extract_interactions(view, rules, Limits())
+    assert {(fact.attributes["interaction"], fact.attributes["path"], fact.attributes["callee"])
+            for fact in result.facts if fact.kind is FactKind.INTERACTION} == {
+        ("secret_read", "src/login_store.cpp", "CredReadW"),
+        ("secret_read", "src/login_store.cpp", "CryptUnprotectData"),
+    }
