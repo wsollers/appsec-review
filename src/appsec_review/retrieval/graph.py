@@ -864,8 +864,10 @@ def query_cpg_slice(
                 direction=direction,
                 max_depth=max_depth,
                 edge_kinds=kinds_tuple,
-                # Admission remains a stable breadth/location prefix as cursor budgets grow.
-                max_nodes=min(max(offset + limit + 1, 100), MAX_PATH_STATES),
+                # Admission remains a stable breadth/location prefix as cursor budgets grow. The walk doesn't
+                # depend on ``limit``: a row names edges and guards of the whole walk, so the same offset
+                # gives the same rows for every page size.
+                max_nodes=min(max(offset + cap + 1, 100), MAX_PATH_STATES),
                 check_deadline=lambda: core._check_deadline(deadline),
             )
             if walk is not None:

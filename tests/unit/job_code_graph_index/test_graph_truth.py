@@ -679,3 +679,21 @@ def test_public_slice_cursors_preserve_the_entire_admitted_order(tmp_path, expan
     assert cursor is None
     assert len(seen) == len(set(seen)) == count
     assert seen == expected
+
+
+def test_a_slice_row_is_the_same_for_every_page_size(tmp_path):
+    """A cell that shows part of a page asks again with that size and goes on only after equal rows."""
+    cpg = alt.synthesize_alternate_cpg(symbol_declarations=_functions(*(f"f{i}" for i in range(140))))
+    hub, *callees = sorted(cpg["nodes"], key=lambda record: record["start_line"])
+    cpg["edges"] = [{"edge_id": f"edge-{index}", "edge_kind": "CALLS", "source_id": hub["node_id"],
+                     "target_id": callee["node_id"], "resolution_tier": "syntactic_fallback"}
+                    for index, callee in enumerate(callees)]
+    core = _query_core(tmp_path, cpg)
+    request = {"criterion_node_id": hub["node_id"], "direction": "forward"}
+    cursor = None
+    for _ in range(2):
+        whole = core.query_cpg_slice(**request, limit=100, cursor=cursor)["results"]
+        for limit in (1, 7, 30):
+            page = core.query_cpg_slice(**request, limit=limit, cursor=cursor)
+            assert page["results"] == whole[:limit] and page["pagination"]["next_cursor"]
+        cursor = page["pagination"]["next_cursor"]

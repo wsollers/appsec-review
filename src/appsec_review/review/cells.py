@@ -149,6 +149,10 @@ _CONTINUE_RESERVE_BYTES = 640
 # What a page of one-line rows holds besides its rows: the envelope, its gaps, the totals, the columns and the cursor.
 _LIST_ENVELOPE_BYTES = 4096
 _ROW_LABEL_BYTES = len('"label": "Q12345", ')
+# How to get the part of a row that an answer had to leave out.
+_ROW_WHOLE_NEXT = "send the same request again as the only request of your next turn: this row then comes whole"
+_ROW_NOT_WHOLE = ("this conversation has no room for the whole row: the part left out is unread, so do not treat it as "
+                  "absent")
 _LOGICAL_ID = re.compile(r"^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$")
 _SUMMARIZED_KINDS = frozenset({"sink_site", "range_fact", "guard_fact", "call_site", "entry_point", "dataflow_path",
                                "flow_summary"})
@@ -1897,7 +1901,18 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                         soft_turn_budget, hard_turn_budget = transcript_budgets(prior_transcript_bytes, freed)
             requests_batch = turn["requests"]
             total_requests = len(requests_batch)
-            single_initial_request = total_requests == 1 and not transcript
+            lone_first_request = total_requests == 1 and not transcript
+            one_line_list = lone_first_request and _is_one_line_list(core, spec.view, requests_batch[0])
+            single_initial_request = lone_first_request and (
+                one_line_list or not _brings_a_page_of_full_rows(capability, requests_batch[0]))
+            soft_total = max(0, soft_turn_budget + prior_transcript_bytes)
+            input_tokens_left = int(spec.max_input_tokens * 0.85) - (turn_usage.effective_input_tokens or 0)
+            next_is_last = input_tokens_left <= 0 or (not _free_requests(attempt) and (
+                counted_turn + 1 >= capability.max_turns or attempt.queries + total_requests >= capability.max_queries))
+            row_budget = soft_turn_budget if next_is_last else _row_budget(
+                soft_turn_budget, soft_total, input_tokens_left,
+                _shorten_read_lists([*transcript, worker_turn_entry], prior_transcript_bytes + worker_turn_bytes,
+                                    separators)[1] if transcript and (attempt.open_pages or attempt.free_turns) else 0)
             execution_order, distinct_specialist_indices, deferred_specialist_indices = _schedule_turn_requests(
                 requests_batch,
                 capability=capability,
@@ -1930,6 +1945,11 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                     allow_first_request = (
                         step_idx == 0 and not transcript and soft_turn_budget > turn_used_bytes
                     )
+                    # A row larger than its page may take an equal share of what this turn can give away.
+                    whole_row_bytes = None if capability.max_result_bytes is not None else max(0, min(
+                        (row_budget - turn_used_bytes - stub_reserve) // (remaining_after + 1), remaining_hard))
+                    single_answer_bytes = None if one_line_list or whole_row_bytes is None else max(
+                        whole_row_bytes, DEFAULT_BATCH_TOOL_MAX_RESPONSE_BYTES)
                     call_sink: dict[str, Any] = {"retrievals": []}
                     if is_distinct_specialist:
                         must_skip = specialist_budget_full or (
@@ -1955,6 +1975,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                                 tool_name,
                                 capability,
                                 single_initial_request=single_initial_request,
+                                single_answer_bytes=single_answer_bytes,
                                 remaining_hard=remaining_hard,
                                 fair_share_cap=fair_share_cap,
                             )
@@ -1972,6 +1993,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                                 max_window_lines=max_window_lines,
                                 max_response_bytes=max_resp_bytes,
                                 pages_only=pages_only,
+                                whole_row_bytes=whole_row_bytes,
                             )
                     else:
                         deferred_reserve = len(pending_deferred) * SPECIALIST_FAIR_SHARE_RESERVE_BYTES
@@ -1990,6 +2012,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                                 tool_name,
                                 capability,
                                 single_initial_request=single_initial_request,
+                                single_answer_bytes=single_answer_bytes,
                                 remaining_hard=max(512, remaining_hard - deferred_reserve),
                             )
                             if (max_resp_bytes is not None and _is_open_page(attempt, _page_key(item))
@@ -2011,6 +2034,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                                 max_window_lines=max_window_lines,
                                 max_response_bytes=max_resp_bytes,
                                 pages_only=pages_only,
+                                whole_row_bytes=whole_row_bytes,
                             )
                     resp_bytes = (
                         len(json.dumps(response_item, separators=separators, sort_keys=True, default=str).encode("utf-8"))
@@ -2109,6 +2133,31 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             transcript.append(worker_turn_entry)
             next_final_required = out_of_room or (next_capped and not next_free)
             continuations_only = next_capped and not next_final_required
+            if any("shortened_row_bytes" in call for call in entry["retrievals"]):
+                freeable = _shorten_read_lists(
+                    [*transcript, {"turn": turn_number, "from": "application", "responses": responses}],
+                    prior_transcript_bytes + turn_used_bytes, separators)[1] if next_pages or attempt.free_turns else 0
+                next_room = 0 if next_final_required or next_capped else _row_budget(
+                    soft_turn_budget - turn_used_bytes, soft_total,
+                    int(spec.max_input_tokens * 0.85) - projected_input_tokens, freeable,
+                ) - worker_turn_bytes - _TRANSCRIPT_ENVELOPE_OVERHEAD_BYTES
+                for call, response_item in zip(entry["retrievals"], responses, strict=True):
+                    if "shortened_row_bytes" not in call:
+                        continue
+                    [row] = response_item["results"]
+                    needed = (_json_bytes(response_item) - _json_bytes(row) + call["shortened_row_bytes"]
+                              + _CURSOR_RESERVE_BYTES)
+                    if next_room > 0 and needed <= max(
+                            _full_page_bytes(call["tool"], capability),
+                            next_room if capability.max_result_bytes is None else 0):
+                        row["shortened"]["rest"] = _ROW_WHOLE_NEXT
+                        if "return_sha256" in call.get("activity", {}):
+                            call["activity"]["return_sha256"] = sha256_hex(response_item)
+                        continue
+                    attempt.gaps.append(_gap(
+                        cell_id, spec, attempt.number, f"turn-{turn_number}/{call['index']}", GapClass.BUDGET_GAP,
+                        f"row_not_shown_whole: {call['tool']}: {_short_row(row)}: "
+                        f"{json.dumps(row['shortened']['cut'], sort_keys=True)}"[:1024]))
             next_effective_max = 0 if next_final_required else min(
                 max_requests_per_turn, next_free + (0 if continuations_only else rem_queries))
             next_effective_min = 0 if next_final_required else min(min_requests_per_turn, max(1, next_effective_max))
@@ -2145,6 +2194,15 @@ def _json_bytes(value: Any, separators: tuple[str, str] = (", ", ": ")) -> int:
 def _page_room(soft_total: int) -> int:
     """The transcript bytes that must be free for a turn to read on in a list."""
     return min(DEFAULT_BATCH_TOOL_MAX_RESPONSE_BYTES, soft_total // 2)
+
+
+def _row_budget(soft_turn: int, soft_total: int, input_tokens: int, freeable: int) -> int:
+    """How far the answers of a turn may go for a row larger than its page, so that the next turn can still ask.
+
+    ``input_tokens`` are left until the cell has to answer; an answer is counted there with two bytes per token.
+    ``freeable`` bytes come back when the lists read so far are shortened.
+    """
+    return min(soft_turn - max(0, _page_room(soft_total) - freeable), 2 * input_tokens + freeable // 2)
 
 
 _SHORT_ROW_KEYS = ("label", "role", "section", "kind", "name", "summary", "rule", "severity", "title", "reason", "id",
@@ -2287,9 +2345,10 @@ def _per_call_max_response_bytes(
     single_initial_request: bool,
     remaining_hard: int,
     fair_share_cap: int | None = None,
+    single_answer_bytes: int | None = None,
 ) -> int | None:
     if single_initial_request:
-        return None
+        return single_answer_bytes
     bound = max(512, remaining_hard)
     if tool in GREEDY_DISCOVERY_TOOLS:
         bound = min(bound, GREEDY_TOOL_MAX_RESPONSE_BYTES)
@@ -2547,7 +2606,8 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
               turn: int, index: int, request: Any, entry: dict[str, Any], *,
               citable_package: set[str] | frozenset[str] = frozenset(),
               max_window_lines: int = DEFAULT_MAX_WINDOW_LINES,
-              max_response_bytes: int | None = None, pages_only: bool = False) -> dict[str, Any]:
+              max_response_bytes: int | None = None, pages_only: bool = False,
+              whole_row_bytes: int | None = None) -> dict[str, Any]:
     """Run one model request. A denial is feedback (code, reason, corrected shape), never a gap by itself.
 
     Reading on in an open list is free: it costs no query, and it is all that ``pages_only`` lets through.
@@ -2737,6 +2797,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
                     page=page,
                     free=free,
                     short_row=short_row,
+                    whole_row_bytes=whole_row_bytes,
                 )
                 if complete is not None:
                     complete(result)
@@ -2830,6 +2891,7 @@ def _retrieve(spec: CellSpec, cell_id: str, attempt: _Attempt, capability: CellC
         page=page,
         free=free,
         short_row=short_row,
+        whole_row_bytes=whole_row_bytes,
     )
 
 
@@ -2861,6 +2923,16 @@ def _list_name(tool: str, parameters: Mapping[str, Any]) -> str:
     chosen = next((parameters[key] for key in ("files", "mode", "query_set", "kind")
                    if isinstance(parameters.get(key), str)), None)
     return f"{tool}({chosen})" if chosen else tool
+
+
+def _brings_a_page_of_full_rows(capability: CellCapability, request: Any) -> bool:
+    """Whether a cursor (or ``continue_with``) brings what this answer leaves out, so that it gets the size of a page.
+
+    That holds for all that a cell asks for first, too: only the number of rows would limit such an answer, and 100
+    full rows can fill the whole conversation.
+    """
+    tool = _request_tool_name(request)
+    return tool is not None and capability.max_result_bytes is None and _reads_a_list(tool)
 
 
 def _is_open_page(attempt: _Attempt, page: str | None) -> bool:
@@ -3028,7 +3100,8 @@ def _not_listed(decision: Any, response: Mapping[str, Any]) -> dict[str, Any]:
 def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCapability, attempt: _Attempt,
                   view: Any, call: dict[str, Any], index: int, notes: Sequence[str], skipped: Sequence[Any], *,
                   max_response_bytes: int | None = None, core: Any = None, sublists: Sequence["_SubList"] = (),
-                  page: str | None = None, free: bool = False, short_row: str | None = None) -> dict[str, Any]:
+                  page: str | None = None, free: bool = False, short_row: str | None = None,
+                  whole_row_bytes: int | None = None) -> dict[str, Any]:
     raw_count = len(response["results"]) if isinstance(response.get("results"), (list, tuple)) else None
     index_rows = list(response.get("results", ()) or ())
     places = list(range(len(index_rows)))
@@ -3054,25 +3127,9 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
                   if short else {}),
                **({"totals": response["list_totals"]} if response.get("list_totals") else {}),
                **_not_listed(decision, response)},
+        whole_row_bytes=whole_row_bytes,
+        seen_notes=attempt.seen_coverage_gaps,
     )
-    raw_gaps = bounded.get("coverage_gaps")
-    if isinstance(raw_gaps, list) and raw_gaps:
-        fresh_gaps: list[str] = []
-        omitted_gaps = False
-        for gap_item in raw_gaps:
-            clipped = str(gap_item)[:MAX_ECHOED_COVERAGE_GAP_CHARS]
-            # An answer without rows always says why, even if an earlier one said the same.
-            if clipped in attempt.seen_coverage_gaps and (bounded["results"] or fresh_gaps):
-                omitted_gaps = True
-                continue
-            attempt.seen_coverage_gaps.add(clipped)
-            if len(fresh_gaps) >= MAX_ECHOED_COVERAGE_GAPS:
-                omitted_gaps = True
-                continue
-            fresh_gaps.append(clipped)
-        bounded["coverage_gaps"] = fresh_gaps
-        if omitted_gaps:
-            bounded["gaps_truncated"] = True
     seen = _harvest_envelope_identities(
         bounded,
         response,
@@ -3128,6 +3185,8 @@ def _query_result(decision: Any, response: Mapping[str, Any], capability: CellCa
                 response_sha256=sha256_hex({key: value for key, value in _plain(response).items()
                                             if key not in _VOLATILE_RESPONSE_FIELDS}),
                 bytes=len(json.dumps(bounded, sort_keys=True, default=str).encode()))
+    if "shortened_row_bytes" in progress:
+        call["shortened_row_bytes"] = progress["shortened_row_bytes"]
     call.update(_syntax_omissions(decision.tool, shown))
     extra: dict[str, Any] = {}
     if notes:
@@ -3274,12 +3333,17 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
            *, locator_paths: set[str] | frozenset[str] | None = None, trim: bool = True,
            max_response_bytes: int | None = None, progress: dict[str, int] | None = None,
            reserve_bytes: int = 0, cut_reserve_bytes: int = _CURSOR_RESERVE_BYTES, short: str | None = None,
-           extra: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], int]:
+           extra: Mapping[str, Any] | None = None,
+           whole_row_bytes: int | None = None, seen_notes: set[str] | None = None) -> tuple[dict[str, Any], int]:
     """Withhold out-of-scope rows and trim to the cell byte cap; identities are retained.
 
     ``progress["used"]`` becomes the number of response rows that this answer deals with (shown, withheld or named as
     oversized): the list goes on at that row. The reserves are room for what the caller adds to name that place.
     ``short`` names the list whose rows the caller shows as one line each; they are measured as such.
+    A row larger than the cap comes alone, and whole as long as the answer stays within ``whole_row_bytes``. Beyond
+    that it is shortened, says so itself, and ``progress["shortened_row_bytes"]`` becomes its full size.
+    The coverage notes go before rows, because a row that is left out comes with the next page and a note doesn't; only
+    a single row goes before them. With ``seen_notes`` just the notes this cell hasn't seen are shown.
 
     A graph row of a granted CodeQL scope (``CellCapability.graph_row_in_scope``) is in scope, and its
     identity plus the graph-kind identities its payload references (facts and symbols of the same
@@ -3320,10 +3384,15 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
     manifest = response.get("index_manifest") if isinstance(response.get("index_manifest"), Mapping) else {}
     pagination = response.get("pagination") if isinstance(response.get("pagination"), Mapping) else {}
     gaps = response.get("coverage_gaps", ()) or ()
+    notes, notes_omitted = [str(item)[:256] for item in gaps[:20]], len(gaps) > 20
+    if seen_notes is not None:
+        fresh = _new_notes(notes, seen_notes, has_rows=bool(kept))
+        notes, notes_omitted = fresh[:MAX_ECHOED_COVERAGE_GAPS], notes_omitted or len(notes) > min(
+            len(fresh), MAX_ECHOED_COVERAGE_GAPS)
     bounded = {"tool": tool, "index_manifest_sha256": manifest.get("sha256"),
                "results": kept, "withheld_out_of_scope": withheld,
-               "coverage_gaps": [str(item)[:256] for item in gaps[:20]],
-               "gaps_truncated": bool(response.get("gaps_truncated")) or len(gaps) > 20,
+               "coverage_gaps": notes,
+               "gaps_truncated": bool(response.get("gaps_truncated")) or notes_omitted,
                "truncated": bool(response.get("truncated")),
                "next_cursor": pagination.get("next_cursor"), **(extra or {})}
     if _reads_a_list(tool):
@@ -3351,7 +3420,10 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
         return limit_bytes - min(reserve if _reads_a_list(tool) else 0, limit_bytes // 3)
 
     while trim and limit_bytes is not None and answer_bytes() > allowed():
-        if bounded["coverage_gaps"]:
+        if (whole_row_bytes is not None and len(kept) == 1 and not compacted_single_row
+                and answer_bytes() <= whole_row_bytes - _CURSOR_RESERVE_BYTES):
+            break
+        if bounded["coverage_gaps"] and len(kept) <= 1:
             bounded["coverage_gaps"].pop()
             bounded["gaps_truncated"] = True
             continue
@@ -3361,10 +3433,13 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
             break  # A row that fits is worth more than the room for naming where the list goes on.
         if len(kept) == 1 and soft_capped and not compacted_single_row and not short:
             compacted_single_row = True
-            kept[0] = _compact_row_for_soft_cap(kept[0], target_bytes=max(256, allowed() - 384))
+            whole = kept[0]
+            kept[0] = _shortened_row(whole, max(256, allowed() - size({**bounded, "results": []}) - len(", ")))
             bounded["truncated"] = True
             row_bytes[0] = rows_total = size(kept[0]) + len(", ")
             if answer_bytes() <= allowed():
+                if progress is not None:
+                    progress["shortened_row_bytes"] = size(whole)
                 break
         omitted = kept.pop()
         rows_total -= row_bytes.pop()
@@ -3383,7 +3458,20 @@ def _bound(tool: str, response: Mapping[str, Any], capability: CellCapability,
             bounded["list_complete"] = False
     if progress is not None:
         progress["used"] = used
+    if seen_notes is not None:
+        shown = bounded["coverage_gaps"]
+        seen_notes.update(fresh if len(shown) == MAX_ECHOED_COVERAGE_GAPS else shown)
     return bounded, withheld
+
+
+def _new_notes(notes: Sequence[str], seen: set[str], *, has_rows: bool) -> list[str]:
+    """The coverage notes that this cell has not seen yet, shortened."""
+    fresh: list[str] = []
+    for note in dict.fromkeys(note[:MAX_ECHOED_COVERAGE_GAP_CHARS] for note in notes):
+        # An answer without rows always says why, even if an earlier one said the same.
+        if note not in seen or not (has_rows or fresh):
+            fresh.append(note)
+    return fresh
 
 
 def _label_rows(rows: list[Any], labels: LabelTable) -> None:
@@ -3522,62 +3610,64 @@ def _grant_exploration_row(
             granted.add(identity)
 
 
-def _compact_row_for_soft_cap(row: Any, *, target_bytes: int) -> Any:
-    """Trim oversized non-anchor string fields so a single scoped row fits a soft per-call cap."""
+def _shortened_row(row: Any, target_bytes: int) -> Any:
+    """The row within ``target_bytes``, with a field ``shortened`` that names each cut and how much of it is shown.
+
+    Long texts and inner lists are cut, all to the same number of bytes. When that is not enough, whole fields are
+    left out, the largest first. What identifies and locates the row stays.
+    """
     if not isinstance(row, Mapping):
         return row
-    max_str = max(128, target_bytes // 3)
 
-    def shrink(node: Any, depth: int = 0) -> Any:
+    def shrink(node: Any, path: str, limit: int, cut: dict[str, tuple[int, int, str]]) -> Any:
         if isinstance(node, str):
-            if _LOGICAL_ID.fullmatch(node) or len(node) <= max_str:
+            if len(node) <= limit or _LOGICAL_ID.fullmatch(node):
                 return node
-            return node[: max(64, max_str - 15)] + "...[truncated]"
+            note(cut, path, limit, len(node), "characters")
+            return node[:limit] + "...[truncated]"
         if isinstance(node, Mapping):
-            if depth >= 4:
-                return {
-                    k: shrink(v, depth + 1)
-                    for k, v in list(node.items())[:16]
-                    if k in _PRESERVED_ROW_KEYS or isinstance(v, (str, int, float, bool)) or v is None
-                }
-            out: dict[str, Any] = {}
-            for k, v in node.items():
-                if k in _PRESERVED_ROW_KEYS:
-                    out[k] = v
-                else:
-                    out[k] = shrink(v, depth + 1)
-            return out
-        if isinstance(node, list):
-            limit_items = 16 if depth > 0 else 32
-            return [shrink(item, depth + 1) for item in node[:limit_items]]
+            return {key: value if key in _PRESERVED_ROW_KEYS
+                    else shrink(value, f"{path}.{key}" if path else str(key), limit, cut) for key, value in node.items()}
+        if isinstance(node, (list, tuple)):
+            shown: list[Any] = []
+            used = 0
+            for item in node:
+                inner: dict[str, tuple[int, int, str]] = {}
+                small = shrink(item, f"{path}[]", limit, inner)
+                used += _json_bytes(small)
+                if shown and used > limit:
+                    note(cut, path, len(shown), len(node), "entries")
+                    break
+                shown.append(small)
+                for key, values in inner.items():
+                    note(cut, key, *values)
+            return shown
         return node
 
-    compacted = shrink(dict(row))
-    encoded_len = len(json.dumps(compacted, sort_keys=True, default=str).encode("utf-8"))
-    if encoded_len > target_bytes and isinstance(compacted, dict):
-        minimal = {k: compacted[k] for k in compacted if k in _PRESERVED_ROW_KEYS}
-        for k, v in compacted.items():
-            if k in minimal:
-                continue
-            if isinstance(v, str):
-                budget = max(64, target_bytes - len(json.dumps(minimal, sort_keys=True, default=str).encode("utf-8")) - 64)
-                minimal[k] = (v[:budget] + "...[truncated]") if len(v) > budget else v
-            elif isinstance(v, Mapping) and k == "payload":
-                slim_payload: dict[str, Any] = {}
-                for pk, pv in v.items():
-                    if pk in _PRESERVED_ROW_KEYS:
-                        slim_payload[pk] = pv
-                    elif isinstance(pv, str):
-                        budget = max(
-                            64,
-                            target_bytes
-                            - len(json.dumps({**minimal, "payload": slim_payload}, sort_keys=True, default=str).encode("utf-8"))
-                            - 96,
-                        )
-                        slim_payload[pk] = (pv[:budget] + "...[truncated]") if len(pv) > budget else pv
-                minimal["payload"] = slim_payload
-        return minimal
-    return compacted
+    def note(cut: dict[str, tuple[int, int, str]], path: str, shown: int, total: int, unit: str) -> None:
+        before = cut.get(path, (0, 0, unit))
+        cut[path] = (before[0] + shown, before[1] + total, unit)
+
+    fields = dict(row)
+    left_out: dict[str, str] = {}
+    limit = target_bytes
+    while True:
+        cut: dict[str, tuple[int, int, str]] = {}
+        shown = shrink(fields, "", limit, cut)
+        shown["shortened"] = {
+            "whole_row_bytes": _json_bytes(row),
+            "cut": {**{path: f"{part} of {total} {unit} shown" for path, (part, total, unit) in cut.items()}, **left_out},
+            "rest": _ROW_NOT_WHOLE}
+        if _json_bytes(shown) <= target_bytes:
+            return shown
+        limit = limit * 3 // 4
+        if limit < 64:
+            largest = max((key for key in fields if key not in _PRESERVED_ROW_KEYS),
+                          key=lambda key: _json_bytes(shown[key]), default=None)
+            if largest is None:
+                return shown
+            left_out[largest] = f"left out, {_json_bytes(fields.pop(largest))} bytes"
+            limit = target_bytes
 
 
 def _harvest_anchor_identities(record: Any, capability: CellCapability, out: set[str]) -> None:

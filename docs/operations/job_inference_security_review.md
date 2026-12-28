@@ -1659,7 +1659,7 @@ lack of populated data. Compare `candidate_tool_count`, `admitted_tool_count`, a
 
 For a query call, distinguish a core timeout from an empty successful result. `gaps_truncated`
 means the gap list was bounded; `oversized_item` and `narrowing_hint_emitted` describe the
-result-size limit. Nonzero `capture_bytes_omitted` and `qualifiers_omitted` total the reported
+result-size limit, and `shortened_row_bytes` is the whole size of a row that was shown shortened. Nonzero `capture_bytes_omitted` and `qualifiers_omitted` total the reported
 omissions on returned syntax rows. Durations and cache warmth do not identify evidence.
 Verifier attempts distinguish resolved evidence citations from gap citations (`X*`) and
 record whether a declared conclusion was downgraded to `insufficient_evidence`. Gap citations

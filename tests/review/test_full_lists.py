@@ -13,7 +13,8 @@ from appsec_review.graph import contract as c
 from appsec_review.inference.request import ModelResult
 from appsec_review.retrieval import EntityKind, EntityRecord, LogicalIdentity, RelationKind, RelationRecord, RetrievalCore
 from appsec_review.retrieval.short_rows import line_bytes
-from appsec_review.review.cells import run_cell
+from appsec_review.review.cells import (
+    DEFAULT_BATCH_TOOL_MAX_RESPONSE_BYTES, GREEDY_TOOL_MAX_RESPONSE_BYTES, run_cell)
 from appsec_review.review.context_rows import list_context
 from appsec_review.review.models import CellStatus, Role
 from appsec_review.review.package_view import UNIT_CONTEXT_FILE
@@ -190,6 +191,89 @@ def test_an_answer_cut_by_its_bytes_goes_on_at_the_first_row_left_out(hub, tmp_p
     first, *_ = pages = reader.pages[0]
     assert 1 <= len(first["results"]) < 20 and len({len(page["results"]) for page in pages}) > 1
     assert outcome.counts["queries"] == 1
+
+
+@pytest.mark.parametrize("name", ("symbols", "words"))
+def test_a_cells_only_first_request_brings_a_page_and_the_rest_of_the_list_through_the_cursor(
+        hub, tmp_path: Path, name: str) -> None:
+    core, ids = hub
+    tool, parameters = LISTS[name](ids)
+    whole = getattr(core, tool)(**parameters, limit=100)
+    assert len(json.dumps(whole["results"])) > 2 * GREEDY_TOOL_MAX_RESPONSE_BYTES
+
+    def read(folder: str, **limits: Any) -> tuple[ListReader, Any]:
+        reader = ListReader({"tool": tool, "parameters": parameters}, cited=(LEAD,))
+        return reader, _graph_cell(core, ids, Role.RED_TEAM_ANALYST, reader, tmp_path / folder,
+                                   tools=("find", "search"), **limits)
+
+    reader, outcome = read("pages")
+    assert outcome.record.status is CellStatus.SUCCEEDED and outcome.counts["queries"] == 1
+    assert max(len(json.dumps(page)) for page in reader.pages[0]) <= GREEDY_TOOL_MAX_RESPONSE_BYTES + 256
+    found = read_identities(outcome, reader.rows())
+    rest = getattr(core, tool)(**parameters, limit=100, cursor=whole["pagination"]["next_cursor"])
+    assert found == _identities(whole) + _identities(rest)
+    # A caller that sets its own limit for an answer keeps it.
+    own, _ = read("own", max_result_bytes=65_536)
+    assert len(json.dumps(own.pages[0][0])) > GREEDY_TOOL_MAX_RESPONSE_BYTES + 256
+
+
+#: Entries of the inner list of each ``wide`` symbol, about 100 bytes each: only the third doesn't fit a page.
+WIDE = (3, 4, 450, 5, 6)
+
+
+@pytest.fixture(scope="module")
+def wide(tmp_path_factory):
+    rows = [EntityRecord(LogicalIdentity.derive(EntityKind.SYMBOL, SNAPSHOT, {"wide": n}), f"wide:{n}", f"wide_{n}",
+                         f"function wide_{n}", {"scope": {"scope_id": SCOPE},
+                                                 "uses": [{"n": use, "text": "u" * 80} for use in range(count)]},
+                         _span(n + 1, n * 10, n * 10 + 5, path="src/wide.c")) for n, count in enumerate(WIDE)]
+    runs, _ids = build_graph_run(tmp_path_factory.mktemp("wide"), extra_shards=[(c.GRAPH_INDEX, "cpp-main.wide", rows, [])])
+    return RetrievalCore(runs, RUN_ID), [row.identity.value for row in rows]
+
+
+@pytest.mark.parametrize(("tool", "parameters"), [
+    ("find", {"kind": "symbol"}), ("expand", {"label": "S1"})], ids=("list", "expand"))
+def test_a_row_larger_than_a_page_comes_alone_and_whole(wide, tmp_path: Path, tool: str, parameters: dict[str, Any]) -> None:
+    core, ids = wide
+    reader = ListReader({"tool": tool, "parameters": parameters}, cited=(LEAD,))
+    outcome = _graph_cell(core, {"hub": ids[2]}, Role.RED_TEAM_ANALYST, reader, tmp_path, tools=("find", "query_code_graph", "expand"))
+    assert outcome.record.status is CellStatus.SUCCEEDED and outcome.gaps == ()
+    rows = [row for row in reader.rows() if not isinstance(row, str)]
+    uses = {row["identity"]: len(row["payload"]["uses"]) for row in rows if row["identity"] in ids}
+    assert not any("shortened" in row for row in rows)
+    if tool == "expand":
+        assert uses == {ids[2]: WIDE[2]}
+        return
+    assert uses == dict(zip(ids, WIDE, strict=True)) and len(rows) == len({row["identity"] for row in rows})
+    assert [len(page["results"]) for page in reader.pages[0] if len(json.dumps(page)) > GREEDY_TOOL_MAX_RESPONSE_BYTES + 256] == [1]
+
+
+def test_every_other_list_tool_brings_a_page_and_goes_on_when_it_is_asked_first(tmp_path: Path) -> None:
+    """``query_call_paths`` gave 87 rows, 634 KB and no cursor for one DDNet function."""
+    notes = ["alternate_cpg: partial: frontier reached", "alternate_cpg: 3 calls without a target"]
+
+    class Paths(FakeCore):
+        run_id, read_view_sha256 = "2026-10-12-0001", "4" * 64
+
+        def query_call_paths(self, *, limit: int = 100, cursor: str | None = None, **_other: Any) -> dict[str, Any]:
+            first = int(cursor or 0)
+            rows = [{"record_type": "cpg_path", "n": n, "hops": [{"path": "src/a.c", "text": "h" * 700}] * 10}
+                    for n in range(87)]
+            more = first + limit < len(rows)
+            return {**self._envelope("query_call_paths", rows[first:first + limit]),
+                    "pagination": {"next_cursor": str(first + limit) if more else None}, "truncated": more,
+                    "coverage_gaps": notes}
+
+    reader = ListReader({"tool": "query_call_paths", "parameters": {"source": SPAN}}, cited=(LEAD,))
+    outcome = run(tmp_path, reader, core=Paths(), cell_spec=spec(max_input_tokens=1_000_000), cap=capability(
+        tools=("query_call_paths",), indexes=("analysis",), max_result_bytes=None, page_size=100,
+        read_view_sha256=Paths.read_view_sha256))
+    assert outcome.record.status is CellStatus.SUCCEEDED and outcome.counts["queries"] == 1
+    assert [row["n"] for row in reader.rows()] == list(range(87)) and reader.pages[0][0]["list_complete"] is False
+    assert max(len(json.dumps(page)) for page in reader.pages[0]) <= DEFAULT_BATCH_TOOL_MAX_RESPONSE_BYTES + 256
+    # That the list itself is incomplete is said once, on the first page; the pages after it say only that there is more.
+    assert [(page["coverage_gaps"], page["gaps_truncated"]) for page in reader.pages[0]] \
+        == [(notes, False)] + [([], True)] * (len(reader.pages[0]) - 1)
 
 
 def test_expand_names_the_requests_that_bring_the_rows_it_left_out(hub, tmp_path: Path) -> None:

@@ -155,8 +155,13 @@ The reviewer chooses the question, tool and stopping point. To use the directory
    `{"tool":"find","parameters":{"indexes":["build"],"kind":"compile_unit"}}`.
    Put it in the `requests` list of a `retrieve` turn and respect the current batch bounds.
 2. A page holds what fits in the turn, in bytes, and at least one row; the review cells' tool cards name
-   no `limit`. Page by copying `next_cursor` into `cursor` on the **same** tool with the same filters.
-   `expand` on a listed package file uses `next_offset` instead, and `expand` on a label gives its open
+   no `limit`. A page of full rows has at most 20 KB for `find`, `search` and `expand`, and 32 KB for the other
+   list tools, also when it is all that a cell asks for first. A row larger than that comes alone on its page and
+   whole, as long as the turn's other requests and the next turn keep their room. Otherwise the row carries
+   `shortened`: its whole size, what was cut and how much of it is shown (`cut`), and the request that brings
+   it whole (`rest`). When no request can, `rest` says so and the cell records the gap `row_not_shown_whole`.
+   Page by copying `next_cursor` into `cursor` on the **same** tool with the same filters. `expand` on a
+   listed package file uses `next_offset` instead, and `expand` on a label gives its open
    lists as ready requests in `continue_with`. `list_complete: true` means that nothing is left. Reading on
    costs no query, and a turn that only reads on costs no turn; when `continuations_only` is true, nothing
    else is answered. Without any continuation, a clipped page is not exhaustive. Narrow it or stop.
