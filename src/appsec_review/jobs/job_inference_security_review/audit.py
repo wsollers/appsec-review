@@ -358,8 +358,11 @@ def _publish(*, run_root, attempt_root, origin, scope, collection, inputs, setti
             shard = shards.get((lead.shard_name, lead.shard_id, lead.shard_sha256))
             if shard is None:
                 raise IntegrityError("lead provenance names an unaccepted shard")
-            if shard["relative_path"] not in reader.sizes:
+            known = reader.sizes.get(shard["relative_path"])
+            if known is None:
                 reader.read({"path": shard["relative_path"], "sha256": shard["sha256"]})
+            elif known[0] != shard["sha256"]:
+                raise IntegrityError("conflicting audit input hashes")
             lead_sources[lead.observation_id] = c.SourceRef(origin.run_id, shard["relative_path"], shard["sha256"],
                                                             link(lead.observation_id), (c.EvidenceUse.READ,))
     result = project(ProjectionInputs(
