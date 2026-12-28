@@ -217,7 +217,7 @@ def test_build_unit_match_is_narrowed_by_source_path_when_one_candidate_lists_it
     assert UnknownKind.BOUNDARY_NOT_ESTABLISHED in kinds_about(assembly, pid(tool))
 
 
-def test_build_unit_match_without_any_listing_candidate_reaches_all_and_says_so() -> None:
+def test_a_site_several_programs_could_contain_belongs_to_none_and_is_counted_once() -> None:
     server, client, tool, *rest = _one_unit()
     unlisted = site(Interaction.NETWORK_RECEIVE, "src/shared.c", 5, unit="unit-a")
     listed = site(Interaction.NETWORK_RECEIVE, "src/net.c", 10, unit="unit-a")
@@ -225,13 +225,24 @@ def test_build_unit_match_without_any_listing_candidate_reaches_all_and_says_so(
     assembly = built(server, client, tool, *rest, unlisted, listed, by_root)
 
     candidates = [server, client, tool]
-    assert _owners(assembly, unlisted, candidates) == ["server", "client", "tool"]
+    assert _owners(assembly, unlisted, candidates) == []
     assert _owners(assembly, listed, candidates) == ["server"]
-    # A flow says the weakest rule among its sites: the server's receive flow rests on the unit too.
-    assert sorted(_flows_of(assembly, server)) == [(1, "source_root"), (2, "build_unit")]
-    assert sorted(_flows_of(assembly, client)) == [(1, "build_unit"), (1, "source_root")]
-    assert sorted(_flows_of(assembly, tool)) == [(1, "build_unit"), (1, "source_root")]
-    assert _flows_of(built(server, listed), server) == [(1, "source_path")]
+    assert _flows_of(assembly, server) == [(1, "source_path")]
+    assert _flows_of(assembly, client) == _flows_of(assembly, tool) == []
+    (gap,) = [item for item in assembly.gaps if item["scope_id"] == "assembly.build_wide_interactions"]
+    assert gap["reason"].startswith("2 of 3 interaction sites are known only by the build")
+    # With one program there is nothing to decide. A flow says the weakest rule among its sites.
+    assert _flows_of(built(server, unlisted, listed), server) == [(2, "build_unit")]
+
+
+def test_a_program_without_known_sources_is_no_candidate_for_the_files_of_its_build() -> None:
+    server, stray = process("server", paths=("src/net.c",)), process("stray")
+    unlisted = site(Interaction.NETWORK_RECEIVE, "src/shared.c", 5, unit="unit-a")
+    assert _owners(built(server, stray, unlisted), unlisted, [server, stray]) == []
+    stray = replace(stray, attributes={**stray.attributes, "sources_unknown": True})
+    assembly = built(server, stray, unlisted)
+    assert _owners(assembly, unlisted, [server, stray]) == ["server"]
+    assert _flows_of(assembly, stray) == []
 
 
 def test_unowned_interactions_aggregate_into_unknowns() -> None:

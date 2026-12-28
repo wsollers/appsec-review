@@ -411,9 +411,14 @@ class Fact:
       ``source_paths`` (tuple, target-relative, may be empty), ``source_roots`` (tuple of directory
       prefixes ending in ``/`` or ``""`` for the target root), ``built`` (bool). Present only for a
       program of a build CodeQL captured: ``codeql_scope_ids`` (tuple) and, when nothing else lists
-      its sources, ``unit_source_paths`` (tuple, every target file its whole build compiled).
+      its sources, ``unit_source_paths`` (tuple, every target file its whole build compiled: files it
+      may contain). ``aliases`` (tuple of names) lists other files of the build that are the same
+      program. ``sources_unknown`` (present and ``True`` only then) says that nothing ties the thing
+      to source files, not even its build.
     - link: ``input`` and ``output`` (native identities of a library and of the process or library
       it links into); the link's own ``native_identity`` is ``{"input": ..., "output": ...}``.
+      ``link_basis`` is present when neither the build nor a project declares the link:
+      ``import_table``, or the weaker ``named_at_run_time``.
     - interaction: ``interaction`` (an ``Interaction`` value), ``path``, ``source_class``,
       ``sink_class``, ``callee``, ``enclosing_symbol``, ``build_unit_id``, ``component_id`` (each
       ``None`` when the evidence does not say).

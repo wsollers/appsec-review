@@ -34,6 +34,7 @@ from appsec_review.jobs.artifacts import (
     ARTIFACT_SECURITY_OBSERVATIONS,
     BINARY_FUNCTIONS,
     BUILD_ACTIONS,
+    BUILD_SECURITY,
     BUILD_UNITS,
     CATALOG_DOCUMENTS,
     CI_FINDINGS,
@@ -105,7 +106,7 @@ from appsec_review.threat_model.lanes.interactions import (
     INTERACTION_INPUTS, interactions as run_interactions,
 )
 from appsec_review.threat_model.lanes.structure import (
-    CAPTURE_INPUTS, INPUTS as STRUCTURE_INPUTS, PROJECT_INPUT, structure as run_structure,
+    CAPTURE_INPUTS, IMPORT_INPUT, INPUTS as STRUCTURE_INPUTS, PROJECT_INPUT, structure as run_structure,
 )
 from appsec_review.threat_model.otm import render_otm
 from appsec_review.threat_model.pieces import assign_pieces, link_piece_threats, project_piece_bundle
@@ -166,6 +167,7 @@ CONSUMES = (
     LANGUAGE_BUILD_RECEIPTS,
     CODEQL_PLAN_AND_SUMMARY,
     CODEQL_DATABASE,
+    BUILD_SECURITY,
 )
 SCHEDULE_AFTER = (
     "job_dependency_intelligence",
@@ -180,6 +182,7 @@ SCHEDULE_AFTER = (
     "job_cpp_compiled_analysis",
     "job_binary_evidence_indexing",
     "job_artifact_security_analysis",
+    "job_post_build_security_assessment",
 )
 
 NAME = "threat_model_generation"
@@ -205,6 +208,7 @@ LANE_INPUTS = frozenset((
     *STRUCTURE_INPUTS,
     *CAPTURE_INPUTS,
     PROJECT_INPUT,
+    IMPORT_INPUT,
     *INTERACTION_INPUTS,
     *DECLARATION_INPUTS,
 ))

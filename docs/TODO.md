@@ -197,6 +197,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-175 | [Gate dynamic PoC and sanitizer execution on sandboxing architecture review](#t-175-gate-dynamic-poc-and-sanitizer-execution-on-sandboxing-architecture-review) | testing | blocked |
 | T-176 | [Expand radar dimensions to 12 axes and redesign executive reports and dossiers](#t-176-expand-radar-dimensions-to-12-axes-and-redesign-executive-reports-and-dossiers) | review | done (2026-11-17, 4c9cb5ef2, docs/tasks/2026-11-17-t176-executive-report-dossier-and-12axis-radar.md) |
 | T-177 | [Rebuild and register container images compile CodeQL packs and refresh Dagster pins](#t-177-rebuild-and-register-container-images-compile-codeql-packs-and-refresh-dagster-pins) | images | done (2026-11-17, docs/tasks/2026-11-17-t177-wsl-container-dagster-smoke-readiness.md) |
+| T-178 | [Publish the delay-load imports of built Windows programs](#t-178-publish-the-delay-load-imports-of-built-windows-programs) | binary | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -3144,6 +3145,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** in WSL `/home/wsollers/projects/appsec-review` (`ssh wsl-ubuntu`), verify the 9 smoke targets (`targets/appsec-review-smoke-<lang>` at `v1.0.0`) and external `appsec-review-smoke-guide`, rebuild and smoke all enabled non-manual catalog images plus `tool-report-latex`, run `scripts/compile-codeql-queries.sh`, rebuild the Dagster stack image (`scripts/stack-rebuild.sh`), refresh and operator-sign `deploy/dagster/host-pins.toml`, and verify `job_image_pin_verification` readiness without starting an unauthorized live review run.
 - **Done when:** every active catalog image and the Dagster application image build and pass smoke probes in WSL, CodeQL packs compile cleanly, `deploy/dagster/host-pins.toml` and its signature verify against the operator key, and readiness status is recorded in `docs/tasks/2026-11-17-t177-wsl-container-dagster-smoke-readiness.md`.
 - **Refs:** T-050, T-051, T-057, T-145, T-168, `containers/catalog.toml`, `containers/build.py`, `scripts/compile-codeql-queries.sh`, `scripts/stack-rebuild.sh`, `deploy/dagster/host-pins.toml`, `docs/operations/run-readiness.md`, `docs/operations/test-targets.md`, `docs/tasks/2026-11-17-t177-wsl-container-dagster-smoke-readiness.md`.
+
+### T-178 — Publish the delay-load imports of built Windows programs
+
+- **State:** open
+- **Area:** binary
+- **Why:** The threat model ties a library to a program by the import table that `job_post_build_security_assessment` publishes in `build_security`. For Windows files that job reads only the normal import directory. A library that a program imports only with delay load therefore gives no link, and nothing says so.
+- **Scope:** read the delay-load import directory in the PE inspection, within the same bounds as the normal imports, and publish the names marked as delay-loaded. Let the threat model's structure lane use them as `import_table` links.
+- **Done when:** a unit test with a PE file that has only a delay-load import of a library shows the name in the inspection record, and a structure lane test shows the link.
+- **Refs:** `src/appsec_review/jobs/job_post_build_security_assessment/`, `src/appsec_review/threat_model/lanes/structure.py`, `docs/architecture/dfd-and-threat-model-generation.md` section 6.2.
 
 ### T-5000 — Hunt packages reference their unit's context once
 
