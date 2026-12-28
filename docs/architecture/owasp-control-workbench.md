@@ -150,7 +150,7 @@ the lookup needs only the shipped release and ASVS catalog, never the MITRE feed
 
 ## Proof obligations and actual supported scope
 
-`owasp-proof-obligations/3` implements reviewed static subject procedures for two source languages.
+`owasp-proof-obligations/4` implements reviewed static subject procedures for two source languages.
 Each procedure names one control, one recogniser and the language it reads (`Procedure.language`);
 `procedure_for(control, languages=...)` admits only the procedures whose language is among the
 component's accepted source languages (`source_support.languages`), so a Python component is never
@@ -222,6 +222,14 @@ The shared rule in `sql_execution.py` decides which C/C++ calls are SQL executio
 also carries `subject.sites.query_lines`: the lines of the same function that declare, assign, extend or
 format a variable of the query argument. A call with a visibly constant text and the argument-less
 execution of a prepared statement are not listed as sites; that is a recognition limit, not an assessment.
+
+Each question says whether its answer depends on the callers of the named code (`caller_dependence`, set per
+control in `obligations.py`). `local` controls (injection sinks, copies, allocations, releases and logging) can be
+decided from the named code when the answer is the same whatever the callers pass; a missing caller is then no
+reason for `cannot_verify`. `callers` controls (trusted input, file paths, sessions, access checks, error handling)
+need the callers, unless the named code itself makes the deciding check. An unresolved fact forces `cannot_verify`
+only if it could change the answer. The request carries the rule text (`CALLER_RULES`) for the kinds it asks about,
+and the reviewer reads the same text.
 
 An admitted control with no procedure for the component's languages is
 `unsupported_missing_evidence` with the reason "no reviewed versioned proof procedure for this

@@ -32,7 +32,8 @@ _HOISTED = frozenset({"routing_context", "graph_context", "limitations", "retrie
 _ROW_COMPONENT_KEYS = ("target_id", "project_id", "component_id")
 _SHARED_COMPONENT_KEYS = ("roles", "evidence")
 # Obligation fields that repeat the control's proof procedure verbatim on every obligation of a row.
-_PROCEDURE_KEYS = ("rule_version", "control_identity", "component_id", "procedure", "invariant", "prerequisites",
+_PROCEDURE_KEYS = ("rule_version", "control_identity", "component_id", "procedure", "invariant",
+                   "caller_dependence", "prerequisites",
                    "subject_scope", "criteria", "evidence_mode", "required_categories", "static_limits",
                    "insufficient")
 TRIM_TIERS = ("graph_context", "routing_context", "limitations", "uncited_evidence")

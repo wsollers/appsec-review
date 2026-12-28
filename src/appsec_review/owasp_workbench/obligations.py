@@ -30,7 +30,23 @@ from .preprocessor import compiled_definitions, without_lines
 from .standards import digest
 
 
-VERSION = "owasp-proof-obligations/3"
+VERSION = "owasp-proof-obligations/4"
+LOCAL, CALLERS = "local", "callers"
+# Controls whose question the named code can settle alone. Every other control needs what runs around that code.
+_LOCAL_CONTROLS = frozenset({
+    "V1.2.4", "V1.2.5", "V1.3.10", "V1.4.1", "V1.4.2", "V1.4.3", "V16.2.1", "V16.2.5", "V16.3.4", "V16.4.1",
+})
+CALLER_RULES = {
+    LOCAL: "The named code decides the question if the answer is the same whatever its callers pass or hold. "
+           "Example: the length of a copy is the size of its own destination array. The prerequisites and criteria "
+           "about callers are then met, and a missing caller is no reason for cannot_verify. Callers are needed only "
+           "if the answer depends on a value, size, object lifetime, lock or check that they supply. Name it, and "
+           "ask for the caller's source while reads remain.",
+    CALLERS: "The answer depends on who reaches the named code and which checks run before it, so resolve its "
+             "callers. Without them, satisfied is possible only if the named code itself makes the deciding check, "
+             "before the effect and on facts that the other party cannot choose. not_satisfied is possible only if "
+             "the evidence shows that no earlier check exists.",
+}
 # A server has a handler for each operation it offers, and each one needs its own access check.
 _REQUEST_SUBJECT_FACTOR = 4
 _ASVS_COMMIT = "5cf9b032440be53ce345ab3c130fda46ba1ce7a2"
@@ -41,7 +57,7 @@ _STATIC_LIMITS = (
     "unseen alternate paths, component-wide safety or certification.",
     "Only the named site and its resolved context are in scope; unknown coverage is not clean.",
     "A complete source subject is not complete prerequisite evidence: external policy, guards, "
-    "callers and alternate paths must still be resolved.",
+    "callers and alternate paths must still be resolved where the answer depends on them.",
 )
 
 
@@ -73,8 +89,8 @@ class Procedure:
 _UNKNOWN = (
     "Missing, truncated, redacted, ambiguous, declaration-only or non-resolving evidence cannot "
     "establish a decisive outcome.",
-    "Unresolved prerequisites, effective controls or materially relevant alternate paths require "
-    "cannot_verify, not an assumption of compliance or a failure inferred from absence.",
+    "An unresolved prerequisite, effective control or alternate path requires cannot_verify only if it could "
+    "change the answer: name it and what depends on it. Never assume compliance or infer a failure from absence.",
 )
 _AUTH_PREREQUISITES = (
     "Resolve the named route, its implemented operation and the consumers allowed to invoke it.",
@@ -591,6 +607,7 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
 
     def described(rule: Procedure) -> dict[str, Any]:
         return {**base, "procedure": asdict(rule), "invariant": rule.invariant,
+                "caller_dependence": LOCAL if rule.control in _LOCAL_CONTROLS else CALLERS,
                 "prerequisites": list(rule.prerequisites), "subject_scope": rule.subject_scope,
                 "criteria": {key: list(getattr(rule, key)) for key in (
                     "satisfied", "not_satisfied", "cannot_verify")},

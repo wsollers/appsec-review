@@ -798,7 +798,7 @@ def _encode_owasp_packages(
                 ob_entry["procedure"] = recognizer
 
             # The row's procedure carries these unless its obligations have procedures of several languages.
-            for pk in ("prerequisites", "criteria"):
+            for pk in ("caller_dependence", "prerequisites", "criteria"):
                 if pk in ob:
                     ob_entry[pk] = ob[pk]
 
@@ -882,6 +882,7 @@ def _encode_owasp_packages(
                 pk: proc[pk]
                 for pk in (
                     "invariant",
+                    "caller_dependence",
                     "prerequisites",
                     "criteria",
                     "required_categories",

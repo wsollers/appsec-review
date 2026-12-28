@@ -11,7 +11,7 @@ from appsec_review.config import load_config
 from appsec_review.owasp_workbench.assessment import accept_obligations
 from appsec_review.owasp_workbench.evidence import EvidenceResolver
 from appsec_review.owasp_workbench.obligations import (
-    PROCEDURES, VERSION, instantiate, procedure_for, procedures_for, subjects,
+    _LOCAL_CONTROLS, PROCEDURES, VERSION, instantiate, procedure_for, procedures_for, subjects,
 )
 from appsec_review.owasp_workbench.standards import control_records, digest, load_catalogs
 from appsec_review.retrieval import (
@@ -108,7 +108,7 @@ def _obligations(control: dict, evidence: dict, *, max_subjects: int = 8) -> lis
 
 
 def test_procedures_match_actual_pinned_controls_not_fixture_paraphrases(catalogs, controls) -> None:
-    assert VERSION == "owasp-proof-obligations/3"
+    assert VERSION == "owasp-proof-obligations/4"
     assert {rule.control for rule in PROCEDURES if rule.language == "python"} == {"V1.2.4", "V6.2.1", "V8.2.1", "V8.3.1"}
     assert {rule.control for rule in PROCEDURES if rule.language == "runtime"} == {"MASVS-NETWORK-1"}
     # T-5013: the C/C++ procedures cover admitted network-service chapters only, one recogniser family each.
@@ -120,6 +120,8 @@ def test_procedures_match_actual_pinned_controls_not_fixture_paraphrases(catalog
     assert all(rule.control.split(".")[0] in {"V1", "V2", "V5", "V7", "V8", "V16"} for rule in c_rules)
     assert all(rule.recognizer.startswith("c_") and rule.evidence_mode == "static_source" for rule in c_rules)
     assert len({(rule.control, rule.language) for rule in PROCEDURES}) == len(PROCEDURES)
+    assert _LOCAL_CONTROLS <= {rule.control for rule in PROCEDURES}
+    assert not {control for control in _LOCAL_CONTROLS if control.startswith(("V2.", "V6.", "V7.", "V8."))}
     assert procedure_for(controls["V1.2.5"], languages=["python"]) is None
     assert procedure_for(controls["V8.3.1"], languages=["c-cpp"]).recognizer == "c_remote_request/1"
     assert [rule.language for rule in procedures_for(controls["V1.2.4"])] == ["python", "c-cpp"]

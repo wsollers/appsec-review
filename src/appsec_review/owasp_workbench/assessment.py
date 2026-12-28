@@ -70,7 +70,7 @@ from .control_groups import for_cheaper_model
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .first_pass import mark_set_aside, run_first_pass
 from .guidance import compose, pin_bundle
-from .obligations import VERSION, procedure_for, subjects
+from .obligations import CALLER_RULES, VERSION, procedure_for, subjects
 from .read_budget import (
     COMPLETE, NOT_RETURNED, SHORTENED, TurnReads, UnreadSource, add_limitations, fit_turn, tokens_of,
 )
@@ -665,6 +665,11 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
         task["contract"].pop("retrieve", None)
         task["contract"].update(actions=["final"], last_round=LAST_ROUND)
         task["remaining_budget"].update(min_requests_this_turn=0, max_requests_this_turn=0)
+    caller_rules = {item["caller_dependence"] for row in body.get("packages", ())
+                    for item in (row.get("procedure") or {}, *row.get("proof_obligations", ()))
+                    if "caller_dependence" in item}
+    if caller_rules and not remediation_slimmed:
+        task["contract"]["caller_dependence"] = {kind: CALLER_RULES[kind] for kind in sorted(caller_rules)}
     return ReviewModelRequest(
         schema, role, str(batch["assignment"]["persona"] or "general"), "owasp",
         guidance["bundle_sha256"], text, task, tuple(transcript),

@@ -18,8 +18,8 @@ _ASVS_COMMIT = "5cf9b032440be53ce345ab3c130fda46ba1ce7a2"
 _UNKNOWN = (
     "Missing, truncated, redacted, ambiguous, declaration-only or non-resolving evidence cannot "
     "establish a decisive outcome.",
-    "Unresolved prerequisites, effective controls or materially relevant alternate paths require "
-    "cannot_verify, not an assumption of compliance or a failure inferred from absence.",
+    "An unresolved prerequisite, effective control or alternate path requires cannot_verify only if it could "
+    "change the answer: name it and what depends on it. Never assume compliance or infer a failure from absence.",
 )
 _C_LIMITS = (
     "Recognition is lexical over the complete function: a call is a name followed by a parenthesis, "
