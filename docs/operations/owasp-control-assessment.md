@@ -41,9 +41,9 @@ from the accepted `tags` index, derives the component roles from them (the contr
 from the chapter role map, since the ingested catalogs carry none), and gates applicability on
 the class. A component that is not `target:web-api` gets every selected ASVS control as
 `not_applicable` with the target-class citation, except that `target:network-service` (a non-HTTP
-listener) admits the transport-agnostic ASVS 5.0 chapters V1, V2, V5, V7, V8 and V16 (ledger verdict
+listener) admits the transport-agnostic ASVS 5.0 chapters V1, V2, V5 to V8, V11, V12 and V16 (ledger verdict
 `partially_applicable`, rows carry `admitted_chapters`) and reports the chapters that could apply but have no
-question for it (V6, V9, V11 to V15) as `unsupported_missing_evidence`; one that is not `target:mobile` is
+question for it (V9, V13 to V15) as `unsupported_missing_evidence`; one that is not `target:mobile` is
 `not_applicable` for MASVS; such a component produces no batch, no `OWASP_WORKER_STARTED` event and
 no `control_evidence` fact, and the job ends `SUCCEEDED` with a not-applicable ledger when the
 pinned catalogs report no gap of their own. This is implemented: `classify_components` reads the
@@ -235,10 +235,8 @@ explicit separate operation in `owasp_workbench.acquisition`; ordinary jobs/test
 upstream data. No new live upstream revalidation is claimed by offline acceptance.
 
 Inventory completeness is not procedure coverage. The reviewed static procedures are the four
-**Python** ones (ASVS `V1.2.4`, `V6.2.1`, `V8.2.1`, `V8.3.1`) and twenty **C/C++** ones for the
-chapters a network service admits (`V1.2.4`, `V1.2.5`, `V1.3.3`, `V1.3.10`, `V1.4.1`, `V1.4.2`, `V1.4.3`,
-`V2.2.1`, `V5.3.2`, `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2`, `V7.4.1`, `V16.2.1`, `V16.2.5`,
-`V16.3.4`, `V16.4.1`, `V16.5.1`, `V16.5.3`), each bound to one recogniser family whose subject is a
+**Python** ones (ASVS `V1.2.4`, `V6.2.1`, `V8.2.1`, `V8.3.1`) and the **C/C++** ones for the chapters a network
+service admits ([list by family](../architecture/owasp-control-workbench.md)), each bound to one recogniser family whose subject is a
 complete function with its entry and sink lines. Recognition is narrow and lexical; excerpts must be
 materially complete, parseable or scannable, and unredacted. A control without a procedure for the
 component's languages, an unsupported language and a scanner gap (macro bodies, K&R definitions,

@@ -22,7 +22,7 @@ HANDLER = """void MoveBoxMsg::Execute(const PeerConnection& connection) const {
 
 
 def phases(text: str) -> set[str]:
-    return {phase for item in c.scan(text).functions for phase in item.request_phases}
+    return {phase for item in c.scan(text).functions for phase in item.apart_phases.get(c.REMOTE_REQUEST, ())}
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -99,7 +99,7 @@ def test_handlers_reach_only_the_access_control_questions(accepted, settings) ->
 
 
 def test_handlers_over_their_own_bounds_are_a_counted_gap(accepted, settings, monkeypatch) -> None:
-    monkeypatch.setattr(evidence_module, "_MAX_REQUEST_SUBJECTS", 5)
+    monkeypatch.setattr(evidence_module, "_MAX_APART_SUBJECTS", 5)
     files = {f"src/move{number}.cpp": HANDLER.replace("MoveBoxMsg", f"Move{number}Msg") for number in range(7)}
     fixture = accepted(files, languages=dict.fromkeys(files, "C++"))
     left_out: dict[str, int] = {}

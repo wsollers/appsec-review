@@ -1,7 +1,7 @@
 """D2/D3/D4 (run 2026-11-16-0005): a raw-socket listener admits the transport-agnostic ASVS chapters.
 
 The smoke-cpp request server is ``target:cli`` plus ``target:network-service``. ASVS admits that class
-for V1, V2, V5, V7, V8 and V16 (ASVS 5.0 chapter ids; V1.4 holds the memory-safety controls), the
+for V1, V2, V5 to V8, V11, V12 and V16 (ASVS 5.0 chapter ids; V1.4 holds the memory-safety controls), the
 web-only chapters stay ``not_applicable`` citing the class, the other chapters apply but have no reviewed
 question for such a program, and MASVS is a not-applicable ledger line.
 With no supported source language the admitted rows are ``unsupported_missing_evidence`` naming that
@@ -23,7 +23,9 @@ from appsec_review.owasp_workbench import (
 from appsec_review.owasp_workbench import engine
 
 ROOT = Path(__file__).resolve().parents[3]
-ADMITTED = ["V1", "V2", "V5", "V7", "V8", "V16"]
+ADMITTED = ["V1", "V2", "V5", "V6", "V7", "V8", "V11", "V12", "V16"]
+# Each has a chapter set of its own, so that the rows of the other chapters keep their exact content.
+APART = {"V6", "V8", "V11", "V12"}
 WEB_ONLY = {"V3", "V4", "V10", "V17"}
 
 
@@ -69,15 +71,14 @@ def test_network_service_admits_the_transport_agnostic_chapters_and_names_the_mi
     expected_admitted = sum(1 for item in controls if item["family"] == "ASVS" and engine.chapter_of(item["id"]) in ADMITTED)
     by_outcome = Counter(row["outcome"] for row in asvs)
     web_only = sum(engine.chapter_of(row["control_id"]) in WEB_ONLY for row in asvs)
-    # Pinned ASVS 5.0.0 at L2: 253 controls, 88 in the admitted chapters (27+11+9+18+7+16).
+    # Pinned ASVS 5.0.0 at L2: 253 controls, 146 in the admitted chapters (27+11+9+35+18+7+14+9+16).
     assert by_outcome == {"unsupported_missing_evidence": 253 - web_only, "not_applicable": web_only}
-    assert expected_admitted == 88 and web_only
+    assert expected_admitted == 146 and web_only
     for row in asvs:
         assert row["target_classes"] == ["target:cli", "target:network-service"]
         chapter = engine.chapter_of(row["control_id"])
-        # V8 has a chapter set of its own, so that the rows of the other chapters keep their exact content.
         assert row["basis_class"] == "target:network-service"
-        assert row["admitted_chapters"] == (["V8"] if chapter == "V8" else [item for item in ADMITTED if item != "V8"])
+        assert row["admitted_chapters"] == ([chapter] if chapter in APART else [item for item in ADMITTED if item not in APART])
         assert row["rule_version"] == engine.APPLICABILITY_RULE
         if chapter in ADMITTED:
             assert row["outcome"] == "unsupported_missing_evidence"
@@ -88,7 +89,7 @@ def test_network_service_admits_the_transport_agnostic_chapters_and_names_the_mi
             assert row["gaps"] == [row["reason"]] and "no reviewed question covers it" in row["reason"]
         else:
             assert row["outcome"] == "not_applicable" and row["gaps"] == []
-            assert "target:network-service admits ASVS only for the transport-agnostic chapters V1, V2, V5, V7, V8, V16" in row["reason"]
+            assert "target:network-service admits ASVS only for the transport-agnostic chapters " + ", ".join(ADMITTED) in row["reason"]
             assert f"{engine.chapter_of(row['control_id'])} is web-only" in row["reason"]
             assert "basis tag:target:cli, tag:target:network-service" in row["reason"]
     assert len(masvs) == 24 and {row["outcome"] for row in masvs} == {"not_applicable"}
@@ -110,6 +111,17 @@ def test_admitted_chapters_are_not_class_gated_when_sources_are_supported(catalo
     assert admitted and all("web-only" not in row["reason"] and "no supported source language" not in row["reason"]
                             for row in admitted)
     assert not any(row["outcome"] == "cannot_determine" for row in rows)
+
+
+def test_chapters_with_a_set_of_their_own_leave_the_batches_of_the_others_alone(catalogs) -> None:
+    [classification] = classify_components([component("srv", NETWORK_SERVICE)])
+    rows = build_applicability(catalogs, [classification], select_profiles(catalogs, asvs_level=2, masvs_profile="L2"))
+    others = [row for row in rows if engine.chapter_of(row["control_id"]) not in APART]
+
+    def batches(selected) -> set[str]:
+        return {item["batch_id"] for item in partition_work(selected, ROOT, max_batch_size=4)["batches"]}
+
+    assert batches(others) and batches(others) < batches(rows)
 
 
 def test_web_api_class_still_admits_every_chapter_and_a_cli_alone_admits_none(catalogs) -> None:
@@ -159,9 +171,10 @@ def test_class_admission_rule() -> None:
     assert engine.class_admission("ASVS", "V1.4.2", {"target:web-api"}) == (True, "target:web-api", None)
     assert engine.class_admission("ASVS", "V1.4.2", {"target:network-service", "target:cli"}) == (
         True, "target:network-service", engine.FAMILY_PARTIAL_TARGET_CLASSES["ASVS"]["target:network-service"])
-    assert engine.class_admission("ASVS", "V6.2.1", {"target:network-service"})[0] is False
-    assert engine.class_admission("ASVS", "V8.3.1", {"target:network-service"}) == (
-        True, "target:network-service", frozenset({"V8"}))
+    assert engine.class_admission("ASVS", "V14.2.1", {"target:network-service"})[0] is False
+    for chapter in APART:
+        assert engine.class_admission("ASVS", f"{chapter}.3.1", {"target:network-service"}) == (
+            True, "target:network-service", frozenset({chapter}))
     assert engine.class_admission("ASVS", "V6.2.1", {"target:cli"}) == (False, None, None)
     assert engine.class_admission("MASVS", "MASVS-STORAGE-1", {"target:network-service"}) == (False, None, None)
     assert engine.class_admission("MASVS", "MASVS-STORAGE-1", {"target:mobile"}) == (True, "target:mobile", None)
