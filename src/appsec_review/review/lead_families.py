@@ -77,7 +77,9 @@ FAMILY_RULES["source_sast"] = "appsec-review/lead-family/source_sast/3"
 # vulnerability), at its own native severity; scan-run summaries and inventory rows are deliberate non-leads.
 # (/2 admitted one lead per artifact scan, nested findings collapsed to ``unknown``.)
 FAMILY_RULES["artifact_scanner"] = "appsec-review/lead-family/artifact_scanner/3"
-FAMILY_RULES["owasp_control"] = "appsec-review/lead-family/owasp_control/2"
+# owasp_control/3: a lead that rests only on answers given for another component names that component's lead as the
+# one it duplicates.
+FAMILY_RULES["owasp_control"] = "appsec-review/lead-family/owasp_control/3"
 ADVISORY_FAMILIES = frozenset({"artifact_scanner", "dependency_advisory"})
 MANIFEST_CONSOLIDATION_FAMILIES = frozenset({"config_scanner", "ci_rule"})
 DEPENDENCY_MANIFEST_CONSOLIDATION_FAMILIES = frozenset({"dependency_advisory"})
@@ -1003,6 +1005,30 @@ def _bounded_owasp_lead_gaps(scope_key: str, assessment_gaps: Sequence[Any]) -> 
     return tuple(kept)
 
 
+def _shared_control_leads(leads: Iterable[Lead]) -> dict[str, str]:
+    """Which control leads only repeat an answer given for another component, and the lead of the row that was asked.
+
+    One answer about one function is recorded for every component that builds it. It is one finding, however many
+    rows hold it. A row with a failure of its own, or one whose asked row is no lead, stands for itself.
+    """
+    from appsec_review.owasp_workbench.observations import dispute_of
+    failed: dict[str, tuple[str, set[str], dict[str, tuple[str, str]]]] = {}
+    for lead in leads:
+        assessment = lead.control_assessment or {}
+        failed[str((assessment.get("workbench_reference") or {}).get("row_id"))] = (
+            lead.observation_id,
+            {str(item["obligation"]["obligation_id"]) for item in assessment.get("obligations", ())
+             if item.get("final_outcome") == "not_satisfied" or dispute_of(item)},
+            {str(item["obligation_id"]): (str(item["asked_row_id"]), str(item["asked_obligation_id"]))
+             for item in assessment.get("shared_answers", ())})
+    found = {}
+    for identity, questions, shared in failed.values():
+        asked = {shared.get(question) for question in questions}
+        if asked and all(key is not None and key[0] in failed and key[1] in failed[key[0]][1] for key in asked):
+            found[identity] = failed[min(key[0] for key in asked)][0]
+    return found
+
+
 def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None = None, *,
                   filters: LeadFilters | None = None, first_check: Mapping[str, str] | None = None,
                   exceptions: ExceptionPolicy | None = None) -> LeadCollection:
@@ -1244,6 +1270,13 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                  control_assessment=dict(result),
                  build_unit_hint=next(iter(build_units)) if len(build_units) == 1 else None,
                  coverage_gaps=_bounded_owasp_lead_gaps(f"lead/{row['identity']}", assessment_gaps)))
+
+    for identity, original in _shared_control_leads(
+            lead for lead in leads.values() if lead.family == "owasp_control").items():
+        # A scanner finding at the same place stays the first choice: it does not depend on this assessment.
+        if leads[identity].duplicate_of is None:
+            leads[identity] = replace(leads[identity],
+                                      duplicate_of=leads[original].duplicate_of or original)
 
     for (shard_label, scanner), count in sorted(unmapped.items()):
         gaps.append(ScopeGap("unmapped_observations", f"{shard_label}:{scanner}", "partial",

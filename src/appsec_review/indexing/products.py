@@ -1632,6 +1632,7 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
         "worker_attempt_count": record.get("worker_attempt_count"),
         "reviewer_attempt_count": record.get("reviewer_attempt_count"),
         "shared_answer_count": record.get("shared_answer_count", 0),
+        **({"shared_answers": clean(record["shared_answers"])} if record.get("shared_answers") else {}),
         "coverage_completeness": record.get("coverage_completeness"),
         "evidence": evidence, "obligations": obligations, "observations": observations,
         "disagreements": clean(record.get("disagreements") or []),

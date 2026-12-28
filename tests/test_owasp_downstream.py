@@ -599,6 +599,30 @@ def test_scanner_and_owasp_same_underlying_source_are_not_independent_or_extra_h
         assert hints == DEFAULT_RANK_WEIGHTS.lead_hint_medium
 
 
+@pytest.mark.parametrize("own_failure", [False, True])
+def test_one_answer_recorded_for_two_components_is_one_finding(tmp_path, own_failure):
+    fixture = _fixture(tmp_path)
+    asked = _record(*_references(fixture, "component:0002", "native/src/parse.c"), row_id="owasp:asked",
+                    component="component:0002")
+    copy = _record(*_references(fixture, path="svc/api/util.py"), row_id="owasp:copy")
+    copy["shared_answer_count"] = 1
+    copy["shared_answers"] = [{"obligation_id": "owasp:copy:binding", "asked_row_id": "owasp:asked",
+                               "asked_obligation_id": "owasp:asked:binding"}]
+    if own_failure:
+        other = _record(*_references(fixture, path="svc/api/util.py"), row_id="owasp:own")
+        copy["obligations"] += other["obligations"]
+        copy["observations"] += other["observations"]
+    _publish(fixture, [asked, copy])
+    result = project_and_assemble(fixture)
+    leads = {lead.control_assessment["workbench_reference"]["row_id"]: lead
+             for lead in result.collection.leads if lead.family == "owasp_control"}
+    original = leads["owasp:asked"]
+    assert leads["owasp:copy"].duplicate_of == (
+        None if own_failure else original.duplicate_of or original.observation_id)
+    assert {leads["owasp:copy"].observation_id, original.observation_id} <= {
+        identity for package in result.assembly.packages for identity in package.lead_ids}
+
+
 def test_password_reasoning_is_preserved_but_literal_credentials_are_redacted(tmp_path):
     fixture = _fixture(tmp_path)
     row = _record(*_references(fixture))

@@ -206,6 +206,8 @@ def record_repeats(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
                 # A row whose batch was never launched carries no counts.
                 **{key: before.get(key, 0) for key in ("worker_attempt_count", "reviewer_attempt_count")},
                 "shared_answer_count": len(shared),
+                "shared_answers": [{"obligation_id": identity, "asked_row_id": key[0], "asked_obligation_id": key[1]}
+                                   for identity, key in sorted(shared.items())],
                 "limitations": sorted({*decided["limitations"],
                                        f"{len(shared)} answer(s) are those given for another component that holds "
                                        "the same source; they were not asked again"})}

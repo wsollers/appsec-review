@@ -560,6 +560,10 @@ evidence, and the package's limitations are not compared.
   `cannot_verify`.
 - A row decided only by such answers has `execution_completion: reused` and no attempts of its own.
 - When the question got no answer, the copies stay unresolved and name the row that was asked.
+- The published row names the origin of each shared answer in `shared_answers` (its own obligation, the asked row and
+  the asked obligation). A lead whose failed obligations all come from such answers is a duplicate of the lead of
+  the asked row (`duplicate_of`): it is still reviewed for its own component, and it is one finding, not several.
+  This is written after the last model call and changes no request.
 
 An authentic but unrelated reference fails binding. Semantic predicate
 entailment remains **analyst-assessed**, not an extractor-proven fact. Documents, declarations and
