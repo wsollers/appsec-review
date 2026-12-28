@@ -40,6 +40,7 @@ from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import file_sha256
 from appsec_review.threat_model.contract import JOB_ID, canonical
 from appsec_review.threat_model.documents import Documents, plain
+from appsec_review.threat_model.index_view import DEBUG_SYMBOL_INPUT
 from appsec_review.threat_model.sarif import (
     PRIORITY_TO_SEVERITY,
     STRIDE_CODE,
@@ -404,10 +405,12 @@ def publish_threat_model_observations(
     if upstream_resolved is not None:
         up_path, up_sha = upstream_resolved
         up_doc, _ = load_verified_manifest(unit.job.run_root, up_path, up_sha)
+        # The many debug symbol shards stay out: a reader skips a manifest over its size bound, a
+        # consumer of symbols declares them itself, and nothing published here points at a symbol.
         identities = [
             IndexIdentity(**{**item, "gaps": tuple(item.get("gaps", ()))})
             for item in up_doc.get("indexes", ())
-            if item.get("producer", {}).get("job") != JOB_ID
+            if item.get("producer", {}).get("job") not in {JOB_ID, DEBUG_SYMBOL_INPUT[0]}
         ]
         if effective_target_root is None and up_doc.get("target_root"):
             effective_target_root = Path(str(up_doc["target_root"]))

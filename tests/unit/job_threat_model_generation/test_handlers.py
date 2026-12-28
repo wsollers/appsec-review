@@ -468,6 +468,25 @@ def test_execute_all_units_publishes_validated_documents_and_resolving_views(tmp
         assert parsed_payload["common"]["payload_schema"] == "appsec-review/threat-model-observation/1"
 
 
+def test_the_published_manifest_leaves_out_the_debug_symbol_shards_it_read(tmp_path: Path) -> None:
+    attempt, symbols = SyntheticAttempt(tmp_path), "job_debug_symbol_indexing"
+    attempt.accept_catalog()
+    syntax = attempt.accept_syntax()
+    symbol = _entity(EntityKind.SYMBOL, "s1", {
+        "record_kind": "symbol", "artifact_identity": "asr:executable:" + "1" * 64, "artifact_sha256": "a" * 64,
+        "debug_sha256": "b" * 64, "compiler_target": "clang", "native_key": "s1", "address_ranges": []})
+    shard = attempt.shard(symbols, "debug_symbols", "one", [symbol])
+    attempt.accept(symbols, [shard])
+    read = attempt.attempt_root / "inputs" / "retrieval-manifest.json"
+    read.parent.mkdir(parents=True)
+    write_manifest(read, run_id=RUN_ID, target_snapshot=SNAPSHOT, target_root=tmp_path, indexes=[syntax, shard])
+    context = replace(attempt.job_context(), input_manifest_path=read, input_manifest_sha256=file_sha256(read))
+
+    published = build_job().handler(context)["outputs"][PUBLISH]["index_manifest"]
+    document = json.loads((attempt.run_root / published["path"]).read_bytes())
+    assert {item["producer"]["job"] for item in document["indexes"]} == {SYNTAX, JOB_ID}
+
+
 def test_render_truncation_and_redacted_build_points_report_structured_gaps(tmp_path: Path) -> None:
     attempt = SyntheticAttempt(tmp_path, max_render_nodes=2)
     redacted_points = [

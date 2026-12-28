@@ -59,6 +59,7 @@ from appsec_review.jobs.artifacts import (
     INFER_OBSERVATIONS,
     LANGUAGE_BUILD_RECEIPTS,
     NATIVE_SPDX,
+    NORMALIZED_SYMBOLS,
     OWASP_CONTROL_GAPS,
     OWASP_WORKBENCH,
     PRIORITY_ITEMS,
@@ -106,7 +107,8 @@ from appsec_review.threat_model.lanes.interactions import (
     INTERACTION_INPUTS, interactions as run_interactions,
 )
 from appsec_review.threat_model.lanes.structure import (
-    CAPTURE_INPUTS, IMPORT_INPUT, INPUTS as STRUCTURE_INPUTS, PROJECT_INPUT, structure as run_structure,
+    CAPTURE_INPUTS, IMPORT_INPUT, INPUTS as STRUCTURE_INPUTS, PROJECT_INPUT, SYMBOL_INPUT,
+    structure as run_structure,
 )
 from appsec_review.threat_model.otm import render_otm
 from appsec_review.threat_model.pieces import assign_pieces, link_piece_threats, project_piece_bundle
@@ -168,6 +170,7 @@ CONSUMES = (
     CODEQL_PLAN_AND_SUMMARY,
     CODEQL_DATABASE,
     BUILD_SECURITY,
+    NORMALIZED_SYMBOLS,
 )
 SCHEDULE_AFTER = (
     "job_dependency_intelligence",
@@ -209,6 +212,7 @@ LANE_INPUTS = frozenset((
     *CAPTURE_INPUTS,
     PROJECT_INPUT,
     IMPORT_INPUT,
+    SYMBOL_INPUT,
     *INTERACTION_INPUTS,
     *DECLARATION_INPUTS,
 ))

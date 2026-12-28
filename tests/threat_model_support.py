@@ -58,6 +58,7 @@ class FakeEvidenceView:
         self._owasp: dict[str, list[EvidenceRecord]] = {}
         self._artifacts: dict[tuple[str, str], list[EvidenceRecord]] = {}
         self._builds: tuple[CapturedBuild, ...] = ()
+        self._symbols: dict[str, set[str]] = {}
         self._projects: tuple[BuildProject, ...] = ()
         self._texts: dict[tuple[str, str], str] = {}
         self._native: dict[str, tuple[Any, ...] | None] = {}
@@ -145,6 +146,16 @@ class FakeEvidenceView:
 
     def captured_builds(self) -> tuple[CapturedBuild, ...]:
         return self._builds
+
+    def add_symbols(self, binary: str, *paths: str) -> "FakeEvidenceView":
+        """Debug symbols of the binary with this artifact id that name these target files."""
+        for path in paths:
+            self._symbols.setdefault(path, set()).add(binary)
+        return self.set_status("job_debug_symbol_indexing", "normalized_symbols", InputState.READ)
+
+    def symbol_binaries(self, paths: tuple[str, ...]) -> dict[str, frozenset[str]]:
+        self.queries.append(("symbol_binaries", paths))
+        return {path: frozenset(self._symbols[path]) for path in paths if path in self._symbols}
 
     def add_captured_source(self, scope_id: str, path: str, text: str) -> "FakeEvidenceView":
         self._texts[scope_id, path] = text

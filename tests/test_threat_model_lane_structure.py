@@ -17,7 +17,9 @@ from appsec_review.threat_model.assemble import assemble
 from appsec_review.threat_model.contract import (
     Basis, ElementKind, EvidenceRecord, Fact, FactKind, InputState, LaneResult, Limits, canonical, cite,
 )
-from appsec_review.threat_model.lanes.structure import CAPTURE_INPUTS, IMPORT_INPUT, INPUTS, PROJECT_INPUT, structure
+from appsec_review.threat_model.lanes.structure import (
+    CAPTURE_INPUTS, IMPORT_INPUT, INPUTS, PROJECT_INPUT, SYMBOL_INPUT, structure,
+)
 from appsec_review.threat_model.msbuild_projects import read_build_projects
 from appsec_review.threat_model.reference import load_reference
 from appsec_review.threat_model.view import CapturedBuild, Page
@@ -180,9 +182,9 @@ def test_absent_build_inputs_are_named_gaps_and_declared_units_still_yield_proce
         (INDEXING, "artifact_catalog"): (InputState.ABSENT, 0),
         (INDEXING, "artifact_relationships"): (InputState.ABSENT, 0),
         (BUILD, "build_actions"): (InputState.DISABLED, 0), (CPP, "cpp_build_graph"): (InputState.PARTIAL, 0),
-        **dict.fromkeys((*CAPTURE_INPUTS, IMPORT_INPUT, PROJECT_INPUT), (InputState.ABSENT, 0))}
+        **dict.fromkeys((*CAPTURE_INPUTS, IMPORT_INPUT, SYMBOL_INPUT, PROJECT_INPUT), (InputState.ABSENT, 0))}
     assert [(row.producer, row.output_kind) for row in result.ledger] == [
-        *INPUTS, *CAPTURE_INPUTS, IMPORT_INPUT, PROJECT_INPUT]
+        *INPUTS, *CAPTURE_INPUTS, IMPORT_INPUT, SYMBOL_INPUT, PROJECT_INPUT]
     assert not any(query[1] in {INDEXING, BUILD} for query in view.queries), "an unreadable input is never queried"
 
 
@@ -705,3 +707,100 @@ def test_a_build_where_nothing_is_tied_to_sources_stays_undecided() -> None:
     view.add_captured_build(_capture("script_build", "scope-cpp", "src/a.cpp"))
     (only,) = _facts(structure(view, Limits()), FactKind.PROCESS)
     assert only.attributes["unit_source_paths"] == ("src/a.cpp",)
+
+
+_FILES = ("app/a.cpp", "tool/t.cpp", "both/s.cpp", "none/n.cpp")
+
+
+def _two_programs(*paths: str, elf: bool = False) -> tuple[FakeEvidenceView, dict[str, str]]:
+    """Two built programs and a library in one captured build that lists its files only as a whole."""
+    suffix, dynamic = ("", ".so") if elf else (".exe", ".dll")
+    built = [_binary(f"out/{name}", *needs, elf=elf) for name, *needs in (
+        (f"app{suffix}", f"Core{dynamic}"), (f"tool{suffix}",), (f"Core{dynamic}",))]
+    view = FakeEvidenceView().add(*(item for pair in built for item in pair))
+    view.add_captured_build(_capture("script_build", "scope-cpp", *(paths or _FILES)))
+    return view, {made.name.partition(".")[0]: made.entity_id for made, _seen in built}
+
+
+def _symbol_gap(result: LaneResult) -> tuple[str, str] | None:
+    found = [(gap["code"], gap["reason"]) for gap in result.gaps if gap["scope_id"] == "structure.debug_symbols"]
+    assert len(found) <= 1
+    return found[0] if found else None
+
+
+@pytest.mark.parametrize("elf", [False, True], ids=["pe", "elf"])
+def test_a_file_only_one_binary_has_symbols_for_belongs_to_it(elf: bool) -> None:
+    view, ids = _two_programs(elf=elf)
+    view.add_symbols(ids["app"], "app/a.cpp", "both/s.cpp").add_symbols(ids["tool"], "tool/t.cpp", "both/s.cpp")
+    result = structure(view, Limits())
+    app, tool = (fact.attributes for fact in _facts(result, FactKind.PROCESS))
+    assert app["source_paths"] == app["symbol_source_paths"] == ("app/a.cpp",)
+    assert tool["source_paths"] == tool["symbol_source_paths"] == ("tool/t.cpp",)
+    assert "sources_unknown" not in tool, "its own debug symbols tie the program to the build"
+    code, reason = _symbol_gap(result) or ("", "")
+    assert code == GapCode.PROVENANCE_UNAVAILABLE.value
+    assert "holds 2 compiled files" in reason and "1 are in several binaries" in reason and reason.endswith("1 in none")
+    (row,) = [row for row in result.ledger if (row.producer, row.output_kind) == SYMBOL_INPUT]
+    assert (row.state, row.records_read) == (InputState.READ, 3)
+
+
+def test_files_a_library_has_symbols_for_reach_the_program_that_loads_it() -> None:
+    view, ids = _two_programs("core/c.cpp", "tool/t.cpp")
+    view.add_symbols(ids["Core"], "core/c.cpp").add_symbols(ids["tool"], "tool/t.cpp")
+    result = structure(view, Limits())
+    (core,) = _facts(result, FactKind.LIBRARY)
+    assert core.attributes["symbol_source_paths"] == ("core/c.cpp",) and _symbol_gap(result) is None
+    dfd = assemble((result,), load_reference(Path(__file__).resolve().parents[1]), Limits())
+    files = {item.name: item.attributes["source_files"] for item in dfd.elements if item.kind is ElementKind.PROCESS}
+    assert files == {"app": ("core/c.cpp",), "tool": ("tool/t.cpp",)}
+
+
+def test_a_program_with_symbols_does_not_get_files_they_show_only_elsewhere() -> None:
+    view, ids = _two_programs()
+    view.add_symbols(ids["app"], "app/a.cpp", "both/s.cpp").add_symbols(ids["Core"], "both/s.cpp")
+    app, tool = (fact.attributes for fact in _facts(structure(view, Limits()), FactKind.PROCESS))
+    assert "both/s.cpp" in app["unit_source_paths"] and "none/n.cpp" in app["unit_source_paths"]
+    assert tool["sources_unknown"] is True
+    view.add_symbols(ids["tool"], "none/n.cpp")
+    _app, tool = (fact.attributes for fact in _facts(structure(view, Limits()), FactKind.PROCESS))
+    assert tool["source_paths"] == ("none/n.cpp",) and "both/s.cpp" not in tool.get("unit_source_paths", ())
+
+
+def test_a_listed_file_keeps_its_owner_whatever_the_symbols_say() -> None:
+    view, ids = _two_programs("app/a.cpp")
+    view.add(_msbuild("msbuild-1", tool=("app/a.cpp",))).add_symbols(ids["app"], "app/a.cpp")
+    app, tool = (fact.attributes for fact in _facts(structure(view, Limits()), FactKind.PROCESS))
+    assert tool["source_paths"] == ("app/a.cpp",) and app["source_paths"] == ()
+    assert not any(query[0] == "symbol_binaries" and query[1] for query in view.queries)
+
+
+@pytest.mark.parametrize(("state", "named"), [(None, "absent"), (InputState.DISABLED, "disabled")])
+def test_without_debug_symbols_the_files_stay_undecided_with_a_named_gap(state: InputState | None, named: str) -> None:
+    view, _ids = _two_programs()
+    if state is not None:
+        view.set_status(*SYMBOL_INPUT, state)
+    result = structure(view, Limits())
+    app = _facts(result, FactKind.PROCESS)[0].attributes
+    assert app["unit_source_paths"] == tuple(sorted(_FILES)) and "symbol_source_paths" not in app
+    code, reason = _symbol_gap(result) or ("", "")
+    assert code == GapCode.INPUT_UNAVAILABLE.value
+    assert reason.startswith(f"the debug symbol index is {named}; 4 compiled files")
+
+
+def test_a_binary_the_lane_does_not_know_leaves_the_file_undecided_and_an_object_file_does_not() -> None:
+    view, ids = _two_programs("app/a.cpp", "tool/t.cpp")
+    view.add_symbols(ids["app"], "app/a.cpp", "tool/t.cpp").add_symbols("asr:object_file:" + "1" * 64, "app/a.cpp")
+    view.add_symbols("asr:executable:" + "2" * 64, "tool/t.cpp")
+    result = structure(view, Limits())
+    assert _facts(result, FactKind.PROCESS)[0].attributes["source_paths"] == ("app/a.cpp",)
+    assert "1 in a binary that is no known program or library" in (_symbol_gap(result) or ("", ""))[1]
+
+
+def test_symbols_of_two_copies_of_one_program_name_one_program() -> None:
+    app = _binary("out/app.exe", "Core.dll", imports=("core!run",))
+    copy = _binary("out/app_stage1.exe", "Core.dll", imports=("core!run",))
+    view = FakeEvidenceView().add(*app, *copy, *_binary("out/Core.dll"))
+    view.add_captured_build(_capture("script_build", "scope-cpp", "app/a.cpp"))
+    view.add_symbols(app[0].entity_id, "app/a.cpp").add_symbols(copy[0].entity_id, "app/a.cpp")
+    (fact,) = _facts(structure(view, Limits()), FactKind.PROCESS)
+    assert fact.attributes["aliases"] == ("app_stage1",) and fact.attributes["source_paths"] == ("app/a.cpp",)

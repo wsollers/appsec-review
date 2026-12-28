@@ -120,6 +120,12 @@ class EvidenceView(Protocol):
     def build_projects(self) -> tuple[BuildProject, ...]:
         """The MSBuild projects of the target catalog; none when it holds none or was not read."""
 
+    def symbol_binaries(self, paths: tuple[str, ...]) -> Mapping[str, frozenset[str]]:
+        """The artifact-catalog ids of the binaries whose debug symbols name each of these target files.
+
+        A file no symbol names is left out.
+        """
+
     def captured_sources(self, scope_id: str, paths: tuple[str, ...]) -> CapturedText:
         """The text of these target files as the scope's CodeQL database kept it, within fixed bounds.
 
