@@ -244,8 +244,9 @@ Ids are the rank of the key, or of the path, so the same facts give the same fil
 | `roots` | `function`, `kind`, `basis`, `source`, `detail`, `file`, `line` |
 | `gaps` | `kind`, `function` (-1 for none), `file` (0 for none), `name`, `detail`, `line` (0 for not known) |
 
-A store that was made before `parameters`, `variadic`, `generated`, `kind`, `arguments` and `line` existed still works: they
-count as not known.
+The code reads only stores of its own `format`. It refuses any other one and says so, because the same rows can mean
+something else to another version. The export stays usable: load it again. A run whose published store has another format
+goes on without it, with a named gap.
 
 `calls` has one row per source. `targets` is a list of little-endian 32-bit ids, `kinds` one byte per target (the position
 in the table of edge kinds, from 0), `sites` a file id, a line and a `via` id per target. Targets are sorted by kind, then

@@ -41,7 +41,7 @@ from appsec_review.reachability.query import (BASES, NOT_HERE, RESULTS, View, an
                                               view_of)
 from appsec_review.reachability.store import GAPS, OWN, Meter, Program, Progress, publish, short_name
 from appsec_review.reachability.sweep import (CERTAIN, CLOSED, HANDED_BACK, HOLDS, NOTHING, OUTSIDE, POINTED, POSSIBLE,
-                                              PROGRAM, UNCOVERED, Graph, Judgments, known, run, sweep)
+                                              PROGRAM, UNCOVERED, Graph, Judgments, run, sweep)
 from appsec_review.reachability.sweep import GAP as BEHIND_GAP
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.identity import sha256_hex
@@ -590,10 +590,8 @@ class _Step:
         build = self.builds[at]
         rows = build.gap_rows
         if not rows:
-            store = build.program.store
-            for kind, function, name, path, line, detail in store.execute(
-                    f"SELECT g.kind,g.function,g.name,p.path,{known(store, 'gaps', 'line', '0')},g.detail "
-                    "FROM gaps g JOIN files p ON p.id=g.file"):
+            for kind, function, name, path, line, detail in build.program.store.execute(
+                    "SELECT g.kind,g.function,g.name,p.path,g.line,g.detail FROM gaps g JOIN files p ON p.id=g.file"):
                 if kind != "source_file_not_compiled" and (name or GAPS[kind] == OWN):
                     key = f"name {short_name(name)}" if name else function if function >= 0 else f"file {path}"
                     rows.setdefault(key, set()).add(_Place(path, line, kind, detail))

@@ -15,7 +15,6 @@ from itertools import chain
 import json
 import os
 from pathlib import Path
-from sqlite3 import Connection
 from typing import Any
 
 from .store import (ANY, CODES, CORE_VERSION, GAPS, INPUT, OWN, POINTER, RETURNED, RETURNED_POSSIBLE, Meter, Program, Progress,
@@ -84,9 +83,8 @@ class Graph:
     def _load_unresolved(self) -> None:
         store = self.program.store
         callers: dict[tuple[str, str], array[int]] = {}
-        columns = f"{known(store, 'unresolved', 'kind', 'NULL')},short,{known(store, 'unresolved', 'arguments', '-1')}"
         for number, kind, short, arguments in store.execute(
-                f"SELECT DISTINCT function,{columns} FROM unresolved ORDER BY function"):    # noqa: S608
+                "SELECT DISTINCT function,kind,short,arguments FROM unresolved ORDER BY function"):
             if kind not in BY_NAME:
                 self.pointers.setdefault(number, set()).add(arguments if kind == "pointer" else -1)
             if short and (kind is None or kind in BY_NAME):
@@ -271,9 +269,8 @@ class Graph:
     def _pointed_at(self) -> dict[int, tuple[int, int]]:
         """The functions whose address is taken where it may run, with their number of parameters."""
         order, _parent = self.unjudged
-        store = self.program.store
-        columns = f"{known(store, 'functions', 'parameters', '-1')},{known(store, 'functions', 'variadic', '0')}"
-        return {number: takes for number, *takes in store.execute(f"SELECT id,{columns} FROM functions ORDER BY id")   # noqa: S608
+        return {number: takes for number, *takes in self.program.store.execute(
+                    "SELECT id,parameters,variadic FROM functions ORDER BY id")
                 if self.indirect[number] and (self.anywhere or not self.starts_known or order[number])}
 
     def pointed_at(self, arguments: set[int]) -> list[int]:
@@ -285,12 +282,10 @@ class Graph:
         takes = self._pointed_at.get(number)
         if takes is None:
             return
-        store = self.program.store
-        columns = f"{known(store, 'unresolved', 'kind', 'NULL')} AS kind,{known(store, 'unresolved', 'arguments', '-1')}"
         for caller, passed in self.pointers.items():
             if order[caller] in _WITH_INPUT and _takes(*takes, passed):
-                for kind, arguments, path, line in store.execute(
-                        f"SELECT DISTINCT {columns},p.path,u.line FROM unresolved u JOIN files p ON p.id=u.file "  # noqa: S608
+                for kind, arguments, path, line in self.program.store.execute(
+                        "SELECT DISTINCT u.kind,u.arguments,p.path,u.line FROM unresolved u JOIN files p ON p.id=u.file "
                         "WHERE u.function=? ORDER BY p.path,u.line", (caller,)).fetchall():
                     if kind not in BY_NAME and _takes(*takes, {arguments if kind == "pointer" else -1}):
                         yield caller, path, line
@@ -320,11 +315,6 @@ class Graph:
                     sources[place[target]] = source
                     place[target] += 1
         return start, sources
-
-
-def known(store: Connection, table: str, column: str, missing: str) -> str:
-    """The column, or what stands for it in a store that was made before the column was recorded."""
-    return column if any(row[1] == column for row in store.execute(f"PRAGMA table_info({table})")) else missing
 
 
 def _takes(parameters: int, variadic: int, arguments: set[int]) -> bool:

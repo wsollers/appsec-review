@@ -27,7 +27,8 @@ except ModuleNotFoundError:         # Windows
     resource = None                 # type: ignore[assignment]
 
 CORE_VERSION = "reachability-core/1"
-FORMAT = "appsec-review/reachability-program/1"
+# Raise this when a store needs another version of the code to be read correctly, also if its tables stay the same.
+FORMAT = "appsec-review/reachability-program/2"
 
 # The position is the stored code. Certain kinds come first, and handed-back input first in each class: the sweep
 # relies on both.
@@ -599,7 +600,8 @@ class Program:
         try:
             self.meta = {key: json.loads(value) for key, value in self.store.execute("SELECT key,value FROM meta")}
             if self.meta["format"] != FORMAT:
-                raise StoreError(f"unknown store format: {self.meta['format']}")
+                raise StoreError(f"the store has format {self.meta['format']} and this version of the code reads {FORMAT}: "
+                                 "load the export again with this version, or use the version that made the store")
             self.build: str = self.meta["build"]
             self.sha256: str = self.meta["content_sha256"]
             self.count: int = self.meta["counts"]["functions"]

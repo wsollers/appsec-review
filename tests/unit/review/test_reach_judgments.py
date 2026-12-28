@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 import weakref
@@ -16,7 +15,6 @@ from appsec_review.inference.recording import request_key
 from appsec_review.inference.response_contract import compile_request_response_contract
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.reachability import Builder, Edge, Function, Gap, Root, Unresolved
-from appsec_review.reachability.store import content_hash
 from appsec_review.review import lead_first_check, reach_judgment_estimate
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.lead_first_check_sources import SourceBlock
@@ -336,22 +334,6 @@ def test_a_gap_whose_place_cannot_be_shown_is_not_asked_about(tmp_path):
         # The items behind it are judged by their callers, which are all shown. The function itself can't be.
         assert states(decisions) == {"hidden": KEPT, **dict.fromkeys(LATE, ASIDE)}
         assert {kind for kind, _ in model.asked} == {"item"}
-
-
-def test_a_store_without_the_newer_columns_still_works(tmp_path):
-    path = build(tmp_path / "a.sqlite", HIDDEN, gaps=[Gap("callers_not_recorded", "hidden", "macro.cpp", line=5)],
-                 unresolved=[Unresolved("reader", "(*p)", "reader.cpp", 4)])
-    path.chmod(0o600)
-    with sqlite3.connect(path) as store:
-        for table, column in (("functions", "parameters"), ("functions", "variadic"), ("functions", "generated"),
-                              ("unresolved", "kind"), ("unresolved", "arguments"), ("gaps", "line")):
-            store.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
-        meta = {key: json.loads(value) for key, value in store.execute("SELECT key,value FROM meta WHERE key<>'content_sha256'")}
-        store.execute("UPDATE meta SET value=? WHERE key='content_sha256'", (json.dumps(content_hash(store, meta)),))
-    store.close()
-    model = Model(lambda *_: "no")
-    decisions, _ = judge(path, model, *LATE)
-    assert states(decisions) == dict.fromkeys(LATE, ASIDE) and {kind for kind, _ in model.asked} == {"item"}
 
 
 def test_more_gaps_than_items_go_into_the_question_about_the_item(tmp_path):

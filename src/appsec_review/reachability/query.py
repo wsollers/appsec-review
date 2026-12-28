@@ -12,7 +12,7 @@ from typing import Any
 
 from .store import CORE_VERSION, Meter, Program, Progress, publish, short_name
 from .sweep import (CERTAIN, CLOSED, DATA, GAP, HANDED_BACK, HOLDS, JUDGED, NOTHING, OUTSIDE, POINTED, POSSIBLE, PROGRAM,
-                    UNCOVERED, Graph, Judgments, Pass, Sweep, known, sweep)
+                    UNCOVERED, Graph, Judgments, Pass, Sweep, sweep)
 
 ANSWER, PAIR = "appsec-review/reachability-answer/1", "appsec-review/reachability-pair/1"
 RESULTS = ("reachable", "unknown", "not_reachable")
@@ -197,8 +197,7 @@ def _of_a_type(program: Program, number: int) -> bool:
     short = short_name(function["name"])
     return function["start_line"] == function["end_line"] and bool(separator) and (
         short.startswith("~") or function["name"].endswith("::operator=") or short == short_name(owner)) and (
-        not program.store.execute(f"SELECT {known(program.store, 'functions', 'generated', '-1')}=0 FROM functions WHERE id=?",
-                                  (number,)).fetchone()[0])
+        not program.store.execute("SELECT generated=0 FROM functions WHERE id=?", (number,)).fetchone()[0])
 
 
 def locate(program: Program, place: Item) -> Located:

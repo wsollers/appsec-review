@@ -15,7 +15,7 @@ import pytest
 from appsec_review.reachability import (REASONS, Builder, Edge, Function, Gap, Output, Program, Root, StoreError, Unresolved, query,
                                         query_pairs, sweep)
 from appsec_review.reachability.export import load_export
-from appsec_review.reachability.store import CODES, GAPS, KINDS, ROOTS, Meter
+from appsec_review.reachability.store import CODES, FORMAT, GAPS, KINDS, ROOTS, Meter
 
 DOC = Path(__file__).parents[2] / "docs/architecture/reachability-core.md"
 MAIN = Root("main", "main")
@@ -552,6 +552,17 @@ def test_changed_or_foreign_store_is_refused(tmp_path):
     (tmp_path / "text").write_text("nothing")
     with pytest.raises(StoreError):
         Program(tmp_path / "text")
+
+
+@pytest.mark.parametrize("version", [1, 3])
+def test_store_of_another_version_is_refused(tmp_path, monkeypatch, version):
+    other = FORMAT.rpartition("/")[0] + f"/{version}"
+    with monkeypatch.context() as patch:
+        patch.setattr("appsec_review.reachability.store.FORMAT", other)     # that version of the code made it
+        store = build(tmp_path / "s", [("reader", "parse")])
+        ask(store, "parse")
+    with pytest.raises(StoreError, match=f"has format {other} and this version of the code reads {FORMAT}: load the export again"):
+        ask(store, "parse")
 
 
 def test_unfinished_store_leaves_nothing_behind(tmp_path):
