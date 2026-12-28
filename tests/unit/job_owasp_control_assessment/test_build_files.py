@@ -48,6 +48,13 @@ def test_files_no_build_compiled_only_share_what_the_other_files_leave(accepted,
     assert not any("not applicable" in gap or "safe" in gap for gap in gaps)
 
 
+def test_the_byte_bound_leaves_out_no_compiled_file(accepted, settings):
+    items, gaps = collect(accepted, replace(settings, max_discovery_bytes=1), 60, builds=BUILDS)
+    assert {item["build_membership"] for item in items} == {"compiled"}
+    assert {item["reference"]["locator"]["path"] for item in items} == {"z.c", "m.h"}
+    assert any("discovery byte budget of 1 exhausted" in gap for gap in gaps)
+
+
 def test_without_a_list_of_compiled_files_the_order_stays_and_the_membership_is_unknown(accepted, settings):
     plain, plain_gaps = collect(accepted, settings, 7)
     labelled, gaps = collect(accepted, settings, 7, builds=BuildFiles())

@@ -198,7 +198,10 @@ def test_a_question_that_was_not_sent_reaches_the_row_as_a_counted_gap(tmp_path,
     row = _one_record_per_question(package(0, context_records=0), [EXCERPT, EXCERPT * 2000])
     settings = OwaspSettings(True, AssessmentMode.ASSESSMENT, "reviewer", 2, 20, 2, 2, 2, 1,
                              review_flow=ReviewFlow.DIRECT)
-    resolver = SimpleNamespace(scope=SimpleNamespace(run_id="run"),
+
+    def no_source(identity):
+        raise ValueError("no accepted source behind these records")
+    resolver = SimpleNamespace(scope=SimpleNamespace(run_id="run"), source_text=no_source,
                                metrics={"attempts": 0, "denials": 0, "truncations": 0, "missing": 0})
     profile = {"provider": "p", "model": "m", "reasoning": "high", "retries": 0, "timeout_seconds": 10,
                "max_input_tokens": 20_000, "max_output_tokens": 1000}

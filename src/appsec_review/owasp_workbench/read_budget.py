@@ -205,14 +205,27 @@ def _ranges(ranges: Sequence[tuple[int, int]]) -> str:
     return f" lines {spans_text(known[:MAX_NAMED_RANGES])}{more}"
 
 
+def _listed(names: set[str]) -> str:
+    more = f" and {len(names) - MAX_NAMED_READS} more" if len(names) > MAX_NAMED_READS else ""
+    return ", ".join(sorted(names)[:MAX_NAMED_READS]) + more
+
+
 class UnreadSource:
     """Source the model asked for and did not get, less what a later turn delivered."""
 
     def __init__(self) -> None:
         self._missing: dict[str, tuple[str, list[tuple[int, int]]]] = {}
+        self._chosen: dict[str, tuple[str, list[tuple[int, int]]]] = {}
 
     def __len__(self) -> int:
         return len(self._missing)
+
+    def __bool__(self) -> bool:
+        return bool(self._missing or self._chosen)
+
+    def chosen(self, name: str, identity: str, rest: Sequence[tuple[int, int]]) -> None:
+        """A long file of which only chosen lines were given, for its length and not for lack of room."""
+        self._chosen.setdefault(identity, (name, list(rest)))
 
     def expect(self, name: str, identity: str, spans: Sequence[tuple[int, int]]) -> None:
         _, ranges = self._missing.setdefault(identity, (name, []))
@@ -231,24 +244,26 @@ class UnreadSource:
 
     def _delivered(self, answer: Answer) -> None:
         identity = answer["reference"]["source_identity"]
-        if identity not in self._missing:
-            return
-        name, ranges = self._missing[identity]
-        left = [part for span in ranges for part in subtract(span, [_span(answer) or (0, 0)])]
-        if left:
-            self._missing[identity] = name, left
-        else:
-            del self._missing[identity]
+        for unread in (self._missing, self._chosen):
+            if identity not in unread:
+                continue
+            name, ranges = unread[identity]
+            left = [part for span in ranges for part in subtract(span, [_span(answer) or (0, 0)])]
+            if left:
+                unread[identity] = name, left
+            else:
+                del unread[identity]
 
     def limitation(self, identities: set[str], max_chars: int) -> str | None:
         """The missing source among these identities as one bounded sentence."""
-        names = sorted({name + _ranges(ranges) for identity, (name, ranges) in self._missing.items()
-                        if identity in identities})
-        if not names:
-            return None
-        more = f" and {len(names) - MAX_NAMED_READS} more" if len(names) > MAX_NAMED_READS else ""
-        return ("source the model asked for was not given in full, for lack of room: "
-                + ", ".join(names[:MAX_NAMED_READS]) + more)[:max_chars]
+        missing = {name + _ranges(ranges) for identity, (name, ranges) in self._missing.items()
+                   if identity in identities}
+        chosen = {name for identity, (name, _) in self._chosen.items()
+                  if identity in identities and identity not in self._missing}
+        said = [text + _listed(names) for text, names in (
+            ("source the model asked for was not given in full, for lack of room: ", missing),
+            ("of these long files only the lines chosen for the questions were given: ", chosen)) if names]
+        return "; ".join(said)[:max_chars] or None
 
 
 def add_limitations(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, Any]], unread: UnreadSource, *,

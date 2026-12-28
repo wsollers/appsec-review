@@ -18,8 +18,9 @@ from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from .batching import without_location
 from .build_files import NOT_COMPILED
 from .call_context import CallContext
-from .c_subjects import only_remote_request
+from .c_subjects import CRYPTOGRAPHY, LOGIN_CHECK, REMOTE_REQUEST, of_family, only_apart
 from .guidance import assign, load_registry
+from .request_code import called_function
 from .standards import StandardCatalog, control_records, digest
 
 
@@ -36,7 +37,7 @@ APPLICABILITY_OUTCOMES = {
     "applicable", "not_applicable", "conditional", "cannot_determine",
     "unsupported_missing_evidence",
 }
-RESULT_STATUSES = {"satisfied", "not_satisfied", "cannot_verify", "not_assessed"}
+RESULT_STATUSES = {"satisfied", "not_satisfied", "not_applicable", "cannot_verify", "not_assessed"}
 def _hash(value: Any) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
@@ -69,15 +70,18 @@ FAMILY_TARGET_CLASSES = {"ASVS": "target:web-api", "MASVS": "target:mobile"}
 # transport-agnostic ASVS 5.0 chapters, named by chapter id in the ingested catalog: V1 Encoding and
 # Sanitization (its V1.4 holds the memory-safety controls ASVS 4.0 kept at V5.4), V2 Validation and
 # Business Logic, V5 File Handling, V7 Session Management and V16 Security Logging and Error Handling.
-# V8 Authorization applies as well (``REQUEST_CHAPTERS``): who may do what is decided wherever a program
-# acts on what another machine sent. It is kept apart so that the rows of the other chapters, and with them
-# the answers already paid for, stay as they are. The ``WEB_ONLY_CHAPTERS`` are about browsers, web services,
-# OAuth and WebRTC and stay not_applicable with the class cited. Every other chapter applies to a network
-# service but has no reviewed question for one: it is unresolved, never not_applicable.
+# The chapters in ``APART_CHAPTERS`` apply as well: V6 Authentication, V8 Authorization, V11 Cryptography and
+# V12 Secure Communication (its question is about certificate checks). Each is admitted with a chapter set of
+# its own, so that the rows and batches of the other chapters, and with them the answers already paid for, stay
+# as they are. Its C/C++ functions come from one recogniser family with places of its own in the evidence.
+# The ``WEB_ONLY_CHAPTERS`` are about browsers, web services, OAuth and WebRTC and stay not_applicable with the
+# class cited. Every other chapter applies to a network service but has no reviewed question for one: it is
+# unresolved, never not_applicable.
 FAMILY_PARTIAL_TARGET_CLASSES: Mapping[str, Mapping[str, frozenset[str]]] = {
     "ASVS": {"target:network-service": frozenset({"V1", "V2", "V5", "V7", "V16"})},
 }
-REQUEST_CHAPTERS = frozenset({"V8"})
+APART_CHAPTERS: Mapping[str, str] = {"V6": LOGIN_CHECK, "V8": REMOTE_REQUEST, "V11": CRYPTOGRAPHY,
+                                    "V12": CRYPTOGRAPHY}
 WEB_ONLY_CHAPTERS = frozenset({"V3", "V4", "V10", "V17"})
 _NETWORK_FACETS = frozenset({"mechanism:http", "mechanism:networked-listener", "mechanism:rpc"})
 UNRESOLVED_OUTCOMES = frozenset({"cannot_determine", "unsupported_missing_evidence"})
@@ -98,8 +102,8 @@ def class_admission(family: str, control_id: str, classes: set[str]
     """``(admitted, basis_class, admitted_chapters)`` of one control for a component's target classes.
 
     The full class admits every chapter (``admitted_chapters`` is None); a partial class admits only
-    its chapters, V8 with a chapter set of its own; no class admits nothing. A family with no gate is
-    admitted with no basis.
+    its chapters, those of ``APART_CHAPTERS`` each with a chapter set of its own; no class admits nothing.
+    A family with no gate is admitted with no basis.
     """
     required = FAMILY_TARGET_CLASSES.get(family)
     if required is None:
@@ -108,14 +112,14 @@ def class_admission(family: str, control_id: str, classes: set[str]
         return True, required, None
     for partial, chapters in sorted(FAMILY_PARTIAL_TARGET_CLASSES.get(family, {}).items()):
         if partial in classes:
-            if family == "ASVS" and chapter_of(control_id) in REQUEST_CHAPTERS:
-                return True, partial, REQUEST_CHAPTERS
+            if family == "ASVS" and chapter_of(control_id) in APART_CHAPTERS:
+                return True, partial, frozenset({chapter_of(control_id)})
             return chapter_of(control_id) in chapters, partial, chapters
     return False, None, None
 
 
 def _partial_chapters(family: str, basis: str) -> list[str]:
-    chapters = FAMILY_PARTIAL_TARGET_CLASSES[family][basis] | (REQUEST_CHAPTERS if family == "ASVS" else frozenset())
+    chapters = FAMILY_PARTIAL_TARGET_CLASSES[family][basis] | (APART_CHAPTERS.keys() if family == "ASVS" else set())
     return sorted(chapters, key=_chapter_order)
 
 
@@ -611,7 +615,9 @@ def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_ba
         assignment = assign(registry, role="control_assessor", domain=str(row["domain"]))
         key = (row["project_id"], row["component_id"], row["standard"], row["version"], row["profile"],
                row["domain"], row["evidence_mode"], tuple(sorted(row["required_tools"])),
-               assignment["role"], assignment["persona"])
+               assignment["role"], assignment["persona"],
+               # Chapters with evidence of their own share no source with the others, and would only move them.
+               tuple(sorted(row.get("admitted_chapters") or ())))
         grouped[key].append(row)
     batches = []
     for key in sorted(grouped, key=lambda value: tuple(str(item) for item in value)):
@@ -692,6 +698,18 @@ def _may_call(first: Mapping[str, Any], second: Mapping[str, Any]) -> bool:
                for name, text in zip(names, reversed(texts)))
 
 
+def _importance(binding: Mapping[str, Any], record: Mapping[str, Any]) -> int:
+    """Which optional context goes first: called checks, callers, called functions that change something, the rest."""
+    if binding["kind"] == "caller":
+        return 1
+    return {0: 0, 1: 2}.get(called_function(record["source_subject"]["name"]), 3)
+
+
+def _paths(references: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    return {item["source_identity"]: item["locator"]["path"] for item in references
+            if (item.get("locator") or {}).get("path")}
+
+
 def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str, Any]],
                            controls: Sequence[Mapping[str, Any]],
                            classifications: Sequence[Mapping[str, Any]],
@@ -721,12 +739,13 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
         component = component_by_id[row["component_id"]]
         observations = [dict(item) for item in by_component[row["component_id"]]
                         if item.get("control_id") in {None, row["control_id"]}]
-        handlers = [item for item in observations if only_remote_request(item)]
-        if handlers:
-            observations = [item for item in observations if not only_remote_request(item)]
+        apart = [item for item in observations if only_apart(item)]
+        if apart:
+            observations = [item for item in observations if not only_apart(item)]
+            family = APART_CHAPTERS.get(chapter_of(row["control_id"]))
+            apart = [item for item in (of_family(item, family) for item in apart) if item] if family else []
         omitted = max(0, len(observations) - max_evidence)
-        observations = [*observations[:max_evidence],
-                        *(handlers if chapter_of(row["control_id"]) in REQUEST_CHAPTERS else ())]
+        observations = [*observations[:max_evidence], *apart]
         package = {
             "schema": "appsec-review/finding-package/1",
             "row_id": row_id, "batch_id": batch["batch_id"],
@@ -760,7 +779,7 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
             cited = {identity for item in package["proof_obligations"] for identity in item["evidence_ids"]}
             primary_records = sorted((record for record in observations if record.get("evidence_id") in cited),
                                      key=lambda record: str(record["evidence_id"]))
-            prereq_records: list[dict[str, Any]] = []
+            prereqs: list[tuple[int, dict[str, Any]]] = []
             if any(
                 item.get("supported") and (item.get("subject") or {}).get("language") == "c-cpp"
                 for item in package["proof_obligations"]
@@ -769,15 +788,17 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
                     (record for record in observations if record.get("evidence_id") not in cited),
                     key=lambda record: str(record.get("evidence_id", "")),
                 ):
+                    ranks = []
                     for primary in primary_records:
                         if not _may_call(primary, candidate):
                             continue
                         try:
-                            prerequisite_binding(primary, candidate)
-                            prereq_records.append(candidate)
-                            break
+                            ranks.append(_importance(prerequisite_binding(primary, candidate), candidate))
                         except (ValueError, KeyError, TypeError):
                             continue
+                    if ranks:
+                        prereqs.append((min(ranks), candidate))
+            prereq_records = [record for _, record in sorted(prereqs, key=lambda item: item[0])]
             observations = [*primary_records, *prereq_records]
             package["evidence_references"] = observations
             package["limitations"] = [
@@ -795,12 +816,13 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
             for item in prereq_records:
                 size = len(canonical_json(item))
                 if used + size > max_evidence_bytes:
-                    break
+                    continue
                 kept.append(item)
                 used += size
-            package["expansion_identities"] = sorted({
-                item["reference"]["source_identity"] for item in observations
-                if isinstance(item.get("reference"), Mapping) and item["reference"].get("source_identity")})
+            references = [item["reference"] for item in observations
+                          if isinstance(item.get("reference"), Mapping) and item["reference"].get("source_identity")]
+            package["expansion_identities"] = sorted({item["source_identity"] for item in references})
+            package["expansion_paths"] = _paths(references)
             dropped = len(observations) - len(kept)
             package["evidence_references"] = kept
             if dropped:

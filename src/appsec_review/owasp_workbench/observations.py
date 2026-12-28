@@ -12,9 +12,20 @@ from .standards import digest
 
 DISPUTED = "disputed"
 REVIEWER_ONLY = "reviewer_only"
+ASSESSOR_NOT_APPLICABLE = "assessor_not_applicable"
+# The question does not fit the code it names. This is neither a pass nor a failure.
+NOT_APPLICABLE = "not_applicable"
+NOT_APPLICABLE_RULE = (
+    "Use not_applicable only if the question does not fit the code it names: the complete named code has none of the "
+    "operation, data or interface that the question is about. Example: a question about building a file path, asked "
+    "about a function that only removes an item from a list. State in rationale what the code does instead and cite "
+    "it in supporting. Code that is protected, unused, incomplete or not shown is not a reason for not_applicable."
+)
 _LABELS = {
     DISPUTED: "Disputed, the assessor passed this and the independent reviewer failed it: ",
     REVIEWER_ONLY: "Found by the independent reviewer only, the assessor could not verify it: ",
+    ASSESSOR_NOT_APPLICABLE: "Disputed, the assessor said the question does not apply and the independent reviewer "
+                             "failed it: ",
 }
 
 
@@ -23,6 +34,9 @@ def dispute_of(obligation: Mapping[str, Any]) -> dict[str, str] | None:
     outcomes = (obligation.get("outcome"), (obligation.get("independent_assessment") or {}).get("outcome"))
     if outcomes == ("satisfied", "not_satisfied") and obligation.get("disposition") == "dissent":
         return {"assessor": "satisfied", "independent_reviewer": "not_satisfied"}
+    if outcomes == (NOT_APPLICABLE, "not_satisfied") and obligation.get("disposition") == "dissent":
+        return {"assessor": NOT_APPLICABLE, "independent_reviewer": "not_satisfied",
+                "reason": ASSESSOR_NOT_APPLICABLE}
     if outcomes == ("cannot_verify", "not_satisfied") and obligation.get("disposition") == "unresolved":
         return {"assessor": "cannot_verify", "independent_reviewer": "not_satisfied", "reason": REVIEWER_ONLY}
     return None
@@ -63,7 +77,7 @@ def disputed_observations(row_id: str, obligation: Mapping[str, Any]) -> list[di
         return []
     return [{**item, "observation_id": digest({"observation": item["observation_id"], "dispute": dispute,
                                                "obligation": item["obligation_id"]}),
-             "state": dispute.get("reason", DISPUTED), "dispute": dispute}
+             "state": REVIEWER_ONLY if dispute.get("reason") == REVIEWER_ONLY else DISPUTED, "dispute": dispute}
             for item in obligation_observations(row_id, obligation["independent_assessment"],
                                                 obligation["disposition"])]
 

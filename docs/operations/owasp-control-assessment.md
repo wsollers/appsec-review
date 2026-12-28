@@ -41,9 +41,9 @@ from the accepted `tags` index, derives the component roles from them (the contr
 from the chapter role map, since the ingested catalogs carry none), and gates applicability on
 the class. A component that is not `target:web-api` gets every selected ASVS control as
 `not_applicable` with the target-class citation, except that `target:network-service` (a non-HTTP
-listener) admits the transport-agnostic ASVS 5.0 chapters V1, V2, V5, V7, V8 and V16 (ledger verdict
+listener) admits the transport-agnostic ASVS 5.0 chapters V1, V2, V5 to V8, V11, V12 and V16 (ledger verdict
 `partially_applicable`, rows carry `admitted_chapters`) and reports the chapters that could apply but have no
-question for it (V6, V9, V11 to V15) as `unsupported_missing_evidence`; one that is not `target:mobile` is
+question for it (V9, V13 to V15) as `unsupported_missing_evidence`; one that is not `target:mobile` is
 `not_applicable` for MASVS; such a component produces no batch, no `OWASP_WORKER_STARTED` event and
 no `control_evidence` fact, and the job ends `SUCCEEDED` with a not-applicable ledger when the
 pinned catalogs report no gap of their own. This is implemented: `classify_components` reads the
@@ -106,8 +106,8 @@ synthetic integration exercise, visibly qualification-only, with no production-e
 ### Assessment flow
 
 The default `review_flow = "staged"` gives **each role its own** four model turns per
-dispatched part. The assessor's work products, reads and conclusion never seed the
-independent reviewer's context.
+dispatched part. The assessor's work products and conclusion never seed the independent
+reviewer's context; the source it looked up does, as plain evidence.
 
 | Stage | Public work product |
 |---|---|
@@ -131,8 +131,12 @@ row and obligation can be used. The application restores publication metadata fr
 the delivered record before recording the final proposal, without another read.
 The run, snapshot, component, build, source, locator (including custody) and content
 must still match. The resolver and subject checks still apply before acceptance.
+A request for source at conclusion gets one more turn that asks for the verdicts. If that fails too, the
+assessor's part ends as `round_limit` and the batch as `incomplete`.
 
-Only elaboration can request expansion; `[]` uses supplied evidence alone. A nonempty
+Only elaboration can request expansion; `[]` uses supplied evidence alone. When an assessment
+calls source missing that the request may read, the application gathers it and asks for the assessment
+once more, so a part has at most five model turns. If that fails, it concludes from the first one. A nonempty
 batch obeys the configured request, remaining-query and source bounds. Invalid work
 products retry the same stage within the configured retry policy; exhaustion leaves a
 gap, not a conclusion. Inspect `parts[].stage_receipt` on a completed or reused role
@@ -143,8 +147,8 @@ is a verified control result.
 Reads are fitted to the model's input limit. A file that is too long is given as the lines the questions are
 about, not as its first lines. If a turn asks for more than fits, the answers are shortened to whole
 lines or left out, and the model is told which. In the direct flow it can ask again; the staged flow has one read
-batch. Source that was asked for and never delivered is a limitation on the affected obligations, and
-`parts[].unread_sources` counts it. In `pipeline.jsonl`, such an `OWASP_RETRIEVAL_COMPLETED` event has
+batch, and one more for source that an assessment calls missing. Source that was asked for and left out for lack of room is a limitation on the affected obligations, and
+`parts[].unread_sources` counts it. Chosen lines of a long file are a separate limitation and are not counted. In `pipeline.jsonl`, such an `OWASP_RETRIEVAL_COMPLETED` event has
 `returned` (`chosen_lines`, `shortened` or `not_returned`) and the lines given: `chosen_lines` (a list of ranges)
 or, for a shortened read, `returned_lines`. If you see many of these,
 use a model with a larger `max_input_tokens`, or lower `max_source_lines`.
@@ -177,7 +181,7 @@ and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the j
 | `max_components_per_batch` | 5 | 1–16 | Distinct components per batch |
 | `max_components` | 10000 | 1–100000 | Components accepted for tag-based classification |
 | `max_discovery_files` | 100000 | 1–1000000 | Candidate accepted source files per component; omission counts remain explicit |
-| `max_discovery_bytes` | 8388608 | 1–16777216 | Total accepted source bytes inspected per component |
+| `max_discovery_bytes` | 8388608 | 1–67108864 | Accepted source bytes inspected per component, not counting the files that a recorded build compiled: those are always read |
 | `max_evidence_per_component` | 60 (`400` in `copilot-prod-hybrid`) | 1–1000 | Accepted evidence, tag-record and priority/graph context bounds per component; a dropped component-level target/facet record is a gap |
 | `max_tag_records` | 500000 | 1–5000000 | `tag_assignment` rows read from the `tags` index for classification; reaching it is a gap |
 | `max_source_lines` | 120 (`800` in `copilot-prod-hybrid`) | 1–2000 | Source materialization cap, recorded in publication `assessment_bounds` |
@@ -185,7 +189,7 @@ and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the j
 | (derived) package evidence budget | `model.max_input_tokens` × 4 ÷ 2 ÷ rows in the batch | bytes | Linked caller/callee excerpts carried per package beside the records its questions cite, which are always carried; the rest through expansion |
 | `max_batches` | 10000 | 1–100000 | Admitted validation batches (dispatched via dynamic `deque` work-stealing across `validation.cell_01..cell_04` with parallel request-part execution, one more try of a timed-out or failed worker part with the reviewer profile's model when that is a different one, opposing-polarity dissent gating, and as many calls at once as the [shared capacity](job-tuning.md#pools-for-model-calls) allows). When fewer than the batches with questions, the next one admitted is of the control chapter asked about least so far, then of the component asked about least, then the one with the most new controls. Which batches are admitted never changes what a batch asks. The rest stay `cannot_verify` / `not_dispatched` with a gap, also where they repeat a question of a batch left out |
 | `max_turns` | 4 | 4–16 staged assessment; 1–16 otherwise | Model-turn ceiling per role and part, excluding bounded same-turn retries |
-| `max_assessor_rounds` | 2 | 1?16 | Rounds the assessor of the direct flow gets for a part (an answer, or a request for more source); a repair or retry is not a round. The effective limit is the smaller of this and `max_turns`. The model is still told `max_turns`, so the first rounds send the same requests whatever this limit is and recorded answers are reused. A part that asks for source in its last round ends as `round_limit` without a verdict: its rows stay `cannot_verify`, no other model is tried, and the row gap says so. No effect on the reviewer or on the staged flow, whose four turns are its stages. A run resolved before this setting existed counts as 16 |
+| `max_assessor_rounds` | 2 | 1?16 | Rounds the assessor of the direct flow gets for a part (an answer, or a request for more source); a repair or retry is not a round. The effective limit is the smaller of this and `max_turns`. The model is told how many rounds are left, and that the last one accepts only verdicts. A part that asks for source in its last round gets one more turn that asks for the verdicts. If it still gives none, it ends as `round_limit`: its rows stay `cannot_verify`, no other model is tried, the row gap says so and the batch ends as `incomplete` instead of `succeeded`. An answer that calls readable source missing gets one more round after the reading, also when it was the last one. No effect on the reviewer or on the staged flow, whose turns are its stages. A run resolved before this setting existed counts as 16 |
 | `cannot_verify_review_share` | 0.0 | 0?1 | Share of the obligations without a verdict (the assessor answered `cannot_verify` or gave no answer) that the independent reviewer answers too. `satisfied` and `not_satisfied` are always reviewed. The sample is drawn from the row and obligation identity, so it does not depend on order, batch or host. An obligation left out stays `cannot_verify`; the row gap, the `unreviewed_cannot_verify` batch metric and the published `coverage.unreviewed_cannot_verify_obligations` count them. A run resolved before this setting existed counts as 1 |
 | `first_pass_profile` | empty (off) | empty or a configured `models` key | A cheaper model that says first which questions have nothing the control applies to; those are recorded as not assessed and are not sent to the assessor. Any doubt or failure asks the assessor. The base configuration has no such profile: add `settings.models.quick` with the keys of `models.reviewer`. An enabled profile is checked by the preflight like every other one. `coverage.questions_set_aside_by_first_pass` counts what was set aside, and `worker.first_pass` of a batch names the questions and reasons. Its miss rate is unmeasured |
 | `control_groups` | every group `full` | `low` and `medium` list controls once; efforts `full`, `sample`, `model`, `off`; `sample_share` 0?1; `model_profile` empty or a configured `models` key | How much to spend by the worst result a failure of the control could realistically have. An unlisted control is `high`; a listed name that no catalogue has changes nothing. `sample` asks a fixed share of the questions, the same ones in every run and component; `model` asks `model_profile` instead of the assessor, which takes over what that model cannot answer, and verdicts are still reviewed; `off` asks nothing. Questions that are not asked become `not assessed` gaps, are never satisfied, and are counted in `coverage.questions_left_out_by_control_group` and `coverage.questions_left_out_by_control` |
@@ -235,10 +239,8 @@ explicit separate operation in `owasp_workbench.acquisition`; ordinary jobs/test
 upstream data. No new live upstream revalidation is claimed by offline acceptance.
 
 Inventory completeness is not procedure coverage. The reviewed static procedures are the four
-**Python** ones (ASVS `V1.2.4`, `V6.2.1`, `V8.2.1`, `V8.3.1`) and twenty **C/C++** ones for the
-chapters a network service admits (`V1.2.4`, `V1.2.5`, `V1.3.3`, `V1.3.10`, `V1.4.1`, `V1.4.2`, `V1.4.3`,
-`V2.2.1`, `V5.3.2`, `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2`, `V7.4.1`, `V16.2.1`, `V16.2.5`,
-`V16.3.4`, `V16.4.1`, `V16.5.1`, `V16.5.3`), each bound to one recogniser family whose subject is a
+**Python** ones (ASVS `V1.2.4`, `V6.2.1`, `V8.2.1`, `V8.3.1`) and the **C/C++** ones for the chapters a network
+service admits ([list by family](../architecture/owasp-control-workbench.md)), each bound to one recogniser family whose subject is a
 complete function with its entry and sink lines. Recognition is narrow and lexical; excerpts must be
 materially complete, parseable or scannable, and unredacted. A control without a procedure for the
 component's languages, an unsupported language and a scanner gap (macro bodies, K&R definitions,

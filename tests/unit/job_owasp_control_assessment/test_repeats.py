@@ -8,6 +8,7 @@ import json
 import pytest
 
 from appsec_review.indexing.products import control_evidence_candidate
+from appsec_review.jobs.job_owasp_control_assessment.job import coverage_disposition
 from appsec_review.owasp_workbench import assessment
 from appsec_review.owasp_workbench.evidence import component_evidence
 from appsec_review.owasp_workbench.repeats import ask_once, record_repeats
@@ -86,6 +87,35 @@ def test_an_answer_is_recorded_for_every_component_with_its_own_citations(shared
     assert any("4 answer(s) are those given for another component" in item for item in tool["limitations"])
     assert [gap for gap in tool["gaps"] if "not selected" in gap] == [
         gap for gap in api["gaps"] if "not selected" in gap] != []
+
+
+@pytest.mark.parametrize(("own", "reviewer", "status"), [
+    (None, "not_applicable", "not_applicable"), (None, "satisfied", "cannot_verify"),
+    ("satisfied", "not_applicable", "cannot_verify"), ("not_satisfied", "not_applicable", "not_satisfied")])
+def test_a_shared_question_that_does_not_apply_is_never_a_pass(shared, tmp_path, own, reviewer, status):
+    _, packages, _ = shared
+    for package in (packages["one"][0], packages["two"][0]):
+        package["proof_obligations"] = supported(package)
+    if own:
+        first = packages["one"][0]["proof_obligations"][0]["evidence_ids"][0]
+        packages["one"][0]["evidence_references"] = [
+            {**item, "limitations": ["own"]} if item["evidence_id"] == first else item
+            for item in packages["one"][0]["evidence_references"]]
+    assert ask_once(packages) == (3 if own else 4)
+    scripts = {"row-api": judged((None, packages["two"][0], None), {
+        "control_assessor": ["not_applicable"] * 4, "independent_reviewer": [reviewer] * 4}),
+        "row-tool": judged((None, packages["one"][0], None), {role: [own] for role in ASSESSOR})}
+    row = assess(shared, tmp_path, lambda request, **options: scripts[
+        request.task_input["packages"][0]["row_id"]](request, **options))["tool"]
+    assert row["status"] == status and row["shared_answer_count"] == (3 if own else 4)
+    assert [item["final_outcome"] for item in row["obligations"]] == (
+        [own] if own else []) + [reviewer if reviewer == "not_applicable" else "cannot_verify"] * (3 if own else 4)
+    assert any(assessment.SOME_NOT_APPLICABLE in gap for gap in row["gaps"]) is (own == "satisfied")
+    assert row["lead_eligible"] is (own == "not_satisfied")
+    published = {**row, "applicability": "applicable", "control_status": row["status"]}
+    # A row that does not apply is counted by itself and is no context about an assessed subject.
+    assert control_evidence_candidate(published) is (status != "not_applicable")
+    assert coverage_disposition([published]) == ("partial" if status == "cannot_verify" else "complete")
 
 
 @pytest.mark.parametrize("difference", ["roles", "caller", "evidence"])

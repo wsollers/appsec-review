@@ -20,6 +20,8 @@ MAX_DECLARED_PIECES = 6
 # Also the size up to which a file is always given whole.
 MAX_FALLBACK_LINES = 120
 MAX_TYPE_LINES = 200
+# How many times the line limit of one read the chosen lines of one long file may add up to.
+READS_PER_FILE = 2
 MENTION_CONTEXT = 3
 MAX_OUTLINE_CHARS = 1_200
 MAX_TURN_OUTLINE_CHARS = 8_000
@@ -84,6 +86,17 @@ def simple_name(name: str) -> str:
 
 def _code(text: str, language: str | None) -> str:
     return blank(text) if language == C_CPP else text
+
+
+def _within(span: Span, rank: int, calls: Iterable[int], max_lines: int) -> Span:
+    """The part of a long definition one read can give: around the call for a caller, else its beginning."""
+    first, last = span
+    if last - first < max_lines:
+        return span
+    if rank == CALLER:
+        call = min(number for number in calls if first < number <= last)
+        first = max(first, min(call - max_lines // 2, last - max_lines + 1))
+    return first, first + max_lines - 1
 
 
 def _calls(code: str) -> set[str]:
@@ -186,10 +199,10 @@ class ReadFocus:
         if not found:
             found = [((1, min(len(source.lines), MAX_FALLBACK_LINES)), START)]
         chosen: list[Piece] = []
-        room = max_lines
+        room = max_lines * READS_PER_FILE
         taken = list(self.given.get(key, ()))
         for span, rank in found:
-            for first, last in subtract(span, taken):
+            for first, last in subtract(_within(span, rank, calls, max_lines), taken):
                 if len(chosen) == MAX_PIECES or last - first + 1 > room:
                     continue
                 chosen.append(Piece(first, last, rank))

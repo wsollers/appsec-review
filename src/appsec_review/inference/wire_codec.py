@@ -588,6 +588,7 @@ def _classify_owasp_obligation_evidence(
     ev_to_alias: Mapping[str, str],
     admitted_source_identities: set[str],
     linked: Mapping[str, str],
+    looked_up: Sequence[str] = (),
 ) -> tuple[list[str], list[str], list[str], bool]:
     from appsec_review.owasp_workbench.evidence import prerequisite_binding
     from appsec_review.owasp_workbench.obligations import subjects
@@ -681,7 +682,8 @@ def _classify_owasp_obligation_evidence(
             prereq_set = set(prereq_ev_ids)
             context_ev_ids = [eid for eid in context_ev_ids if eid not in prereq_set]
     placed = {*primary_ev_ids, *prereq_ev_ids, *context_ev_ids}
-    context_ev_ids.extend(eid for eid in linked if eid in raw_ev_by_id and eid not in placed)
+    context_ev_ids.extend(eid for eid in dict.fromkeys((*linked, *looked_up))
+                          if eid in raw_ev_by_id and eid not in placed)
 
     decisive_aliases = [ev_to_alias.get(eid, eid) for eid in [*primary_ev_ids, *prereq_ev_ids]]
     primary_aliases = [ev_to_alias.get(eid, eid) for eid in primary_ev_ids]
@@ -798,7 +800,7 @@ def _encode_owasp_packages(
                 ob_entry["procedure"] = recognizer
 
             # The row's procedure carries these unless its obligations have procedures of several languages.
-            for pk in ("prerequisites", "criteria"):
+            for pk in ("caller_dependence", "prerequisites", "criteria"):
                 if pk in ob:
                     ob_entry[pk] = ob[pk]
 
@@ -845,6 +847,7 @@ def _encode_owasp_packages(
                     admitted_source_identities=admitted_src_ids,
                     linked={link["evidence_id"]: link["match"] for link in row_links
                             if link["primary_evidence_id"] in (ob.get("evidence_ids") or ())},
+                    looked_up=[eid for eid in row_ev_ids if raw_ev_by_id.get(eid, {}).get("looked_up")],
                 )
                 ob_entry["decisive_evidence_ids"] = decisive_ids
                 ob_entry["context_only_evidence_ids"] = context_ids
@@ -882,6 +885,7 @@ def _encode_owasp_packages(
                 pk: proc[pk]
                 for pk in (
                     "invariant",
+                    "caller_dependence",
                     "prerequisites",
                     "criteria",
                     "required_categories",
@@ -1000,6 +1004,10 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
             ev_status_by_id=ev_status_by_id,
         )
 
+        if paths := {codec.exp_to_alias[identity]: path for identity, path in (ti.get("expansion_paths") or {}).items()
+                     if identity in codec.exp_to_alias}:
+            ti["expansion_paths"] = paths
+
     # 4. Compact transcript (gathered evidence & staged products) using registered E-aliases!
     new_transcript: list[Any] = []
     for t_idx, turn_item in enumerate(prompt.get("transcript") or ()):
@@ -1072,7 +1080,7 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
         if "citation" in contract:
             contract["citation"] = (
                 "Cite short evidence labels ONLY from each obligation's decisive_evidence_ids "
-                '(for example ["E1"]) in supporting (for "satisfied") or contradictory (for "not_satisfied"); '
+                '(for example ["E1"]) in supporting (for "satisfied" or "not_applicable") or contradictory (for "not_satisfied"); '
                 'for "cannot_verify", keep supporting=[] and contradictory=[]. '
                 "Do NOT copy excerpt text or hashes ? Python reconstitutes full typed references automatically."
             )
@@ -1084,7 +1092,7 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
                     "row_id": "R1",
                     "obligations": [{
                         "obligation_id": "O1",
-                        "outcome": "satisfied|not_satisfied|cannot_verify",
+                        "outcome": "satisfied|not_satisfied|not_applicable|cannot_verify",
                         "rationale": "concise 1-2 sentence finding (<=300 chars) grounded in decisive_evidence_ids",
                         "supporting": ["E1"],
                         "contradictory": [],
@@ -1108,9 +1116,9 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
         "required_obligation_ids (O1..Om) exactly once. "
         '2) If an obligation lists allowed_outcomes=["cannot_verify"] or has empty decisive_evidence_ids, '
         'its outcome MUST be "cannot_verify" with supporting=[] and contradictory=[] '
-        '(do NOT claim "satisfied" or "not_satisfied" on incomplete, clipped, redacted, ambiguous, '
+        '(do NOT claim "satisfied", "not_satisfied" or "not_applicable" on incomplete, clipped, redacted, ambiguous, '
         "or unresolved-external-policy evidence). "
-        '3) For "satisfied" or "not_satisfied", cite ONLY IDs from that obligation\'s decisive_evidence_ids '
+        '3) For "satisfied", "not_satisfied" or "not_applicable", cite ONLY IDs from that obligation\'s decisive_evidence_ids '
         "(and include at least one ID from primary_evidence_ids when listed), keeping assumptions=[] and "
         "evidence_requests=[]. "
         "4) Keep each rationale concise (1-2 sentences, <= 300 chars) so multi-obligation rows finish "

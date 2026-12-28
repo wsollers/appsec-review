@@ -64,7 +64,7 @@ _COMPACT_STANCES = ("supports", "contradicts", "qualifies", "unresolved")
 _EVIDENCE_RELATION_KINDS = ("supports", "contradicts", "qualifies")
 _JUDGE_SIDES = ("A", "B", "both", "neither", "unresolved")
 _JUDGE_OUTCOMES = ("red_correct", "blue_correct", "partly", "neither", "unresolved")
-_OWASP_OUTCOMES = ("satisfied", "not_satisfied", "cannot_verify")
+_OWASP_OUTCOMES = ("satisfied", "not_satisfied", "not_applicable", "cannot_verify")
 _TRIAGE_SEVERITIES = ("critical", "high", "medium", "low", "info", None)
 _TRIAGE_BASES = ("code_context", "cwe_consequence", "rule_precision", "insufficient_context")
 _POC_DECLINES = ("insufficient_evidence", "not_applicable", "unsafe_to_attempt")
@@ -660,7 +660,7 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         stage = str(t_in.get("review_stage") or "")
         if schema == "appsec-review/owasp-review-stage/1" and stage in {"consider", "elaborate", "assess"}:
             actions = [stage]
-        elif stage == "conclude":
+        elif stage == "conclude" or not stage and (t_in.get("contract") or {}).get("actions") == ["final"]:
             actions = ["final"]
         else:
             actions = ["retrieve", "final"]
@@ -696,10 +696,12 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
                 },
             },
         }
+        if actions == ["final"]:
+            expected_format["variants"].pop("retrieve")
         invariants = (
             "Exact `(row_id, obligation_id)` bijection: `results` (or `assessments`/`questions`/`criteria` in staged mode) MUST cover every supported obligation in scope once and no unlisted IDs.",
-            "Decisive evidence rule: `outcome == \"satisfied\"` requires non-empty `supporting` citing complete, unredacted, unambiguous (`decisive_allowed: true`) source evidence; `outcome == \"not_satisfied\"` requires non-empty `contradictory` citing `decisive_allowed: true` source evidence; otherwise use `\"cannot_verify\"`.",
-            "Cite only supplied/retrieved evidence aliases (`E1..Ek`) or complete accepted typed reference objects for that row, and request expansions only from `expansion_identities` (`X1..Xp`).",
+            "Decisive evidence rule: `outcome == \"satisfied\"` requires non-empty `supporting` citing complete, unredacted, unambiguous (`decisive_allowed: true`) source evidence; `outcome == \"not_satisfied\"` requires non-empty `contradictory` citing `decisive_allowed: true` source evidence; `outcome == \"not_applicable\"` requires non-empty `supporting` showing what the named code does instead; otherwise use `\"cannot_verify\"`.",
+            "Cite only supplied/retrieved evidence aliases (`E1..Ek`) or complete accepted typed reference objects for that row, and request expansions only from `expansion_identities` (`X1..Xp`), whose files `expansion_paths` names.",
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 

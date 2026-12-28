@@ -28,7 +28,7 @@ def judged(case, verdicts, hypotheses=()):  # noqa: F811
             for item in row["obligations"]:
                 outcome = verdicts[request.role][supported.index(item["obligation_id"])]
                 item["outcome"] = outcome
-                if outcome == "satisfied":
+                if outcome in ("satisfied", "not_applicable"):
                     item["supporting"], item["contradictory"] = item["contradictory"], []
                 elif outcome == "cannot_verify":
                     item["contradictory"] = []
@@ -59,6 +59,7 @@ def test_a_reviewer_who_fails_a_passed_control_leaves_a_disputed_lead_and_the_ro
 @pytest.mark.parametrize(("assessor", "reviewer", "disputed"), [
     ("satisfied", "satisfied", 0), ("not_satisfied", "not_satisfied", 0), ("not_satisfied", "satisfied", 0),
     ("satisfied", "not_satisfied", 4), ("cannot_verify", "not_satisfied", 4), ("cannot_verify", "cannot_verify", 0),
+    ("not_applicable", "not_satisfied", 4), ("not_applicable", "not_applicable", 0), ("not_satisfied", "not_applicable", 0),
     ("cannot_verify", "satisfied", 0), ("satisfied", "cannot_verify", 0), ("not_satisfied", "cannot_verify", 0)])
 def test_only_a_control_that_the_reviewer_alone_failed_is_marked_and_each_once(
         case, tmp_path, assessor, reviewer, disputed):  # noqa: F811

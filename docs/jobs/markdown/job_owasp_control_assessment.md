@@ -362,8 +362,8 @@ flowchart LR
    carries each evidence record, component context block and proof procedure once per batch, and rows
    reference them by `evidence_ids` and `procedure`. A request whose estimate exceeds the profile's
    `max_input_tokens` is split in halves down to one row; a lone row that still does not fit is trimmed
-   tier by tier (`graph_context`, non-classifying `routing_context`, component limitations, uncited
-   evidence, excerpts) with a row gap that names the estimate and the limit. Trimmed material stays
+   tier by tier (`graph_context`, non-classifying `routing_context`, component limitations, source the
+   assessor looked up, uncited evidence with linked callers and called checks last, excerpts) with a row gap that names the estimate and the limit. Trimmed material stays
    reachable only through the existing bounded expansion by identity; a row that cannot fit after every
    tier is not dispatched and says so (`input_budget`, estimate, limit).
 
@@ -390,11 +390,16 @@ flowchart LR
 The [assessment flow](../../operations/owasp-control-assessment.md#assessment-flow) is `staged` by default:
 consider, elaborate, gather evidence, assess, conclude. Set `review_flow = "direct"` for
 the previous retrieve/final protocol. The verifier uses the same configured flow from scratch.
-In the direct flow the assessor gets `max_assessor_rounds` rounds per part (2 by default). A part that still asks
-for source in its last round ends as `round_limit`: its rows stay `cannot_verify` with a named gap.
+In the direct flow the assessor gets `max_assessor_rounds` rounds per part (2 by default) and the reviewer
+`max_turns`. The last round is announced and accepts only verdicts. An answer that still asks for source gets one
+more turn that asks for the verdicts; if that fails too, the part ends as `round_limit`, its rows stay
+`cannot_verify` with a named gap and the batch ends as `incomplete`. The staged flow says the same in its assess and
+conclude stages, and treats a request for source in the conclusion the same way. An answer that calls source missing which the
+request may read is held back once: the source is read (retrieval records carry `reason: named_as_missing`) and the
+verdicts are asked for again, also after the last round. In the staged flow this happens between assess and conclude.
 Both staged roles use `settings.max_text_chars` for questions, criteria and assessment bases.
-Conclusions must cite assessed references in `supporting` for `satisfied` and
-`contradictory` for `not_satisfied`, or narrow to `cannot_verify`. A malformed turn
+Conclusions must cite assessed references in `supporting` for `satisfied` and `not_applicable` (the question does
+not fit the code it names) and `contradictory` for `not_satisfied`, or narrow to `cannot_verify`. A malformed turn
 retries the same stage; the published workbench's `telemetry[].attempts` counts individual
 attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
@@ -408,12 +413,12 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 ### Step 6: `verification` (5 tasks)
 
 1. In `verification.cell_01` to `verification.cell_04`, and then in `verification.independent_review`,
-   start a fresh reviewer context with original evidence and obligations, not the worker's answer or
-   transcript. Each verification cell takes the batches of the validation cell with the same number,
+   start a fresh reviewer context with original evidence and obligations and the source the worker looked up
+   (at most a quarter of the reviewer's input limit), not the worker's answer or transcript. Each verification cell takes the batches of the validation cell with the same number,
    and only those that need an independent review. Every `satisfied` or `not_satisfied` answer is reviewed;
    of the obligations without a verdict, only the share `cannot_verify_review_share` (0 by default) is. The
    others stay `cannot_verify`, and `coverage.unreviewed_cannot_verify_obligations` counts them.
-2. Resolve and validate both sets of proof obligations. A satisfied proposal requires agreeing
+2. Resolve and validate both sets of proof obligations. A `satisfied` or `not_applicable` proposal requires agreeing
    independent assessment; otherwise downgrade it to `cannot_verify`.
 3. Preserve disagreements and adverse hypotheses separately. Observation state is provisional/
    awaiting verification, not an inference-review confirmed finding. Retain worker/reviewer
@@ -590,7 +595,7 @@ and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_
 | Source lines outside the subject, excerpt/character caps, structured metadata and routing-only evidence notices | The evidence establishes only its stated scope; tags/priority/graph context are not control proof. |
 | Worker failed; `batch not launched: max_batches cap; row remains accounted and unresolved` | Failed/capped batch still needs terminal rows. |
 | `worker: <status>`, `reviewer: <status>` | Missing evidence, transport, timeout, invalid answer or bounded protocol failure; inspect the retained model receipt. |
-| `worker: round_limit, it still asked for source after N round(s) and gave no verdict` | The assessor used its `max_assessor_rounds`; the affected obligations stay `cannot_verify`. |
+| `worker: round_limit, it still asked for source after N round(s) and gave no verdict` | The assessor asked for source in its last round and again when asked for the verdicts; the affected obligations stay `cannot_verify`. |
 | `reviewer: N obligation(s) that the assessor could not verify were not selected for independent review` | `cannot_verify_review_share` left them out; they stay `cannot_verify`. |
 | `not assessed: the first pass found nothing here that the control applies to` | `first_pass_profile` names a cheaper model and it set the question aside; the obligation's `not_asked` has its reason. Nothing was assessed; this is not a clean result. |
 | `not assessed: the settings do not ask controls of the ? group`, `not assessed: outside the ? share that is asked of the ? group` | `control_groups` leaves the question out; the obligation's `not_asked` names the group. Nothing was assessed; this is not a clean result. |

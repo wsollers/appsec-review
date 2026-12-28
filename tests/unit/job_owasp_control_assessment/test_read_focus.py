@@ -82,7 +82,11 @@ def test_a_cut_read_returns_the_named_function_near_the_end_of_the_file(case, tm
     again, *rest = seen[3].transcript[-1]["evidence"]
     assert not rest and "already given" in again["gap"]
     [obligation] = [item for item in result["results"][0]["obligations"] if item["obligation"]["supported"]]
-    assert any("access.py lines 1-1200" in note for note in obligation["limitations"])
+    # There was room for more: the file was only too long, and that is what the answer's note says.
+    assert any("only the lines chosen for the questions were given: access.py" in note
+               for note in obligation["limitations"])
+    assert not any("lack of room" in note for note in obligation["limitations"])
+    assert "unread_sources" not in result["worker"]["parts"][0]
 
 
 def test_whole_files_that_do_not_fit_together_give_their_relevant_lines(case, tmp_path):
@@ -150,6 +154,17 @@ def test_the_asked_function_comes_first_and_the_start_of_the_file_last():
     unrelated = "int nothing(void) {\n    return 0;\n}\n" * 100
     only, = focus_on("int serve(void);", path="other.c", lines=(1, 1)).pieces(source(unrelated), max_lines=800)
     assert (only.first, only.last, only.rank) == (1, 120, START)
+
+
+def test_a_function_longer_than_one_read_is_given_in_part_and_not_left_out():
+    filler = "".join(f"    step({number});\n" for number in range(60))
+    text = f"int called(void) {{\n{filler}    return 0;\n}}\nint caller(void) {{\n{filler}    serve(0);\n{filler}}}\n"
+    call = text.splitlines().index("    serve(0);") + 1
+    body = "int serve(int a) {\n    return called();\n}"
+    pieces = focus_on(body, path="other.c", lines=(1, 3)).pieces(source(text), max_lines=40)
+    found = {piece.rank: piece for piece in pieces}
+    assert (found[CALLED].first, found[CALLED].last) == (1, 40)
+    assert found[CALLER].first < call < found[CALLER].last and found[CALLER].last - found[CALLER].first == 39
 
 
 def test_subtract_leaves_only_lines_that_were_not_given():

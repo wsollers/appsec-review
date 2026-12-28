@@ -1,0 +1,116 @@
+"""The reviewer gets the source the assessor looked up, and nothing the assessor said about it."""
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+
+import pytest
+
+from appsec_review.inference import ModelResult
+from appsec_review.inference.wire_codec import encode_request_for_wire
+from appsec_review.owasp_workbench import assessment
+from appsec_review.owasp_workbench.batching import _slice_package_obligations, assemble, estimate_tokens, trim
+from appsec_review.owasp_workbench.looked_up import with_looked_up
+from tests.unit.job_owasp_control_assessment.test_audit_assessment import (
+    BATCH, PROFILE, ROOT, SQL, assessment_package, unknown_turn,
+)
+
+HELPER = "def clean_name(name):\n    return name.replace(\"'\", '')\n"
+REVIEWER = {**PROFILE, "model": "another"}
+SAID = "ASSESSOR-OPINION-7"
+
+
+@pytest.fixture
+def case(accepted, settings):
+    boundary = accepted({"app.py": SQL, "helper.py": HELPER, "large.py": "value = 1  # filler text\n" * 60})
+    first, *others = boundary.files
+    package = assessment_package(boundary.resolver.materialize(first.identity, component_id="api"))
+    package["expansion_identities"] += [item.identity for item in others]
+    return boundary, package, replace(settings, cannot_verify_review_share=1.0)
+
+
+def request_for(boundary, path, last):
+    item = next(item for item in boundary.files if item.path == path)
+    location = boundary.entities[item.identity]["location"]
+    return {"source_identity": item.identity, "locator": {
+        "kind": "source", "path": path, "file_sha256": location["file_sha256"], "lines": [1, last],
+        "source_custody": location.get("producer_location")}}
+
+
+def assess(case, tmp_path, calls, *, reads=(("helper.py", 2),)):
+    boundary, package, limits = case
+
+    def infer(request, **_):
+        calls.append(request)
+        if request.role == "control_assessor" and not request.transcript:
+            return ModelResult({"schema": assessment.TURN_SCHEMA, "action": "retrieve",
+                                "requests": [request_for(boundary, *read) for read in reads]})
+        turn = unknown_turn(request)
+        for item in turn["results"][0]["obligations"]:
+            item["rationale"] = SAID
+            item["evidence_requests"] = [SAID]
+        return ModelResult(turn)
+
+    return assessment.run_batch(
+        repository_root=ROOT, run_root=tmp_path, batch=BATCH, packages=[package], settings=limits,
+        worker_profile=PROFILE, reviewer_profile=REVIEWER, resolver=boundary.resolver, infer=infer)
+
+
+def reviews(calls):
+    return [request for request in calls if request.role == "independent_reviewer"]
+
+
+def test_the_review_holds_the_looked_up_source_and_nothing_of_the_assessor(case, tmp_path):
+    calls = []
+    assess(case, tmp_path, calls)
+    review, = reviews(calls)
+    sent = json.dumps([review.task_input, review.transcript])
+    assert "def clean_name" in sent
+    assert SAID not in sent and not review.transcript
+
+
+def test_on_the_wire_the_looked_up_source_is_context_and_decides_nothing(case, tmp_path):
+    calls = []
+    assess(case, tmp_path, calls)
+    sent = encode_request_for_wire(reviews(calls)[0])[0].task_input
+    alias, = [name for name, record in sent["evidence"].items() if "def clean_name" in record.get("excerpt", "")]
+    question, = sent["packages"][0]["proof_obligations"]
+    assert alias in question["context_only_evidence_ids"] and alias not in question["decisive_evidence_ids"]
+
+
+def test_a_reused_answer_gives_the_reviewer_the_same_request(case, tmp_path):
+    first, second = [], []
+    assess(case, tmp_path, first)
+    receipts = tmp_path / "data/indexes/owasp/receipts"
+    for path in receipts.rglob("*.json"):
+        if json.loads(path.read_text(encoding="utf-8"))["attempts"][0]["requested_model"] == REVIEWER["model"]:
+            path.unlink()
+    assess(case, tmp_path, second)
+    assert {request.role for request in second} == {"independent_reviewer"}
+    assert reviews(second)[0].task_input == reviews(first)[0].task_input
+
+
+def test_looked_up_source_has_a_share_of_the_input_and_goes_first_when_room_is_short(case, tmp_path):
+    boundary, package, limits = case
+    question = next(item["obligation_id"] for item in package["proof_obligations"] if item["supported"])
+    lookups = [{"component_id": "api", "obligation_ids": [question], **request_for(boundary, *read)}
+               for read in (("large.py", 60), ("helper.py", 2))]
+
+    def given(limit):
+        chosen, = with_looked_up([package], lookups, resolver=boundary.resolver, max_lines=limits.max_source_lines,
+                                 max_input_tokens=limit, wire=False)
+        return chosen
+
+    def paths(chosen):
+        return [record["reference"]["locator"]["path"] for record in chosen["evidence_references"]]
+
+    assert paths(given(40_000)) == ["app.py", "large.py", "helper.py"]
+    assert paths(given(5_000)) == ["app.py", "helper.py"]
+    assert paths(given(100)) == ["app.py"] and paths(package) == ["app.py"]
+    kept = _slice_package_obligations(given(40_000), package["proof_obligations"])
+    assert paths(kept) == ["app.py", "large.py", "helper.py"]
+    view = assemble([kept])
+    size = estimate_tokens(view)
+    trimmed, tiers, after = trim(view, estimate=estimate_tokens, budget=size - 1, before=size,
+                                 tiers=("looked_up_source", "uncited_evidence"))
+    assert tiers == ["looked_up_source"] and after < size and len(trimmed["evidence"]) == 1

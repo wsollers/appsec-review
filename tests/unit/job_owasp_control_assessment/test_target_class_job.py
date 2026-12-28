@@ -54,12 +54,15 @@ def test_cli_target_ends_after_applicability_with_a_not_applicable_ledger(tmp_pa
     assert not control_evidence_candidate({**joined[0], "applicability": "applicable"})
     assert not control_evidence_candidate({**joined[0], "applicability": "cannot_determine"})
 
+APART = {"V6", "V8", "V11", "V12"}
+ADMITTED = {"V1", "V2", "V5", "V7", "V16"} | APART
+
 
 def test_network_service_target_admits_only_the_transport_agnostic_asvs_chapters(tmp_path) -> None:
     """D3 (run 2026-11-16-0005): a non-HTTP listener is target:network-service beside target:cli.
 
-    The fixture's svc handler is a Python network service with a SQL subject, so the one admitted control
-    with a reviewed procedure (V1.2.4) is assessed; the other admitted rows have no procedure and the
+    The fixture's svc handler is a Python network service with a SQL subject, so the admitted controls
+    with a reviewed Python procedure are assessed; the other admitted rows have no procedure and the
     web-only chapters cite the class. The C component stays a plain CLI.
     """
     fixture = accepted_fixture(tmp_path, facets="network-service")
@@ -73,27 +76,27 @@ def test_network_service_target_admits_only_the_transport_agnostic_asvs_chapters
     ledger = {(entry["component_id"], entry["family"]): entry for entry in matrix["ledger"]["entries"]}
     asvs = ledger[("component:0001", "ASVS")]
     assert asvs["verdict"] == "partially_applicable" and asvs["basis_class"] == "target:network-service"
-    assert asvs["admitted_chapters"] == ["V1", "V2", "V5", "V7", "V8", "V16"] and asvs["citations"]
+    assert asvs["admitted_chapters"] == ["V1", "V2", "V5", "V6", "V7", "V8", "V11", "V12", "V16"] and asvs["citations"]
     assert ledger[("component:0001", "MASVS")]["verdict"] == "not_applicable"
     assert ledger[("component:0002", "ASVS")]["verdict"] == "not_applicable"
     svc_rows = [row for row in matrix["rows"] if row["component_id"] == "component:0001" and row["standard"] == "ASVS"]
-    admitted = [row for row in svc_rows if row["control_id"].split(".")[0] in {"V1", "V2", "V5", "V7", "V8", "V16"}]
+    admitted = [row for row in svc_rows if row["control_id"].split(".")[0] in ADMITTED]
     web_only = [row for row in svc_rows if row["control_id"].split(".")[0] in {"V3", "V4", "V10", "V17"}]
     assert web_only and {row["outcome"] for row in web_only} == {"not_applicable"}
     assert all("target:network-service admits ASVS only for the transport-agnostic chapters" in row["reason"]
                and "web-only" in row["reason"] for row in web_only)
-    assert all(row["admitted_chapters"] == (["V8"] if row["control_id"].startswith("V8.") else
+    assert all(row["admitted_chapters"] == ([chapter] if (chapter := row["control_id"].split(".")[0]) in APART else
                                             ["V1", "V2", "V5", "V7", "V16"])
                and row["basis_class"] == "target:network-service" for row in svc_rows)
     dispatched = [row for row in admitted if row["outcome"] in {"applicable", "conditional"}]
-    assert [row["control_id"] for row in dispatched] == ["V1.2.4", "V8.2.1", "V8.3.1"]
+    assert [row["control_id"] for row in dispatched] == ["V1.2.4", "V6.2.1", "V8.2.1", "V8.3.1"]
     assert {row["outcome"] for row in admitted if row not in dispatched} == {"unsupported_missing_evidence"}
     assert all("no reviewed versioned proof procedure" in row["reason"] for row in admitted if row not in dispatched)
-    # The access control rows have a batch of their own; the fixture has no web operation to ask about.
-    assert outputs["batching.partition_work"]["batch_count"] == 2 and transport.calls
+    # The sign-in and access control rows have batches of their own; the fixture shows nothing to ask them about.
+    assert outputs["batching.partition_work"]["batch_count"] == 3 and transport.calls
     assert outputs["join.deterministic_join"]["coverage_disposition"] == "partial"
     joined = outputs["join.deterministic_join"]["joined"]["results"]
-    assert sum(row["applicability"] in {"applicable", "conditional"} for row in joined) == 3
+    assert sum(row["applicability"] in {"applicable", "conditional"} for row in joined) == 4
     selection = outputs["standards_selection.select_profiles"]["selection"]
     assert all(item["reasons"] for item in selection["selections"])
 
@@ -159,7 +162,6 @@ CPP_SERVER = (
     "  free(session);\n"
     "}\n"
 )
-ADMITTED = {"V1", "V2", "V5", "V7", "V8", "V16"}
 
 
 def _cpp_fixture(tmp_path):
@@ -186,7 +188,7 @@ def test_cpp_network_service_is_assessed_through_the_worker_pool(tmp_path) -> No
     admitted = [row for row in rows if row["control_id"].split(".")[0] in ADMITTED]
     dispatched = {row["control_id"] for row in admitted if row["outcome"] in {"applicable", "conditional"}}
     from appsec_review.owasp_workbench.c_procedures import C_CONTROL_FAMILIES
-    assert dispatched == set(C_CONTROL_FAMILIES)
+    assert dispatched == set(C_CONTROL_FAMILIES) - {"V11.2.4"}, "that one is a level 3 control"
     unresolved = [row for row in admitted if row["control_id"] not in dispatched]
     assert unresolved and {row["outcome"] for row in unresolved} == {"unsupported_missing_evidence"}
     assert all("no C/C++ recogniser for this control" in row["reason"] for row in unresolved)

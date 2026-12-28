@@ -62,7 +62,7 @@ FIELD_SCOPED_ENUM_MEANINGS: Mapping[str, Mapping[str, str]] = {
         "not_satisfied": "Complete, unredacted, unambiguous direct source evidence proves the required control is missing or violated.",
         "partially_satisfied": "Control holds on some execution paths or subjects in scope while others lack enforcement or verification.",
         "cannot_verify": "Available evidence is incomplete, clipped, redacted, ambiguous, or absent; decisive proof is unavailable.",
-        "not_applicable": "The control obligation does not apply to the component's technology, role, or data sensitivity.",
+        "not_applicable": "The question does not fit the code it names: that code has none of the operation, data or interface asked about (`supporting` non-empty).",
     },
     "metadata_claim_field": {
         "version": "Exact upstream release version string attested in component metadata or headers.",

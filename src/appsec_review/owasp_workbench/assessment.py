@@ -62,15 +62,19 @@ from .batching import (
     estimate_tokens,
     halve_part,
     plan_parts,
+    reading_order,
     trim,
 )
 from .call_context import exact_link
-from .containment import PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
+from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .first_pass import mark_set_aside, run_first_pass
+from .gap_counts import asked_places, with_condensed_gaps
 from .guidance import compose, pin_bundle
-from .obligations import VERSION, procedure_for, subjects
+from .looked_up import lookups_of, with_looked_up
+from .missing_source import READ_FIRST, missing_source
+from .obligations import CALLER_RULES, VERSION, procedure_for, subjects
 from .read_budget import (
     COMPLETE, NOT_RETURNED, SHORTENED, TurnReads, UnreadSource, add_limitations, fit_turn, tokens_of,
 )
@@ -79,13 +83,16 @@ from .stages import (
     CONCLUSION_CITATION_RULE, REBINDABLE_FIELDS, STAGE_SCHEMA, Stage, StagedReview, obligation_scope,
     question_view, reference_identity, stage_contract,
 )
-from .observations import disputed_observations, missing_reviewer_only, obligation_observations
+from .observations import NOT_APPLICABLE, NOT_APPLICABLE_RULE, disputed_observations, missing_reviewer_only, obligation_observations
 from .standards import digest
 
 
 TURN_SCHEMA = "appsec-review/owasp-assessment-turn/1"
-OUTCOMES = {"satisfied", "not_satisfied", "cannot_verify"}
+OUTCOMES = {"satisfied", "not_satisfied", NOT_APPLICABLE, "cannot_verify"}
 RESULT_RULE = "owasp-assessment-acceptance/5"
+# What the model is told and may answer. Not a declared parser version: a restart of the same run may change it, and
+# the saved answers to the earlier text are then not used again.
+ANSWER_RULE = "owasp-answer-contract/2"
 DEFAULT_MIN_REQUESTS_PER_TURN = 1
 DEFAULT_MAX_REQUESTS_PER_TURN = 24
 DEFAULT_MAX_TEXT_CHARS = 8000
@@ -108,6 +115,23 @@ MAX_NAMED_OBLIGATIONS = 8
 REVIEW_NOT_DISPATCHED = "reviewer: not_dispatched"
 NOT_SELECTED_FOR_REVIEW = "not selected for the independent review of cannot_verify answers"
 ROUND_LIMIT = "round_limit"
+LAST_ROUND = ("This is the last round. Return action final with one answer for every obligation in scope; no more "
+              "source can be read. Judge from the source you have, and use cannot_verify only where that source does "
+              "not decide the question.")
+VERDICT_REPAIR = ("No more source can be read: this was the last round. Return action final now, with one answer for "
+                  "every obligation in scope, from the source you already have.")
+
+
+class _NoVerdict(ValueError):
+    """The last round asked for source instead of giving the verdicts."""
+
+
+def _round_limit(settings: OwaspSettings, role: str) -> int:
+    """How many rounds ``role`` has; the staged flow's turns are its stages."""
+    if settings.review_flow is ReviewFlow.DIRECT and role == "control_assessor":
+        return min(settings.max_turns, settings.max_assessor_rounds)
+    return settings.max_turns
+SOME_NOT_APPLICABLE = "question(s) do not apply to the code they name; the row is not counted as satisfied"
 CONTROL_UNRESOLVED = "material obligations remain unresolved; no safe/unsafe conclusion"
 MAX_PART_WORKERS = 4
 DYNAMIC_POOL_MAX_WORKERS = 10
@@ -514,11 +538,12 @@ _CONTRACT = {
         "action": "final",
         "results": [{"row_id": "supplied row id", "obligations": [{
             "obligation_id": "supplied supported obligation id", "subject_id": "supplied subject id",
-            "outcome": "satisfied|not_satisfied|cannot_verify", "rationale": "concise reasoning",
+            "outcome": "satisfied|not_satisfied|not_applicable|cannot_verify", "rationale": "concise reasoning",
             "supporting": [], "contradictory": [], "assumptions": [], "evidence_requests": [],
             "hypotheses": [], "limitations": [],
         }]}],
     },
+    "not_applicable": NOT_APPLICABLE_RULE,
     "citation": "Copy a complete typed reference from accepted evidence or expansion.",
     "hypothesis": {"mechanism": "concrete potential failure mechanism",
                    "severity": "unknown|info|low|medium|high|critical", "ship_blocking": False},
@@ -563,6 +588,7 @@ def _receipt_key(
         "guidance": guidance["bundle_sha256"],
         "model_policy": dict(profile),
         "rules": RESULT_RULE,
+        "answer_rule": ANSWER_RULE,
         # These only choose the questions and the model, which the packages and the model policy already say.
         "limits": {key: value for key, value in asdict(settings).items()
                    if key not in {"first_pass_profile", "control_groups"}},
@@ -576,14 +602,20 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
              text: str, profile: Mapping[str, Any], settings: OwaspSettings,
              transcript: Sequence[Mapping[str, Any]], queries: int, turn: int, retry: int,
              part: int | str | None, repair_errors: Sequence[str] = (), stage: Stage | None = None,
+             rounds: int | None = None,
              cleaned_body: Mapping[str, Any] | None = None, rescue: bool = False,
              rejected_output: str | None = None, remediation_attempt: int = 0) -> ReviewModelRequest:
-    """One worker turn over a batch part's assembled view (batching.assemble); the budget check reads it."""
+    """One worker turn over a batch part's assembled view (batching.assemble); the budget check reads it.
+
+    ``rounds`` is set when the part got a turn more than the settings give it.
+    """
     min_requests = _min_requests_per_turn(settings)
     max_requests = _max_requests_per_turn(settings)
     remaining_queries = max(0, settings.max_queries - queries)
     min_this_turn = min(min_requests, remaining_queries) if remaining_queries > 0 else 0
     max_this_turn = min(max_requests, remaining_queries)
+    round_limit = rounds or _round_limit(settings, role)
+    final_required = turn + 1 >= round_limit or queries >= settings.max_queries
     expected_supported = obligation_scope(view)
     if settings.review_flow is ReviewFlow.STAGED:
         stage = stage or Stage.CONSIDER
@@ -608,7 +640,7 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
             "capability_limits": {"max_queries": settings.max_queries,
                                   "min_requests_per_turn": min_requests,
                                   "max_requests_per_turn": max_requests,
-                                  "max_turns": settings.max_turns,
+                                  "max_turns": round_limit,
                                   "max_source_lines": settings.max_source_lines,
                                   "max_text_chars": settings.max_text_chars,
                                   "max_list_items": settings.max_list_items,
@@ -617,9 +649,8 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
             "remaining_budget": {"remaining_queries": remaining_queries,
                                  "min_requests_this_turn": min_this_turn,
                                  "max_requests_this_turn": max_this_turn,
-                                 "remaining_turns": settings.max_turns - turn,
-                                 "final_required": turn + 1 == settings.max_turns
-                                 or queries >= settings.max_queries}}
+                                 "remaining_turns": round_limit - turn,
+                                 "final_required": final_required}}
     schema = TURN_SCHEMA
     if stage is not None:
         task["review_stage"] = stage.value
@@ -632,12 +663,21 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
         if stage is Stage.CONCLUDE:
             contract = task["contract"]
             contract.pop("retrieve", None)
-            contract.update(actions=["final"], citation=CONCLUSION_CITATION_RULE, top_level_rule=(
+            contract.update(actions=["final"], last_round=LAST_ROUND, citation=CONCLUSION_CITATION_RULE, top_level_rule=(
                 "Return only the final object's schema, action and results keys, without a wrapper. "
                 "Retain its assessed outcome or narrow to cannot_verify."))
         else:
             schema = STAGE_SCHEMA
             task["contract"] = stage_contract(stage, expected_supported, settings)
+    elif final_required:
+        task["contract"].pop("retrieve", None)
+        task["contract"].update(actions=["final"], last_round=LAST_ROUND)
+        task["remaining_budget"].update(min_requests_this_turn=0, max_requests_this_turn=0)
+    caller_rules = {item["caller_dependence"] for row in body.get("packages", ())
+                    for item in (row.get("procedure") or {}, *row.get("proof_obligations", ()))
+                    if "caller_dependence" in item}
+    if caller_rules and not remediation_slimmed:
+        task["contract"]["caller_dependence"] = {kind: CALLER_RULES[kind] for kind in sorted(caller_rules)}
     return ReviewModelRequest(
         schema, role, str(batch["assignment"]["persona"] or "general"), "owasp",
         guidance["bundle_sha256"], text, task, tuple(transcript),
@@ -1180,6 +1220,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                   for part, outcome in zip(parts, outcomes, strict=True)],
         "row_status": row_status, "row_gaps": {key: sorted(set(item)) for key, item in row_gaps.items()},
         "answered_by": _merge_answered_by(outcomes),
+        "looked_up": [item for outcome in outcomes for item in outcome.get("looked_up", ())],
     }
     if value["status"] == "reused":
         value["reuse_basis"] = [item for outcome in outcomes for item in outcome.get("reuse_basis", [])]
@@ -1284,7 +1325,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             return {"status": "reused", "proposal": proposal, "attempts": [],
                     "receipt": _candidate.relative_to(run_root).as_posix(),
                     "retrieval_requests": 0, "reuse_basis": cached["attempts"],
-                    "answered_by": _answered_by(proposal, cached["attempts"])}
+                    "answered_by": _answered_by(proposal, cached["attempts"]),
+                    "looked_up": cached.get("looked_up", [])}
     staged = StagedReview(obligation_scope(part.view)) if settings.review_flow is ReviewFlow.STAGED else None
     transcript: list[Mapping[str, Any]] = []
     attempts: list[dict[str, Any]] = []
@@ -1292,11 +1334,15 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     allowed = {item["reference"]["source_identity"]: package["component"]["component_id"]
                for package in packages for item in package["evidence_references"]}
     for package in packages:
-        for identity in package.get("expansion_identities", ()):
+        for identity in reading_order(package):
             allowed.setdefault(identity, package["component"]["component_id"])
     queries = 0
     refunded = 0  # Reads that were not returned for lack of room; they may be asked again.
     unread = UnreadSource()
+    looked_up: list[dict[str, Any]] = []
+    # An answer that named readable source as missing: kept while that source is read, once per part.
+    answered: Mapping[str, Any] | None = None
+    before_reading: list[Mapping[str, Any]] = []  # The staged flow's transcript with the assessment it held back.
     terminal = "turn_limit"
     policy = RetryPolicy(int(profile["retries"]) + 1, True, True, True)
     from appsec_review.inference import PROVIDERS as _INF_PROVIDERS
@@ -1354,6 +1400,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     output_cap_stepdowns_used = 0
     output_cap_reasoning_override: str | None = None
     refused = False
+    rounds, turn = _round_limit(settings, role), -1
 
     def _measure_request(candidate_request: ReviewModelRequest) -> int:
         if is_copilot_sdk:
@@ -1381,7 +1428,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             cleaned = cleaned_current_view if view is current_view else _clean(view)
             return reserve + _measure_request(_request(
                 view, batch=batch, role=role, guidance=guidance, text=text, profile=profile, settings=settings,
-                transcript=[*transcript, *added], queries=queries, turn=min(turn + 1, settings.max_turns - 1),
+                transcript=[*transcript, *added], queries=queries, turn=min(turn + 1, rounds - 1), rounds=rounds,
                 retry=0, part=part_tag, stage=Stage.CONCLUDE if staged else None, cleaned_body=cleaned,
                 rescue=is_rescue))
 
@@ -1408,6 +1455,50 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         return ReadFocus.of(packages, transcript).apply(
             requests, answers, cut_only=cut_only, can_read_again=can_read_again,
             max_lines=settings.max_source_lines, open_source=resolver.source_text, read=read)
+
+    def _named_as_missing(final: Mapping[str, Any]) -> list[dict[str, Any]]:
+        return missing_source(
+            final, packages, current_view["evidence"].values(), transcript, allowed,
+            open_source=lambda identity: resolver.source_text(identity), max_lines=settings.max_source_lines,
+            most=min(max_requests, settings.max_queries - queries + refunded))
+
+    def _one_more_turn(needed: int) -> None:
+        """Room to answer again after the reading, also when the settings leave no turn for it."""
+        nonlocal rounds
+        if needed > rounds:
+            rounds = needed
+            engine.extend_for_remediation(extra_calls=1, extra_timeout_seconds=int(profile["timeout_seconds"]))
+
+    def _keep_first_assessment() -> bool:
+        """Conclude from the assessment that was held back when there is no second one."""
+        nonlocal terminal
+        if not staged or not staged.rereading:
+            return False
+        staged.keep_held()
+        transcript[:] = before_reading
+        terminal = "turn_limit"
+        return True
+
+    def _accept(final: Mapping[str, Any]) -> dict[str, Any]:
+        safe = _clean(final)
+        if unread:
+            safe = add_limitations(safe, packages, unread, max_items=settings.max_list_items,
+                                   max_chars=settings.max_text_chars)
+        trace = {}
+        if staged:
+            staged.products.append({"schema": STAGE_SCHEMA, "action": Stage.CONCLUDE.value,
+                                    "proposal_sha256": digest(safe)})
+            trace = {"stage_products": staged.products}
+        published = _publish_receipt(run_root, receipt, canonical_json({
+            "schema": "appsec-review/owasp-model-receipt/1", "key": key, "mode": "assessment",
+            "review_flow": settings.review_flow.value, **trace,
+            "proposal": safe, "attempts": [*(dict(a) for a in prior_attempts), *attempts],
+            "retrieval_requests": queries, "looked_up": looked_up,
+        }), key=key)
+        return {"status": "succeeded", "proposal": safe, "attempts": attempts,
+                "receipt": published.relative_to(run_root).as_posix(), "retrieval_requests": queries,
+                "unread_sources": len(unread), "looked_up": looked_up,
+                "answered_by": _answered_by(safe, [*prior_attempts, *attempts])}
 
     def _halves() -> list[Part] | None:
         split_budget = (
@@ -1567,6 +1658,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             "retrieval_requests": queries + sum(sub_out["retrieval_requests"] for sub_out in sub_outcomes),
             "row_status": {rid: _merge_status(items) for rid, items in statuses_by_row.items()},
             "answered_by": _merge_answered_by(sub_outcomes),
+            "looked_up": [*looked_up, *(item for sub_out in sub_outcomes for item in sub_out.get("looked_up", ()))],
             "unread_sources": sum(sub_out.get("unread_sources", 0) for sub_out in sub_outcomes),
             **({"split_gaps": split_gaps} if split_gaps else {}),
             **(
@@ -1576,7 +1668,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             ),
         }
 
-    for turn in range(settings.max_turns):
+    while turn + 1 < rounds:
+        turn += 1
         retry_reason = None
         repair_errors: tuple[str, ...] = ()
         rejected_output: str | None = None
@@ -1585,12 +1678,15 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         prior_retry_error: BaseException | None = None
         retry = 0
         max_turn_attempts = policy.attempts
+        final_required = not staged and (turn + 1 >= rounds or queries - refunded >= settings.max_queries)
+        asked_for_verdict = False
         while retry < max_turn_attempts:
             active_stage = staged.stage if staged else None
 
             def build_request(view: Mapping[str, Any], *, precleaned: Mapping[str, Any] | None = None) -> ReviewModelRequest:
                 req = _request(view, batch=batch, role=role, guidance=guidance, text=text, profile=profile,
                                settings=settings, transcript=transcript, queries=queries - refunded, turn=turn, retry=retry,
+                               rounds=rounds,
                                part=part_tag, repair_errors=repair_errors, stage=active_stage,
                                cleaned_body=precleaned, rescue=is_rescue,
                                rejected_output=rejected_output, remediation_attempt=schema_remediations_used)
@@ -1698,7 +1794,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     if staged:
                         stripped = staged.check_conclusion(stripped)
                     return stripped
-                if not staged and candidate.get("action") == "retrieve":
+                if candidate.get("action") == "retrieve":
+                    if staged or final_required:
+                        raise _NoVerdict("OWASP model asked for source in its last round")
                     remaining_for_turn = max(0, settings.max_queries - queries + refunded)
                     effective_min = min(min_requests, max(1, remaining_for_turn))
                     _validate_retrieval(
@@ -1899,6 +1997,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     terminal = "execution_deadline"
                     break
 
+                if answered is not None or (staged and staged.rereading):
+                    break
                 sub_parts = _halves()
                 if sub_parts is None:
                     next_reasoning = _step_down_reasoning_on_output_cap(request.reasoning)
@@ -1913,6 +2013,27 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         continue
                     break
                 return _run_halves(sub_parts)
+            if retry_error is not None and isinstance(retry_error.__cause__, _NoVerdict):
+                terminal = ("retrieval_budget" if not staged and turn + 1 < rounds else
+                            ROUND_LIMIT if role == "control_assessor" else "turn_limit")
+                if asked_for_verdict or answered is not None or safety.active():
+                    break
+                try:
+                    engine.deadline.remaining()
+                except ExecutionLimit:
+                    terminal = "execution_deadline"
+                    break
+                asked_for_verdict = True
+                repair_errors = (VERDICT_REPAIR,)
+                rejected_output = redact(canonical_json(_clean(result.proposal)).decode())[0]
+                max_turn_attempts += 1
+                if engine.calls >= engine.max_calls:
+                    engine.extend_for_remediation(
+                        extra_calls=1, extra_timeout_seconds=int(profile["timeout_seconds"]))
+                prior_retry_error = retry_error
+                retry_reason = failure_category(retry_error).value
+                retry += 1
+                continue
             if retry_error is not None and is_remediable_output_failure(retry_error):
                 diag = extract_output_fault_diagnostics(
                     retry_error,
@@ -1986,36 +2107,34 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             retry_reason = failure_category(retry_error).value
             retry += 1
         if terminal != "succeeded":
+            if _keep_first_assessment():
+                continue
             break
+        named: list[dict[str, Any]] = []
         if proposal["action"] == "final":
-            safe = _clean(proposal)
-            if unread:
-                safe = add_limitations(safe, packages, unread, max_items=settings.max_list_items,
-                                       max_chars=settings.max_text_chars)
-            trace = {}
-            if staged:
-                staged.products.append({"schema": STAGE_SCHEMA, "action": Stage.CONCLUDE.value,
-                                        "proposal_sha256": digest(safe)})
-                trace = {"stage_products": staged.products}
-            receipt = _publish_receipt(run_root, receipt, canonical_json({
-                "schema": "appsec-review/owasp-model-receipt/1", "key": key, "mode": "assessment",
-                "review_flow": settings.review_flow.value, **trace,
-                "proposal": safe, "attempts": [*(dict(a) for a in prior_attempts), *attempts],
-                "retrieval_requests": queries,
-            }), key=key)
-            return {"status": "succeeded", "proposal": safe, "attempts": attempts,
-                    "receipt": receipt.relative_to(run_root).as_posix(), "retrieval_requests": queries,
-                    "unread_sources": len(unread),
-                    "answered_by": _answered_by(safe, [*prior_attempts, *attempts])}
+            named = [] if staged or answered is not None else _named_as_missing(proposal)
+            if not named:
+                return _accept(proposal)
+            answered = proposal
+            _one_more_turn(turn + 2)
         if staged:
             staged.advance(_clean(proposal))
-            transcript.append(staged.products[-1])
+            product = staged.products[-1]
+            if product["action"] == Stage.ASSESS and staged.held is None:
+                named = _named_as_missing(staged.assessed())
+            if named:
+                before_reading = [*transcript, product]
+                staged.read_again()
+                _one_more_turn(turn + 3)
+            else:
+                transcript[:] = [*(item for item in transcript if "read_first" not in item), product]
+        if named:
+            proposal = {"schema": TURN_SCHEMA, "action": "retrieve", "requests": named}
+            transcript.append({"read_first": READ_FIRST})
+        if staged:
             if staged.stage is not Stage.GATHER:
                 terminal = "turn_limit"
                 continue
-        if not staged and role == "control_assessor" and turn + 1 >= settings.max_assessor_rounds:
-            terminal = ROUND_LIMIT  # No round is left that could use the reads it asks for.
-            break
         requests = proposal["requests"]
         responses: list[Mapping[str, Any]] = []
         reads_done: list[dict[str, Any]] = []
@@ -2029,6 +2148,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             queries += 1
             query_started = time.monotonic()
             retrieval = {"batch_id": batch["batch_id"], "role": role, "cell_id": request.cell_id,
+                         **({"reason": "named_as_missing"} if named else {}),
                          "query_number": queries, "terminal_status": "SUCCEEDED"}
             if queries - refunded > settings.max_queries:
                 terminal = "retrieval_budget"
@@ -2055,15 +2175,19 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             except (ValueError, OSError, UnicodeError) as exc:
                 resolver.metrics["denials"] += 1
                 responses.append({"gap": f"{type(exc).__name__}: {exc}"})
-                retrieval.update(terminal_status="FAILED", error_class=type(exc).__name__)
+                retrieval.update(terminal_status="FAILED", error_class=type(exc).__name__,
+                                 # The log blanks a field named "error".
+                                 failure=error_text(exc),
+                                 requested=redact(json.dumps(query, sort_keys=True))[0][:MAX_ERROR_CHARS])
             reads_done.append({
                 **retrieval, "duration_ms": max(0, int((time.monotonic() - query_started) * 1000)),
                 "truncated": bool(responses[-1].get("truncated"))})
         stopped = terminal in {"retrieval_budget", "execution_deadline"}
-        safe_responses = _clean(responses)
+        asked_about = asked_places(packages)
+        safe_responses = [with_condensed_gaps(answer, asked_about) for answer in _clean(responses)]
         evidence = safe_responses
         if not stopped and any("reference" in answer for answer in safe_responses):
-            can_read_again = (not staged and turn + 2 < settings.max_turns
+            can_read_again = (not staged and turn + 2 < rounds
                               and queries - refunded < settings.max_queries + len(safe_responses))
             asked = _clean(proposal)
             reading = {"cell_id": request.cell_id, "can_read_again": can_read_again}
@@ -2080,7 +2204,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 if every and (focused is None or len(every.files) > len(focused.files)):
                     focused, reads = every, fit(every)
             for name, identity, spans in (focused.files.values() if focused else ()):
-                unread.expect(name, identity, spans)
+                if spans:
+                    unread.chosen(name, identity, spans)
             unread.note(focused.answers if focused else safe_responses, reads)
             left_out = 0
             owners = focused.owners if focused else range(len(reads.states))
@@ -2107,9 +2232,12 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             if focused:
                 requests = focused.requests
             safe_responses, evidence = reads.answers, reads.evidence
+        looked_up.extend(lookups_of(safe_responses, packages, allowed))
         for record in (*reads_done, *([skipped] if skipped else ())):
             log.write("OWASP_RETRIEVAL_COMPLETED", **correlation, details=record)
         if stopped:
+            if _keep_first_assessment():
+                continue
             break
         if staged:
             staged.gather(request.task_input, _clean(requests), safe_responses)
@@ -2117,12 +2245,15 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         else:
             transcript.extend(({"request": _clean(proposal)}, {"evidence": evidence}))
         terminal = "turn_limit"
+    if answered is not None:
+        return _accept(answered)
     outcome: dict[str, Any] = {
         "status": terminal,
         "proposal": None,
         "attempts": attempts,
         "retrieval_requests": queries,
         "unread_sources": len(unread),
+        "looked_up": looked_up,
         **({"stage_products": staged.products} if staged else {}),
     }
     if (
@@ -2163,6 +2294,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             **rescue_outcome,
             "attempts": [*attempts, *rescue_outcome["attempts"]],
             "retrieval_requests": queries + rescue_outcome["retrieval_requests"],
+            "looked_up": [*looked_up, *rescue_outcome.get("looked_up", ())],
             "rescued": rescue_outcome["proposal"] is not None,
         }
     if terminal == "input_budget" and (smaller := _halves()) is not None:
@@ -2263,7 +2395,7 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                 check["reason"] = f"{type(exc).__name__}: {exc}"
                 second_pass_gaps.append(check["reason"])
         outcome = item["outcome"]
-        primary_relation = "supporting" if outcome == "satisfied" else "contradictory"
+        primary_relation = "contradictory" if outcome == "not_satisfied" else "supporting"
         has_accepted_primary = any(
             relation == primary_relation and check["subject_binding"] and check.get("reason") is None
             for relation, _, check in resolved_citations
@@ -2284,10 +2416,12 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
             else:
                 value["gaps"].append(reason)
         value["gaps"].extend(second_pass_gaps)
-        if outcome in {"satisfied", "not_satisfied"} and (item["assumptions"] or item["evidence_requests"]):
+        if outcome != "cannot_verify" and (item["assumptions"] or item["evidence_requests"]):
             value["gaps"].append("material prerequisites remain assumed or requested, not established")
         if outcome == "satisfied" and (not value["supporting"] or value["contradictory"]):
             value["gaps"].append("satisfied proposal has unresolved material proof requirements")
+        if outcome == NOT_APPLICABLE and (not value["supporting"] or value["contradictory"]):
+            value["gaps"].append("not_applicable proposal lacks uncontested evidence of what the named code does")
         if outcome == "not_satisfied" and not value["contradictory"]:
             value["gaps"].append("adverse proposal lacks resolving subject-bound contradiction evidence")
         if outcome != "cannot_verify" and not has_accepted_primary:
@@ -2386,6 +2520,7 @@ def _merge_reviews(reviews: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "row_status": {row_id: _merge_status(items) for row_id, items in statuses.items()},
         "row_gaps": {row_id: sorted(items) for row_id, items in row_gaps.items()},
         "answered_by": _merge_answered_by(reviews),
+        "looked_up": [item for review in reviews for item in review.get("looked_up", ())],
         **({"reuse_basis": [item for review in reviews for item in review.get("reuse_basis", ())]}
            if status == "reused" else {}),
     }
@@ -2418,7 +2553,8 @@ def _readable(text: str, packages: Sequence[Mapping[str, Any]]) -> str:
 def gaps_before_review(row: Mapping[str, Any]) -> list[str]:
     """The gaps of an assessed row that stand whatever the review, which is still to run, will say."""
     waiting = {REVIEW_NOT_DISPATCHED}
-    if all(item.get("outcome") == "satisfied" for item in row.get("obligations", ())):
+    outcomes = {item.get("outcome") for item in row.get("obligations", ())}
+    if len(outcomes) < 2 and outcomes <= {"satisfied", NOT_APPLICABLE}:
         waiting.add(CONTROL_UNRESOLVED)
     return [gap for gap in row.get("gaps", ()) if gap not in waiting]
 
@@ -2508,7 +2644,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         worker = {"guidance": first_pass.get("guidance"), **worker,
                   "first_pass": {key: value for key, value in first_pass.items() if key != "attempts"},
                   "attempts": [*first_pass["attempts"], *worker["attempts"]]}
-    # A new request context with the original evidence, no worker answer or transcript.
+    # A new request context with the original evidence and the source the assessor looked up, but no worker
+    # answer or transcript.
     reviewer = empty
     left_out: Mapping[str, set[str]] = {}
     to_review: Sequence[Mapping[str, Any]] = []
@@ -2523,6 +2660,10 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             written = worker.get("answered_by", {})
             avoid = {name for package in items for item in package["proof_obligations"]
                      for name in (written.get(package["row_id"], {}).get(item["obligation_id"]) or {}).get("asked", ())}
+            items = with_looked_up(items, worker.get("looked_up", ()), resolver=resolver,
+                                   max_lines=settings.max_source_lines,
+                                   max_input_tokens=int(profile["max_input_tokens"]),
+                                   wire=str(profile.get("provider") or "").strip() == "copilot-sdk")
             reviews.append(investigate(
                 repository_root=repository_root, run_root=run_root, batch=batch, packages=items,
                 role="independent_reviewer", profile=profile, settings=settings, resolver=resolver, infer=infer,
@@ -2561,7 +2702,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                 "independently_assessed"
                 if reviewed and not shared and status == review_status and status != "cannot_verify"
                 else "dissent"
-                if reviewed and {status, review_status} == {"satisfied", "not_satisfied"}
+                if reviewed and status != review_status and "cannot_verify" not in {status, review_status}
                 else "unresolved"
                 if reviewed
                 else "pending"
@@ -2571,7 +2712,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                                       "worker": status, "reviewer": review_status,
                                       "worker_rationale": first.get("rationale"),
                                       "reviewer_rationale": second.get("rationale")})
-            if status == "satisfied" and disposition != "independently_assessed":
+            if status in {"satisfied", NOT_APPLICABLE} and disposition != "independently_assessed":
                 status = "cannot_verify"
             first.update({"disposition": disposition, "independent_assessment": second,
                           "final_outcome": status})
@@ -2585,8 +2726,9 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             if disposition == "dissent":
                 observations.extend(disputed_observations(package["row_id"], first))
         observations.extend(missing_reviewer_only(package["row_id"], assessed, observations))
-        status = ("not_satisfied" if "not_satisfied" in states else "satisfied"
-                  if states and all(item == "satisfied" for item in states) else "cannot_verify")
+        # A row with some questions that do not fit is neither satisfied nor not_applicable as a whole.
+        status = ("not_satisfied" if "not_satisfied" in states else states[0]
+                  if states and len(set(states)) == 1 else "cannot_verify")
         supported_items = [item for item in assessed if item["obligation"].get("supported")]
         has_verified_violation = (
             status == "not_satisfied"
@@ -2605,7 +2747,10 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             f"review not independent ({_scope_name(package)}): {model} both answered and reviewed {count} obligation(s)"
             for model, count in sorted(same_model.items()))
         if status == "cannot_verify":
-            gaps.append(CONTROL_UNRESOLVED)
+            if "cannot_verify" in states or not states:
+                gaps.append(CONTROL_UNRESOLVED)
+            else:
+                gaps.append(f"{states.count(NOT_APPLICABLE)} {SOME_NOT_APPLICABLE}")
         # A batch dispatched in parts (batching.plan_parts) reports each row's own status and budget gaps.
         row_completion = row_worker.get("row_status", {}).get(package["row_id"], row_worker["status"])
         for role, result in (("worker", row_worker), ("reviewer", row_reviewer)):
@@ -2617,7 +2762,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                     continue
             if role_status == ROUND_LIMIT:
                 gaps.append(f"{role}: {ROUND_LIMIT}, it still asked for source after "
-                            f"{settings.max_assessor_rounds} round(s) and gave no verdict")
+                            f"{_round_limit(settings, 'control_assessor')} round(s) and gave no verdict")
             elif role_status not in {"succeeded", "reused"}:
                 gaps.append(f"{role}: {role_status}"
                             + _lost_to_budget(package, role, role_status, answered_ids - unreviewed, reviewed_ids))
@@ -2625,7 +2770,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         results.append({
             "row_id": package["row_id"], "package_id": package["package_id"],
             "status": status, "execution_completion": row_completion,
-            "verification_status": verification, "coverage_completeness": "partial"
+            "verification_status": verification, "coverage_completeness": NOT_APPLICABLE
+            if status == NOT_APPLICABLE else "partial"
             if not states or any(state == "cannot_verify" for state in states) else "scoped",
             "assessment_mode": "assessment", "obligations": assessed,
             "observations": observations, "disagreements": disagreements,
@@ -2651,8 +2797,9 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         "schema": "appsec-review/validator-batch-result/1", "batch_id": batch["batch_id"],
         "fingerprint": batch["fingerprint"], "terminal_state": "succeeded"
         if worker["status"] in {"succeeded", "reused"}
-        # A batch that only ran out of rounds did what it was asked to; its rows name the missing verdicts.
-        or worker["status"] == ROUND_LIMIT and all(
+        # Not failed, but some questions have no answer; the rows name them.
+        else "incomplete"
+        if worker["status"] == ROUND_LIMIT and all(
             status in {"succeeded", "reused", ROUND_LIMIT} for status in worker["row_status"].values())
         else "failed"
         if worker["proposal"] is not None or any(item.get("dispatched") for item in worker["attempts"])

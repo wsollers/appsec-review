@@ -502,6 +502,8 @@ def test_a_component_satisfies_its_controls_only_when_every_result_says_so() -> 
     mixed = _claims(satisfied, {"assessment_mode": "independent", "control_status": "not_assessed"})
     assert mixed["declared_state"] == "unverified"
     assert "1 of 2 control results" in mixed["statement"] and "is not shown to satisfy" in mixed["statement"]
+    unfit = _claims(satisfied, {"assessment_mode": "independent", "control_status": "not_applicable"})
+    assert unfit["declared_state"] == "unverified" and "1 not_applicable" in unfit["statement"]
 
 
 def test_symbols_beyond_one_batch_give_the_facts_of_a_single_read() -> None:
