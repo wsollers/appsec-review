@@ -50332,7 +50332,7 @@
     "src/appsec_review/threat_model/lanes/__init__.py": "5f80dae69f37fe5c9dabea73255be258e89a443c22087ddf15ab96bcb6c8904f",
     "src/appsec_review/threat_model/lanes/declarations.py": "22bd1a1e10ebae1179e190265580ce7326810b158bf34c34d2097a6a42602d17",
     "src/appsec_review/threat_model/lanes/interactions.py": "a2e0fa7abbe12816527e26cf3fd3053e717281a27b0562835d1ede5f16cb49b4",
-    "src/appsec_review/threat_model/lanes/structure.py": "fe3c9d54a0de37e9c40cd164f33b15539c669fd50461fc18ea1235e686d5a72b",
+    "src/appsec_review/threat_model/lanes/structure.py": "e1997b43878d4c40c371145b1a0dbcba126b2e12d84add31d0f6fc96dfc05a1e",
     "src/appsec_review/threat_model/layout.py": "67b199a163c2e9210539d566f6e98fe250d541fdff0de13eb876cd2c62788645",
     "src/appsec_review/threat_model/otm.py": "3d5c769a9ba27f44416e10fe0653d8bd3a6476f57df707a2541fae56e2a736fd",
     "src/appsec_review/threat_model/pieces.py": "bb7f7a3b26652a89cae4bf3b99636b9bb5bd1411da7393497b4e4bec14c24770",

@@ -416,7 +416,9 @@ symbol for an entry point), never of content hashes or ordinals.
 How elements are established:
 
 - A **process** is a built executable, or a declared executable build point when nothing was
-  built. Libraries fold into the processes they link into (`LINKS_INTO`); a library with no
+  built. A built program that no other evidence gives sources takes the source list of the MSBuild
+  project of its name, if there is only one such list; the code of its libraries stays with every
+  program of the build until link evidence says more. Libraries fold into the processes they link into (`LINKS_INTO`); a library with no
   established link is listed as a component of an `unknown` of kind `runtime_role_unknown`.
   Deployment services become processes with `basis: declared`, joined to a built artifact only
   when the descriptor names it.

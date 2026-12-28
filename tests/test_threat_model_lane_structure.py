@@ -412,3 +412,41 @@ def test_an_unusable_capture_is_a_named_gap_with_its_reason() -> None:
     (gap,) = [item for item in structure(view, Limits()).gaps if item["scope_id"] == "structure.captured_builds"]
     assert gap["code"] == GapCode.PROVENANCE_UNAVAILABLE.value
     assert "build script_server" in gap["reason"] and "no CodeQL scope read the sources" in gap["reason"]
+
+
+def _msbuild(unit: str, **projects: tuple[str, ...]) -> EvidenceRecord:
+    made = _unit(*(_point(name, "project", *sources) for name, sources in projects.items()), unit=unit)
+    return replace(made, payload={**made.payload, "build_system": "msbuild"})
+
+
+def _captured_programs(*units: EvidenceRecord) -> dict[str, Fact]:
+    view = FakeEvidenceView().add(*units, *(
+        _artifact(f"out/{name}.exe", unit="script_build") for name in ("Client", "Server")))
+    view.add_captured_build(_capture(
+        "script_build", "scope-cpp", "client/main.cpp", "server/main.cpp", "engine/net.cpp", "other/x.cpp"))
+    return {fact.name: fact for fact in _facts(structure(view, Limits()), FactKind.PROCESS)}
+
+
+def test_built_programs_take_the_sources_of_the_msbuild_project_of_their_name() -> None:
+    programs = _captured_programs(_msbuild(
+        "msbuild-1", client=("client/main.cpp",), server=("server/main.cpp",), engine=("engine/net.cpp",)))
+    client, server = programs["Client"].attributes, programs["Server"].attributes
+    assert client["source_paths"] == ("client/main.cpp",) and server["source_paths"] == ("server/main.cpp",)
+    # Which program links the library is not known, so its file stays with the whole build.
+    assert client["unit_source_paths"] == ("client/main.cpp", "engine/net.cpp", "other/x.cpp")
+    assert server["unit_source_paths"] == ("engine/net.cpp", "other/x.cpp", "server/main.cpp")
+    assert "structure.project_sources" in {ref.rule for ref in programs["Client"].evidence}
+
+
+def test_projects_of_one_name_with_different_files_prove_nothing() -> None:
+    programs = _captured_programs(_msbuild("msbuild-1", Client=("client/main.cpp",)),
+                                  _msbuild("msbuild-2", Client=("server/main.cpp",)))
+    assert programs["Client"].attributes["source_paths"] == ()
+    assert len(programs["Client"].attributes["unit_source_paths"]) == 4
+
+
+def test_a_project_list_cut_by_the_index_does_not_rule_out_other_files() -> None:
+    many = tuple(f"client/f{index:03}.cpp" for index in range(500))
+    programs = _captured_programs(_msbuild("msbuild-1", Client=many, Server=("server/main.cpp",)))
+    assert "server/main.cpp" in programs["Client"].attributes["unit_source_paths"]
+    assert "client/main.cpp" in programs["Server"].attributes["unit_source_paths"], "no project lists it"
