@@ -120,7 +120,7 @@ from appsec_review.owasp_workbench.engine import (
     review_batches,
 )
 from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_inputs
-from appsec_review.owasp_workbench.observations import DISPUTED, REVIEWER_ONLY
+from appsec_review.owasp_workbench.observations import DISPUTED, NOT_APPLICABLE, REVIEWER_ONLY
 from appsec_review.owasp_workbench.control_groups import leave_out
 from appsec_review.owasp_workbench.repeats import ask_once, is_repeat, record_repeats
 from appsec_review.owasp_workbench.versions import implemented_parser_versions
@@ -2591,6 +2591,9 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "reused_rows": sum(row["execution_completion"] == "reused" for row in results),
             "assessed_rows": sum(row["assessment_mode"] == "assessment" and row["control_status"] in {
                 "satisfied", "not_satisfied"} for row in results),
+            "not_applicable_rows": sum(row["control_status"] == NOT_APPLICABLE for row in results),
+            "questions_that_do_not_apply": sum(
+                item.get("final_outcome") == NOT_APPLICABLE for row in results for item in row.get("obligations", ())),
             "independent_review_attempted_rows": sum(row["reviewer_attempt_count"] > 0 for row in results),
             "independently_reviewed_rows": sum(row["verification_status"] in {
                 "independently_assessed", "dissent"} for row in results),

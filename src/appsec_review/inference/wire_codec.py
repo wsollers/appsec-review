@@ -1072,7 +1072,7 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
         if "citation" in contract:
             contract["citation"] = (
                 "Cite short evidence labels ONLY from each obligation's decisive_evidence_ids "
-                '(for example ["E1"]) in supporting (for "satisfied") or contradictory (for "not_satisfied"); '
+                '(for example ["E1"]) in supporting (for "satisfied" or "not_applicable") or contradictory (for "not_satisfied"); '
                 'for "cannot_verify", keep supporting=[] and contradictory=[]. '
                 "Do NOT copy excerpt text or hashes ? Python reconstitutes full typed references automatically."
             )
@@ -1084,7 +1084,7 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
                     "row_id": "R1",
                     "obligations": [{
                         "obligation_id": "O1",
-                        "outcome": "satisfied|not_satisfied|cannot_verify",
+                        "outcome": "satisfied|not_satisfied|not_applicable|cannot_verify",
                         "rationale": "concise 1-2 sentence finding (<=300 chars) grounded in decisive_evidence_ids",
                         "supporting": ["E1"],
                         "contradictory": [],
@@ -1108,9 +1108,9 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
         "required_obligation_ids (O1..Om) exactly once. "
         '2) If an obligation lists allowed_outcomes=["cannot_verify"] or has empty decisive_evidence_ids, '
         'its outcome MUST be "cannot_verify" with supporting=[] and contradictory=[] '
-        '(do NOT claim "satisfied" or "not_satisfied" on incomplete, clipped, redacted, ambiguous, '
+        '(do NOT claim "satisfied", "not_satisfied" or "not_applicable" on incomplete, clipped, redacted, ambiguous, '
         "or unresolved-external-policy evidence). "
-        '3) For "satisfied" or "not_satisfied", cite ONLY IDs from that obligation\'s decisive_evidence_ids '
+        '3) For "satisfied", "not_satisfied" or "not_applicable", cite ONLY IDs from that obligation\'s decisive_evidence_ids '
         "(and include at least one ID from primary_evidence_ids when listed), keeping assumptions=[] and "
         "evidence_requests=[]. "
         "4) Keep each rationale concise (1-2 sentences, <= 300 chars) so multi-obligation rows finish "

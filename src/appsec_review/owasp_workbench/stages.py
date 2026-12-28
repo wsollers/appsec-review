@@ -7,6 +7,7 @@ from enum import StrEnum
 from typing import Any
 
 from appsec_review.config.owasp import OwaspSettings
+from .observations import NOT_APPLICABLE, NOT_APPLICABLE_RULE
 from .standards import digest
 
 
@@ -14,7 +15,7 @@ STAGE_SCHEMA = "appsec-review/owasp-review-stage/1"
 REBINDABLE_FIELDS = frozenset({
     "publication", "retrieval_manifest", "package_id", "evidence_id", "evidence_ids", "guidance", "guidance_by_role",
 })
-_REQUIRED_CITATIONS = {"satisfied": "supporting", "not_satisfied": "contradictory"}
+_REQUIRED_CITATIONS = {"satisfied": "supporting", "not_satisfied": "contradictory", NOT_APPLICABLE: "supporting"}
 CONCLUSION_CITATION_RULE = (
     "Copy complete typed references only from the evidence assessed for this obligation. "
     + " ".join(f"{outcome} requires a non-empty {field} array." for outcome, field in _REQUIRED_CITATIONS.items())
@@ -42,7 +43,7 @@ _PRODUCTS = {
         "requests": [{"source_identity": "an allowed expansion identity", "locator": None}],
     },
     Stage.ASSESS: {"assessments": {"<row_id>": {"<supported obligation_id>": {
-        "outcome": "satisfied|not_satisfied|cannot_verify", "basis": "One observable fact or specific evidence gap.",
+        "outcome": "satisfied|not_satisfied|not_applicable|cannot_verify", "basis": "One observable fact or specific evidence gap.",
         "evidence_ids": ["ID of a supplied or gathered record for this row"]}}}},
 }
 
@@ -75,6 +76,7 @@ def stage_contract(stage: Stage, expected: Mapping[str, list[str]], settings: Ow
     if stage is Stage.ASSESS:
         contract["citation_rule"] = ("Use only evidence_ids for this row in the gather_evidence work product. "
                                      "A decisive assessment needs evidence. Missing evidence is cannot_verify.")
+        contract["not_applicable"] = NOT_APPLICABLE_RULE
     return contract
 
 
@@ -129,7 +131,7 @@ class StagedReview:
                         or any(not isinstance(i, str) or i not in self.references[rid] for i in ids)
                         or len(set(ids)) != len(ids)):
                     raise ValueError("OWASP assessment must name gathered evidence IDs for this row")
-                if item["outcome"] not in ("satisfied", "not_satisfied", "cannot_verify") or (
+                if item["outcome"] not in (*_REQUIRED_CITATIONS, "cannot_verify") or (
                         item["outcome"] != "cannot_verify" and not ids):
                     raise ValueError("OWASP decisive assessment requires gathered evidence")
 

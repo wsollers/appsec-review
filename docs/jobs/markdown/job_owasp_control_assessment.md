@@ -395,8 +395,8 @@ In the direct flow the assessor gets `max_assessor_rounds` rounds per part (2 by
 more turn that asks for the verdicts; if that fails too, the part ends as `round_limit`, its rows stay
 `cannot_verify` with a named gap and the batch ends as `incomplete`.
 Both staged roles use `settings.max_text_chars` for questions, criteria and assessment bases.
-Conclusions must cite assessed references in `supporting` for `satisfied` and
-`contradictory` for `not_satisfied`, or narrow to `cannot_verify`. A malformed turn
+Conclusions must cite assessed references in `supporting` for `satisfied` and `not_applicable` (the question does
+not fit the code it names) and `contradictory` for `not_satisfied`, or narrow to `cannot_verify`. A malformed turn
 retries the same stage; the published workbench's `telemetry[].attempts` counts individual
 attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
@@ -415,7 +415,7 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
    and only those that need an independent review. Every `satisfied` or `not_satisfied` answer is reviewed;
    of the obligations without a verdict, only the share `cannot_verify_review_share` (0 by default) is. The
    others stay `cannot_verify`, and `coverage.unreviewed_cannot_verify_obligations` counts them.
-2. Resolve and validate both sets of proof obligations. A satisfied proposal requires agreeing
+2. Resolve and validate both sets of proof obligations. A `satisfied` or `not_applicable` proposal requires agreeing
    independent assessment; otherwise downgrade it to `cannot_verify`.
 3. Preserve disagreements and adverse hypotheses separately. Observation state is provisional/
    awaiting verification, not an inference-review confirmed finding. Retain worker/reviewer

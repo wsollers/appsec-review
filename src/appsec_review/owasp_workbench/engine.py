@@ -36,7 +36,7 @@ APPLICABILITY_OUTCOMES = {
     "applicable", "not_applicable", "conditional", "cannot_determine",
     "unsupported_missing_evidence",
 }
-RESULT_STATUSES = {"satisfied", "not_satisfied", "cannot_verify", "not_assessed"}
+RESULT_STATUSES = {"satisfied", "not_satisfied", "not_applicable", "cannot_verify", "not_assessed"}
 def _hash(value: Any) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
 

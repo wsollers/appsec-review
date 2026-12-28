@@ -79,13 +79,16 @@ from .stages import (
     CONCLUSION_CITATION_RULE, REBINDABLE_FIELDS, STAGE_SCHEMA, Stage, StagedReview, obligation_scope,
     question_view, reference_identity, stage_contract,
 )
-from .observations import disputed_observations, missing_reviewer_only, obligation_observations
+from .observations import NOT_APPLICABLE, NOT_APPLICABLE_RULE, disputed_observations, missing_reviewer_only, obligation_observations
 from .standards import digest
 
 
 TURN_SCHEMA = "appsec-review/owasp-assessment-turn/1"
-OUTCOMES = {"satisfied", "not_satisfied", "cannot_verify"}
+OUTCOMES = {"satisfied", "not_satisfied", NOT_APPLICABLE, "cannot_verify"}
 RESULT_RULE = "owasp-assessment-acceptance/5"
+# What the model is told and may answer. Not a declared parser version: a restart of the same run may change it, and
+# the saved answers to the earlier text are then not used again.
+ANSWER_RULE = "owasp-answer-contract/2"
 DEFAULT_MIN_REQUESTS_PER_TURN = 1
 DEFAULT_MAX_REQUESTS_PER_TURN = 24
 DEFAULT_MAX_TEXT_CHARS = 8000
@@ -124,6 +127,7 @@ def _round_limit(settings: OwaspSettings, role: str) -> int:
     if settings.review_flow is ReviewFlow.DIRECT and role == "control_assessor":
         return min(settings.max_turns, settings.max_assessor_rounds)
     return settings.max_turns
+SOME_NOT_APPLICABLE = "question(s) do not apply to the code they name; the row is not counted as satisfied"
 CONTROL_UNRESOLVED = "material obligations remain unresolved; no safe/unsafe conclusion"
 MAX_PART_WORKERS = 4
 DYNAMIC_POOL_MAX_WORKERS = 10
@@ -530,11 +534,12 @@ _CONTRACT = {
         "action": "final",
         "results": [{"row_id": "supplied row id", "obligations": [{
             "obligation_id": "supplied supported obligation id", "subject_id": "supplied subject id",
-            "outcome": "satisfied|not_satisfied|cannot_verify", "rationale": "concise reasoning",
+            "outcome": "satisfied|not_satisfied|not_applicable|cannot_verify", "rationale": "concise reasoning",
             "supporting": [], "contradictory": [], "assumptions": [], "evidence_requests": [],
             "hypotheses": [], "limitations": [],
         }]}],
     },
+    "not_applicable": NOT_APPLICABLE_RULE,
     "citation": "Copy a complete typed reference from accepted evidence or expansion.",
     "hypothesis": {"mechanism": "concrete potential failure mechanism",
                    "severity": "unknown|info|low|medium|high|critical", "ship_blocking": False},
@@ -579,6 +584,7 @@ def _receipt_key(
         "guidance": guidance["bundle_sha256"],
         "model_policy": dict(profile),
         "rules": RESULT_RULE,
+        "answer_rule": ANSWER_RULE,
         # These only choose the questions and the model, which the packages and the model policy already say.
         "limits": {key: value for key, value in asdict(settings).items()
                    if key not in {"first_pass_profile", "control_groups"}},
@@ -2310,7 +2316,7 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                 check["reason"] = f"{type(exc).__name__}: {exc}"
                 second_pass_gaps.append(check["reason"])
         outcome = item["outcome"]
-        primary_relation = "supporting" if outcome == "satisfied" else "contradictory"
+        primary_relation = "contradictory" if outcome == "not_satisfied" else "supporting"
         has_accepted_primary = any(
             relation == primary_relation and check["subject_binding"] and check.get("reason") is None
             for relation, _, check in resolved_citations
@@ -2331,10 +2337,12 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
             else:
                 value["gaps"].append(reason)
         value["gaps"].extend(second_pass_gaps)
-        if outcome in {"satisfied", "not_satisfied"} and (item["assumptions"] or item["evidence_requests"]):
+        if outcome != "cannot_verify" and (item["assumptions"] or item["evidence_requests"]):
             value["gaps"].append("material prerequisites remain assumed or requested, not established")
         if outcome == "satisfied" and (not value["supporting"] or value["contradictory"]):
             value["gaps"].append("satisfied proposal has unresolved material proof requirements")
+        if outcome == NOT_APPLICABLE and (not value["supporting"] or value["contradictory"]):
+            value["gaps"].append("not_applicable proposal lacks uncontested evidence of what the named code does")
         if outcome == "not_satisfied" and not value["contradictory"]:
             value["gaps"].append("adverse proposal lacks resolving subject-bound contradiction evidence")
         if outcome != "cannot_verify" and not has_accepted_primary:
@@ -2465,7 +2473,8 @@ def _readable(text: str, packages: Sequence[Mapping[str, Any]]) -> str:
 def gaps_before_review(row: Mapping[str, Any]) -> list[str]:
     """The gaps of an assessed row that stand whatever the review, which is still to run, will say."""
     waiting = {REVIEW_NOT_DISPATCHED}
-    if all(item.get("outcome") == "satisfied" for item in row.get("obligations", ())):
+    outcomes = {item.get("outcome") for item in row.get("obligations", ())}
+    if len(outcomes) < 2 and outcomes <= {"satisfied", NOT_APPLICABLE}:
         waiting.add(CONTROL_UNRESOLVED)
     return [gap for gap in row.get("gaps", ()) if gap not in waiting]
 
@@ -2608,7 +2617,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                 "independently_assessed"
                 if reviewed and not shared and status == review_status and status != "cannot_verify"
                 else "dissent"
-                if reviewed and {status, review_status} == {"satisfied", "not_satisfied"}
+                if reviewed and status != review_status and "cannot_verify" not in {status, review_status}
                 else "unresolved"
                 if reviewed
                 else "pending"
@@ -2618,7 +2627,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                                       "worker": status, "reviewer": review_status,
                                       "worker_rationale": first.get("rationale"),
                                       "reviewer_rationale": second.get("rationale")})
-            if status == "satisfied" and disposition != "independently_assessed":
+            if status in {"satisfied", NOT_APPLICABLE} and disposition != "independently_assessed":
                 status = "cannot_verify"
             first.update({"disposition": disposition, "independent_assessment": second,
                           "final_outcome": status})
@@ -2632,8 +2641,9 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             if disposition == "dissent":
                 observations.extend(disputed_observations(package["row_id"], first))
         observations.extend(missing_reviewer_only(package["row_id"], assessed, observations))
-        status = ("not_satisfied" if "not_satisfied" in states else "satisfied"
-                  if states and all(item == "satisfied" for item in states) else "cannot_verify")
+        # A row with some questions that do not fit is neither satisfied nor not_applicable as a whole.
+        status = ("not_satisfied" if "not_satisfied" in states else states[0]
+                  if states and len(set(states)) == 1 else "cannot_verify")
         supported_items = [item for item in assessed if item["obligation"].get("supported")]
         has_verified_violation = (
             status == "not_satisfied"
@@ -2652,7 +2662,10 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             f"review not independent ({_scope_name(package)}): {model} both answered and reviewed {count} obligation(s)"
             for model, count in sorted(same_model.items()))
         if status == "cannot_verify":
-            gaps.append(CONTROL_UNRESOLVED)
+            if "cannot_verify" in states or not states:
+                gaps.append(CONTROL_UNRESOLVED)
+            else:
+                gaps.append(f"{states.count(NOT_APPLICABLE)} {SOME_NOT_APPLICABLE}")
         # A batch dispatched in parts (batching.plan_parts) reports each row's own status and budget gaps.
         row_completion = row_worker.get("row_status", {}).get(package["row_id"], row_worker["status"])
         for role, result in (("worker", row_worker), ("reviewer", row_reviewer)):
@@ -2672,7 +2685,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         results.append({
             "row_id": package["row_id"], "package_id": package["package_id"],
             "status": status, "execution_completion": row_completion,
-            "verification_status": verification, "coverage_completeness": "partial"
+            "verification_status": verification, "coverage_completeness": NOT_APPLICABLE
+            if status == NOT_APPLICABLE else "partial"
             if not states or any(state == "cannot_verify" for state in states) else "scoped",
             "assessment_mode": "assessment", "obligations": assessed,
             "observations": observations, "disagreements": disagreements,

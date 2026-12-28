@@ -1753,8 +1753,11 @@ def _build_control_evidence_with_resolver(
         consume_named(context.run_root, path, namespace="owasp-shard", expected_sha256=shard["sha256"])
         for record in json.loads(path.read_text(encoding="utf-8")).get("records", ()):
             results.append((shard, record))
-    omitted = sum(not control_evidence_candidate(record) and record.get("applicability") != "not_applicable"
+    omitted = sum(not control_evidence_candidate(record)
+                  and "not_applicable" not in (record.get("applicability"), record.get("control_status"))
                   for _, record in results)
+    if do_not_apply := sum(record.get("control_status") == "not_applicable" for _, record in results):
+        derived.count("questions_do_not_apply", do_not_apply)
     results = [pair for pair in results if control_evidence_candidate(pair[1])]
     results.sort(key=lambda pair: (str(pair[1].get("component_id")), str(pair[1].get("control_identity"))))
     if omitted:

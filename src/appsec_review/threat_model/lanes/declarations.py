@@ -1240,7 +1240,8 @@ _SATISFIED = frozenset({"pass", "passed", "satisfied", "verified", "compliant", 
 def _count_results(records: Sequence[EvidenceRecord], results: dict[str, Counter[str]]) -> None:
     """Count each component's control results by status, leaving out controls that do not apply.
 
-    A result nobody assessed is ``not_assessed``.
+    A result nobody assessed is ``not_assessed``. An assessed control whose questions did not fit the code stays
+    counted, so that it never makes the component look verified.
     """
     for rec in records:
         payload = rec.payload
@@ -1250,7 +1251,9 @@ def _count_results(records: Sequence[EvidenceRecord], results: dict[str, Counter
         keys = (("control_status",) if "assessment_mode" in payload
                 else ("outcome", "status", "verdict", "result", "control_status"))
         status = next((found for key in keys if (found := _text(payload.get(key)))), "not_assessed")
-        if "not_applicable" not in {status.lower(), payload.get("applicability")}:
+        left_out = payload.get("applicability") == "not_applicable" or (
+            status.lower() == "not_applicable" and "assessment_mode" not in payload)
+        if not left_out:
             results.setdefault(component, Counter())[status.lower()] += 1
 
 

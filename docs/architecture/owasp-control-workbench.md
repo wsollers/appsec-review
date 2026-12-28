@@ -578,6 +578,14 @@ validation reason as a row gap rather than throwing away earlier batches in the 
   obligation is left out. `mechanisms` holds the
   failing rationale; `cwe_ids` stays empty unless the evidence or the control names one.
 - `satisfied` is scoped counterevidence, **not component safety**.
+- `not_applicable` as a control status says that every question of the row names code that the question does not fit,
+  for example a file-path question about a function that only removes an item from a list. It needs a cited reason on
+  the named code and the same answer from the independent reviewer; without either it is `cannot_verify`. A failed
+  answer of the reviewer gives a `disputed` lead with `dispute.reason` `assessor_not_applicable`. It is not a pass, not
+  a failure and no evidence of a defect: a row where some questions do not apply and the others are satisfied stays
+  `cannot_verify` with a gap that says so. `coverage.not_applicable_rows` and `coverage.questions_that_do_not_apply`
+  count it apart from `assessed_rows`. The index does not project such a row as control evidence. This status is
+  about the code; the row's `applicability` is about the component.
 - Unsupported/`not_assessed`, failed work and `cannot_verify` are unresolved coverage, not control
   failures or clean results.
 - Even High/Critical or ship-blocking hypotheses remain provisional or awaiting independent
