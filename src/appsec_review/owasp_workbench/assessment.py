@@ -2084,15 +2084,15 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             given: dict[int, list[tuple[Mapping[str, Any], str]]] = {}
             for owner, answer, state in zip(owners, reads.answers, reads.states, strict=True):
                 given.setdefault(owner, []).append((answer, state))
-            for number, record in enumerate(reads_done):
-                if focused and number in focused.files:
+            for position, record in enumerate(reads_done):
+                if focused and position in focused.files:
                     # The first entry is the note about the file; the chosen lines follow.
-                    pieces = [answer["reference"]["locator"]["lines"] for answer, _ in given[number]
+                    pieces = [answer["reference"]["locator"]["lines"] for answer, _ in given[position]
                               if "reference" in answer]
                     record.update(truncated=True, returned="chosen_lines", chosen_lines=pieces)
-                    left_out += not pieces and len(given[number]) > 1
+                    left_out += not pieces and len(given[position]) > 1
                     continue
-                (answer, state), = given[number]
+                (answer, state), = given[position]
                 if state == SHORTENED:
                     record.update(truncated=True, returned=state,
                                   returned_lines=answer["reference"]["locator"]["lines"])
