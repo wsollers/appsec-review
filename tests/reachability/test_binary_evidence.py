@@ -122,7 +122,8 @@ def no_other_callers(function, references=(), inlined_at=(), **changes):
 
 
 def not_in_binary(function, inlined_at=None):
-    return {"kind": "not_in_binary", "function": key(function), "inlined_at": inlined_at, "basis": "no symbol"}
+    return {"kind": "not_in_binary", "function": key(function), "basis": "no symbol",
+            "inlined_at": None if inlined_at is None else [key(name) for name in inlined_at]}
 
 
 # ---- a gap about the callers of a function
@@ -172,6 +173,22 @@ def test_every_binary_of_the_build_must_say_so(program):
     found = program.load(second, first, binaries=(ONE, TWO))
     assert (found["gaps_lifted"], len(program.ask("lonely")["lonely"]["builds"][0]["callers_known_from"])) == (1, 2)
     assert program.results("lonely") == ["not_reachable"]
+
+
+def test_an_inlined_copy_of_a_function_without_own_code_is_a_possible_call(program):
+    """Both rows can be about one function, and the copy runs wherever only one of them has it."""
+    found = program.load((ONE, [not_in_binary("helper", ["parse"])]))
+    assert (found["edges_added"], program.results("helper")) == (1, ["unknown"])
+    [step] = program.ask("helper")["helper"]["builds"][0]["path"][-1:]
+    assert (step["edge"], step["via"]) == ("binary_call", f"bin/1 sha256 {ONE} (reader 4), inlined copy: no symbol")
+
+
+@pytest.mark.parametrize(("copies", "lifted"), [
+    (["parse"], False), (["setup", "nobody"], False), (["setup"], True), (None, True)], ids=("other", "unknown", "same", "not-known"))
+def test_two_rows_with_different_inlined_copies_keep_the_gap(program, copies, lifted):
+    found = program.load((ONE, [no_other_callers("lonely", inlined_at=["setup"]), not_in_binary("lonely", copies)]))
+    kept = {} if lifted else {"inlined_copies_differ": 1}
+    assert (found["gaps_lifted"], found["gaps_kept"], found["disagreements"]) == (int(lifted), kept, kept)
 
 
 def test_a_source_call_that_the_binary_lacks_keeps_the_gap(program):

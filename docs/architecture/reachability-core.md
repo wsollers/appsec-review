@@ -474,7 +474,7 @@ Every field is required, and no other field is allowed.
 | `target_set` | a list that several `call_targets` rows share. It must come before them. `set` is a text or a whole number. |
 | `call_targets` | the functions that calls through a pointer or virtual calls at this caller, `path` and `line` may run: `targets`, or `target_set` with the name of a set |
 | `no_other_callers` | `references`: every function in the binary that calls this function or takes its address. `without_key`: how many references belong to no function with a key, such as one in a table or a vtable. `image_gaps`: how many parts of the binary couldn't be read. `inlined_at`: the functions that hold a copy of its code, `null` if that isn't known |
-| `not_in_binary` | the binary has no code of its own for this function. It is recorded and changes no answer. |
+| `not_in_binary` | the binary has no code of its own for this function. The functions in `inlined_at` hold a copy of it, so they become possible callers. The row closes and lifts nothing. |
 | `end`, the last line | how many rows are between the header and this one, so that a file that was cut off is noticed |
 
 `complete: true` says that the list has every function that *any* call through a pointer on that line of that caller can run,
@@ -534,6 +534,7 @@ It counts the rest and goes on with less:
 | `without_key`, `image_gaps` | the number isn't 0 |
 | `unknown_reference`, `inlined_copies_unknown` | a key isn't in the export; `inlined_at` is `null` |
 | `binaries_not_listed`, `binary_without_row` | see above |
+| `inlined_copies_differ` | a `not_in_binary` row of the same file has other functions in `inlined_at`. This is a disagreement. |
 | `source_call_not_referenced` | the export has a call to the function that no binary refers to. This is a disagreement. A call that the optimizer removed looks the same, so the gap stays then too. |
 | `target_without_reference` | a `call_targets` row lists the function as a target, but nothing refers to it. This is a disagreement. |
 

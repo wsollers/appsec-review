@@ -47,10 +47,10 @@ CREATE TABLE places(caller INTEGER, file INTEGER, line INTEGER, source INTEGER, 
   PRIMARY KEY(caller, file, line, source, list, state, via)) WITHOUT ROWID;
 CREATE TABLE set_calls(caller INTEGER, list BLOB, file INTEGER, line INTEGER, via INTEGER,
   PRIMARY KEY(caller, list, file, line, via)) WITHOUT ROWID;
-CREATE TABLE callers(function INTEGER, source INTEGER, rows INTEGER, state INTEGER, others INTEGER, via INTEGER,
+CREATE TABLE callers(function INTEGER, source INTEGER, rows INTEGER, state INTEGER, others INTEGER, inlined BLOB, via INTEGER,
   PRIMARY KEY(function, source)) WITHOUT ROWID;
-CREATE TABLE absent(function INTEGER, inlined_known INTEGER, inlined BLOB, via INTEGER,
-  PRIMARY KEY(function, inlined_known, inlined, via)) WITHOUT ROWID;
+CREATE TABLE absent(function INTEGER, source INTEGER, copies INTEGER, inlined BLOB, via INTEGER,
+  PRIMARY KEY(function, source, copies, inlined, via)) WITHOUT ROWID;
 CREATE TABLE open(caller INTEGER, file INTEGER, line INTEGER, key TEXT, calls INTEGER, kind TEXT,
   PRIMARY KEY(caller, file, line)) WITHOUT ROWID;
 CREATE TABLE closing(caller INTEGER, file INTEGER, line INTEGER, list BLOB, reason TEXT, PRIMARY KEY(caller, file, line)) WITHOUT ROWID;
@@ -286,19 +286,20 @@ class Evidence:
         self._calls(inlined or (), (function,), 0, 0, copies)
         state = 1 if without_key else 2 if image_gaps else 3 if missing or unknown else 4 if inlined is None else 0
         others = len({*references, *(inlined or ())} - {function})
-        self._stage.execute("INSERT INTO callers VALUES(?,?,1,?,?,?) ON CONFLICT DO UPDATE SET rows=rows+1",
-                            (function, self._source, state, others, via))
+        self._stage.execute("INSERT INTO callers VALUES(?,?,1,?,?,?,?) ON CONFLICT DO UPDATE SET rows=rows+1",
+                            (function, self._source, state, others, inlined.tobytes() if inlined is not None else None, via))
 
     def _not_in_binary(self, row: dict[str, Any]) -> None:
-        via = self._via("not in the binary", row["basis"])
+        via, copies = self._via("not in the binary", row["basis"]), self._via("inlined copy", row["basis"])
         inlined, unknown = self._inlined(row["inlined_at"])
         function = self._id(row["function"])
         if function is None:
             self._ignored["unknown_function"] += 1
             return
         self._used["not_in_binary"] += 1
-        known = inlined is not None and not unknown
-        self._put("absent", function, int(known), inlined.tobytes() if inlined is not None and known else b"", via)
+        self._calls(inlined or (), (function,), 0, 0, copies)
+        known = 0 if inlined is None else -1 if unknown else 1          # -1: also in a function that the export doesn't have
+        self._put("absent", function, self._source, known, inlined.tobytes() if inlined is not None and known > 0 else b"", via)
 
     def _inlined(self, keys: Any) -> tuple[array[int] | None, int]:
         return (None, 0) if keys is None else self._find(keys, "inlined_at")
@@ -425,7 +426,7 @@ class Evidence:
             "ORDER BY c,target,p,line,kind,arguments,v"))
         store.executemany("INSERT INTO not_in_binary VALUES(?,?,?)", (
             (function, _final(inlined, ids) if known else None, via) for function, known, inlined, via in stage.execute(
-                "SELECT final(function) f,inlined_known,inlined,final_via(via) v FROM absent ORDER BY f,v,inlined_known,inlined")))
+                "SELECT DISTINCT final(function) f,copies>0 k,inlined,final_via(via) v FROM absent ORDER BY f,v,k,inlined")))
         return self._totals(store, compared, *self._lift(store, ids, vias, compared.doubted))
 
     def _lift(self, store: sqlite3.Connection, ids: array[int], vias: array[int], doubted: bytearray) -> tuple[int, dict[str, int], int]:
@@ -434,12 +435,15 @@ class Evidence:
         kept: Counter[str] = Counter()
         lifted = without = 0
         for staged, found in groupby(self._stage.execute(
-                "SELECT function,source,rows,state,others,via FROM callers ORDER BY function,source"), key=itemgetter(0)):
+                "SELECT function,source,rows,state,others,via,EXISTS(SELECT 1 FROM absent a WHERE a.function=c.function "
+                "AND a.source=c.source AND (a.copies<0 OR a.copies>0 AND a.inlined<>c.inlined)) "
+                "FROM callers c ORDER BY function,source"), key=itemgetter(0)):
             rows, function = list(found), ids[staged]
             reason = "listed_twice" if any(row[2] > 1 for row in rows) else _KEPT[min((row[3] for row in rows if row[3]), default=0)]
             if not reason:
                 # The export's own calls stay, so this only says that something about the evidence is wrong.
-                disagreement = ("source_call_not_referenced" if doubted[function] else
+                disagreement = ("inlined_copies_differ" if any(row[6] for row in rows) else
+                                "source_call_not_referenced" if doubted[function] else
                                 "target_without_reference" if self._target[staged] and not any(row[4] for row in rows) else "")
                 if disagreement:
                     self._disagreements[disagreement] += 1
