@@ -111,6 +111,21 @@ def missing(role, text, question):
 
 
 @pytest.mark.parametrize("flow", FLOWS)
+def test_both_steps_get_the_called_functions_once_and_the_names_of_the_readable_files(steps, flow):
+    model = Model(undecided)
+    steps(flow, model)
+    for role in ("control_assessor", "independent_reviewer"):
+        sent = [wire for wire in model.of(role) if wire.task_input.get("review_stage") != "consider"]
+        assert len(sent) == (1 if flow is ReviewFlow.DIRECT else 3)
+        for wire in sent:
+            for function in ("check_line", "write_log"):
+                assert [f"void {function}" in text for text in excerpts(wire)].count(True) == 1
+            listed = wire.task_input["expansion_paths"]
+            readable = {listed[name] for name in wire.task_input["packages"][0]["expansion_identities"]}
+            assert {"src/run.h", "src/parts.cpp"} <= readable
+
+
+@pytest.mark.parametrize("flow", FLOWS)
 def test_each_step_reads_what_its_answer_calls_missing_once_also_after_its_last_turn(steps, flow):
     model = Model(missing)
     first, second = steps(flow, model, max_turns=1 if flow is ReviewFlow.DIRECT else 4)
@@ -174,3 +189,14 @@ def test_the_last_turn_takes_only_verdicts_and_asks_for_them_once_more(steps, fl
     else:
         assert first["worker"]["status"] == assessment.ROUND_LIMIT and first["terminal_state"] == "incomplete"
         assert not model.of("independent_reviewer") and result["terminal_state"] == "incomplete"
+
+
+@pytest.mark.parametrize("reviewer, status", [(NA, NA), ("cannot_verify", "cannot_verify")])
+@pytest.mark.parametrize("flow", FLOWS)
+def test_does_not_apply_counts_only_when_the_review_step_says_so_too(steps, flow, reviewer, status):
+    model = Model(lambda role, text, question: (
+        NA if role == "control_assessor" else reviewer, "The function only forwards its argument."))
+    first, result = steps(flow, model)
+    row, = result["results"]
+    assert first["results"][0]["status"] == "cannot_verify" and row["status"] == status
+    assert not row["observations"] and not row["lead_eligible"]
