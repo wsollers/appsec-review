@@ -395,6 +395,22 @@ def test_a_pragma_inside_the_function_exports_that_function(tmp_path):
     assert case.rows("roots")[1][1:] == ["export", "src/parse.cpp", 21]
 
 
+def test_a_constructor_that_calls_nothing_may_run_without_a_recorded_call(tmp_path):
+    # "Item items[4];" with "Item() = default" leaves no call in the database.
+    quiet = ["Item::Item", "Item::~Item", "Item::operator=", "List<int>::List", "(lambda [] type at line 3, col. 5)::(unnamed constructor)",
+             "Less::operator()::Local::Local", "Wrap<&Less::operator()>::~Wrap"]
+    busy, plain = ["Pool::Pool", "Hook::Hook", "Window::Window"], ["Item::reset", "item", "Item::operator==", "Less::operator()::Local::size"]
+    keys = {name: f"k2|src/w.h:{10 * at}:3:{name}()" for at, name in enumerate([*quiet, *busy, *plain], 1)}
+    rows = {name: [key, name, *function(key)[2:]] for name, key in keys.items()}
+    case = Case(tmp_path, functions__functions=[function(MAIN), *rows.values()],
+                calls__calls=[call(keys["Pool::Pool"], keys["Item::reset"]), call(keys["Hook::Hook"], "", "unresolved_pointer")],
+                shapes__callbacks=[[keys["Window::Window"], keys["item"], "src/w.h", 4]])
+    states = case.states(*(f"src/w.h:{10 * at}" for at in range(1, len(keys) + 1)))
+    assert dict(zip(keys, states.values())) == {
+        **dict.fromkeys(quiet, ("unknown", "callers_not_recorded")), **dict.fromkeys([*busy, *plain], ("not_reachable",))}
+    assert case.gaps() == {("callers_not_recorded", "", f"{name}()") for name in quiet}
+
+
 def test_a_library_may_call_an_override_through_its_base_class(tmp_path):
     made, unmade = "k2|src/w.h:4:8:Window::paint()", "k2|src/w.h:9:8:Plugin::load()"
     case = Case(tmp_path, functions__functions=[function(MAIN), *(function(key, virtual=True) for key in (made, unmade))],
