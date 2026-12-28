@@ -520,6 +520,28 @@ def test_local_exclusions_raise_late_job_limits_as_a_same_run_change(tmp_path: P
             load_config(ROOT / "appsec-review.toml", exclusions=layer)
 
 
+def test_a_host_caps_the_owasp_batches_and_samples_the_lower_control_groups(tmp_path: Path) -> None:
+    layer = tmp_path / "owasp.toml"
+    section = "[jobs.job_owasp_control_assessment.settings"
+
+    def settings(text: str) -> dict:
+        layer.write_text(text, encoding="utf-8")
+        resolved = json.loads(load_config(ROOT / "appsec-review.toml", exclusions=layer).resolved_json)
+        return resolved["jobs"]["job_owasp_control_assessment"]["settings"]
+
+    shipped = json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
+    shipped = shipped["jobs"]["job_owasp_control_assessment"]["settings"]
+    capped = settings(f'{section}]\nmax_batches = 6\n{section}.control_groups]\nlow_effort = "sample"\n')
+    assert capped == {**shipped, "max_batches": 6,
+                      "control_groups": {**shipped["control_groups"], "low_effort": "sample"}}
+    only_groups = settings(f'{section}.control_groups]\nmedium_effort = "off"\n')
+    assert only_groups["control_groups"] == {**shipped["control_groups"], "medium_effort": "off"}
+
+    for body in ('high_effort = "off"', 'low = ["V7.2.1"]', 'low_effort = "model"', "sample_share = 2"):
+        with pytest.raises(ValueError, match="control_groups"):
+            settings(f"{section}.control_groups]\n{body}\n")
+
+
 def test_local_exclusions_set_the_club_area_limit_as_a_same_run_change(tmp_path: Path) -> None:
     def frozen(path: Path, layer: Path | None = None) -> dict:
         return json.loads(load_config(path, exclusions=layer).resolved_json)

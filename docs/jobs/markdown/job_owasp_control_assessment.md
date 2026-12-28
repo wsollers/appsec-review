@@ -301,6 +301,9 @@ flowchart LR
    - A host with very large components can raise `max_discovery_bytes`, `max_discovery_files`,
      `max_evidence_per_component` and `max_tag_records` in its untracked `APPSEC_REVIEW_EXCLUSIONS_FILE`, also
      for a run that already started. Raise the first and third together: more bytes alone mostly add omissions.
+     The same file can lower `max_batches` for a small trial, and set `control_groups.low_effort`, `.medium_effort`
+     (`full`, `sample` or `off`) and `.sample_share`. It cannot reduce the high group. What is not asked stays recorded
+     as not assessed.
 5. In `characterization.classify_components`, derive roles from accepted metadata and eligible
    routing tags. Retain ambiguity when unresolved. The handler does not pass the helper's optional
    inference callback; component classification is deterministic here.

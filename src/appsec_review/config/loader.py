@@ -1668,7 +1668,7 @@ _LATE_JOB_LIMIT_KEYS = {
     }),
     "job_review_data_indexing": frozenset({"max_facts_per_product", "fts_max_records", "fts_max_input_bytes"}),
     "job_owasp_control_assessment": frozenset({
-        "max_discovery_bytes", "max_discovery_files", "max_evidence_per_component", "max_tag_records",
+        "max_batches", "max_discovery_bytes", "max_discovery_files", "max_evidence_per_component", "max_tag_records",
     }),
     "job_review_package_assembly": frozenset({
         "max_sinks_per_package", "max_guards_per_package", "max_findings_per_package", "max_dependencies_per_package",
@@ -1705,6 +1705,18 @@ _LOCAL_EXCLUSIONS_SETTINGS_JOBS = frozenset(
         *_LATE_JOB_LIMIT_KEYS,
     }
 )
+
+
+def _control_group_exclusion_keys(value: object) -> set[str]:
+    """A host may sample or leave out the low and medium control groups, never the high one."""
+    prefix = "jobs.job_owasp_control_assessment.settings.control_groups"
+    allowed = {"low_effort", "medium_effort", "sample_share"}
+    if not isinstance(value, Mapping) or not value or set(value) - allowed:
+        raise ValueError(f"local exclusions [{prefix}] may set only " + ", ".join(sorted(allowed)))
+    for name, item in value.items():
+        if name != "sample_share" and item not in ("full", "sample", "off"):
+            raise ValueError(f"{prefix}.{name} must be full, sample or off")
+    return {f"{prefix}.{name}" for name in value}
 
 
 def _validate_codeql_external_databases(value: object) -> None:
@@ -1948,6 +1960,11 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                     keys.add("jobs.job_independent_review_club.settings.coordination.max_areas_per_run")
                 elif job_id in _LATE_JOB_LIMIT_KEYS:
                     allowed_limits = _LATE_JOB_LIMIT_KEYS[job_id]
+                    if job_id == "job_owasp_control_assessment" and isinstance(jset, Mapping) and "control_groups" in jset:
+                        keys.update(_control_group_exclusion_keys(jset["control_groups"]))
+                        jset = {key: value for key, value in jset.items() if key != "control_groups"}
+                        if not jset:
+                            continue
                     if not isinstance(jset, Mapping) or not jset or (set(jset) - allowed_limits):
                         raise ValueError(
                             f"local exclusions [jobs.{job_id}.settings] may set only " + ", ".join(sorted(allowed_limits))
@@ -2100,7 +2117,10 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                         raise ValueError("jobs.job_independent_review_club.settings.coordination must be a table")
                     cur_coord.update(job_in["settings"]["coordination"])
                 elif job_id in _LATE_JOB_LIMIT_KEYS:
-                    jsettings.update(job_in["settings"])
+                    late = dict(job_in["settings"])
+                    if "control_groups" in late:
+                        late["control_groups"] = {**jsettings.get("control_groups", {}), **late["control_groups"]}
+                    jsettings.update(late)
                 elif job_id == "job_project_build":
                     if "windows_build_script" in job_in["settings"]:
                         wbs_in = copy.deepcopy(dict(job_in["settings"]["windows_build_script"]))
