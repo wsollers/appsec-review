@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from array import array
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 import re
 import shlex
@@ -12,11 +12,14 @@ from typing import Any
 from appsec_review.container_runtime import codeql_extractor_logs as extractor_logs
 from appsec_review.indexing.compile_facts import C_FAMILY_SOURCES, PathMap, split_windows
 from appsec_review.jobs.job_codeql_analysis.source_coverage import archived_contents, database_source_location_prefix
-from appsec_review.owasp_workbench.preprocessor import UNKNOWN_VALUE, Build, Compilation, ReadFile, pack
+from appsec_review.owasp_workbench.preprocessor import (
+    UNKNOWN_VALUE, Build, Compilation, ReadFile, pack, replacements,
+)
 
 _HEAD_BYTES = 64 * 1024
 _DIRECTORY = re.compile(r"^\[[^\]]*\] Current directory: (.+)$", re.M)
 _PROCESSED = re.compile(r"^\[[^\]]*\] Processed command line: (.+)$", re.M)
+_FILE_NAME = re.compile(r"[\w+-][\w+.-]*")
 _WITH_VALUE = frozenset({"--trapfolder", "--src_archive", "--object_filename", "--import_dir", "--error_limit",
                          "--use_pch", "--create_pch", "--microsoft_pch_filename", "--microsoft_version", "--target",
                          "--gnu_version", "--clang_version", "--default_calling_convention", "--preinclude", "-I",
@@ -68,13 +71,21 @@ def recorded_build(database: Path, *, source_prefix: str | None, extraction: Map
     files: list[ReadFile] = []
     sites: dict[str, array[int]] = {}
     included: set[str] = set()
+    computed: set[str] = set()
     for name, data in archived_contents(database, source_prefix=source_prefix):
-        packed, names, includes = pack(data.decode("utf-8", "replace"))
+        packed, names, includes, by_macro = pack(data.decode("utf-8", "replace"))
         for macro in names:
             sites.setdefault(macro, array("L")).append(len(files))
-        included |= {item for item in includes if PurePosixPath(item).suffix.lower() in C_FAMILY_SOURCES}
+        included |= _source_files(includes)
+        computed |= by_macro
         files.append(ReadFile(name, packed))
+    for text in replacements(computed, compilations, files, sites):
+        included |= _source_files(_FILE_NAME.findall(text))
     return Build(compilations, compiled, files, sites, included, folds_case=windows)
+
+
+def _source_files(names: Iterable[str]) -> set[str]:
+    return {name for name in names if PurePosixPath(name).suffix.lower() in C_FAMILY_SOURCES}
 
 
 def _command(path: Path, windows: bool) -> tuple[str, list[str], str]:

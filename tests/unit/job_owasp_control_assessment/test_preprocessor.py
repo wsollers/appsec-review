@@ -83,6 +83,26 @@ def test_a_line_is_off_only_when_every_build_that_read_the_file_switched_it_off(
     assert off([], "app/main.cpp", text) == ()
 
 
+def test_a_command_line_value_brings_in_the_macros_it_names(tmp_path):
+    text = '#include "kinds.h"\n#if TARGET_KIND != KIND_FIRST\nint second();\n#endif\n#if KIND_FIRST\nint x();\n#endif\n'
+    kinds = "#define KIND_FIRST 0\n#define KIND_SECOND KIND_LAST\n#define KIND_LAST 1\n"
+    files = {"app/main.cpp": text, "app/kinds.h": kinds}
+    second = build(tmp_path / "2", WINDOWS, files, options="-DTARGET_KIND=CHOSEN -DCHOSEN=KIND_SECOND")
+    first = build(tmp_path / "1", WINDOWS, files, options="-DTARGET_KIND=KIND_FIRST")
+    assert off([second], "app/main.cpp", text) == ((6, 6),)
+    assert off([first], "app/main.cpp", text) == ((3, 3), (6, 6))
+
+
+@pytest.mark.parametrize("named", ["header", "command"])
+def test_a_source_file_included_through_a_macro_sees_what_the_other_file_defines(tmp_path, named):
+    text = "#ifdef WANTED\nint wanted();\n#endif\n"
+    main = "#define WANTED\n#include PART\n"
+    recorded = build(tmp_path, WINDOWS, {
+        "app/main.cpp": ('#define PART "part.cpp"\n' if named == "header" else "") + main, "app/part.cpp": text},
+        options='-DPART=\\"part.cpp\\"' if named == "command" else "", sources=("app/main.cpp", "app/part.cpp"))
+    assert off([recorded], "app/part.cpp", text) == ()
+
+
 def test_comments_strings_and_continued_lines_do_not_look_like_conditions(tmp_path):
     text = ('/*\n#if 0\n*/\nint a();\nconst char *s = R"x(\n#if 0\n)x";\nint b();\n'
             "#if defined(MISSING) || \\\n    defined(ALSO_MISSING)\nint c();\n#endif\n#if 0 // off\nint d();\n#endif\n")

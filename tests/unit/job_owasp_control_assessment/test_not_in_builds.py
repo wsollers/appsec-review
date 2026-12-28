@@ -44,7 +44,7 @@ def builds(texts, *others, left_out=(), folders=("src",)):
     for defines in ({}, *others):
         files, sites = [], {}
         for path, text in texts.items():
-            packed, names, _ = pack(text)
+            packed, names, *_ = pack(text)
             for name in names:
                 sites.setdefault(name, []).append(len(files))
             files.append(ReadFile(path, packed))
