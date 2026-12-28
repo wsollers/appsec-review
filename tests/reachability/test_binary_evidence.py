@@ -289,7 +289,7 @@ def test_input_may_be_handed_back_to_a_caller_from_a_binary(program):
     program.load((ONE, [target_set(1, ["recv"]), candidates("setup", 1)]))
     [answer] = program.ask("setup")["setup"]["builds"]
     assert (answer["path"][-1]["edge"], answer["result"]) == ("input_returned_assumed", "unknown")
-    program.load((ONE, [target_set(1, ["recv"]), call_targets("helper", 1)]))
+    program.load((ONE, [target_set(1, ["recv"]), call_targets("helper", 1)]), calls=[row("main", "helper", line=9)])
     [answer] = program.ask("helper")["helper"]["builds"]
     assert (answer["path"][-1]["edge"], answer["binary_edges"]) == ("input_returned_assumed", 1)
     assert answer["path"][-1]["via"].startswith("bin/1 ")
