@@ -1,8 +1,10 @@
 """Offline producer/reader regressions for T-5173, T-5174 and T-5175."""
 
+from contextlib import closing
 from dataclasses import asdict
 import json
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 
 import jsonschema
@@ -19,6 +21,7 @@ from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity,
     RetrievalCore, SourceLocation, write_manifest,
 )
+from appsec_review.retrieval.boundary_members import boundary_members
 from appsec_review.retrieval.core import RetrievalLimits
 from appsec_review.runtime import UnitContext
 from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
@@ -356,6 +359,66 @@ def test_every_file_of_a_boundary_finds_it_and_the_record_shown_stays_short(tmp_
         assert len(core.query_precomputed(query_set="threat_boundaries", path=asked)["results"]) == 2
     shown = core.query_threat_boundaries(boundary_id="z-network")["results"][0]["payload"]["result"]
     assert shown["source_paths"][0] == entry_file and shown["source_paths_omitted"] == 285
+
+
+def test_a_boundary_longer_than_one_stored_list_loses_no_file(tmp_path):
+    files = [f"src/net/part{i:04}.c" for i in range(1_200)]
+    state = {
+        "status": "accepted", "handoff_sha256": "b" * 64, "gaps": [],
+        "dfd": {
+            "elements": [{"id": "server", "kind": "process", "attributes": {"source_paths": files}}],
+            "boundaries": [{"id": "network", "inside": ["server"],
+                            "evidence": [{"path": path} for path in files[:700]]},
+                           {"id": "other", "inside": ["server"]}],
+        },
+        "threat_model": {},
+    }
+    context = products.ProductContext(tmp_path, SNAPSHOT, ShardSet(tmp_path, ()), {}, {}, {}, 100, threat_model=state)
+    built = {row.payload["result"]["boundary_id"]: row.payload["result"]
+             for row in products.product_rule("threat_boundaries").build(context, ()).entities
+             if "boundary_id" in row.payload["result"]}
+    schema = json.loads((ROOT / "docs/schemas/indexing/threat-boundary-index.schema.json").read_text())
+    jsonschema.validate(built["network"], schema)
+    core, _ = _core(tmp_path, results=[built["other"], built["network"]])
+    for asked, order in ((files[-1], None), (files[650], ["network", "other"])):
+        response = core.query_threat_boundaries(path=asked)
+        found = [row["payload"]["result"] for row in response["results"]]
+        assert sorted(item["boundary_id"] for item in found) == ["network", "other"]
+        assert order is None or [item["boundary_id"] for item in found] == order
+        for item in found:
+            assert item["source_paths"][0] == asked and len(item["source_paths"]) == 16
+            assert item["source_paths_omitted"] == 1_184 and not any(key.startswith("more_") for key in item)
+            jsonschema.validate(item, schema)
+        assert len(core.query_precomputed(query_set="threat_boundaries", path=asked)["results"]) == 2
+        assert not any("store limit" in gap for gap in response["coverage_gaps"])
+    with closing(sqlite3.connect(next(tmp_path.rglob("precomputed/*/*.sqlite")))) as database:
+        stored = [json.loads(row[0])["result"] for row in database.execute("SELECT payload_json FROM entities")]
+    for result in stored:
+        assert boundary_members(result, "source_paths") == files
+        assert boundary_members(result, "evidence_paths") == (files[:700] if result["boundary_id"] == "network" else [])
+
+
+def test_what_the_store_cuts_from_any_product_is_counted_as_a_gap(tmp_path):
+    results = [{"limitations": [f"limit {i}" for i in range(636)]}, {"limitations": [f"limit {i}" for i in range(510)]},
+               {"note": "x" * 9_000, "table": {f"k{i:03}": i for i in range(230)}}, {"limitations": ["one"]},
+               {"a": {"b": {"c": {"d": {"e": {"f": {"g": 1}}}}}}},
+               {"a": {"b": {"c": {"d": {"list": [1, 2.5, True, None, "x"], "kept": 7}}}}}]
+    core, records = _core(tmp_path, results=results)
+    checkpoint = json.loads(next(tmp_path.rglob("checkpoints/precomputed/*/*.json")).read_text())
+    assert {key: value for key, value in checkpoint["counts"].items() if key.startswith("store_omitted")} == {
+        "store_omitted:result.limitations": 146, "store_omitted:result.note": 808, "store_omitted:result.table": 30,
+        "store_omitted:result.a.b.c.d.e.f": 1, "store_omitted:result.a.b.c.d.list": 5}
+    assert "truncated: store limit: 146 item(s) of result.limitations omitted on 2 row(s)" in checkpoint["gaps"]
+    with closing(sqlite3.connect(next(tmp_path.rglob("precomputed/*/*.sqlite")))) as database:
+        stored = {row[0]: json.loads(row[1]) for row in database.execute("SELECT identity, payload_json FROM entities")}
+        assert database.execute("SELECT count(*) FROM coverage WHERE area = 'store_limits'").fetchone() == (5,)
+    for record, whole in zip(records, results, strict=True):
+        payload = stored[record.identity.value]
+        # A row that the store kept whole has no such gap, and the other way round.
+        assert (payload["result"] == whole) is not any("store limit" in gap for gap in payload["gaps"])
+        assert payload["coverage_status"] == ("complete" if payload["result"] == whole else "partial")
+    assert any("136 item(s) of result.limitations omitted" in gap
+               for gap in stored[records[0].identity.value]["gaps"])
 
 
 def test_boundary_pages_follow_relevance_order_and_read_records_without_the_new_fields(tmp_path):

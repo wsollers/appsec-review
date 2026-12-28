@@ -21,6 +21,7 @@ from appsec_review.indexing.store import digest
 from appsec_review.retrieval.index import INDEX_SCHEMA, IndexBuilder, IndexIdentity
 from appsec_review.retrieval.model import (
     EntityKind, EntityRecord, LogicalIdentity, RelationKind, RelationRecord, SourceLocation,
+    producer_data_cuts,
 )
 from appsec_review.retrieval.precomputed import FACT_SCHEMA
 from appsec_review.storage import canonical_json, file_sha256
@@ -153,6 +154,37 @@ def _write_checkpoint(path: Path, payload: bytes) -> None:
     os.replace(tmp, path)
 
 
+STORE_LIMITS_RULE = "store-limits/2"
+
+
+def record_store_cuts(derived: Derived) -> None:
+    """Report what the row store will leave out: it keeps only the first part of a long list, object or text.
+
+    A product that must keep every entry stores it in relations or pages; for all others the loss is a gap of the
+    row and of the shard, counted by field.
+    """
+    lost: dict[tuple[str, str], list[int]] = {}
+    for record in (*derived.entities, *derived.relations):
+        cuts = producer_data_cuts(record.payload)
+        if not cuts:
+            continue
+        for key, amount in cuts.items():
+            total = lost.setdefault(key, [0, 0])
+            total[0] += amount
+            total[1] += 1
+        if isinstance(record, EntityRecord) and isinstance(record.payload.get("gaps"), list):
+            record.payload["gaps"] = bounded_gaps([
+                *(f"truncated: store limit: {amount} {unit} of {name} omitted"
+                  for (name, unit), amount in sorted(cuts.items())), *record.payload["gaps"]])
+            if record.payload.get("coverage_status") == "complete":
+                record.payload["coverage_status"] = "partial"
+    for (name, unit), (amount, rows) in sorted(lost.items()):
+        gap = f"truncated: store limit: {amount} {unit} of {name} omitted on {rows} row(s)"
+        derived.gap(gap)
+        derived.coverage.append(("store_limits", "partial", gap))
+        derived.count(f"store_omitted:{name}", amount)
+
+
 def publish_derived(
     run_root: Path, *, index: str, shard_id: str, job_id: str, unit_id: str, rule: str, rule_version: str,
     snapshot: str, inputs: Mapping[str, Any], build: Callable[[], Derived],
@@ -163,7 +195,8 @@ def publish_derived(
     """Publish or reuse one derived shard; ``inputs`` must fully identify everything ``build`` reads."""
     del shared
     fingerprint = digest({"schema": DERIVED_SCHEMA, "index": index, "shard_id": shard_id, "rule": rule,
-                          "rule_version": rule_version, "target_snapshot": snapshot, "inputs": inputs})
+                          "rule_version": rule_version, "store_limits": STORE_LIMITS_RULE,
+                          "target_snapshot": snapshot, "inputs": inputs})
     if output_dir is not None:
         base_out = Path(output_dir)
         path = base_out / index / shard_id / f"{fingerprint}.sqlite"
@@ -185,6 +218,7 @@ def publish_derived(
     if checkpoint.exists():
         raise ValueError("derived checkpoint has no immutable shard")
     derived = build()
+    record_store_cuts(derived)
     builder = IndexBuilder(path, name=index, fingerprint=fingerprint, target_snapshot=snapshot, shard_id=shard_id)
     seen: set[str] = set()
     for entity in derived.entities:

@@ -33,6 +33,7 @@ from appsec_review.fault_context import activity, fault_scope, inventory_sample
 from appsec_review.observability.inventory import inventory_call, phase, shard_done
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval import dfd_controls
+from appsec_review.retrieval.boundary_members import BOUNDARY_SCHEMA, boundary_members, member_sql
 from appsec_review.retrieval._query_work import _QUERY, _QueryWork, connect_shard, read_packed
 from appsec_review.retrieval.index import (
     INDEX_NAMES, MANIFEST_SCHEMA, IndexIdentity, IndexSelection, SelectedShardFacts, load_verified_manifest, write_manifest,
@@ -696,7 +697,6 @@ _DENIED_PAYLOAD_FIELD = re.compile(
 )
 
 
-_BOUNDARY_SCHEMA = "appsec-review/threat-boundary-index/1"
 _SHOWN_BOUNDARY_MEMBERS = 16
 
 
@@ -706,20 +706,16 @@ def _shown_boundary(result: Mapping[str, Any], asked_path: str | None = None) ->
     The index holds every file so that each one finds its boundary. The file that was asked about comes first,
     then the files named by the boundary's own evidence.
     """
-    shown = dict(result)
-    paths = result.get("source_paths")
-    if not isinstance(paths, list):
+    shown = {key: value for key, value in result.items() if not key.startswith("more_")}
+    if not isinstance(result.get("source_paths"), list):
         return shown
-    evidence = result.get("evidence_paths")
-    evidence = evidence if isinstance(evidence, list) else []
+    paths, evidence = boundary_members(result, "source_paths"), boundary_members(result, "evidence_paths")
     asked = [asked_path] if asked_path is not None and asked_path in paths else []
     for name, values, first in (
         ("source_paths", paths, (*asked, *evidence)),
         ("evidence_paths", evidence, asked if asked_path in evidence else ()),
-        ("component_ids", result.get("component_ids"), ()),
+        ("component_ids", boundary_members(result, "component_ids"), ()),
     ):
-        if not isinstance(values, list):
-            continue
         total = len(values)
         if name == "source_paths" and isinstance(result.get("source_path_count"), int):
             total = max(total, result["source_path_count"])
@@ -1828,7 +1824,7 @@ class RetrievalCore:
                                 or privacy_tag(row["name"]) or privacy_tag(raw.get("tag"))):
             raw = assignment_metadata(raw, subject_only=row["kind"] != EntityKind.TAG_ASSIGNMENT.value)
         if index == "precomputed" and isinstance(raw.get("result"), Mapping) \
-                and raw["result"].get("schema") == _BOUNDARY_SCHEMA:
+                and raw["result"].get("schema") == BOUNDARY_SCHEMA:
             raw["result"] = _shown_boundary(raw["result"])
         payload = RetrievalCore._safe_payload(raw)
         if row["kind"] == EntityKind.TOOL_OBSERVATION.value:
@@ -1866,7 +1862,7 @@ class RetrievalCore:
 
     def _focus_boundary(self, item: dict[str, Any], result: Any, path: str | None) -> None:
         """Make a boundary found through ``path`` show that file among the few it lists."""
-        if path is not None and isinstance(result, Mapping) and result.get("schema") == _BOUNDARY_SCHEMA:
+        if path is not None and isinstance(result, Mapping) and result.get("schema") == BOUNDARY_SCHEMA:
             item["payload"]["result"] = self._safe_payload(_shown_boundary(result, path), depth=1)
 
     @staticmethod
@@ -3740,8 +3736,7 @@ class RetrievalCore:
                     matches = "l.path = ? OR json_extract(e.payload_json, '$.subject_path') = ?"
                     values.extend((path, path))
                     if query_set == "threat_boundaries":
-                        matches += (" OR EXISTS (SELECT 1 FROM json_each(e.payload_json, '$.result.source_paths') "
-                                    "WHERE value = ?)")
+                        matches += f" OR {member_sql('source_paths')}"
                         values.append(path)
                     clauses.append(f"({matches})")
                 sql = ("SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity WHERE " +
@@ -4474,8 +4469,7 @@ class RetrievalCore:
                         # Most specific first: boundaries whose own evidence is in the file, then the ones that
                         # cover the fewest files. A record made before evidence_paths existed ranks as "not".
                         sort_key = (
-                            "printf('%d:%010d:%s', NOT EXISTS (SELECT 1 FROM "
-                            "json_each(e.payload_json, '$.result.evidence_paths') WHERE value = ?), "
+                            f"printf('%d:%010d:%s', NOT ({member_sql('evidence_paths')}), "
                             "COALESCE(json_extract(e.payload_json, '$.result.source_path_count'), "
                             "json_array_length(e.payload_json, '$.result.source_paths'), 0), e.identity)")
                         sort_values = [parameters["path"]]
@@ -4502,8 +4496,7 @@ class RetrievalCore:
                                 values.append(parameters[key])
                         if parameters.get("path") is not None:
                             clauses.append(
-                                "(json_extract(e.payload_json, '$.subject_path') = ? OR EXISTS "
-                                "(SELECT 1 FROM json_each(e.payload_json, '$.result.source_paths') WHERE value = ?))")
+                                f"(json_extract(e.payload_json, '$.subject_path') = ? OR {member_sql('source_paths')})")
                             values.extend((parameters["path"], parameters["path"]))
                     if position != ["", ""]:
                         clauses.append("(sort_key > ? OR (sort_key = ? AND ? > ?))")
@@ -4573,12 +4566,10 @@ class RetrievalCore:
         norm_path = normalize_relative_path(path) if path is not None else None
         params = {"subject": subject, "path": norm_path, "boundary_id": boundary_id, "trust_level": trust_level}
         if norm_path is not None:
-            # Threat boundaries store source_paths array in result as well as subject_path
             def path_pred(payload: Mapping[str, Any], res: Mapping[str, Any]) -> bool:
                 if not pred(payload, res):
                     return False
-                src_paths = res.get("source_paths") or ()
-                return payload.get("subject_path") == norm_path or norm_path in src_paths
+                return payload.get("subject_path") == norm_path or norm_path in boundary_members(res, "source_paths")
 
             return self._query_precomputed_filtered(
                 "query_threat_boundaries", "threat_boundaries", params, path_pred,

@@ -391,7 +391,7 @@ admissibility, job topology and implementation plan.
 | `build_provenance` | capture, plans, compiled and artifact indices, compile databases, CodeQL extractor logs | source/build action/compiler flags class/artifact chain; one `compile_flags` fact per distinct flag set with every source it compiled | missing capture, non-replayable build, redacted exact argv, sources without a recorded command (counted), native compiler options that were not recorded (counted) |
 | `artifact_inventory` | build and artifact indices, SBOM | package/member/binary inventory by build unit | unrecognized format or truncated extraction |
 | `dependency_advisories` | SBOM, scanner output, pinned OSV, NVD, KEV and EPSS snapshots (`dependency-advisories/5`) | package/version→advisory matches with evidence and fix range; CVE ids from the advisory id or OSV aliases joined to NVD (CVSS, CWEs, description, status, dates), KEV (listed, date added, due date, ransomware use) and EPSS (score, percentile, date), each with its feed reference | per feed and per join: feed unavailable, identity mismatch, stale feed, rejected CVE, no CVE identity; uncertain package identity, missing version. Joins are bounded (4 CVEs per advisory); a failed join publishes `partial`, never a complete empty fact |
-| `scanner_correlation` | SAST, artifact scanners, CodeQL, suppression and tags | deduplicated leads with independent supporting observations, each filed under its file's component owner | first-party leads without an owner (counted), unusable owner lists, conflicting locations or rules, unavailable scanners |
+| `scanner_correlation` | SAST, artifact scanners, CodeQL, suppression and tags | deduplicated leads with independent supporting observations, each filed under its file's component owner | first-party leads without an owner (counted), leads without a source path whose origin is undecided (counted), unusable owner lists, conflicting locations or rules, unavailable scanners |
 | `ci_trust` | CI graph, build artifacts, deployment metadata | untrusted trigger→permission/secret/build/deploy paths | dynamic expression or external workflow |
 | `redacted_secret_exposure` | secret scanners and safe build/CI facts | location, sink and redacted fingerprint only | scanner unavailable; never return secret bytes |
 | `history_context` | Git, review/deployment data, SII and change context | bounded change/owner/fix/test context per file or symbol | missing VCS/review metadata or attribution |
@@ -542,6 +542,40 @@ or `unassigned`) and the audit counts leads by basis. When the lists cannot be u
 belong to another snapshot, the lead keeps the component of its producer or of the prioritization facts and
 the product carries a `component ownership` gap. First-party leads that stay unassigned are counted in one
 `unassigned component` gap.
+
+#### Whose code a bytecode finding is in
+
+A bytecode scanner names a class, not a file of the checkout, and it also reads the libraries a project
+bundles. `indexing/bytecode_origin.py` reads the class and its source file back from the scanner's retained
+native result, and the entry lists and Maven properties from the scanned archives that
+`job_target_catalog` accepted. The first rule that applies gives the lead its `source_disposition`; the lead's
+`origin` field keeps the rule (`basis`), the class, the archives and the evidence in words:
+
+| Basis | Evidence | Disposition |
+|---|---|---|
+| `class_source` | A catalogued source file has the package and file name of the class | That file's; `undecided` (`mixed_source`) when several differ |
+| `project_package` | First-party source declares, or lies in the folder of, exactly this package | `first_party` |
+| `archive_path` | Every archive holding the class lies in a path that `source_dispositions` keeps out of review | That path's |
+| `source_name_only` | A first-party file has the name of the class but not its package | `undecided` |
+| `archive_identity` | The archive is one published library: its only Maven coordinate matches its file name, and package evidence lists that coordinate | `vendored` |
+| `bundled_coordinates` | The package lies in the group of a Maven coordinate that the archive says it bundles, and package evidence lists that coordinate | `vendored` |
+| `no_decisive_evidence`, `class_not_located`, `no_location`, `report_unreadable` | None of the above; the basis says what was missing | `undecided` |
+
+Package evidence is the pinned OSV index: a coordinate counts as published when an advisory lists exactly that Maven
+`group:artifact`, and the lead's `origin.detail` names the advisory and the snapshot. Malicious-package reports
+(`MAL-`) do not count, because an attacker can publish under the name of an in-house library. What an archive says
+about itself (its coordinate, manifest names, or an inventory read from them) is not evidence, and neither is a name
+that no first-party package is related to: a prebuilt in-house library has both. A published coordinate still does not
+count when its group is related to the packages or folders of the project's source, when that source has a package or
+class of the library, or when a first-party file whose package is unknown (it is read from Java files only) has the
+name of one of the library's classes. Without the index every such lead is `undecided` and the product has a gap.
+OSV lists only packages that have an advisory, so a published library without one is `undecided` as well. There is no
+list of library names. An `undecided` lead is not called
+first-party: it stays in review and in the menus, has its own counts (`undecided_lead_facts`,
+`undecided_high_critical`, `lead_origin:<basis>`) and one `origin undecided` gap. A `vendored` lead leaves review
+scope like a lead in a vendored file. Archives inside archives are not opened.
+Any other lead without a source path, such as a whole-application finding of a mobile scanner, is `undecided` with
+basis `no_location`.
 
 Packages carry the exact history and complexity features that support ranking: added/deleted
 lines, relative churn, revision count, author count/entropy, fix-on-fix cadence, SII and tier;
@@ -704,6 +738,10 @@ Remaining gaps after this batch:
   source mappings are rejected.
 - Re-running an unchanged input reuses immutable shards; changes invalidate only dependent
   products. MCP queries read the accepted set and report missing sets truthfully.
+- The row store keeps at most 500 items of a list, 200 keys of an object, 8,192 characters of a text and
+  six levels of nesting. `publish_derived` compares every row with those bounds before it writes: whatever
+  the store will leave out is a `truncated: store limit` gap of the row, a `store_limits` coverage gap of
+  the shard and a `store_omitted:<field>` count.
 
 ## Second indexing batch: unified threat boundaries, OWASP gaps, 9-language API drift & RetrievalCore (T-172)
 
@@ -717,6 +755,9 @@ inference jobs never scan raw target trees:
   named `unassigned_threat` coverage gap; it is never attached to an arbitrary boundary.
   Each record keeps every file, component and document that belongs to the boundary (up to 10,000 of
   each, with a counted gap beyond that), so a path lookup finds the boundary from any of its files.
+  A stored list holds at most 500 entries; `retrieval/boundary_members.py` continues a longer one in
+  pages (`more_source_paths`, `more_evidence_paths`, `more_component_ids`), and code that needs all
+  members reads them through it.
   `evidence_paths` names the files that the boundary's own evidence points to. `RetrievalCore` shows
   at most 16 of each list, the requested file first, and reports the rest in `source_paths_omitted`,
   `component_ids_omitted` and `evidence_paths_omitted`. A path query lists the boundaries whose own

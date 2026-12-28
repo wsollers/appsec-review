@@ -72,12 +72,16 @@ FAMILY_RULES.update({family: f"appsec-review/lead-family/{family}/2"
 # source_sast/3: shellcheck and psalm follow from their true categories (``shell_lint``, ``source_sast``) instead of
 # a scanner-id decision, so they also join the accepted ``scanner_correlation/2`` lead facts (suppression and
 # duplicate state); severity unchanged.
-FAMILY_RULES["source_sast"] = "appsec-review/lead-family/source_sast/3"
+# source_sast/4: a lead without a source path leaves review scope when indexing found that its class belongs to a
+# library; one whose origin nothing decides stays in scope as ``undecided``.
+FAMILY_RULES["source_sast"] = "appsec-review/lead-family/source_sast/4"
 # artifact_scanner/3: one lead per artifact FINDING (a blint check result, a SpotBugs bug instance, an OSV
 # vulnerability), at its own native severity; scan-run summaries and inventory rows are deliberate non-leads.
 # (/2 admitted one lead per artifact scan, nested findings collapsed to ``unknown``.)
 FAMILY_RULES["artifact_scanner"] = "appsec-review/lead-family/artifact_scanner/3"
-FAMILY_RULES["owasp_control"] = "appsec-review/lead-family/owasp_control/2"
+# owasp_control/3: a lead that rests only on answers given for another component names that component's lead as the
+# one it duplicates.
+FAMILY_RULES["owasp_control"] = "appsec-review/lead-family/owasp_control/3"
 ADVISORY_FAMILIES = frozenset({"artifact_scanner", "dependency_advisory"})
 MANIFEST_CONSOLIDATION_FAMILIES = frozenset({"config_scanner", "ci_rule"})
 DEPENDENCY_MANIFEST_CONSOLIDATION_FAMILIES = frozenset({"dependency_advisory"})
@@ -353,6 +357,9 @@ class Lead:
     # high, medium or low as the CERT rule's author tagged the rule. It rates the rule, not this finding, so it is
     # never the reported severity and takes no part in admission or ranking.
     rule_author_severity_tag: str | None = None
+    # What data indexing decided for a lead without a source path, and from which evidence (indexing.bytecode_origin).
+    unlocated_disposition: str | None = None
+    unlocated_detail: str | None = field(default=None, compare=False, hash=False)
 
     @property
     def effective_severity(self) -> str:
@@ -1003,6 +1010,30 @@ def _bounded_owasp_lead_gaps(scope_key: str, assessment_gaps: Sequence[Any]) -> 
     return tuple(kept)
 
 
+def _shared_control_leads(leads: Iterable[Lead]) -> dict[str, str]:
+    """Which control leads only repeat an answer given for another component, and the lead of the row that was asked.
+
+    One answer about one function is recorded for every component that builds it. It is one finding, however many
+    rows hold it. A row with a failure of its own, or one whose asked row is no lead, stands for itself.
+    """
+    from appsec_review.owasp_workbench.observations import dispute_of
+    failed: dict[str, tuple[str, set[str], dict[str, tuple[str, str]]]] = {}
+    for lead in leads:
+        assessment = lead.control_assessment or {}
+        failed[str((assessment.get("workbench_reference") or {}).get("row_id"))] = (
+            lead.observation_id,
+            {str(item["obligation"]["obligation_id"]) for item in assessment.get("obligations", ())
+             if item.get("final_outcome") == "not_satisfied" or dispute_of(item)},
+            {str(item["obligation_id"]): (str(item["asked_row_id"]), str(item["asked_obligation_id"]))
+             for item in assessment.get("shared_answers", ())})
+    found = {}
+    for identity, questions, shared in failed.values():
+        asked = {shared.get(question) for question in questions}
+        if asked and all(key is not None and key[0] in failed and key[1] in failed[key[0]][1] for key in asked):
+            found[identity] = failed[min(key[0] for key in asked)][0]
+    return found
+
+
 def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None = None, *,
                   filters: LeadFilters | None = None, first_check: Mapping[str, str] | None = None,
                   exceptions: ExceptionPolicy | None = None) -> LeadCollection:
@@ -1120,6 +1151,8 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                 flow_ids=tuple(sorted(str(item) for item in state.get("flow_ids") or ())),
                 related=related, advisory=context, reported_flow=reported_flow, mapped_cwe=mapped_cwe,
                 rule_author_severity_tag=cert_severity_tag(payload),
+                unlocated_disposition=str(state["source_disposition"]) if "origin" in state else None,
+                unlocated_detail=str(state["origin"]["detail"]) if "origin" in state else None,
                 coverage_gaps=tuple(ScopeGap(scanner_of(payload), row["identity"], "partial", gap)
                                     for gap in payload.get("gaps", ()) if isinstance(gap, str) and gap),
                 package_hint=(
@@ -1245,6 +1278,13 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                  build_unit_hint=next(iter(build_units)) if len(build_units) == 1 else None,
                  coverage_gaps=_bounded_owasp_lead_gaps(f"lead/{row['identity']}", assessment_gaps)))
 
+    for identity, original in _shared_control_leads(
+            lead for lead in leads.values() if lead.family == "owasp_control").items():
+        # A scanner finding at the same place stays the first choice: it does not depend on this assessment.
+        if leads[identity].duplicate_of is None:
+            leads[identity] = replace(leads[identity],
+                                      duplicate_of=leads[original].duplicate_of or original)
+
     for (shard_label, scanner), count in sorted(unmapped.items()):
         gaps.append(ScopeGap("unmapped_observations", f"{shard_label}:{scanner}", "partial",
                              f"{count} observation(s) of scanner {scanner} are neither mapped to a lead family nor "
@@ -1361,8 +1401,9 @@ def scope_leads(scope: AcceptedScope, leads: Iterable[Lead], filters: LeadFilter
 
     The disposition decides first: a lead located in a non-first-party file is excluded with that disposition,
     whatever its rule. A first-party lead whose observation matches a stylistic rule class is excluded as
-    ``stylistic``. An unlocated lead has no disposition and stays in scope. Both outcomes are kept in
-    lead-identity order; nothing here is a coverage gap.
+    ``stylistic``. A lead without a source path has the disposition that data indexing found for its class and
+    archive; ``undecided``, and no disposition at all, stay in scope. Both outcomes are kept in lead-identity
+    order; nothing here is a coverage gap.
     """
     kept: list[Lead] = []
     excluded: list[ExcludedLead] = []
@@ -1373,6 +1414,9 @@ def scope_leads(scope: AcceptedScope, leads: Iterable[Lead], filters: LeadFilter
             detail = (f"{lead.path} matches source_dispositions.{matched[0]} pattern {matched[1]}" if matched
                       else f"{lead.path} is catalogued as {disposition}")
             excluded.append(ExcludedLead(lead, disposition, detail))
+            continue
+        if lead.path is None and lead.unlocated_disposition in EXCLUDED_DISPOSITIONS:
+            excluded.append(ExcludedLead(lead, lead.unlocated_disposition, lead.unlocated_detail or "no detail"))
             continue
         rule_class = filters.stylistic_class(lead.scanner, lead.native_severity, lead.rule_id)
         if rule_class is None:

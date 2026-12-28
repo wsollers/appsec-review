@@ -83,6 +83,26 @@ _TOO_SHORT_TO_JUDGE = 8
 _CONSTANT_CHANGE = -40
 _LONG_NAME = 16
 
+# Numbered names of the trade: platforms, processors, toolsets, algorithms, formats, standards and versions. They are
+# public vocabulary, not names of a target. Their digits are what makes a file name look random.
+_TECHNOLOGY = (
+    r"v[0-9]{1,3}(?:\.[0-9]{1,3}){1,3}|v(?:8|9|1[0-4])[0-9]|vc(?:6|7|8|9|1[0-7])|vs20[0-9]{2}"
+    r"|win(?:16|32|64)|wow64|x86_64|x(?:86|64)|amd64|arm(?:32|64|v[678])|aarch64|i[3-6]86|mips(?:32|64)"
+    r"|sse[234]|avx(?:2|512)|u?int(?:8|16|32|64|128)|(?:float|fp|f|half)(?:16|32|64)"
+    r"|(?:d3d|dx|direct3d|directx)(?:9|1[0-2])x?|xaudio2|gles[23]|opengl[1-4]|sm[4-6]|bc[1-7]h?"
+    r"|ps[2-5]|xb1|xbox(?:360|one)?"
+    r"|aes(?:128|192|256)?|des3|rc[245]|chacha20|poly1305|gcm|cbc|ctr|psk"
+    r"|sha(?:1|2|3|224|256|384|512)|md[245]|blake[23][bs]?|murmur[23]|adler32|crc(?:8|16|32|64)"
+    r"|hmac|hkdf|hmacsha(?:1|256|384|512)|argon2(?:id|i|d)?|pbkdf2|(?:rs|hs|es|ps)(?:256|384|512)"
+    r"|rsa(?:1024|2048|3072|4096)|ecdsa|ecdh|ed25519|x25519|curve25519|secp(?:224|256|384|521)[rk]1|p(?:256|384|521)"
+    r"|pkcs(?:1|5|7|8|1[0-2])|x509|oauth2|tls1[0-3]|http[123]|ipv[46]|(?:rfc|iso|iec|fips|cwe|cve)[0-9]{1,5}"
+    r"|base(?:16|32|58|64)|utf(?:8|16|32)|lz4|bzip2|gzip|zip64|mp[34]|h26[2-6]|av1|vp[89]"
+)
+# In a name the token starts a word: after a separator, or with a capital letter as in ``SocketWin32``.
+_TECHNOLOGY_WORD = re.compile(
+    rf"(?:(?<![A-Za-z0-9])|(?=[A-Z]))(?i:{_TECHNOLOGY})(?![a-z0-9])"
+)
+
 
 def split_known_suffix(name: str) -> tuple[str, str]:
     """``name`` as (stem, suffix); the suffix is empty when a source tree does not normally hold such a file."""
@@ -90,6 +110,23 @@ def split_known_suffix(name: str) -> tuple[str, str]:
     if suffix.lower() in KNOWN_FILE_SUFFIXES and len(suffix) < len(name):
         return name[:-len(suffix)], suffix
     return name, ""
+
+
+def _letter_score(chunk: str) -> tuple[int, int]:
+    """Score of the letter pairs of one chunk, and how many of the pairs are unusual."""
+    letters = "" if chunk.isdigit() else chunk.lower()
+    if letters in _ABBREVIATIONS:
+        return _COMMON * (len(letters) - 1), 0
+    score = unusual = 0
+    for before, after in zip(letters, letters[1:]):
+        if after in _COMMON_PAIRS.get(before, ""):
+            score += _COMMON
+        elif after in _OTHER_WORD_PAIRS[before]:
+            score += _OTHER
+        else:
+            score += _UNUSUAL
+            unusual += 1
+    return score, unusual
 
 
 def reads_as_name(text: str, *, strict: bool = False) -> bool:
@@ -113,15 +150,7 @@ def reads_as_name(text: str, *, strict: bool = False) -> bool:
         for index, chunk in enumerate(chunks):
             if index:
                 score += _WORD_BREAK if len(chunk) > 2 and chunk.isalpha() else _BREAK
-            letters = "" if chunk.isdigit() else chunk.lower()
-            if letters in _ABBREVIATIONS:
-                score += _COMMON * (len(letters) - 1)
-                continue
-            for before, after in zip(letters, letters[1:]):
-                if after in _COMMON_PAIRS.get(before, ""):
-                    score += _COMMON
-                else:
-                    score += _OTHER if after in _OTHER_WORD_PAIRS[before] else _UNUSUAL
+            score += _letter_score(chunk)[0]
     if size < _TOO_SHORT_TO_JUDGE:
         return score > _CONSTANT_CHANGE
     if size < _LONG_NAME:
@@ -141,4 +170,35 @@ def reads_as_symbol(text: str) -> bool:
     return reads_as_name(stem, strict=len(stem) < 20)
 
 
-__all__ = ["KNOWN_FILE_SUFFIXES", "reads_as_name", "reads_as_symbol", "split_known_suffix"]
+def technology_name(stem: str) -> bool | None:
+    """Whether a file or folder name around a numbered technology word (``Win32``, ``Aes128``) is made of words.
+
+    The technology word says nothing about the rest, so only the rest is judged. ``True``: it is empty, or has no
+    digit and nearly all of its letters are in words. ``False``: it is long enough to judge and mostly not words.
+    ``None``: there is no such word, or the rest is in between; :func:`reads_as_name` then decides alone.
+    """
+    rest = _TECHNOLOGY_WORD.sub("_", stem)
+    if rest == stem:
+        return None
+    score = size = letters = in_words = unusual = 0
+    for part in _PART.findall(rest):
+        size += len(part)
+        for index, chunk in enumerate(_CHUNK.findall(part)):
+            if index:
+                score += _WORD_BREAK if len(chunk) > 2 and chunk.isalpha() else _BREAK
+            if chunk.isdigit():
+                continue
+            points, odd = _letter_score(chunk)
+            score += points
+            letters += len(chunk)
+            spelled = len(chunk) > 2 and not chunk.isupper()
+            unusual += odd if spelled else 0
+            if chunk.lower() in _ABBREVIATIONS or (spelled and odd * 8 <= len(chunk)):
+                in_words += len(chunk)
+    if letters == size and score >= 2 * letters and unusual * 8 <= letters and in_words * 4 >= letters * 3:
+        return True
+    score += _NO_DIGIT if letters == size else 0
+    return False if size >= _TOO_SHORT_TO_JUDGE and in_words * 2 < size and score < 60 else None
+
+
+__all__ = ["KNOWN_FILE_SUFFIXES", "reads_as_name", "reads_as_symbol", "split_known_suffix", "technology_name"]

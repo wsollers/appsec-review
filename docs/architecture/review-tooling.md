@@ -76,7 +76,9 @@ gap, never evidence that the target is clean.
   `tool-spotbugs`)
   - *Why:* JVM bytecode analysis sees compiled Java/Kotlin behaviour, including generated code.
   - *What we expect:* security bug instances (injection, crypto, deserialization, path traversal)
-    mapped back to classes and source lines where possible.
+    mapped back to classes and source lines where possible. The scanned archives include bundled libraries, so
+    each finding's class and archive decide whether it is project code
+    ([rule](indexing-and-query-reuse.md#whose-code-a-bytecode-finding-is-in)).
   - *What the model gets:* `source_sast` and `artifact_scanner` leads, each bug instance at its own
     severity, for JVM targets.
 - **PMD** (`job_evidence_collection`, `tool-pmd`)

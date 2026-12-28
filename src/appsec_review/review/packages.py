@@ -82,7 +82,7 @@ from appsec_review.indexing.store import ShardSet, shard_key
 from appsec_review.retrieval.model import LogicalIdentity
 from appsec_review.retrieval.observations import REPORTED_SEVERITIES, SEVERITY_ORDER
 from appsec_review.review import advisories as advisory_reference
-from appsec_review.review.dispositions import DISPOSITION_RULE, FIRST_PARTY
+from appsec_review.review.dispositions import DISPOSITION_RULE, FIRST_PARTY, UNDECIDED
 from appsec_review.review.fact_summary import SUMMARY_RULE, summarize_fact
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_families import (
@@ -5067,6 +5067,7 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                                 and lead.kev_listed is True
                                 and lead.reported_severity not in settings.admit_severities) for family in FAMILIES}
     settings_record = {**settings.record(), "scanner_blind": True} if effective_scanner_blind else settings.record()
+    undecided = sum(lead.unlocated_disposition == UNDECIDED for lead in collection.leads)
     document: dict[str, Any] = {
         "schema": MANIFEST_SCHEMA, "assembly_rule": ASSEMBLY_RULE, "package_schema": PACKAGE_SCHEMA,
         "run_id": scope.run_id, "manifest_sha256": scope.manifest_sha256, "target_snapshot": scope.target_snapshot,
@@ -5119,7 +5120,8 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                    **({"cert_rules_without_cwe": dict(collection.cert_rules_without_cwe)}
                       if collection.cert_rules_without_cwe else {}),
                    "dispositions": {"rule": DISPOSITION_RULE, "files": scope.disposition_counts(),
-                                    "leads": {FIRST_PARTY: len(collection.leads),
+                                    "leads": {FIRST_PARTY: len(collection.leads) - undecided,
+                                              **({UNDECIDED: undecided} if undecided else {}),
                                               **collection.exclusion_counts()}},
                    "packages": {"finding_lead": sum(1 for item in packages if item.kind == "finding_lead"),
                                 "hunt": sum(1 for item in packages if item.kind == "hunt")},

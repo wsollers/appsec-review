@@ -85,6 +85,12 @@ def test_an_answer_is_recorded_for_every_component_with_its_own_citations(shared
     assert {item["component_id"] for item in api["evidence_used"]} == {"api"}
     assert (tool["worker_attempt_count"], tool["execution_completion"]) == (0, "reused")
     assert any("4 answer(s) are those given for another component" in item for item in tool["limitations"])
+    assert "shared_answers" not in api
+    assert {item["obligation_id"]: (item["asked_row_id"], item["asked_obligation_id"])
+            for item in tool["shared_answers"]} == {
+        copy["obligation"]["obligation_id"]: ("row-api", asked_one["obligation"]["obligation_id"])
+        for copy, asked_one in zip(tool["obligations"], api["obligations"], strict=True)
+        if copy["obligation"]["supported"]}
     assert [gap for gap in tool["gaps"] if "not selected" in gap] == [
         gap for gap in api["gaps"] if "not selected" in gap] != []
 

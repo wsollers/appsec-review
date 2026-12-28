@@ -69,11 +69,17 @@ def test_first_party_leads_without_an_owner_are_counted_in_one_gap(run):
                                         component_owners=lambda path: ((), "folder"))
     leads = [fact.result for fact in product.facts if fact.fact_type == "lead"]
     unowned = [item for item in leads if item["component_id"] == "unassigned"]
-    severe = sum(item["normalized_reported_severity"] in {"critical", "high"} for item in unowned)
+    located = [item for item in unowned if item["source_disposition"] == "first_party"]
+    severe = sum(item["normalized_reported_severity"] in {"critical", "high"} for item in located)
     assert severe
     assert [gap for gap in product.gaps if gap.startswith("unassigned component")] == [
-        f"unassigned component: {len(unowned)} first-party scanner lead(s), {severe} of them high or critical, "
+        f"unassigned component: {len(located)} first-party scanner lead(s), {severe} of them high or critical, "
         "have no component owner"]
+    # A lead without a source path is not called first-party: it has a count and a gap of its own.
+    unlocated = [item for item in unowned if item not in located]
+    assert unlocated and {item["source_disposition"] for item in unlocated} == {"undecided"}
+    assert product.counts["undecided_lead_facts"] == len(unlocated)
+    assert [gap for gap in product.gaps if gap.startswith(f"origin undecided: {len(unlocated)} ")]
 
 
 def test_document_route_goes_to_the_tagging_owner_of_its_handler(run, tmp_path):

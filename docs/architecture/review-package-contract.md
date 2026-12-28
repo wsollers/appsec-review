@@ -351,7 +351,7 @@ The three view bounds live next to the package bounds:
    `missing` gap and a stale feed a `stale` gap, with ids from `make_id("gap", 1, ...)`. Then
    normalize every accepted lead of every family with its versioned rule
    `appsec-review/lead-family/<family>/<n>` from `review/lead_families.py::FAMILY_RULES`.
-   OWASP uses `lead-family/owasp_control/2` for provisional evidence-bound hypotheses:
+   OWASP uses `lead-family/owasp_control/3` for provisional evidence-bound hypotheses:
 
    | Family | Accepted records | Reported severity |
    |---|---|---|
@@ -406,6 +406,13 @@ The three view bounds live next to the package bounds:
    key pattern is hidden. No knowledge of the target is needed. A field that holds a path by contract goes through
    `redact_path_field`, which skips the prose rules. A random segment shorter than about 16 characters inside a
    path cannot always be told from a name.
+   Report text goes through one more step (`redact_keeping_technology_names`, used by `sanitize_report_text` and
+   `sanitize_report_path`). In a path to a known kind of file, a segment with a public technology word in it (`Win32`,
+   `Aes128`, `D3D12`, `Rfc6520`, `V12.0.0`) is judged without that word, so `KTMixer_XAudio2.cpp` stays readable. The
+   rest must have no digit and nearly all of its letters in words. The rules about the surroundings still apply to it.
+   In the other direction, a name of 14 characters or more whose rest is mostly not words is hidden even when the
+   technology word alone made it pass before. Model requests do not use this step, so their bytes do not change, and
+   text prepared for a model can still hide such a name.
    A passphrase made of words has the shape of a symbol, so the surroundings decide first
    (`review/credential_context.py`): a value that a credential word presents (`pw = "..."`, `The password is ...`,
    `login("root", "...")`, `--pass ...`, a name and its value on two lines) is hidden, and in doubt it stays hidden.
@@ -461,7 +468,9 @@ The three view bounds live next to the package bounds:
    `settings.source_dispositions`, T-165); a lead located in a vendored, SDK, generated or test file,
    or matching a stylistic rule class (`settings.lead_filters`, T-167), is listed in the manifest's
    `admission` as `not_admitted` with `residual_coverage: outside_review_scope` and its `exclusion`
-   reason, counted under `counts.dispositions`, and never a gap.
+   reason, counted under `counts.dispositions`, and never a gap. A lead without a source path follows the
+   [origin that indexing decided](indexing-and-query-reuse.md#whose-code-a-bytecode-finding-is-in): a library
+   finding is excluded, an `undecided` one stays in scope and is counted apart from `first_party`.
    The manifest retains source identities and `coverage_scope` even below the hunt cutoff.
    Operation-only review is not whole-file coverage. Generated model identities remain
    routing context; `review/behavior.py` verifies their origin, hashes and original citations.
