@@ -31,11 +31,9 @@ query predicate pointer_calls(
   string caller_key, string callee_key, string kind, int candidates, string path, int line,
   int column, string text
 ) {
-  exists(Function caller, Function callee, ExprCall call |
+  exists(Function callee, ExprCall call |
     callee = target(call) and
-    caller = Program::owner(call) and
-    Program::inProgram(caller) and
-    caller_key = Program::key(caller) and
+    caller_key = Program::ownerKey(call) and
     callee_key = Program::key(callee) and
     kind = "function_pointer" and
     candidates = count(target(call)) and

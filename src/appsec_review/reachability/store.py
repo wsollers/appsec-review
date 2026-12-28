@@ -652,13 +652,35 @@ class Program:
         return found
 
     def at_line(self, file: int, line: int) -> list[tuple[int, str]]:
-        """Id and short name of the innermost functions that hold the line; functions with a body first."""
-        rows = self.store.execute("SELECT has_body,end_line-start_line,id,short FROM functions WHERE file=? AND "
-                                  "start_line BETWEEN 1 AND ? AND end_line>=?", (file, line, line)).fetchall()
+        """Id and short name of the innermost functions that hold the line; functions with a body first.
+
+        On the first and the last line of a lambda or another local function, the place may also be in the function around
+        it. So both count there, under the short name of the outermost one: they are no two guesses about the place.
+        """
+        rows = self.store.execute("SELECT has_body,end_line-start_line,id,short,name,start_line,end_line FROM functions "
+                                  "WHERE file=? AND start_line BETWEEN 1 AND ? AND end_line>=?", (file, line, line)).fetchall()
         if not rows:
             return []
-        best = min((-body, span) for body, span, _, _ in rows)
-        return sorted((number, short) for body, span, number, short in rows if (-body, span) == best)
+        best = min((-body, span) for body, span, *_ in rows)
+        if not best[0]:
+            return sorted((number, short) for _, span, number, short, *_ in rows if span == best[1])
+        functions: dict[tuple[str, int, int], list[tuple[int, str]]] = {}
+        by_name: dict[str, list[tuple[str, int, int]]] = {}
+        for body, _, number, short, *place in rows:
+            if body:
+                functions.setdefault(tuple(place), []).append((number, short))
+        for place in sorted(functions):
+            by_name.setdefault(place[0], []).append(place)
+        outermost, passed = {}, set()
+        for name, start, end in functions:
+            around = [other for at in re.finditer("::", name) for other in by_name.get(name[:at.start()], ())
+                      if other[1] <= start and end <= other[2]]
+            outermost[name, start, end] = around[0] if around else (name, start, end)
+            if start < line < end:
+                passed.update(around)
+        innermost = {outermost[place] for place in functions if place[2] - place[1] == best[1]}
+        return sorted((number, functions[outermost[place]][0][1]) for place, found in functions.items()
+                      if place not in passed and outermost[place] in innermost for number, _ in found)
 
     def edge(self, source: int, target: int, calls_only: bool = False) -> dict[str, Any] | None:
         """The strongest edge between two functions."""

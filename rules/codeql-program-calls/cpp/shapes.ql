@@ -65,16 +65,14 @@ private predicate libraryPointer(Expr e) {
 query predicate unresolved(
   string caller_key, string path, int line, int column, int arguments, string absent
 ) {
-  exists(Function caller, Call at |
-    caller = Program::owner(at) and
-    Program::inProgram(caller) and
-    (at instanceof ExprCall or caller.isFromUninstantiatedTemplate(_)) and
-    caller_key = Program::key(caller) and
+  exists(Call at |
+    (at instanceof ExprCall or Program::owner(at).isFromUninstantiatedTemplate(_)) and
+    caller_key = Program::ownerKey(at) and
     path = Program::path(at.getFile()) and
     line = at.getLocation().getStartLine() and
     column = at.getLocation().getStartColumn() and
     (if at instanceof ExprCall then arguments = at.(ExprCall).getNumberOfArguments() else arguments = -1) and
-    if caller.isFromUninstantiatedTemplate(_)
+    if Program::owner(at).isFromUninstantiatedTemplate(_)
     then absent = "template_without_instance"
     else
       if libraryPointer(at.(ExprCall).getExpr())

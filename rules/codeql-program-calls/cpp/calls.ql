@@ -9,9 +9,9 @@
 import cpp
 import Program
 
-/** `candidates` is the number of possible targets of this one place. */
-predicate edge(Function caller, Function callee, string kind, int candidates, Element at) {
-  exists(FunctionCall call | at = call and caller = Program::owner(call) |
+/** What the code at `at` runs or hands on. `candidates` is the number of possible targets of this one place. */
+predicate target(Expr at, Function callee, string kind, int candidates) {
+  exists(FunctionCall call | at = call |
     not call.isVirtual() and
     callee = call.getTarget() and
     candidates = 1 and
@@ -30,28 +30,18 @@ predicate edge(Function caller, Function callee, string kind, int candidates, El
     candidates = count(Program::virtualTarget(call))
   )
   or
-  exists(NewOrNewArrayExpr e | at = e and caller = Program::owner(e) |
-    callee = e.getAllocator() and kind = "direct" and candidates = 1
-  )
+  callee = at.(NewOrNewArrayExpr).getAllocator() and kind = "direct" and candidates = 1
   or
-  exists(DeleteOrDeleteArrayExpr e | at = e and caller = Program::owner(e) |
-    callee = e.getDeallocator() and kind = "direct" and candidates = 1
-  )
+  callee = at.(DeleteOrDeleteArrayExpr).getDeallocator() and kind = "direct" and candidates = 1
   or
-  exists(FunctionCall call, Expr routine |
-    Program::threadStart(call, routine) and at = call and caller = Program::owner(call)
-  |
+  exists(Expr routine | Program::threadStart(at, routine) |
     callee = Program::named(routine) and kind = "thread_start" and candidates = 1
   )
   or
-  exists(FunctionAccess a | at = a and caller = Program::owner(a) |
-    callee = a.getTarget() and kind = "address_taken" and candidates = 1
-  )
-  or
-  exists(LambdaExpression e | at = e and caller = Program::owner(e) |
-    callee = e.getLambdaFunction() and kind = "address_taken" and candidates = 1
-  )
-  or
+  callee = Program::handedOn(at) and kind = "address_taken" and candidates = 1
+}
+
+predicate edge(Function caller, Function callee, string kind, Element at) {
   // Code outside the source root can call an override that no visible call names, such as the
   // body std::thread runs or a COM interface method.
   exists(MemberFunction base, Class c |
@@ -61,8 +51,15 @@ predicate edge(Function caller, Function callee, string kind, int candidates, El
     c = callee.getDeclaringType() and
     caller = c.getAConstructor() and
     at = caller and
-    kind = "library_callback" and
-    candidates = 1
+    kind = "library_callback"
+  )
+  or
+  // `Sorter<compare>`: any function of this instance can call `compare`.
+  exists(Expr e |
+    callee = Program::handedOn(e) and
+    caller = Program::instanceFor(e) and
+    at = caller and
+    kind = "address_taken"
   )
 }
 
@@ -70,10 +67,17 @@ query predicate calls(
   string caller_key, string callee_key, string kind, int candidates, string path, int line,
   int column, string text
 ) {
-  exists(Function caller, Function callee, Element at |
-    edge(caller, callee, kind, candidates, at) and
-    Program::inProgram(caller) and
-    caller_key = Program::key(caller) and
+  exists(Function callee, Element at |
+    target(at, callee, kind, candidates) and caller_key = Program::ownerKey(at)
+    or
+    exists(Function caller |
+      edge(caller, callee, kind, at) and
+      Program::inProgram(caller) and
+      (Program::inProgram(callee) or Program::namedTemplate(callee)) and
+      caller_key = Program::key(caller) and
+      candidates = 1
+    )
+  |
     callee_key = Program::key(callee) and
     path = Program::path(at.getFile()) and
     line = at.getLocation().getStartLine() and
@@ -81,10 +85,19 @@ query predicate calls(
     text = ""
   )
   or
-  exists(Function caller, Expr at |
-    caller = Program::owner(at) and
-    Program::inProgram(caller) and
-    caller_key = Program::key(caller) and
+  exists(Location body |
+    caller_key = Program::key(Program::sharing(body)) and
+    callee_key = Program::sharedKey(body) and
+    kind = "shared_code" and
+    candidates = 1 and
+    path = Program::path(body.getFile()) and
+    line = body.getStartLine() and
+    column = body.getStartColumn() and
+    text = ""
+  )
+  or
+  exists(Expr at |
+    caller_key = Program::ownerKey(at) and
     callee_key = "" and
     candidates = 0 and
     path = Program::path(at.getFile()) and
@@ -96,7 +109,7 @@ query predicate calls(
     kind = "unresolved_virtual" and
     at.(FunctionCall).isVirtual() and
     not exists(Program::virtualTarget(at)) and
-    text = at.(FunctionCall).getTarget().getQualifiedName()
+    text = Program::name(at.(FunctionCall).getTarget())
     or
     kind = "unresolved_thread" and
     exists(Expr routine | Program::threadStart(at, routine) |
@@ -104,10 +117,10 @@ query predicate calls(
         Program::threadStart(at, other) and exists(Program::named(other))
       )
     ) and
-    text = at.(FunctionCall).getTarget().getQualifiedName()
+    text = Program::name(at.(FunctionCall).getTarget())
     or
     kind = "unresolved_template" and
-    caller.isFromUninstantiatedTemplate(_) and
+    Program::owner(at).isFromUninstantiatedTemplate(_) and
     not at instanceof FunctionCall and
     not at instanceof ExprCall and
     at instanceof Call and

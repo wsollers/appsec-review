@@ -1,7 +1,8 @@
-"""The whole-program query pack on a small program that is built with fortified C library headers."""
+"""The whole-program query pack on small programs that are built in the same container."""
 from __future__ import annotations
 
 import csv
+import json
 from pathlib import Path
 import subprocess
 import uuid
@@ -11,6 +12,9 @@ import pytest
 from appsec_review.codeql.runtime import CodeQLImageResolver
 from appsec_review.config import load_config
 from appsec_review.container_runtime import profiles_from_settings
+from appsec_review.reachability.export import load_export
+from appsec_review.reachability.query import query
+from appsec_review.reachability.tables import build_export
 
 ROOT = Path(__file__).parents[1]
 # With these flags glibc defines read, recv, fread and fgets inline in its headers: they have a body in the database.
@@ -36,52 +40,245 @@ int main(int argc, char **argv) {
 }
 """
 
+OWNERS = {
+    "shared.h": """\
+#pragma once
+int leaf(int v);
+inline int in_both(int v) { return leaf(v); }
+int second(int fd);
+""",
+    "lost.inc": """\
+  for (auto &[key, value] : table) {
+    hook();
+    recv(3, text, sizeof(text), 0);
+    delete new Pooled;
+    only_from_lost();
+    argument_and_lost();
+  }
+""",
+    "second.cpp": """\
+#include <sys/socket.h>
+#include "shared.h"
+static int hidden(int v) { return leaf(v); }
+struct Inner { char text[64]; };
+struct Message { int id; Inner inner; };
+struct Named : Message { char name[64]; };
+Message receive(int fd) { Message m; recv(fd, m.inner.text, 64, 0); return m; }
+Named *receive_named(int fd) { Named *m = new Named; recv(fd, m->name, 64, 0); return m; }
+int constant(int fd) { char text[4]; recv(fd, text, 4, 0); return 1; }
+int for_member() { return 1; }
+struct Written {
+  int n = for_member();
+  int m;
+  Written() : n(0), m(0) {}
+  Written(const Written &other) : m(other.m) {}
+};
+struct Outer {
+  struct Part { int v; };
+  int take(const Part &part) { return part.v; }
+};
+int second(int fd) {
+  Written one;
+  Written two(one);
+  return hidden(1) + in_both(2) + receive(fd).id + receive_named(fd)->id + constant(fd) + two.n + Outer().take({1});
+}
+""",
+    "main.cpp": """\
+#include <cstdlib>
+#include <map>
+#include <sys/socket.h>
+#include "shared.h"
+std::map<int, int> table;
+char text[64];
+void (*hook)();
+int leaf(int v) { return v; }
+static int hidden(int v) { return leaf(v); }
+struct First { static int run() { return 1; } };
+struct Second { static int run() { return 2; } };
+
+template <class T> int known(int extra) {
+  for (auto &[key, value] : table) extra += T::run();
+  return extra;
+}
+template <class T> void shared() {
+  for (auto &[key, value] : table) { recv(3, text, sizeof(text), 0); T::run(); }
+}
+
+int routes() {
+  auto handler = [](int fd) {
+    auto inner = [](int v) { return leaf(v); };
+    return inner(fd);
+  };
+  auto any = [](auto v) { return leaf(v); };
+  struct Local { int go() { return leaf(1); } };
+  auto left = [](int v) { return leaf(v); }; auto right = [](int v) { return leaf(v); };
+  return handler(1) + any(2) + Local().go() + left(1) + right(1);
+}
+
+struct Pooled {
+  static void *operator new(std::size_t size) { return std::malloc(size); }
+  static void operator delete(void *p) { std::free(p); }
+};
+template <void (*F)()> struct Runs { static void run() { F(); } };
+template <void (*F)()> struct Holds { static constexpr int size = 1; };
+void only_from_lost() {}
+void argument_and_lost() {}
+void argument_of_two() {}
+void argument_of_one() {}
+void never_called() {
+  Runs<argument_and_lost>::run();
+  Runs<argument_of_two>::run();
+  Runs<argument_of_one>::run();
+}
+int held() { return Holds<argument_of_two>::size; }
+void around_lost() {
+#include "lost.inc"
+}
+
+int main() {
+  shared<First>();
+  shared<Second>();
+  around_lost();
+  return known<First>(1) + known<Second>(2) + routes() + hidden(1) + in_both(1) + second(3);
+}
+""",
+    "broken.cpp": "int broken() { return missing; }\n",
+}
+OWNERS_BUILD = "g++ -std=c++17 -c main.cpp -o /tmp/main.o && g++ -std=c++17 -c second.cpp -o /tmp/second.o"
+OWNERS_BUILD += " && (g++ -c broken.cpp -o /tmp/broken.o || true)"
+QUERIES = {"functions": ["functions"], "calls": ["calls"], "roots": ["roots"], "gaps": ["gaps", "files"],
+           "inputs": ["inputs"], "input_returned": ["input_returned"]}
+
 
 def _available(reference: str) -> bool:
     return subprocess.run(["docker", "image", "inspect", reference], capture_output=True, check=False).returncode == 0
 
 
-@pytest.mark.time_budget(900, reason="builds a CodeQL database and compiles two queries of the pack")
-def test_live_input_functions_with_a_body_in_a_hardened_header_are_inputs(tmp_path: Path) -> None:
-    config = load_config(ROOT / "appsec-review.toml")
-    settings = config.job("job_codeql_analysis").typed_settings
-    assert settings is not None
-    native = profiles_from_settings(config.job("job_project_build").settings["profiles"])["native"]
-    if not (_available(settings.source_image_tag) and _available(native.tag)):
-        pytest.skip("the CodeQL image or the C++ build image is not on this machine")
-    image = CodeQLImageResolver(
-        repository_root=ROOT, metadata_root=tmp_path / "metadata", settings=settings, releases=config.review_policy.releases,
-    ).resolve(build_image_tag=native.tag, build_image_id=native.image_id, runtime_user="1000:1000")[0]
-    work = tmp_path / "work"
-    (work / "source").mkdir(parents=True)
-    (work / "source" / "main.cpp").write_text(PROGRAM)
-    script = f"""set -e
-cd /work
-/opt/codeql/codeql database create db --language=cpp --source-root=source --command='{BUILD}' --ram=3000 --threads=2
-for query in inputs functions; do
-  /opt/codeql/codeql query run --common-caches=/work/cache --ram=3000 --threads=2 --database=db --output=$query.bqrs /pack/$query.ql
-  /opt/codeql/codeql bqrs decode --format=csv --result-set=$query --output=$query.csv $query.bqrs
-done
-"""
-    name = f"live-program-calls-{uuid.uuid4().hex[:8]}"
-    try:
-        result = subprocess.run(
-            ["docker", "run", "--rm", "--name", name, "--network", "none", "--memory", "5g", "--memory-swap", "5g", "--cpus", "2",
-             "--user", "1000:1000", "-e", "HOME=/tmp", "-v", f"{work}:/work", "-v", f"{ROOT / 'rules/codeql-program-calls/cpp'}:/pack:ro",
-             "--entrypoint", "sh", image.image_id, "-c", script],
-            capture_output=True, text=True, timeout=850, check=False)
-    finally:
-        subprocess.run(["docker", "kill", name], capture_output=True, check=False)
-    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+class Results:
+    """The result tables of a program: the folder, and each table as rows."""
 
-    def rows(query: str) -> list[dict[str, str]]:
-        with (work / f"{query}.csv").open(encoding="utf-8", newline="") as stream:
+    def __init__(self, tmp_path: Path, files: dict[str, str], build: str, queries: dict[str, list[str]], timeout: int) -> None:
+        config = load_config(ROOT / "appsec-review.toml")
+        settings = config.job("job_codeql_analysis").typed_settings
+        assert settings is not None
+        native = profiles_from_settings(config.job("job_project_build").settings["profiles"])["native"]
+        if not (_available(settings.source_image_tag) and _available(native.tag)):
+            pytest.skip("the CodeQL image or the C++ build image is not on this machine")
+        image = CodeQLImageResolver(
+            repository_root=ROOT, metadata_root=tmp_path / "metadata", settings=settings, releases=config.review_policy.releases,
+        ).resolve(build_image_tag=native.tag, build_image_id=native.image_id, runtime_user="1000:1000")[0]
+        self.folder = tmp_path / "work"
+        (self.folder / "source").mkdir(parents=True)
+        (self.folder / "results").mkdir()
+        for path, text in files.items():
+            (self.folder / "source" / path).write_text(text)
+        (self.folder / "source" / "build.sh").write_text(build + "\n")
+        script = """set -e
+cd /work
+/opt/codeql/codeql database create db --language=cpp --source-root=source --command='sh build.sh' --ram=3000 --threads=2
+"""
+        for name, tables in queries.items():
+            script += (f"/opt/codeql/codeql query run --common-caches=/work/cache --ram=3000 --threads=2 --database=db "
+                       f"--output={name}.bqrs /pack/{name}.ql\n")
+            for table in tables:
+                script += (f"/opt/codeql/codeql bqrs decode --format=csv --result-set={table} "
+                           f"--output=results/{name}.{table}.csv {name}.bqrs\n")
+        container = f"live-program-calls-{uuid.uuid4().hex[:8]}"
+        try:
+            result = subprocess.run(
+                ["docker", "run", "--rm", "--name", container, "--network", "none", "--memory", "5g", "--memory-swap", "5g", "--cpus", "2",
+                 "--user", "1000:1000", "-e", "HOME=/tmp", "-v", f"{self.folder}:/work",
+                 "-v", f"{ROOT / 'rules/codeql-program-calls/cpp'}:/pack:ro", "--entrypoint", "sh", image.image_id, "-c", script],
+                capture_output=True, text=True, timeout=timeout, check=False)
+        finally:
+            subprocess.run(["docker", "kill", container], capture_output=True, check=False)
+        assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+        for name in queries:
+            (self.folder / "results" / f"{name}.json").write_text('{"exit_code": 0}')
+
+    def rows(self, name: str, table: str = "") -> list[dict[str, str]]:
+        with (self.folder / "results" / f"{name}.{table or name}.csv").open(encoding="utf-8", newline="") as stream:
             return list(csv.DictReader(stream))
 
+
+@pytest.mark.time_budget(900, reason="builds a CodeQL database and compiles two queries of the pack")
+def test_live_input_functions_with_a_body_in_a_hardened_header_are_inputs(tmp_path: Path) -> None:
+    rows = Results(tmp_path, {"main.cpp": PROGRAM}, BUILD, {name: QUERIES[name] for name in ("inputs", "functions")}, 850).rows
     bodies = {row["name"] for row in rows("functions") if row["has_body"] == "true" and row["path"].endswith((".h", ".hpp"))}
     assert bodies & {"read", "recv", "fread", "fgets"}, "the headers weren't hardened, so this shows nothing"
-    inputs = {(row["function_key"].split("(")[0].split()[-1].lstrip("*"), row["api"], row["kind"]) for row in rows("inputs")
+    inputs = {(row["function_key"].rpartition(":")[2].split("(")[0], row["api"], row["kind"]) for row in rows("inputs")
               if row["path"].endswith("main.cpp")}
     assert {(function, kind) for function, _, kind in inputs} >= {
         ("from_network", "network"), ("from_file", "file"), ("from_stream", "file"), ("from_line", "file")}, inputs
     assert not [row for row in inputs if row[0] == "own_recv"]
+
+
+@pytest.mark.time_budget(1500, reason="builds a CodeQL database and compiles six queries of the pack")
+def test_live_every_call_has_its_function_and_no_other(tmp_path: Path) -> None:
+    results = Results(tmp_path, OWNERS, OWNERS_BUILD, QUERIES, 1400)
+    here = [row for row in results.rows("functions") if not row["path"].startswith("/")]
+    keys: dict[str, set[str]] = {}
+    for row in here:
+        keys.setdefault(row["signature"], set()).add(row["function_key"])
+    calls = [(row["caller_key"], row["callee_key"], row["kind"]) for row in results.rows("calls")]
+
+    def key(signature: str) -> str:
+        (result,) = keys[signature]
+        return result
+
+    def callers(signature: str) -> set[str]:
+        return {caller for caller, callee, _ in calls if callee == key(signature)}
+
+    # The loop over a structured binding has no function in the database. A variable that it uses tells which one it is.
+    assert callers("First::run()") - callers("Second::run()") == {key("known<First>(int)")}
+    assert callers("Second::run()") - callers("First::run()") == {key("known<Second>(int)")}
+    # Without such a variable the functions of the template share one row, and only that one makes the calls.
+    (loop,) = keys["shared::shared_code()"]
+    assert callers("First::run()") & callers("Second::run()") == {loop}
+    assert {(caller, kind) for caller, callee, kind in calls if callee == loop} == {
+        (key("shared<First>()"), "shared_code"), (key("shared<Second>()"), "shared_code")}
+    assert [row["line"] for row in results.rows("inputs") if row["function_key"] == loop] == ["18"]
+
+    # One function has one key, also if two files compile it. Two functions with one name have two.
+    assert callers("in_both(int)") == {key("main()"), key("second(int)")}
+    assert callers("leaf(int)") >= {key("in_both(int)")} | keys["hidden(int)"] and len(keys["hidden(int)"]) == 2
+
+    # Lambdas and members of local classes have rows, with a name that says where they are.
+    bodies = {(row["signature"], row["start_line"]) for row in here if row["has_body"] == "true" and "routes::" in row["signature"]}
+    assert bodies >= {("routes::lambda_22(int) const", "22"), ("routes::lambda_22::lambda_23(int) const", "23"),
+                      ("routes::lambda_26<int>(int) const", "26"), ("routes::Local::go()", "27"), ("routes::lambda_28(int) const", "28")}
+    assert len(keys["routes::lambda_28(int) const"]) == 2
+    assert callers("leaf(int)") >= {key("routes::Local::go()"), key("routes::lambda_22::lambda_23(int) const"),
+                                    *keys["routes::lambda_28(int) const"]}
+    assert key("routes()") not in callers("leaf(int)")
+
+    # A copy constructor that doesn't name the member runs its initialiser. The other one sets the member itself, so its row is
+    # one too many: an initialiser counts for every constructor.
+    assert callers("for_member()") == {key("Written::Written(Written const&)"), key("Written::Written()")}
+    # A type in a key has no `public`, so a declared entry with this parameter is found.
+    assert callers("Outer::take(Outer::Part const&)") == {key("second(int)")}
+
+    # What is written into a member of the returned object is handed back.
+    returned = {(row["function_key"], row["output"]) for row in results.rows("input_returned")}
+    assert returned >= {(key("receive(int)"), "return"), (key("receive_named(int)"), "return")}
+    assert not [output for function, output in returned if function == key("constant(int)")]
+
+    # The compiler also reports an error without a place. It is about this file too, and not about the whole program.
+    assert {row["path"] for row in results.rows("gaps") if row["kind"] == "compile_error"} == {"broken.cpp"}
+
+    # Nothing tells the function of a loop in an included file. It may run anything, so nothing is ruled out.
+    outside = {row["detail"]: row["path"] for row in results.rows("gaps") if row["kind"] == "code_without_function"}
+    lost = {function for function, path in outside.items() if path == "lost.inc"}
+    assert lost >= {"", key("Pooled::operator new(unsigned long)"), key("Pooled::operator delete(void*)"), key("only_from_lost()")}
+    # `Runs<f>` has a function that hands `f` on. That says nothing about a lost call of `f`, or about `Holds<f>`, which has none.
+    assert key("argument_and_lost()") in lost
+    assert key("argument_of_two()") in outside
+    assert callers("argument_of_one()") and key("argument_of_one()") not in outside
+    assert [row["line"] for row in results.rows("inputs") if not row["function_key"]] == ["3"]
+    export, store, answers = tmp_path / "export", tmp_path / "store", tmp_path / "answers"
+    manifest = build_export(results.folder / "results", export, database_sha256="d" * 64, source_root=results.folder / "source")
+    assert manifest["source_files"]["functions_without_a_row"] == 0
+    load_export(export, store, build="live")
+    line = next(row["start_line"] for row in here if row["signature"] == "only_from_lost()")
+    query([store], [{"item": "lost", "path": "main.cpp", "line": int(line)}], answers)
+    assert json.loads(answers.read_text())["result"] == "unknown"

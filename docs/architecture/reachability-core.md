@@ -258,14 +258,60 @@ limit. Two steps turn its results into a store:
 
 ```text
 python -m appsec_review.reachability export --results RESULTS --source-root SOURCE --database-sha256 SHA \
-    --compile-list compile_commands.json --output EXPORT
-python -m appsec_review.reachability load --export EXPORT --build NAME --output STORE
+    --compile-list compile_commands.json --source-archive DATABASE/src.zip --output EXPORT
+python -m appsec_review.reachability load --export EXPORT --build NAME --output STORE [--declared ENTRIES.toml]
 ```
 
 `RESULTS` holds one `QUERY.RESULTSET.csv` per result set and one `QUERY.json` with the `exit_code` per query. Add
 `--windows-paths` to both commands for a program that was built on Windows. `functions`, `calls`, `roots` and `gaps` must be
 there. The other queries may be missing or partial, and `warnings` in the manifest says what that costs. Without a finished
 `shapes` the export isn't `complete`: nobody knows then which functions a library calls, so nothing is `not_reachable`.
+
+**Order and cost of the queries.** Run them one after another on one writable copy of the database: `gaps`, `functions`,
+`calls`, `roots`, `shapes`, `pointer_calls`, `input_parameters`, `inputs`, `input_returned`. The later ones reuse what the
+earlier ones leave in the cache of the database. That matters most for `inputs`: it ran into a limit of 60 minutes before
+`pointer_calls` and `input_parameters` had run. Measured on a 2.6 GB database with 1.2 million functions, one query at a time:
+
+| Query | Seconds | Peak memory |
+|---|---|---|
+| `gaps` | 109 | |
+| `functions` | 134 | |
+| `calls` | 418 | 15.4 GB with a limit of 20 GB; fails with 12 GB |
+| `roots` | 66 | |
+| `shapes` | 161 | |
+| `pointer_calls` | 3,019 | 12.9 GB |
+| `input_parameters` | 460 | |
+| `inputs`, after the two above | 193 | 9.6 GB with a limit of 20 GB |
+| `input_returned` | stopped after 2 hours | the copy of the database grew by about 80 GB per hour |
+| `export` | 2,700 | 237 MB |
+| `load` | 1,196 | 704 MB |
+
+These numbers are from before two changes that remove the largest intermediate results: code without a function was
+matched with functions by position, which gave 113 million call rows, and `input_returned` paired every returned value with
+every member of every class. Two other programs of this size had 2.2 and 4.1 million call rows, in about 70 seconds,
+once code without a position was no longer matched.
+
+**Function keys** have the form `k2|file:line:column:name<template arguments>(parameter types) qualifiers`. A function without a
+body has no place in its key, so that every file that declares it gives the same key. A lambda, a local class and a class in an
+unnamed namespace carry their own place, and ` in ...` names the function or the classes around them. Two functions share a key only
+if one place defines both and nothing in their types tells them apart, such as one header that is included twice with
+different macros. No call is lost then. `k2` is the version of the key. `export` and `load` refuse results with another version or with none: run
+all queries again with one version of the pack. The column `signature` is the name with parameter types that people read and that
+[listed functions](#functions-that-the-operator-listed) are matched with. A lambda is `enclosing::lambda_LINE(...)`.
+
+**Code that belongs to no function in the database.** CodeQL leaves out the function around the body of
+`for (auto &[a, b] : container)`. The queries find it through the variables that the body uses. If they allow several functions, for
+example instances of one template, the body gets a row of its own in `functions` with the kind `shared_code` and
+`has_body = false`. Each of these functions may run it (`virtual_call`), and it hands input back to each of them
+(`input_returned_possible`). So the number of rows grows with instances plus calls, not with their product. A finding in such a
+loop gets the answer of the functions around it. If nothing tells the function, the code is lost: what it calls gets
+`callers_not_recorded`. If it may call an unknown function, or reads input, there is a `producer_gap` without a name, and nothing
+in this build is `not_reachable`. `manifest.json` counts such code in `source_files` (`places_of_lost_code`,
+`functions_called_by_code_without_function`). The data-flow queries can't look into such a body. An input function that is
+called there still counts as input, but a value that it passes on may be missed. That leaves `unknown` instead of `reachable`.
+
+**Functions without a row.** Every function with a body must have a row in `functions`. If a key with a place appears in another
+table only, the export isn't `complete`, and a `producer_gap` names one such function.
 
 **What the database can't show** (`outside.py`). The answers are for the reviewed build, so the build's own compile list
 decides about the source files that the database doesn't have. `--compile-list` takes `compile_commands.json` or a text file
@@ -279,7 +325,8 @@ no list has, the lists aren't the whole build and count as "no compile list" in 
 | a header, while a listed file is missing or there is no compile list | the same |
 | assembler, Rust, Go, Swift, D | the same, but only for functions with C linkage and for C++ names in the linker's form |
 | in the compile list, but not in the source | `caller_files_missing`: nothing can be ruled out |
-| compiled with an error | its own row, and `callers_not_recorded` for every function that its code names |
+| compiled with an error, also in a library | its own row, and `callers_not_recorded` for every function that its code names. The text comes from the source, or from the archive in the database (`--source-archive`) if the file is outside it. |
+| the same, but its text is in neither | `caller_files_missing`: nothing can be ruled out |
 
 Code that isn't in the database can also call these, whether or not a file names them: every function with C linkage, also one
 that has a caller in the database, because that caller may be unused; and an override whose base method a library calls and
@@ -291,7 +338,7 @@ Left out, with the number in `left_out`: unresolved calls in a template that is 
 pointer that a library filled.
 
 `appsec_review.reachability.export.load_export(directory, store, build=...)` reads the export and is the only place that knows
-its format. The directory holds `manifest.json` and one JSON-lines file per table. The manifest has `database_sha256`, `complete` (see above; it covers the calls and functions, not the
+its format. The directory holds `manifest.json` and one JSON-lines file per table. The manifest has `database_sha256`, `key_version`, `complete` (see above; it covers the calls and functions, not the
 data flow) and `finished`: which of `inputs`, `input_returned`, `input_parameters` and `pointer_targets` (the
 `function_pointer` rows) ran to the end. **What isn't in `finished` counts as partial**, or as missing if there is no file,
 and becomes a gap. A row is an object with the names below, or a list in this order:
@@ -299,7 +346,7 @@ and becomes a gap. A row is an object with the names below, or a list in this or
 | File | Columns | Becomes |
 |---|---|---|
 | `functions.jsonl` | `key`, `name`, `path`, `start_line`, `end_line`, `has_body`; optional `is_virtual`, `parameters`, `variadic`, `signature`, `generated` | functions |
-| `calls.jsonl` | `caller`, `callee`, `kind`, `path`, `line`, `target_text`; optional `arguments` | `direct`: `direct_call`; `virtual`: `virtual_call_by_site`; `function_pointer`: `pointer_call`; `lambda`, `address_taken`: `address_taken`; `thread_start`: `thread_start`; `callback`: `callback`; `unresolved_pointer`, `_virtual`, `_thread`, `_template`: unresolved call of that kind; `unresolved` or an empty callee: unresolved call |
+| `calls.jsonl` | `caller`, `callee`, `kind`, `path`, `line`, `target_text`; optional `arguments` | `direct`: `direct_call`; `virtual`: `virtual_call_by_site`; `function_pointer`: `pointer_call`; `lambda`, `address_taken`: `address_taken`; `thread_start`: `thread_start`; `callback`: `callback`; `shared_code`: `virtual_call` to the shared code and `input_returned_possible` back; `possible_call`: `virtual_call`; `unresolved_pointer`, `_virtual`, `_thread`, `_template`: unresolved call of that kind; `unresolved` or an empty callee: unresolved call |
 | `roots.jsonl` | `function`, `kind`, `path`, `line` | roots; `winmain` is `main`, `dllmain` is `entry_point`, `static_initializer` is `static_initialiser` |
 | `inputs.jsonl` | `function`, `source`, `api`, `argument`, `path`, `line` | `untrusted_input` with `call_path` for network, pipe or IPC, and file; `local_input` for command line and environment. `untrusted_sources` changes that. |
 | `input_returned.jsonl` | `function`, `output`, `source`, `path`, `line` | outputs. `output` is `return`, a parameter index or a member name |
@@ -342,6 +389,9 @@ with a body become roots.
 | `parameter_type_not_checked`: the name of the function in the store has no parameter list | those, as `local_input` |
 
 So an export should give names with their parameter types: `shop::PlaceOrder::Execute(const shop::Customer &)`.
+
+`load --declared FILE` does this for one build. `FILE` is a TOML file with the `[declared_entry_points]` table of the private
+list, and `declared_problems` in the output has the entries that didn't work out.
 
 ## Answers: for consumers
 
@@ -403,7 +453,8 @@ per item, in the order of the input. No item is ever left out.
   An unused copy constructor says nothing about a finding on the class. So a line that holds nothing but one-line members of
   this kind also gets `line_not_in_a_function`, unless the store says that one of them was written by hand (`generated`). An
   item that names such a function by its key gets that function's answer.
-- **Path and line**: the innermost function that holds the line. Template instances of one function count as that
+- **Path and line**: the innermost function that holds the line. On the first and last line of a lambda or a function of a local
+  class, a finding may be about it or about the function around it, so both count. Template instances of one function count as that
   function, and the best answer is given. If different functions are there, for example from a macro, and their answers differ,
   the answer is `unknown` with `several_functions_match`. `matched` counts them.
 
@@ -681,4 +732,5 @@ python -m appsec_review.reachability pairs --store server.sqlite --items pairs.j
 ```
 
 They print the metrics as JSON: functions, edges and roots by kind, answers and reasons, functions without coverage,
-seconds and peak memory per phase, and whether the pass was reused. The stores are opened read-only.
+seconds and peak memory per phase, and whether the pass was reused. `summary` also has `functions_by_reason`: how many
+functions of the whole build have each reason, whether or not an item asks about them. One function can have several. The stores are opened read-only.

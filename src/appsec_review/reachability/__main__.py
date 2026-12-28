@@ -8,7 +8,8 @@ from collections.abc import Iterator
 import json
 from pathlib import Path
 import sys
-from typing import Any
+import tomllib
+from typing import TYPE_CHECKING, Any
 
 from .export import load_export
 from .published import publish_stores
@@ -16,6 +17,10 @@ from .query import query, query_pairs
 from .store import Program
 from .sweep import sweep
 from .tables import build_export
+from .totals import unknown_by_reason
+
+if TYPE_CHECKING:
+    from appsec_review.config.declared_entry_points import DeclaredEntryPoint
 
 
 def _lines(path: Path) -> Iterator[dict[str, Any]]:
@@ -23,6 +28,17 @@ def _lines(path: Path) -> Iterator[dict[str, Any]]:
         for line in stream:
             if line.strip():
                 yield json.loads(line)
+
+
+def _declared(path: Path) -> tuple[DeclaredEntryPoint, ...]:
+    """The entries of a TOML file with the table [declared_entry_points], such as the host's private list."""
+    from appsec_review.config.declared_entry_points import TABLE, parse_declared_entry_points   # the rest works without it
+
+    try:
+        table = tomllib.loads(path.read_text(encoding="utf-8"))[TABLE]
+    except KeyError as exc:
+        raise ValueError(f"{path} has no table [{TABLE}]") from exc
+    return tuple(parse_declared_entry_points(table).entries)
 
 
 def main(arguments: list[str] | None = None) -> int:
@@ -43,6 +59,8 @@ def main(arguments: list[str] | None = None) -> int:
     command.add_argument("--source-files", type=Path, help="text file with one reviewed file per line; default: all files")
     command.add_argument("--compile-list", type=Path, action="append", default=[],
                          help="what the build compiles: compile_commands.json or a text file with one path per line; may be repeated")
+    command.add_argument("--source-archive", type=Path, help="src.zip of the database: the text of files with compile errors "
+                         "that aren't in the reviewed source")
     command.add_argument("--database-sha256", required=True,
                          help="identity of the database: database_identity in the CodeQL job's summary.json")
     command.add_argument("--windows-paths", action="store_true", help="upper and lower case mean the same file")
@@ -50,6 +68,7 @@ def main(arguments: list[str] | None = None) -> int:
     command = commands.add_parser("load", help="write the store of an export")
     command.add_argument("--export", type=Path, required=True)
     command.add_argument("--build", required=True, help="name of the build")
+    command.add_argument("--declared", type=Path, help="TOML file whose [declared_entry_points] name functions that get outside data")
     command.add_argument("--windows-paths", action="store_true", help="upper and lower case mean the same file")
     command.add_argument("--output", type=Path, required=True, help="new file")
     command = commands.add_parser("publish", help="make all stores of one database available to the runs that use it")
@@ -67,14 +86,16 @@ def main(arguments: list[str] | None = None) -> int:
             metrics = []
             for path in options.store:
                 with Program(path) as program:
-                    metrics.append({**program.meta, **sweep(program, options.cache, progress).metrics})
+                    found = sweep(program, options.cache, progress)
+                    metrics.append({**program.meta, **found.metrics, "functions_by_reason": unknown_by_reason(program, found)})
         elif options.command == "export":
             files = options.source_files and options.source_files.read_text(encoding="utf-8").splitlines()
             metrics = build_export(options.results, options.output, database_sha256=options.database_sha256,
                                    source_root=options.source_root, source_files=files or None, compile_lists=options.compile_list,
-                                   windows_paths=options.windows_paths, progress=progress)
+                                   source_archive=options.source_archive, windows_paths=options.windows_paths, progress=progress)
         elif options.command == "load":
             metrics = load_export(options.export, options.output, build=options.build,
+                                  declared=_declared(options.declared) if options.declared else (),
                                   windows_paths=options.windows_paths, progress=progress)
         elif options.command == "publish":
             metrics = publish_stores(options.store, database_identity=options.database_identity,

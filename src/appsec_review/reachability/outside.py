@@ -10,6 +10,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 from typing import NamedTuple
+import zipfile
 
 from .store import clean_path
 
@@ -89,15 +90,41 @@ def is_compiled(path: str) -> bool:
     return PurePosixPath(path).suffix.lower() in COMPILED and not PROBE.search(path) and not _PRECOMPILED_HEADER.search(path)
 
 
-def mentions(path: Path) -> tuple[dict[str, int], dict[str, int]]:
+class SourceArchive:
+    """The source files that the database keeps itself, in its ``src.zip``. Their names are absolute paths of the build."""
+
+    def __init__(self, path: Path) -> None:
+        try:
+            self._archive = zipfile.ZipFile(path)
+        except zipfile.BadZipFile as exc:
+            raise ValueError(f"the source archive can't be read: {path}: {exc}") from exc
+        self._names: dict[str, list[str]] = {}
+        for name in self._archive.namelist():
+            self._names.setdefault(PurePosixPath(name).name, []).append(name)
+
+    def __enter__(self) -> SourceArchive:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._archive.close()
+
+    def read(self, path: str) -> bytes:
+        """The text of every file whose path ends like this: one too many only keeps a function. Empty: there is none."""
+        wanted = PurePosixPath(re.sub(r"^([A-Za-z]):/", r"\1_/", clean_path(path)).lstrip("/"))
+        return b"\n".join(self._archive.read(name) for name in self._names.get(wanted.name, ())
+                          if PurePosixPath(name).parts[-len(wanted.parts):] == wanted.parts)
+
+
+def mentions(path: Path, text: bytes | None = None) -> tuple[dict[str, int], dict[str, int]]:
     """The words of a source file, and the names in its linker names, each with the first line.
 
-    Comments of C and C++ don't count.
+    Comments of C and C++ don't count. ``text``: the content of the file, if it is already read.
     """
-    try:
-        text = path.read_bytes()
-    except OSError as exc:
-        raise ValueError(f"a reviewed source file can't be read: {path}: {exc.strerror}") from exc
+    if text is None:
+        try:
+            text = path.read_bytes()
+        except OSError as exc:
+            raise ValueError(f"a reviewed source file can't be read: {path}: {exc.strerror}") from exc
     linked = path.suffix.lower() in LINKED
     if not linked:
         text = _COMMENT.sub(lambda found: b" " + b"\n" * found[0].count(b"\n") if found[2] else found[0], text)
@@ -182,5 +209,5 @@ def export(entry: str, path: str, line: int) -> Export | None:
     return Export(tuple(dict.fromkeys((plain, plain.removeprefix("_"), plain.removeprefix("@")))), None, path, line)
 
 
-__all__ = ["CODE", "COMPILED", "HEADERS", "LINKED", "MANAGED", "PROBE", "CompileList", "Export", "definition_file", "export",
-           "is_compiled", "match_compile_lists", "mentions", "pragma_exports", "read_compile_list"]
+__all__ = ["CODE", "COMPILED", "HEADERS", "LINKED", "MANAGED", "PROBE", "CompileList", "Export", "SourceArchive", "definition_file",
+           "export", "is_compiled", "match_compile_lists", "mentions", "pragma_exports", "read_compile_list"]

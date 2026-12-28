@@ -4,18 +4,22 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
+import zipfile
 
 import pytest
 
 from appsec_review.config.declared_entry_points import parse_declared_entry_points
 from appsec_review.reachability import Program
+from appsec_review.reachability.__main__ import main
 from appsec_review.reachability.export import load_export
-from appsec_review.reachability.query import query
+from appsec_review.reachability.query import query, view_of
 from appsec_review.reachability.outside import definition_file, export, mentions, pragma_exports, read_compile_list
+from appsec_review.reachability.sweep import sweep
 from appsec_review.reachability.tables import build_export
+from appsec_review.reachability.totals import unknown_by_reason
 
 HEADERS = {
-    "functions.functions": "function_key,name,path,start_line,end_line,has_body,is_virtual,kind,in_source",
+    "functions.functions": "function_key,name,path,start_line,end_line,has_body,is_virtual,kind,in_source,signature",
     "calls.calls": "caller_key,callee_key,kind,candidates,path,line,column,text",
     "pointer_calls.pointer_calls": "caller_key,callee_key,kind,candidates,path,line,column,text",
     "roots.roots": "function_key,kind,path,line",
@@ -29,14 +33,15 @@ HEADERS = {
     "shapes.callbacks": "caller_key,callee_key,path,line",
     "shapes.exports": "path,line,text,function_key",
 }
-MAIN, RUN, PARSE, PLUGIN = "src/main.cpp:1:5:int main()", "src/main.cpp:9:6:void Server::Run()", \
-    "src/parse.cpp:3:6:void parse(char*)", "src/parse.cpp:20:16:void plugin_init()"
+MAIN, RUN, PARSE, PLUGIN = "k2|src/main.cpp:1:5:main()", "k2|src/main.cpp:9:6:Server::Run()", \
+    "k2|src/parse.cpp:3:6:parse(char*)", "k2|src/parse.cpp:20:16:plugin_init()"
 SOURCE = {"src/main.cpp": "int main() {}\n", "src/parse.cpp": "void parse(char*) {}\n"}
 
 
-def function(key, *, body=True, virtual=False):
-    path, line, _, signature = key.split(":", 3)
-    return [key, signature.split("(")[0].split()[-1], path, line, int(line) + 5, str(body).lower(), str(virtual).lower(), "function", "true"]
+def function(key, *, body=True, virtual=False, lines=6, kind="function"):
+    path, line, _, signature = key.removeprefix("k2|").split(":", 3)
+    return [key, signature.split("(")[0], path, line, int(line) + lines - 1, str(body).lower(), str(virtual).lower(), kind, "true",
+            signature]
 
 
 class Case:
@@ -78,6 +83,16 @@ class Case:
         with Program(self.folder / "store") as program:
             tables = {table: program.store.execute(f"SELECT * FROM {table}").fetchall() for table in ("unresolved", "roots", "gaps")}
         return metrics, tables
+
+    def states(self, *places, **options):
+        """Export, load and ask: result and reasons for each "file:line"."""
+        sources = [f"/workspace/{path}" for path in SOURCE]
+        self.export(compile_lists=[compile_commands(self.folder, *sources)], **options)
+        self.load()
+        query([self.folder / "store"], ({"item": place, "path": place.rpartition(":")[0], "line": int(place.rpartition(":")[2])}
+                                        for place in places), self.folder / "answers")
+        answers = map(json.loads, (self.folder / "answers").read_text(encoding="utf-8").splitlines())
+        return {row["item"]: (row["result"], *row["reasons"]) for row in answers}
 
 
 def call(caller, callee, kind="direct", line=2, column=3, text=""):
@@ -170,9 +185,9 @@ def test_other_languages_reach_only_c_names_and_linker_names(tmp_path):
     commands = compile_commands(tmp_path, "/workspace/src/main.cpp", "/workspace/src/parse.cpp")
     manifest = case.export(compile_lists=[commands])
     assert case.gaps() == {
-        ("callers_not_recorded", "src/lib.rs", ""), ("callers_not_recorded", "src/lib.rs", "void plugin_init()"),
+        ("callers_not_recorded", "src/lib.rs", ""), ("callers_not_recorded", "src/lib.rs", "plugin_init()"),
         ("callers_not_recorded", "src/fast.asm", ""), ("callers_not_recorded", "src/fast.asm", "Run"),
-        ("callers_not_recorded", "", "void plugin_init()"), ("source_file_not_compiled", "src/Service.java", "")}
+        ("callers_not_recorded", "", "plugin_init()"), ("source_file_not_compiled", "src/Service.java", "")}
     assert manifest["source_files"]["functions_with_c_linkage"] == 1
 
 
@@ -180,7 +195,7 @@ def test_linked_code_may_call_a_c_function_that_only_unused_code_calls(tmp_path)
     case = Case(tmp_path, calls__calls=[call(RUN, PLUGIN), call(RUN, PARSE)],
                 shapes__shapes=[[MAIN, 0, "false", "c"], [PLUGIN, 0, "false", "extern_c"]])
     case.export(compile_lists=[compile_commands(tmp_path, "/workspace/src/main.cpp", "/workspace/src/parse.cpp")])
-    assert case.gaps() == {("callers_not_recorded", "", "void plugin_init()")}
+    assert case.gaps() == {("callers_not_recorded", "", "plugin_init()")}
     case.load()
     query([tmp_path / "store"], [{"item": "c", "path": "src/parse.cpp", "line": 20}, {"item": "c++", "path": "src/parse.cpp", "line": 3}],
           tmp_path / "answers")
@@ -190,13 +205,166 @@ def test_linked_code_may_call_a_c_function_that_only_unused_code_calls(tmp_path)
 
 def test_a_compile_error_names_the_file_and_what_its_text_names(tmp_path):
     case = Case(tmp_path, {"src/main.cpp": "int main() {\n  parse(0); }\n"}, gaps__gaps=[
-        ["compile_error", "src/main.cpp", 4, "unknown type"], ["compile_error", "/usr/include/x.h", 4, "bad"],
-        ["compile_time_call", "src/parse.cpp", 4, "f"]])
+        ["compile_error", "src/main.cpp", 4, "unknown type"], ["compile_time_call", "src/parse.cpp", 4, "f"]])
     manifest = case.export()
     assert case.gaps() == {("callers_not_recorded", "src/main.cpp", ""), ("callers_not_recorded", "src/main.cpp", "parse")}
-    assert manifest["left_out"] == {"compile_error_outside_the_source": 1, "compile_time_calls": 1}
+    assert manifest["left_out"] == {"compile_time_calls": 1}
     _, tables = case.load()
     assert len(tables["gaps"]) == 2
+
+
+@pytest.mark.parametrize("in_source", ["true", "false"])
+@pytest.mark.parametrize("archive", ["with the text", "without the file", ""])
+def test_a_file_with_errors_outside_the_reviewed_source_is_a_gap(tmp_path, archive, in_source):
+    # A library can call the reviewed source. The database counts it as source if it is below the folder that was built.
+    path = "C:/libraries/net/session.h"
+    case = Case(tmp_path, gaps__gaps=[["compile_error", path, 4, "unknown type"]],
+                gaps__files=[*([name, "true", "true"] for name in SOURCE), [path, "false", in_source]])
+    if archive:
+        with zipfile.ZipFile(tmp_path / "src.zip", "w") as stream:
+            stream.writestr("C_/libraries/net/session.h" if archive == "with the text" else "C_/other/session.h", "\nparse(0);\n")
+    states = case.states("src/parse.cpp:3", "src/parse.cpp:20", source_archive=tmp_path / "src.zip" if archive else None)
+    known = {("callers_not_recorded", path, "")}
+    if archive == "with the text":
+        assert case.gaps() == known | {("callers_not_recorded", path, "parse")}
+        assert states == {"src/parse.cpp:3": ("unknown", "callers_not_recorded"), "src/parse.cpp:20": ("not_reachable",)}
+    else:
+        assert case.gaps() == known | {("caller_files_missing", path, "")}
+        assert states == dict.fromkeys(("src/parse.cpp:3", "src/parse.cpp:20"), ("unknown", "caller_files_missing"))
+
+
+@pytest.mark.parametrize("old", ["src/parse.cpp:3:6:void parse(char*)", "k1|src/parse.cpp:3:6:parse(char*)", "parse(char*)"])
+@pytest.mark.parametrize("table", ["functions", "calls", "roots", "inputs", "shapes"])
+def test_keys_of_two_versions_are_not_mixed(tmp_path, old, table):
+    row = {"functions": [old, *function(PARSE)[1:]], "calls": call(MAIN, old), "roots": [old, "main", "src/parse.cpp", 3],
+           "inputs": [old, "remote", "recv", "1", "src/parse.cpp", 4], "shapes": [old, 1, "false", ""]}[table]
+    with pytest.raises(ValueError, match=rf"{table}\.{table}\.csv has a function key of another version than k2.*run all queries"):
+        Case(tmp_path, **{f"{table}__{table}": [row]}).export()
+    assert not (tmp_path / "export").exists()
+
+
+def test_an_export_with_other_keys_is_not_loaded(tmp_path):
+    case = Case(tmp_path)
+    case.export()
+    manifest = json.loads((case.output / "manifest.json").read_text())
+    assert manifest.pop("key_version") == "k2"
+    (case.output / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="function keys of version None and this version reads k2"):
+        case.load()
+
+
+LAMBDA = "k2|src/main.cpp:3:9:lambda_3(int) const in main()"
+
+
+@pytest.mark.parametrize("table", [{"calls__calls": [call(MAIN, LAMBDA, "lambda")]}, {"calls__calls": [call(LAMBDA, PARSE)]},
+                                   {"pointer_calls__pointer_calls": [call(MAIN, LAMBDA, "function_pointer")]},
+                                   {"inputs__inputs": [[LAMBDA, "remote", "recv", "1", "src/main.cpp", 4]]},
+                                   {"shapes__shapes": [[LAMBDA, 1, "false", ""]]}])
+def test_a_function_with_a_body_that_has_no_row_is_a_gap(tmp_path, table):
+    case = Case(tmp_path, **table)
+    assert "calls_incomplete" in case.states("src/parse.cpp:20")["src/parse.cpp:20"]
+    manifest = json.loads((case.output / "manifest.json").read_text())
+    assert manifest["complete"] is False
+    assert manifest["warnings"] == ["1 functions with a body have no row in functions.functions.csv, so nothing can be ruled out"]
+    assert [row[:3] + row[5:] for row in case.rows("gaps")] == [
+        ["producer_gap", "src/main.cpp", "1 function(s) with a body have no row, such as lambda_3(int) const in main()", 3]]
+
+
+@pytest.mark.parametrize("declared", ["printf(char const*)", "std::declval<Item@src/main.cpp:4:9: in main<>>()",
+                                      "keep((unnamed class/struct/union)@src/main.cpp:4:9:&&)"])
+def test_a_declaration_and_a_build_probe_need_no_row(tmp_path, declared):
+    """The place of a type in the name of a function isn't the place of the function."""
+    probe = "k2|build/CMakeFiles/CMakeScratch/TryCompile-x/src.cxx:1:5:main()"
+    case = Case(tmp_path, calls__calls=[call(MAIN, "k2|" + declared), call(probe, probe)])
+    assert case.export()["complete"] is True
+    assert [row[1] for row in case.rows("calls")][0].startswith("#")
+
+
+@pytest.mark.parametrize("path", ["src/kit@2/a.h", "C:/Program Files (x86)/kit@2/a.h", "src/a(1)@2.h"])
+def test_a_path_may_look_like_the_place_of_a_type(tmp_path, path):
+    case = Case(tmp_path, calls__calls=[call(MAIN, f"k2|{path}:3:6:keep(Item@src/main.cpp:4:9:)")])
+    assert case.export()["complete"] is False
+    assert [row[1] for row in case.rows("calls")][0].startswith(f"{path}:3:6#")
+
+
+@pytest.mark.parametrize(("table", "row"), [
+    ("functions__functions", function(PARSE, kind="odd")), ("calls__calls", call(MAIN, PARSE, "odd")),
+    ("calls__calls", call(MAIN, "", "direct")), ("calls__calls", call(MAIN, "", "unresolved_odd")),
+    ("pointer_calls__pointer_calls", call(MAIN, PARSE, "unresolved")), ("roots__roots", [MAIN, "odd", "src/main.cpp", 1]),
+    ("gaps__gaps", ["odd", "src/main.cpp", 1, ""])])
+def test_a_kind_that_this_version_does_not_know_stops_the_export(tmp_path, table, row):
+    with pytest.raises(ValueError, match="a kind that this version doesn't know"):
+        Case(tmp_path, **{"functions__functions": [function(MAIN), function(PARSE)], table: [row]}).export()
+
+
+FIRST, SECOND = "k2|src/main.cpp:20:6:pump<First>()", "k2|src/main.cpp:20:6:pump<Second>()"
+SHARED, AFTER = "k2|src/main.cpp:22:5:pump::shared_code()", "k2|src/parse.cpp:30:6:after(char*)"
+
+
+def shared_case(folder, **tables):
+    """Two functions of one template, and a loop in it that only one of them has, but nobody knows which."""
+    rows = {"calls__calls": [call(FIRST, SHARED, "shared_code"), call(SECOND, SHARED, "shared_code"), call(SHARED, PARSE),
+                             call(FIRST, AFTER, line=28)],
+            "functions__functions": [*map(function, (MAIN, PARSE, PLUGIN, AFTER)), function(FIRST, lines=10),
+                                     function(SECOND, lines=10), function(SHARED, body=False, lines=3, kind="shared_code")]}
+    return Case(folder, **rows | tables)
+
+
+def test_input_that_shared_code_reads_is_input_of_the_functions_that_share_it(tmp_path):
+    case = shared_case(tmp_path, inputs__inputs=[[SHARED, "remote", "recv", "1", "src/main.cpp", line] for line in (23, 24)])
+    states = case.states("src/main.cpp:21", "src/main.cpp:23", "src/parse.cpp:30", "src/parse.cpp:3", "src/parse.cpp:20")
+    assert [row[4:] for row in case.rows("inputs")] == [["src/main.cpp", 23]] * 3 + [["src/main.cpp", 24]]
+    assert states == {
+        "src/main.cpp:21": ("reachable",), "src/main.cpp:23": ("reachable",), "src/parse.cpp:30": ("reachable",),
+        "src/parse.cpp:3": ("unknown", "only_through_possible_calls"),      # what it calls is a call of only one of them
+        "src/parse.cpp:20": ("not_reachable",)}
+
+
+def test_a_call_from_shared_code_is_only_a_possible_call_of_the_functions_that_share_it(tmp_path):
+    case = shared_case(tmp_path, inputs__inputs=[[FIRST, "remote", "recv", "1", "src/main.cpp", 21]])
+    assert case.states("src/parse.cpp:30", "src/parse.cpp:3") == {
+        "src/parse.cpp:30": ("reachable",), "src/parse.cpp:3": ("unknown", "only_through_possible_calls")}
+
+
+def test_input_that_shared_code_gets_from_a_call_may_reach_the_functions_that_share_it(tmp_path):
+    case = shared_case(tmp_path, inputs__inputs=[[PARSE, "remote", "recv", "1", "src/parse.cpp", 4]],
+                       input_returned__input_returned=[[PARSE, "return", "remote", "true", "src/parse.cpp", 5]])
+    assert case.states("src/parse.cpp:30") == {"src/parse.cpp:30": ("unknown", "input_return_not_proved")}
+
+
+def test_a_place_in_shared_code_is_found_without_the_functions_around_it(tmp_path):
+    case = shared_case(tmp_path, functions__functions=[function(MAIN), function(PARSE), function(PLUGIN), function(
+        SHARED, body=False, lines=3, kind="shared_code")], calls__calls=[call(MAIN, SHARED, "shared_code"), call(SHARED, PARSE)])
+    assert case.states("src/main.cpp:23", "src/parse.cpp:3") == dict.fromkeys(
+        ("src/main.cpp:23", "src/parse.cpp:3"), ("unknown", "input_path_not_shown", "no_untrusted_input_roots"))
+
+
+@pytest.mark.parametrize(("tables", "parse", "plugin"), [
+    ({}, ("not_reachable",), ("not_reachable",)),
+    # An open call may go anywhere, and input that is read there may be handed to anything.
+    ({"gaps__gaps": [["code_without_function", "src/main.cpp", 12, ""]]}, ("unknown", "producer_gap"), ("unknown", "producer_gap")),
+    ({"inputs__inputs": [["", "remote", "recv", "1", "src/main.cpp", 12]]}, ("unknown", "producer_gap"), ("unknown", "producer_gap")),
+    ({"gaps__gaps": [["code_without_function", "", 0, PARSE]]}, ("unknown", "callers_not_recorded"), ("not_reachable",))])
+def test_code_without_a_function_hides_no_caller(tmp_path, tables, parse, plugin):
+    case = Case(tmp_path, **tables)
+    assert case.states("src/parse.cpp:3", "src/parse.cpp:20") == {"src/parse.cpp:3": parse, "src/parse.cpp:20": plugin}
+    warnings = json.loads((case.output / "manifest.json").read_text())["warnings"]
+    assert warnings == (["1 places have code whose function isn't known and that may call anything or reads outside data, so nothing "
+                         "can be ruled out"] if parse == ("unknown", "producer_gap") else [])
+
+
+def test_the_first_and_last_line_of_a_lambda_are_also_in_the_function_around_it(tmp_path):
+    outer, inner, nested = "k2|src/main.cpp:10:6:setup()", "k2|src/main.cpp:12:9:setup::lambda_12()", \
+        "k2|src/main.cpp:14:9:setup::lambda_12::lambda_14()"
+    case = Case(tmp_path, functions__functions=[
+        function(MAIN), function(PARSE), function(PLUGIN), function(outer, lines=20), function(inner, lines=6), function(nested, lines=1),
+        # Two functions of one macro line: nobody knows which of them a place on that line means.
+        function("k2|src/main.cpp:40:1:left()", lines=1), function("k2|src/main.cpp:40:1:right()", lines=1)],
+        inputs__inputs=[[key, "remote", "recv", "1", "src/main.cpp", 11] for key in (outer, "k2|src/main.cpp:40:1:left()")])
+    states = case.states(*(f"src/main.cpp:{line}" for line in (11, 12, 13, 14, 15, 17, 18, 40)))
+    assert {place.partition(":")[2]: state for place, state in states.items()} == {
+        "11": ("reachable",), "12": ("reachable",), "13": ("not_reachable",), "14": ("not_reachable",), "15": ("not_reachable",),
+        "17": ("reachable",), "18": ("reachable",), "40": ("unknown", "several_functions_match")}
 
 
 @pytest.mark.parametrize(("entry", "pragma"), [("plugin_init @3 NONAME", ""), ("start = plugin_init", ""), ("", "/EXPORT:plugin_init"),
@@ -209,7 +377,7 @@ def test_exports_that_only_the_linker_knows_are_roots(tmp_path, entry, pragma):
     assert [row[1:] for row in case.rows("roots")] == [
         ["main", "src/main.cpp", 1], ["export", "src/parse.cpp", 19] if pragma else ["export", "src/plugin.def", 3]]
     assert manifest["left_out"] == {"exports_of_data_or_operators": 1}
-    assert ("callers_not_recorded", "", "void plugin_init()") not in case.gaps()
+    assert ("callers_not_recorded", "", "plugin_init()") not in case.gaps()
     assert manifest["compile_list"] is None
     _, tables = case.load()
     assert "export" in {row[1] for row in tables["roots"]}
@@ -228,12 +396,12 @@ def test_a_pragma_inside_the_function_exports_that_function(tmp_path):
 
 
 def test_a_library_may_call_an_override_through_its_base_class(tmp_path):
-    made, unmade = "src/w.h:4:8:void Window::paint()", "src/w.h:9:8:void Plugin::load()"
+    made, unmade = "k2|src/w.h:4:8:Window::paint()", "k2|src/w.h:9:8:Plugin::load()"
     case = Case(tmp_path, functions__functions=[function(MAIN), *(function(key, virtual=True) for key in (made, unmade))],
                 shapes__callbacks=[[MAIN, made, "src/w.h", 4], ["", unmade, "src/w.h", 9]])
     case.export(compile_lists=[compile_commands(tmp_path, "/workspace/src/main.cpp")])
     assert [row[2:5] for row in case.rows("calls")] == [["callback", "src/w.h", 4]]
-    assert case.gaps() == {("callers_not_recorded", "", "void Plugin::load()")}
+    assert case.gaps() == {("callers_not_recorded", "", "Plugin::load()")}
     assert case.load()[0]["edges"] == {"callback": 1}
 
 
@@ -263,6 +431,42 @@ def test_the_operators_list_becomes_roots_and_reports_what_it_did_not_find(tmp_p
     metrics, tables = case.load(declared=entries)
     assert sorted(row[1] for row in tables["roots"]) == ["main", "untrusted_input"]
     assert [(row["path"], row["reason"]) for row in metrics["declared_problems"]] == [("src/gone.cpp", "file_not_in_build")]
+
+
+def test_the_command_line_takes_the_operators_list(tmp_path, capsys):
+    Case(tmp_path).export()
+    listed = tmp_path / "list.toml"
+    arguments = ["load", "--export", str(tmp_path / "export"), "--build", "b", "--declared", str(listed), "--output", str(tmp_path / "store")]
+    listed.write_text("[other]\n")
+    assert main(arguments) == 1
+    assert "has no table [declared_entry_points]" in capsys.readouterr().err
+    listed.write_text('[[declared_entry_points.entries]]\npath = "src/parse.cpp"\nfunction = "parse"\nparameter_type = "char*"\n')
+    assert main(arguments) == 0
+    assert json.loads(capsys.readouterr().out)["roots"] == {"main": 1, "untrusted_input": 1}
+
+
+def test_the_summary_counts_the_reasons_of_every_function(tmp_path, capsys):
+    keys = [f"k2|src/main.cpp:{line}:1:f{line}()" for line in range(100, 180, 10)]
+    recv, handler, back, unused, program, named, below, twice = keys
+    case = Case(tmp_path, functions__functions=[*map(function, (MAIN, PARSE, PLUGIN, *keys[:-1])), function(twice, virtual=True)],
+                calls__calls=[call(MAIN, program), call(recv, handler, "address_taken"), call(handler, PARSE), call(back, recv),
+                              call(back, "", "unresolved_virtual", text="f170"), call(named, below)],
+                gaps__gaps=[["code_without_function", "src/main.cpp", 9, named]],
+                inputs__inputs=[[recv, "remote", "recv", "1", "src/main.cpp", 101]])
+    case.export(compile_lists=[compile_commands(tmp_path, "/workspace/src/main.cpp", "/workspace/src/parse.cpp")])
+    case.load()
+    with Program(tmp_path / "store") as program_store:
+        found = sweep(program_store)
+        view = view_of(program_store, found)
+        expected = {}
+        for number in range(program_store.count):
+            for reason in view.judge(number)["reasons"]:
+                expected[reason] = expected.get(reason, 0) + 1
+        assert unknown_by_reason(program_store, found) == dict(sorted(expected.items()))
+    assert {"only_through_possible_calls", "input_return_not_proved", "input_path_not_shown", "callers_not_recorded",
+            "caller_not_covered"} <= expected.keys()
+    assert main(["summary", "--store", str(tmp_path / "store")]) == 0
+    assert json.loads(capsys.readouterr().out)[0]["functions_by_reason"] == expected
 
 
 def test_only_real_code_mentions_a_function(tmp_path):

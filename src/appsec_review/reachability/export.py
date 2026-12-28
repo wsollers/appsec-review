@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from .declared import declared_roots
 from .store import GAPS, UNRESOLVED, Builder, Edge, Function, Gap, Output, Progress, Root, Unresolved
+from .tables import KEY_VERSION
 
 if TYPE_CHECKING:
     from appsec_review.config.declared_entry_points import DeclaredEntryPoint
@@ -26,7 +27,7 @@ COLUMNS = {
 OPTIONAL = {"inputs": "input_facts_missing", "input_returned": "input_facts_missing", "input_parameters": "input_facts_missing",
             "pointer_targets": "pointer_targets_missing"}
 CALLS = {"direct": "direct_call", "constructor": "constructor_call", "destructor": "destructor_call", "callback": "callback",
-         "virtual": "virtual_call_by_site", "function_pointer": "pointer_call",
+         "virtual": "virtual_call_by_site", "possible_call": "virtual_call", "function_pointer": "pointer_call",
          "lambda": "address_taken", "address_taken": "address_taken", "thread_start": "thread_start",
          "thread_start_possible": "thread_start_possible"}
 ROOTS = {"main": "main", "winmain": "main", "dllmain": "entry_point", "export": "export", "thread_start": "thread_start",
@@ -42,6 +43,9 @@ def load_export(directory: Path | str, store: Path | str, *, build: str, windows
     """``declared``: the functions that the operator listed as receivers of outside data."""
     folder = Path(directory)
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    if "schema" in manifest and manifest.get("key_version") != KEY_VERSION:
+        raise ValueError(f"the export has function keys of version {manifest.get('key_version')} and this version reads "
+                         f"{KEY_VERSION}: run the queries and the export again")
 
     def rows(table: str) -> Iterator[dict[str, Any]]:
         columns = COLUMNS[table]
@@ -66,8 +70,7 @@ def load_export(directory: Path | str, store: Path | str, *, build: str, windows
         present = [table for table in OPTIONAL if (folder / f"{table}.jsonl").exists()]
         returned = _Returned(root, rows("input_returned") if "input_returned" in present else ())
         builder.add_edges(edge for row in rows("calls") if not _is_unresolved(row)
-                          for edge in (Edge(row["caller"], row["callee"], _name(CALLS, row["kind"], "call kind"), row["path"],
-                                            row["line"]), *returned.to_caller(row)))
+                          for edge in (*_edges(row), *returned.to_caller(row)))
         builder.add_unresolved(_unresolved(row) for row in rows("calls") if _is_unresolved(row))
         builder.add_roots(Root(row["function"], _name(ROOTS, row["kind"], "root kind"), path=row["path"], line=row["line"])
                           for row in rows("roots"))
@@ -99,13 +102,23 @@ def load_export(directory: Path | str, store: Path | str, *, build: str, windows
         return {**builder.finish(complete=manifest.get("complete") is True), "declared_problems": problems}
 
 
+def _edges(row: dict[str, Any]) -> tuple[Edge, ...]:
+    caller, callee, kind, place = row["caller"], row["callee"], row["kind"], (row["path"], row["line"])
+    if kind == "shared_code":
+        # Only one of the functions that share the code has it. What the code gets from a call, that function has too.
+        return Edge(caller, callee, "virtual_call", *place), Edge(callee, caller, "input_returned_possible", *place)
+    return (Edge(caller, callee, _name(CALLS, kind, "call kind"), *place),)
+
+
 def _is_unresolved(row: dict[str, Any]) -> bool:
     return not row["callee"] or row["kind"].startswith("unresolved")
 
 
 def _unresolved(row: dict[str, Any]) -> Unresolved:
-    kind = row["kind"].removeprefix("unresolved_")
-    return Unresolved(row["caller"], row["target_text"] or "", row["path"], row["line"], kind if kind in UNRESOLVED else "",
+    kind = row["kind"].removeprefix("unresolved_") if row["kind"] != "unresolved" else ""
+    if kind and kind not in UNRESOLVED:
+        raise ValueError(f"unknown kind of a call without a target in the export: {row['kind']!r}")
+    return Unresolved(row["caller"], row["target_text"] or "", row["path"], row["line"], kind,
                       -1 if row["arguments"] is None else row["arguments"])
 
 

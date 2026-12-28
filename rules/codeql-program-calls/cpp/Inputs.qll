@@ -243,17 +243,30 @@ module Inputs {
     )
   }
 
+  /** The CodeQL library models `call`, which data flow leaves out because its loop belongs to no function. */
+  private predicate outsideDataFlow(Call call, string output, string kind) {
+    not exists(call.getEnclosingFunction()) and
+    exists(FunctionOutput to |
+      call.getTarget().(RemoteFlowSourceFunction).hasRemoteFlowSource(call, to, _) and kind = "remote"
+      or
+      call.getTarget().(LocalFlowSourceFunction).hasLocalFlowSource(call, to, _) and kind = "local"
+    |
+      exists(int i | to.isParameterDeref(i, _) and output = "argument " + i.toString())
+      or
+      (to.isReturnValue() or to.isReturnValueDeref(_)) and output = "return"
+    )
+  }
+
   /**
-   * Outside data enters in `f`. `at` is the call that reads it (or the parameter it arrives in),
-   * `api` the function that reads it and `output` where it arrives: `return`, `object`,
-   * `argument N` or `parameter N`.
+   * Outside data enters at `at`: the call that reads it or the parameter it arrives in. `api` is the
+   * function that reads it and `output` where it arrives: `return`, `object`, `argument N` or
+   * `parameter N`.
    */
-  predicate input(Function f, Element at, string api, string output, string kind) {
+  predicate input(Element at, string api, string output, string kind) {
     exists(Call call, int i |
       reader(call, i, kind) and
       at = call and
       api = call.getTarget().getName() and
-      f = Program::owner(call) and
       (if i = -1 then output = "return" else output = "argument " + i.toString())
     )
     or
@@ -261,7 +274,6 @@ module Inputs {
       fileStream(call) and
       at = call and
       api = "std::ifstream" and
-      f = Program::owner(call) and
       output = "object" and
       kind = "file"
     )
@@ -271,8 +283,7 @@ module Inputs {
       not reader(call, _, _) and
       kind = modelled(n) and
       at = call and
-      api = call.getTarget().getQualifiedName() and
-      f = Program::owner(call)
+      api = Program::name(call.getTarget())
     |
       exists(int i | n.asDefiningArgument(_) = call.getArgument(i) | output = "argument " + i.toString())
       or
@@ -281,12 +292,32 @@ module Inputs {
       (n.asExpr() = call or n.asIndirectExpr(_) = call) and output = "return"
     )
     or
-    exists(int i |
+    exists(Call call |
+      outsideDataFlow(call, output, kind) and
+      not reader(call, _, _) and
+      at = call and
+      api = Program::name(call.getTarget())
+    )
+    or
+    exists(Function f, int i |
       inputParameter(f, i, api, kind) and at = f.getParameter(i) and output = "parameter " + i.toString()
     )
   }
 
-  /** The kinds of input an attacker can control without already running code as this user. */
+  /** The key of the function, or of the shared code, that gets the input at `at`; empty when nothing tells it. */
+  string inputKey(Element at) {
+    input(at, _, _, _) and
+    (
+      result = Program::ownerKey(at)
+      or
+      Program::lost(at) and result = ""
+      or
+      exists(Function f |
+        f = at.(Parameter).getFunction() and Program::inProgram(f) and result = Program::key(f)
+      )
+    )
+  }
+
   /** `e` names something the operating system writes itself, not a person or another program. */
   private predicate systemSource(Expr e) {
     e.getAChild*().(StringLiteral).getValue().regexpMatch("/dev/u?random|/proc/.*|/sys/.*")
@@ -314,6 +345,7 @@ module Inputs {
     )
   }
 
+  /** The kinds of input an attacker can control without already running code as this user. */
   private predicate untrusted(string kind) { kind = ["network", "remote", "ipc", "file"] }
 
   /** Reads into several buffers at once, which an array of structures points to. */
@@ -337,7 +369,7 @@ module Inputs {
   predicate untrustedNode(DataFlow::Node n, Element at, string kind) {
     untrusted(kind) and
     (
-      exists(string output | input(_, at, _, output, kind) |
+      exists(string output | input(at, _, output, kind) |
         exists(int i |
           n.asDefiningArgument(_) = at.(Call).getArgument(i) and
           output = "argument " + i.toString()

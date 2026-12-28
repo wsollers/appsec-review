@@ -9,6 +9,7 @@
 import cpp
 import semmle.code.cpp.ir.dataflow.DataFlow
 import semmle.code.cpp.ir.dataflow.TaintTracking
+import semmle.code.cpp.ir.dataflow.internal.DataFlowImplCommon as Common
 import semmle.code.cpp.ir.dataflow.internal.DataFlowPrivate as Private
 import Inputs
 import Program
@@ -42,27 +43,39 @@ predicate returnsObject(Function f) {
   )
 }
 
-module HandedBackConfig implements DataFlow::ConfigSig {
-  predicate isSource(DataFlow::Node n) { Inputs::untrustedNode(n, _, _) }
+newtype TPart =
+  TValue() or
+  TMember()
 
-  predicate isSink(DataFlow::Node n) { handedBack(n, _, _) }
+/**
+ * An object with untrusted data in one member is handed back as a whole. From the assignment to a member on, the
+ * object is followed as `TMember`. `allowImplicitRead` for every member would do the same, but it needs a row for
+ * each pair of a returned value and a member of any class.
+ */
+module HandedBackConfig implements DataFlow::StateConfigSig {
+  class FlowState = TPart;
+
+  predicate isSource(DataFlow::Node n, FlowState part) {
+    Inputs::untrustedNode(n, _, _) and part = TValue()
+  }
+
+  /** A method's own object is left out: every method up to `main` would then hand input back. */
+  predicate isSink(DataFlow::Node n, FlowState part) {
+    exists(string output | handedBack(n, _, output) | part = TValue() or part = TMember() and output != "this")
+  }
+
+  /** `storeSet` also has members that a call fills through their address, such as `recv(s, o.text, …)`. */
+  predicate isAdditionalFlowStep(DataFlow::Node member, FlowState before, DataFlow::Node object, FlowState after) {
+    Common::storeSet(member, _, object, _, _) and exists(before) and after = TMember()
+  }
 
   predicate isBarrier(DataFlow::Node n) { Inputs::systemData(n) }
 
   /** What one caller passes in says nothing about the others. */
   DataFlow::FlowFeature getAFeature() { result instanceof DataFlow::FeatureHasSinkCallContext }
-
-  /**
-   * An object with untrusted data in one member is handed back as a whole. A method's own object is
-   * left out: every method up to `main` would then hand input back.
-   */
-  predicate allowImplicitRead(DataFlow::Node n, DataFlow::ContentSet content) {
-    exists(string output | handedBack(n, _, output) and output != "this") and
-    exists(content)
-  }
 }
 
-module HandedBack = TaintTracking::Global<HandedBackConfig>;
+module HandedBack = TaintTracking::GlobalWithState<HandedBackConfig>;
 
 query predicate input_returned(
   string function_key, string output, string kind, string certain, string path, int line

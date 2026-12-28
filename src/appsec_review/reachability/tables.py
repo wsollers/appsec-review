@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Iterator
+from contextlib import nullcontext
 import csv
 import hashlib
 import json
@@ -25,6 +26,7 @@ from .outside import (
     PROBE,
     CompileList,
     Export,
+    SourceArchive,
     definition_file,
     export,
     match_compile_lists,
@@ -35,6 +37,9 @@ from .outside import (
 from .store import Progress, short_name
 
 SCHEMA = "appsec-review/program-export/1"
+# Every function key starts with this and a "|". It changes together with ``identity`` in the query pack's Program.qll: two
+# ways to write the key of one function would make two functions of it, and one of them would have lost its callers.
+KEY_VERSION = "k2"
 QUERIES = {"functions": ("functions",), "calls": ("calls",), "roots": ("roots",), "gaps": ("gaps", "files"),
            "pointer_calls": ("pointer_calls",), "inputs": ("inputs",), "input_returned": ("input_returned",),
            "input_parameters": ("input_parameters",), "shapes": ("shapes", "unresolved", "callbacks", "exports")}
@@ -52,10 +57,22 @@ WARNINGS = {
 }
 _FINISHED = {"pointer_calls": "pointer_targets"}
 _CALLS = {"lambda": "direct", "library_callback": "callback"}
+# Code that several functions may own has a node of its own. Only one of them has it, so what it calls is no certain call.
+_SHARED_CALLS = {**dict.fromkeys(("direct", "constructor", "destructor", "virtual"), "possible_call"),
+                 "thread_start": "thread_start_possible"}
+_FUNCTION_KINDS = frozenset(("function", "template", "template_instance", "template_without_instance", "compiler_generated",
+                             "shared_code"))
+_CALL_KINDS = frozenset(("direct", "constructor", "destructor", "virtual", "lambda", "function_pointer", "library_callback",
+                         "address_taken", "thread_start", "shared_code"))
+_UNRESOLVED_KINDS = frozenset(("unresolved", "unresolved_pointer", "unresolved_virtual", "unresolved_thread",
+                               "unresolved_template"))
+_ROOT_KINDS = frozenset(("main", "winmain", "dllmain", "export", "static_initializer", "address_in_global_data", "thread_start"))
+_GAP_KINDS = frozenset(("compilation_failed", "compile_error", "compile_time_call", "code_without_function"))
 _PROGRAM_ROOTS = ("main", "winmain", "dllmain", "export")
 _ABSENT = {"template_without_instance": "unresolved_calls_in_templates_without_instance",
            "library_pointer": "unresolved_calls_to_library_pointers"}
 _PLACE = re.compile(r"(.*?):(\d+):(\d+):(.*)", re.DOTALL)
+_NO_SHAPE = (-1, False, "")
 
 
 class _Tables:
@@ -65,7 +82,12 @@ class _Tables:
         self.results, self.output, self.progress = results, output, progress
         self.written: Counter[str] = Counter()
         self.left_out: Counter[str] = Counter()
-        self.shapes: dict[bytes, tuple[int, bool, str]] = {}    # parameters, variadic, linkage
+        self.reading = ""                           # the result table that is being read
+        # Parameters, variadic and linkage of every function that has a row.
+        self.shapes: dict[bytes, tuple[int, bool, str]] = {}
+        self.without_row: dict[bytes, tuple[str, int, str]] = {}    # place and signature of the functions that have none
+        self.shared: dict[str, list[str]] = {}      # the functions that may own each piece of shared code
+        self.lost: list[tuple[str, int, str]] = []  # code without a function that may call anything or reads outside data
         self.names: dict[str, set[str]] = {}        # by the word that a call to them would contain
         self.linked: dict[str, set[str]] = {}       # keys of the functions with C linkage, by short name
         self.program_roots: set[str] = set()
@@ -74,8 +96,11 @@ class _Tables:
         self.unconstructed: dict[str, str] = {}     # overrides for a library, of a class without a known constructor
 
     def rows(self, query: str, result_set: str) -> Iterator[dict[str, str]]:
-        with (self.results / f"{query}.{result_set}.csv").open(encoding="utf-8", newline="") as stream:
-            yield from csv.DictReader(stream)
+        name = f"{query}.{result_set}.csv"
+        with (self.results / name).open(encoding="utf-8", newline="") as stream:
+            for row in csv.DictReader(stream):
+                self.reading = name
+                yield row
 
     def write(self, stream: TextIO, table: str, *row: Any) -> None:
         stream.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
@@ -86,12 +111,31 @@ class _Tables:
     def open(self, table: str) -> TextIO:
         return (self.output / f"{table}.jsonl").open("w", encoding="utf-8", newline="\n")
 
+    def place(self, key: str) -> re.Match[str] | None:
+        """Path, line, column and identity in a key. None: the program only has a declaration of the function."""
+        version, _, text = key.partition("|")
+        if version != KEY_VERSION:
+            raise ValueError(f"{self.reading} has a function key of another version than {KEY_VERSION}: {key[:200]!r}. Results of "
+                             "different versions don't fit together: run all queries of one version of the query pack again")
+        place = _PLACE.fullmatch(text)
+        return None if place and _names_a_type(place[1]) else place
+
+    def digest(self, key: str) -> bytes:
+        return self._read(key)[1]
+
+    def _read(self, key: str) -> tuple[re.Match[str] | None, bytes]:
+        """Place and hash of a key. Notes a function with a body that has no row, unless it is a build probe's."""
+        place, digest = self.place(key), _digest(key)
+        if place and digest not in self.shapes and not PROBE.search(place[1]):
+            self.without_row.setdefault(digest, (place[1], int(place[2]), place[4]))
+        return place, digest
+
     def key(self, key: str) -> str | None:
-        """A short key: the place and a hash of the signature. None for a function of a build probe."""
-        place = _PLACE.fullmatch(key)
+        """A short key: the place and a hash of the whole key. None for a function of a build probe."""
+        place, digest = self._read(key)
         if place and self.probe(place[1]):
             return None
-        return f"{place[1]}:{place[2]}:{place[3]}#{_digest(key).hex()}" if place else f"#{_digest(key).hex()}"
+        return f"{place[1]}:{place[2]}:{place[3]}#{digest.hex()}" if place else f"#{digest.hex()}"
 
     def probe(self, path: str) -> bool:
         if PROBE.search(path) is None:
@@ -110,7 +154,8 @@ class _Tables:
 
 def build_export(results: Path | str, output: Path | str, *, database_sha256: str, source_root: Path | str,
                  source_files: Iterable[str] | None = None, compile_lists: Iterable[Path | str] = (),
-                 windows_paths: bool = False, progress: Progress | None = None) -> dict[str, Any]:
+                 source_archive: Path | str | None = None, windows_paths: bool = False,
+                 progress: Progress | None = None) -> dict[str, Any]:
     """Write the export to the new folder ``output`` and return its manifest.
 
     ``source_files`` are the reviewed files, relative to ``source_root``; without it, every file below ``source_root``.
@@ -118,6 +163,9 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
     have isn't part of the build and calls nothing in it. Without them, or if the database compiled a file that no list has,
     the lists aren't the whole build: every function whose name such a file mentions gets a gap. The same goes for a listed
     file that the database misses.
+
+    ``source_archive`` is the ``src.zip`` of the database. It has the text of files with compile errors that aren't below
+    ``source_root``. Without that text nobody knows what such a file calls, and nothing can be ruled out.
     """
     csv.field_size_limit(2**31 - 1)
     destination, root = Path(output), Path(source_root).resolve(strict=True)
@@ -133,20 +181,23 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
             raise ValueError(f"the export has no result of: {', '.join(missing)}")
         tables = _Tables(Path(results), partial, progress)
         has_shapes = records["shapes"]["present"]
+        _known_functions(tables)
         roots = _program_roots(tables)
         exports = _exports(tables, root, reviewed, has_shapes, windows_paths)
         _functions(tables, has_shapes)
         _roots(tables, roots, exports)
         _calls(tables, records["pointer_calls"]["present"], has_shapes)
         _facts(tables, records)
-        files, compile_list = _gaps(tables, root, reviewed, lists, has_shapes, windows_paths)
+        with SourceArchive(Path(source_archive)) if source_archive else nullcontext() as archive:
+            files, compile_list = _gaps(tables, root, reviewed, lists, has_shapes, windows_paths, archive)
         manifest = {
-            "schema": SCHEMA, "database_sha256": database_sha256,
-            "complete": all(records[query]["finished"] for query in COMPLETE),
+            "schema": SCHEMA, "key_version": KEY_VERSION, "database_sha256": database_sha256,
+            "complete": all(records[query]["finished"] for query in COMPLETE) and not tables.without_row,
             "finished": [_FINISHED.get(query, query) for query, record in records.items()
                          if query not in REQUIRED and record["finished"]],
             "warnings": [f"{query} is {'partial' if records[query]['present'] else 'missing'}: {text}"
-                         for query, text in WARNINGS.items() if not records[query]["finished"]] + _list_warnings(compile_list),
+                         for query, text in WARNINGS.items() if not records[query]["finished"]]
+            + _function_warnings(tables) + _list_warnings(compile_list),
             "queries": records, "rows": dict(sorted(tables.written.items())), "left_out": dict(sorted(tables.left_out.items())),
             "source_files": files, "compile_list": compile_list and compile_list._asdict()}
         (partial / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -164,6 +215,13 @@ def _record(results: Path, query: str, result_sets: tuple[str, ...]) -> dict[str
     return {**record, "present": present, "finished": present and record.get("exit_code") == 0}
 
 
+def _function_warnings(tables: _Tables) -> list[str]:
+    return [f"{count} {text}, so nothing can be ruled out" for count, text in (
+        (len(tables.without_row), "functions with a body have no row in functions.functions.csv"),
+        (len(tables.lost), "places have code whose function isn't known and that may call anything or reads outside data"))
+        if count]
+
+
 def _list_warnings(compile_list: CompileList | None) -> list[str]:
     if compile_list is None:
         return ["no compile list: a source file that the database doesn't have may still be part of the build"]
@@ -173,13 +231,37 @@ def _list_warnings(compile_list: CompileList | None) -> list[str]:
                                 "that the database doesn't have may still be part of it")) if files]
 
 
+def _names_a_type(text: str) -> bool:
+    """``get<Item@src/a.cpp`` from ``get<Item@src/a.cpp:3:5:>()``: the place of a type, not the path of a file."""
+    name, at, _ = text.partition("@")
+    return bool(at) and ("<" in name or name.count("(") > name.count(")"))
+
+
 def _digest(key: str) -> bytes:
     return hashlib.sha256(key.encode()).digest()[:8]
 
 
-def _signature(key: str) -> str:
-    place = _PLACE.fullmatch(key)
-    return place[4] if place else key
+def _kind(tables: _Tables, row: dict[str, str], known: frozenset[str]) -> str:
+    if row["kind"] not in known:
+        raise ValueError(f"{tables.reading} has a row of a kind that this version doesn't know: {row['kind']!r}")
+    return row["kind"]
+
+
+def _known_functions(tables: _Tables) -> None:
+    """What the other tables need to know about all functions before they are read."""
+    roots = {row["function_key"] for row in tables.rows("roots", "roots") if row["kind"] in _PROGRAM_ROOTS}
+    for row in tables.rows("functions", "functions"):
+        key = row["function_key"]
+        tables.place(key)
+        tables.shapes[_digest(key)] = _NO_SHAPE
+        if _kind(tables, row, _FUNCTION_KINDS) == "shared_code" and (shared := tables.key(key)) is not None:
+            tables.shared[shared] = []
+        if key in roots:
+            tables.watched[_short(row)] = {}
+
+
+def _short(row: dict[str, str]) -> str:
+    return short_name(row["name"] or row["signature"])
 
 
 def _program_roots(tables: _Tables) -> list[tuple[str, str, str, int]]:
@@ -187,10 +269,9 @@ def _program_roots(tables: _Tables) -> list[tuple[str, str, str, int]]:
     for row in tables.rows("roots", "roots"):
         if (key := tables.key(row["function_key"])) is None:
             continue
-        rows.append((key, row["kind"], row["path"], int(row["line"] or 0)))
+        rows.append((key, _kind(tables, row, _ROOT_KINDS), row["path"], int(row["line"] or 0)))
         if row["kind"] in _PROGRAM_ROOTS:
             tables.program_roots.add(key)
-            tables.watched[short_name(_signature(row["function_key"]))] = {}
     return rows
 
 
@@ -229,16 +310,17 @@ def _functions(tables: _Tables, has_shapes: bool) -> None:
     shared: dict[tuple[int, bool, str], tuple[int, bool, str]] = {}
     for row in tables.rows("shapes", "shapes") if has_shapes else ():
         shape = (int(row["parameters"]), row["variadic"] == "true", row["linkage"])
-        tables.shapes[_digest(row["function_key"])] = shared.setdefault(shape, shape)
+        if (digest := tables.digest(row["function_key"])) in tables.shapes:
+            tables.shapes[digest] = shared.setdefault(shape, shape)
     with tables.open("functions") as stream:
         for row in tables.rows("functions", "functions"):
             if (key := tables.key(row["function_key"])) is None:
                 continue
             has_body = row["has_body"] == "true"
-            signature = _signature(row["function_key"])
-            parameters, variadic, linkage = tables.shapes.get(_digest(row["function_key"]), (-1, False, ""))
+            signature = row["signature"]
+            parameters, variadic, linkage = tables.shapes[_digest(row["function_key"])]
             if has_body:
-                short = short_name(row["name"] or signature)
+                short = _short(row)
                 tables.names.setdefault(short.removeprefix("~"), set()).add(short)
                 if short in tables.watched:
                     tables.watched[short][key] = split_name(signature)[0][:-1]
@@ -275,7 +357,7 @@ def _exported(tables: _Tables, named: Export) -> set[str]:
 def _calls(tables: _Tables, pointers: bool, has_shapes: bool) -> None:
     places: dict[tuple[bytes, str, str, str], tuple[int, str]] = {}
     for row in tables.rows("shapes", "unresolved") if has_shapes else ():
-        place = (_digest(row["caller_key"]), row["path"], row["line"], row["column"])
+        place = (tables.digest(row["caller_key"]), row["path"], row["line"], row["column"])
         arguments, absent = int(row["arguments"]), row["absent"]
         if place in places:     # several calls of one macro
             other = places[place]
@@ -288,7 +370,12 @@ def _calls(tables: _Tables, pointers: bool, has_shapes: bool) -> None:
                 callee = tables.key(row["callee_key"]) if row["callee_key"] else ""
                 if caller is None or callee is None:
                     continue
-                kind, line = _CALLS.get(row["kind"], row["kind"]), int(row["line"] or 0)
+                kind = _kind(tables, row, _CALL_KINDS if callee else _UNRESOLVED_KINDS)
+                kind, line = _CALLS.get(kind, kind), int(row["line"] or 0)
+                if caller in tables.shared:
+                    kind = _SHARED_CALLS.get(kind, kind)
+                elif kind == "shared_code":
+                    tables.shared.setdefault(callee, []).append(caller)
                 if callee:
                     tables.write(stream, "calls", caller, callee, kind, row["path"], line, row["text"])
                     continue
@@ -318,13 +405,26 @@ def _facts(tables: _Tables, records: dict[str, dict[str, Any]]) -> None:
         if not records[table]["present"]:
             continue
         with tables.open(table) as stream:
+            handed_on = set()
             for row in tables.rows(table, table):
-                if (key := tables.key(row["function_key"])) is not None:
-                    tables.write(stream, table, key, *(int(row[name] or 0) if name == "line" else row[name] for name in names))
+                if not row["function_key"]:
+                    if not tables.probe(row["path"]):
+                        tables.lost.append((row["path"], int(row["line"] or 0), "it reads outside data"))
+                    continue
+                if (key := tables.key(row["function_key"])) is None:
+                    continue
+                values = [int(row[name] or 0) if name == "line" else row[name] for name in names]
+                tables.write(stream, table, key, *values)
+                # What shared code reads, each of its functions reads. For them, one place of each fact is enough.
+                fact = (key, *(row[name] for name in names if name not in ("path", "line")))
+                if key in tables.shared and fact not in handed_on:
+                    handed_on.add(fact)
+                    for owner in tables.shared[key]:
+                        tables.write(stream, table, owner, *values)
 
 
 def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str, list[str]], has_shapes: bool,
-          windows_paths: bool) -> tuple[dict[str, int], CompileList | None]:
+          windows_paths: bool, archive: SourceArchive | None) -> tuple[dict[str, int], CompileList | None]:
     def same(path: str) -> str:
         return path.lower() if windows_paths else path
 
@@ -336,14 +436,22 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
             if row["in_source"] == "true" and row["compiled"] == "true":
                 compiled.append(row["path"])
     faulty: dict[str, str] = {}
+    called: list[tuple[str, str, int]] = []         # what code without a function calls
     for row in tables.rows("gaps", "gaps"):
-        if row["kind"] == "compile_time_call":
+        kind = _kind(tables, row, _GAP_KINDS)
+        if kind == "compile_time_call":
             tables.left_out["compile_time_calls"] += 1
-        elif in_source.get(same(row["path"])):
-            if not tables.probe(row["path"]):
-                faulty.setdefault(row["path"], f"{row['kind']} in line {row['line']}: {row['detail']}")
-        else:
-            tables.left_out[f"{row['kind']}_outside_the_source"] += 1
+        elif kind == "code_without_function":
+            if tables.probe(row["path"]):
+                continue
+            if not row["detail"]:
+                tables.lost.append((row["path"], int(row["line"] or 0), "it calls a function that isn't known"))
+            elif (key := tables.key(row["detail"])) is not None:
+                called.append((key, row["path"], int(row["line"] or 0)))
+        elif not tables.probe(row["path"]):         # also in a library: its code can call the reviewed source
+            faulty.setdefault(row["path"], f"{kind} in line {row['line']}: {row['detail']}")
+    reviewed = list(reviewed)
+    on_disk = {same(path): path for path in reviewed}
     compile_list = match_compile_lists(lists, in_source, compiled, same) if lists else None
     missing = {same(path): path for path in compile_list.missing} if compile_list else {}
     whole_build = compile_list is not None and not compile_list.unlisted
@@ -351,8 +459,8 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
                       "files_missing": 0, "files_with_errors": len(faulty)})
     mentioned: dict[tuple[str, str], list[Any]] = {}
 
-    def mention(path: str, *, by_linker: bool = False) -> None:
-        words, linker_names = mentions(root / path)
+    def mention(path: str, *, by_linker: bool = False, text: bytes | None = None) -> None:
+        words, linker_names = mentions(root / path, text)
         callees = {callee: line for word, line in (linker_names if by_linker else {**linker_names, **words}).items()
                    for callee in tables.called_by_name(word)}
         if by_linker:
@@ -394,16 +502,37 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
             gap("caller_files_missing", path, "the build compiles this file, but neither the database nor the source has it")
         for path, reason in sorted(faulty.items()):
             gap("callers_not_recorded", path, reason)
-            mention(path)
+            if (known := on_disk.get(same(path))) is not None:
+                mention(known)
+            elif (root / path).resolve().is_relative_to(root) and (root / path).is_file():
+                mention(path)
+            elif text := archive.read(path) if archive else b"":
+                mention(path, text=text)
+            else:
+                counts["files_with_errors_without_text"] += 1
+                gap("caller_files_missing", path, "it has compile errors and isn't in the reviewed source"
+                    f"{' or the source archive' if archive else ''}, so nobody knows what it calls")
         for (name, key), (number, first, line) in sorted(mentioned.items()):
             gap("callers_not_recorded", first, f"named in {number} source file(s) whose calls aren't known", name, key, line)
         c_functions = sorted(set().union(*tables.linked.values()) - tables.program_roots)
         for key in c_functions:
             gap("callers_not_recorded", "", "it has C linkage, so other linked code can call it by its name", function=key)
+        for key, path, line in called:
+            gap("callers_not_recorded", path, "code calls it, and nobody knows which function has that code",
+                function=key, line=line)
+        for path, line, reason in tables.lost:
+            gap("producer_gap", path, f"nobody knows which function has this code, and {reason}", line=line)
+        missing_rows: dict[str, list[Any]] = {}
+        for path, line, signature in tables.without_row.values():
+            missing_rows.setdefault(path, [0, line, signature])[0] += 1
+        for path, (number, line, signature) in sorted(missing_rows.items()):
+            gap("producer_gap", path, f"{number} function(s) with a body have no row, such as {signature}", line=line)
         for key, place in tables.unconstructed.items():
             gap("callers_not_recorded", "", "a library may call it through its base class, and no constructor of the class "
                 f"is known; declared at {place}", function=key)
-    counts.update(functions_named_in_them=len(mentioned), functions_with_c_linkage=len(c_functions))
+    counts.update(functions_named_in_them=len(mentioned), functions_with_c_linkage=len(c_functions),
+                  functions_called_by_code_without_function=len({key for key, _, _ in called}),
+                  functions_without_a_row=len(tables.without_row), places_of_lost_code=len(tables.lost))
     return dict(counts), compile_list
 
 
