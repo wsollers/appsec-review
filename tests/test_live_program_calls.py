@@ -211,7 +211,9 @@ MISJUDGED_BUILD = "g++ -std=c++17 -c main.cpp -o /tmp/main.o && g++ -c other.cpp
 OWNERS_BUILD = "g++ -std=c++17 -c main.cpp -o /tmp/main.o && g++ -std=c++17 -c second.cpp -o /tmp/second.o"
 OWNERS_BUILD += " && (g++ -c broken.cpp -o /tmp/broken.o || true)"
 OWNERS_BUILD += " && g++ -std=c++20 -c never.cpp -o /tmp/never.o && gcc -c never.c -o /tmp/never_c.o"
-QUERIES = {"functions": ["functions", "same_function"], "calls": ["calls", "compile_time"], "roots": ["roots"], "gaps": ["gaps", "files", "compile_time", "faulty_classes"],
+QUERIES = {"functions": ["functions", "same_function"], "calls": ["calls", "compile_time"], "roots": ["roots"], "gaps": [
+               "gaps", "files", "compile_time", "faulty_classes", "damage", "named_types", "class_parts", "class_functions",
+               "default_calls", "command_macros"],
            "inputs": ["inputs"], "input_returned": ["input_returned"]}
 
 
@@ -461,6 +463,95 @@ def test_live_every_call_has_its_function_and_no_other(tmp_path: Path) -> None:
     line = next(row["start_line"] for row in here if row["signature"] == "only_from_lost()")
     query([store], [{"item": "lost", "path": "main.cpp", "line": int(line)}], answers)
     assert json.loads(answers.read_text())["result"] == "unknown"
+
+
+DAMAGED = {
+    "table.h": """\
+enum class Kind { ONE, TWO, COUNT };
+int kept(); int in_other_function(); int outside_region(); int in_case(); int in_default(); int after_case(); int after_check();
+int lost_argument(int); int lost_receiver(); int in_macro(int); int made();
+template <bool> struct FAILED; template <> struct FAILED<true> {};
+#define CHECK(e) typedef char check_[sizeof(FAILED<(bool)(e)>)]
+#define COUNTED(x) in_macro(x)
+struct Made { Made(); ~Made(); };
+struct Table { int sizes[Kind::COUNT] = {}; int other; };
+""",
+    "use.cpp": """\
+#include "table.h"
+int use(Table& table) { int first = kept(); return first + lost_argument(table.sizes[0]); }
+int use_macro(Table& table) { return COUNTED(table.sizes[1]); }
+template <class T> int wrap(T value) { return lost_receiver(); }
+void use_template(Table& table) { wrap(table.sizes); }
+int named() { return sizeof(&outside_region); }
+Table& find();
+int main() { return use(find()) + use_macro(find()); }
+""",
+    "cases.cpp": """\
+#include "table.h"
+int cases(int value) {
+  switch (value) {
+    case Kind::ONE: return in_case();
+    default: return in_default();
+  }
+}
+int next() { return sizeof(&in_other_function); }
+""",
+    "check.cpp": """\
+#include "table.h"
+int number();
+int check() {
+  CHECK(number() == 3);
+  Made made;
+  return after_check();
+}
+""",
+    "bodies.cpp": """\
+#include "table.h"
+int kept() { return 1; }
+int in_other_function() { return 2; }
+int outside_region() { return 3; }
+int in_case() { return 4; }
+int in_default() { return 5; }
+int after_check() { return 6; }
+int lost_argument(int) { return 7; }
+int lost_receiver() { return 8; }
+int in_macro(int) { return 9; }
+int unused() { return 10; }
+Made::Made() { lost_receiver(); }
+Made::~Made() { lost_receiver(); }
+""",
+}
+DAMAGED_BUILD = "for name in use cases check bodies; do g++ -std=c++17 -c $name.cpp -o /tmp/$name.o || true; done"
+
+
+@pytest.mark.time_budget(1500, reason="builds a CodeQL database and compiles eight queries of the pack")
+def test_live_only_what_an_error_can_hide_stays_unknown(tmp_path: Path) -> None:
+    results = Results(tmp_path, DAMAGED, DAMAGED_BUILD,
+                      {**QUERIES, "input_parameters": ["input_parameters"],
+                       "shapes": ["shapes", "unresolved", "callbacks", "exports"]}, 1400)
+    name = {row["function_key"]: row["name"] for row in results.rows("functions")}
+    called = {name[row["callee_key"]] for row in results.rows("calls") if not row["path"].startswith("/")}
+    # The whole expression around a use of the member is lost, in a file without a message about it. After a bad label, no
+    # call is.
+    assert {"kept", "in_case", "in_default", "after_check"} <= called
+    assert not {"lost_argument", "in_macro"} & called, "the database now has these calls, so this shows nothing"
+    damage = {(row["path"], row["region"], row["first"]) for row in results.rows("gaps", "damage")}
+    assert {("table.h", "class", "8"), ("use.cpp", "function", "2"), ("use.cpp", "function", "3"), ("use.cpp", "function", "5"),
+            ("cases.cpp", "function", "2"), ("check.cpp", "function", "3")} <= damage
+    export, store, answers = tmp_path / "export", tmp_path / "store", tmp_path / "answers"
+    (tmp_path / "files.txt").write_text("".join(f"{path}\n" for path in DAMAGED if path.endswith(".cpp")))
+    manifest = build_export(results.folder / "results", export, database_sha256="d" * 64, source_root=results.folder / "source",
+                            compile_lists=[tmp_path / "files.txt"])
+    assert manifest["complete"] and manifest["source_files"]["files_with_errors_that_count_whole"] == 0
+    load_export(export, store, build="live")
+    lines = {line.split("(")[0].split()[-1]: number for number, line in enumerate(DAMAGED["bodies.cpp"].splitlines(), 1) if "{" in line}
+    query([store], [{"item": item, "path": "bodies.cpp", "line": line} for item, line in lines.items()], answers)
+    states = {row["item"]: row["result"] for row in map(json.loads, answers.read_text().splitlines())}
+    assert states == {
+        "kept": "reachable", "lost_argument": "unknown", "in_macro": "unknown", "lost_receiver": "unknown",
+        "in_case": "unknown", "in_default": "unknown", "after_check": "unknown", "Made::Made": "unknown", "Made::~Made": "unknown",
+        # Their names are in the files with errors, but not in the code that an error can have changed.
+        "in_other_function": "not_reachable", "outside_region": "not_reachable", "unused": "not_reachable"}
 
 
 @pytest.mark.time_budget(1500, reason="builds a CodeQL database and compiles eight queries of the pack")

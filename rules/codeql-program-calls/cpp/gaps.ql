@@ -8,6 +8,7 @@
 
 import cpp
 import Program
+import Damage
 
 /** Code that neither a function nor a static initialiser contains. */
 private predicate unexplained(Expr e) {
@@ -131,13 +132,110 @@ query predicate files(string path, string compiled, string in_source) {
   )
 }
 
-/** The members of a class that is declared in a file with errors, or that has a base there: `path` is the first such file. */
-query predicate faulty_classes(string function_key, string path) {
+/**
+ * The members of a class that is declared in a file with errors, or that has a base there: each such file, and the line of
+ * the class in it.
+ */
+query predicate faulty_classes(string function_key, string path, int line) {
   exists(MemberFunction f |
     function_key = Program::key(f) and
-    path = min(string each | Program::inFaultyClass(f, each))
+    Program::inFaultyClass(f, path, line)
   )
 }
+
+/**
+ * Where a compile error can have cost code, and the complete source text around it: its kind, its first line and column,
+ * and its last line or 0. Empty if nothing tells it. The lost code itself is in the lines `lost_first` to `lost_last`.
+ */
+query predicate damage(
+  string kind, string path, string region, int first, int column, int last, int lost_first, int lost_last, string detail, string compiled
+) {
+  // `compiled` is each file whose compilation has the error. An error without a place, or that ended the compilation, or a
+  // compilation with so many errors that the compiler stopped to report them, says nothing about where code is missing.
+  exists(Diagnostic d, Compilation c |
+    Program::isError(d) and
+    c = d.getCompilation() and
+    Damage::located(c) and
+    kind = "error" and
+    path = Program::path(d.getFile()) and
+    path != "" and
+    lost_first = d.getLocation().getStartLine() and
+    lost_last = lost_first and
+    detail = d.getMessage() and
+    compiled = Program::path(c.getAFileCompiled())
+  |
+    exists(Damage::Region r | r = Damage::regionOfMessage(d) |
+      region = r.kind() and r.lines(d.getFile(), first, column, last)
+    )
+    or
+    not exists(Damage::regionOfMessage(d)) and region = "" and first = 0 and column = 0 and last = 0
+  )
+  or
+  exists(Compilation c |
+    not Damage::located(c) and
+    kind = "nowhere" and
+    path = Program::path(c.getAFileCompiled()) and
+    compiled = path and
+    region = "" and
+    detail = "" and
+    first = 0 and
+    column = 0 and
+    last = 0 and
+    lost_first = 0 and
+    lost_last = 0
+  )
+  or
+  exists(Damage::Region r, File f |
+    Damage::place(kind, r, lost_first, lost_last) and
+    region = r.kind() and
+    r.lines(f, first, column, last) and
+    path = Program::path(f) and
+    detail = "" and
+    compiled = ""
+  )
+  or
+  exists(File f |
+    Damage::placeWithoutRegion(kind, f, lost_first) and
+    path = Program::path(f) and
+    lost_last = lost_first and
+    region = "" and
+    detail = "" and
+    compiled = "" and
+    first = 0 and
+    column = 0 and
+    last = 0
+  )
+}
+
+/**
+ * The classes that a name stands for or gives: a class, the type of a variable or parameter, what a function returns, a
+ * `typedef`. Only if there are errors: lost code can use the operators, constructors and destructors of these.
+ */
+query predicate named_types(string name, string class_name) { Damage::namedType(name, class_name) }
+
+/** The classes of the objects that an object of a class can have in it, if there are errors. */
+query predicate class_parts(string class_name, string part) { Damage::classPart(class_name, part) }
+
+/** The functions that code can call for an object of a class without their name, if there are errors. */
+query predicate class_functions(string class_name, string function_key, string token) {
+  exists(Function f |
+    Program::inProgram(f) and
+    Damage::classFunction(class_name, f, token) and
+    function_key = Program::key(f)
+  )
+}
+
+/** The functions that a call of a function with this name can call for a parameter that it doesn't give, if there are errors. */
+query predicate default_calls(string name, string function_key) {
+  exists(Function f |
+    Program::inProgram(f) and
+    Damage::defaultCall(name, f) and
+    function_key = Program::key(f)
+  )
+}
+
+/** The macros that a command line defines, such as `-DNAME=value`, if there are errors. */
+query predicate command_macros(string text) { Damage::commandMacro(text) }
 
 /** The number of calls behind `compile_time_call`, by what they are a part of. */
 query predicate compile_time(string context, int calls) {

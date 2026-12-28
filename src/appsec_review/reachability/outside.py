@@ -26,10 +26,10 @@ CODE = COMPILED | HEADERS | LINKED | MANAGED
 PROBE = re.compile(r"(^|/)CMakeFiles/(CMakeScratch|CMakeTmp|[^/]+/CompilerId[A-Z]+)/|/Modules/CMake\w*CompilerABI\.|"
                    r"(^|/)(meson-private|\.?conftest[^/]*)/|(^|/)conftest\.\w+$", re.IGNORECASE)
 _PRECOMPILED_HEADER = re.compile(r"(^|/)cmake_pch\.\w+\.\w+$")
-_WORD = re.compile(rb"[A-Za-z_]\w*")
-# Literals come first, because // and /* mean nothing in them.
-_COMMENT = re.compile(rb'R"([^()\\\s]{0,16})\(.*?\)\1"|"(?:\\.|[^"\\\n])*"|' + rb"'(?:\\[^\n]|[^'\\\n])'|(//[^\n]*|/\*.*?\*/)",
-                      re.DOTALL)
+WORD = re.compile(rb"[A-Za-z_]\w*")
+# Literals and comments; group 2 is a comment. Literals come first, because // and /* mean nothing in them.
+CODE_TOKENS = re.compile(rb'R"([^()\\\s]{0,16})\(.*?\)\1"|"(?:\\.|[^"\\\n])*"|' + rb"'(?:\\[^\n]|[^'\\\n])'|(//[^\n]*|/\*.*?\*/)",
+                         re.DOTALL)
 _LINKER_NAME = re.compile(rb"\?[?\w]\w*@|_Z\w+")
 _LENGTH = re.compile(r"\d+")
 _SECTION = re.compile(r"(NAME|LIBRARY|EXPORTS|IMPORTS|SECTIONS|SEGMENTS|STUB|HEAPSIZE|STACKSIZE|VERSION|DESCRIPTION|CODE|DATA)\b(.*)")
@@ -108,11 +108,15 @@ class SourceArchive:
     def __exit__(self, *_: object) -> None:
         self._archive.close()
 
-    def read(self, path: str) -> bytes:
-        """The text of every file whose path ends like this: one too many only keeps a function. Empty: there is none."""
+    def texts(self, path: str) -> list[bytes]:
+        """The text of every file whose path ends like this."""
         wanted = PurePosixPath(re.sub(r"^([A-Za-z]):/", r"\1_/", clean_path(path)).lstrip("/"))
-        return b"\n".join(self._archive.read(name) for name in self._names.get(wanted.name, ())
-                          if PurePosixPath(name).parts[-len(wanted.parts):] == wanted.parts)
+        return [self._archive.read(name) for name in self._names.get(wanted.name, ())
+                if PurePosixPath(name).parts[-len(wanted.parts):] == wanted.parts]
+
+    def read(self, path: str) -> bytes:
+        """All of ``texts``: one too many only keeps a function. Empty: there is none."""
+        return b"\n".join(self.texts(path))
 
 
 def mentions(path: Path, text: bytes | None = None) -> tuple[dict[str, int], dict[str, int]]:
@@ -127,11 +131,11 @@ def mentions(path: Path, text: bytes | None = None) -> tuple[dict[str, int], dic
             raise ValueError(f"a reviewed source file can't be read: {path}: {exc.strerror}") from exc
     linked = path.suffix.lower() in LINKED
     if not linked:
-        text = _COMMENT.sub(lambda found: b" " + b"\n" * found[0].count(b"\n") if found[2] else found[0], text)
+        text = CODE_TOKENS.sub(lambda found: b" " + b"\n" * found[0].count(b"\n") if found[2] else found[0], text)
     words: dict[str, int] = {}
     linker_names: dict[str, int] = {}
     for number, line in enumerate(text.split(b"\n"), 1):
-        for word in _WORD.findall(line):
+        for word in WORD.findall(line):
             words.setdefault(word.decode(), number)
         if linked:
             for name in _LINKER_NAME.findall(line):
@@ -209,5 +213,5 @@ def export(entry: str, path: str, line: int) -> Export | None:
     return Export(tuple(dict.fromkeys((plain, plain.removeprefix("_"), plain.removeprefix("@")))), None, path, line)
 
 
-__all__ = ["CODE", "COMPILED", "HEADERS", "LINKED", "MANAGED", "PROBE", "CompileList", "Export", "SourceArchive", "definition_file",
+__all__ = ["CODE", "CODE_TOKENS", "WORD", "COMPILED", "HEADERS", "LINKED", "MANAGED", "PROBE", "CompileList", "Export", "SourceArchive", "definition_file",
            "export", "is_compiled", "match_compile_lists", "mentions", "pragma_exports", "read_compile_list"]

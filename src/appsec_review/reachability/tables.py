@@ -6,7 +6,7 @@ query with at least ``exit_code``. Rows are read and written one at a time. See 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import nullcontext
 import csv
 import hashlib
@@ -17,6 +17,7 @@ import re
 import shutil
 from typing import Any, TextIO
 
+from .damage import RESULT_SETS, Damage, Source, Templates, assess, summary
 from .declared import split_name
 from .outside import (
     CODE,
@@ -66,6 +67,7 @@ _SHARED_CALLS = {**dict.fromkeys(("direct", "constructor", "destructor", "virtua
                  "thread_start": "thread_start_possible"}
 _FUNCTION_KINDS = frozenset(("function", "template", "template_instance", "template_without_instance", "compiler_generated",
                              "shared_code"))
+_TEMPLATES = frozenset(("template", "template_instance", "template_without_instance"))
 _CALL_KINDS = frozenset(("direct", "constructor", "destructor", "virtual", "lambda", "function_pointer", "library_callback",
                          "address_taken", "thread_start", "shared_code"))
 _UNRESOLVED_KINDS = frozenset(("unresolved", "unresolved_pointer", "unresolved_virtual", "unresolved_thread",
@@ -106,6 +108,7 @@ class _Tables:
         self.declarations: dict[str, tuple[str, int]] = {}
         self.bodies: dict[str, list[tuple[int, str]]] = {}      # number of parameters and key, by plain name
         self.used: set[str] = set()                 # the declarations that something calls or names
+        self.templates: Templates | None = None     # only needed if there are compile errors
 
     def rows(self, query: str, result_set: str) -> Iterator[dict[str, str]]:
         """The rows of a table. What one says about a declaration, it says about the function with the body."""
@@ -114,6 +117,9 @@ class _Tables:
                 if (same := self.same.get(row.get(column) or "")) is not None:
                     row[column] = same
             yield row
+
+    def has(self, query: str, result_set: str) -> bool:
+        return (self.results / f"{query}.{result_set}.csv").is_file()
 
     def _read_rows(self, query: str, result_set: str) -> Iterator[dict[str, str]]:
         name = f"{query}.{result_set}.csv"
@@ -294,7 +300,7 @@ def _kind(tables: _Tables, row: dict[str, str], known: frozenset[str]) -> str:
 
 def _same_functions(tables: _Tables) -> bool:
     """Read which declarations and bodies are one function. False: the results are from an older pack, which doesn't say."""
-    if not (tables.results / "functions.same_function.csv").is_file():
+    if not tables.has("functions", "same_function"):
         return False
     tables.same = {row["declaration_key"]: row["function_key"] for row in tables.rows("functions", "same_function")}
     if tables.same:
@@ -302,16 +308,29 @@ def _same_functions(tables: _Tables) -> bool:
     return True
 
 
-def _faulty_classes(tables: _Tables) -> dict[str, str]:
-    """The member functions of classes that a file with compile errors declares, also a base of them, and that file."""
-    if not _names_faulty_classes(tables):
-        return {}
-    rows = ((tables.key(row["function_key"]), row["path"]) for row in tables.rows("gaps", "faulty_classes"))
-    return {key: path for key, path in rows if key is not None}
+def _faulty_classes(tables: _Tables, damage: Damage | None) -> dict[str, str]:
+    """The member functions of classes that may have lost a base or an override in a file with errors, also in a base."""
+    found: dict[str, str] = {}
+    for row in tables.rows("gaps", "faulty_classes") if _names_faulty_classes(tables) else ():
+        path = row["path"]
+        if (damage is None or path in damage.wide or (path, int(row["line"])) in damage.overrides) \
+                and (key := tables.key(row["function_key"])) is not None:
+            found[key] = min(path, found.get(key, path))
+    return found
 
 
 def _names_faulty_classes(tables: _Tables) -> bool:
-    return (tables.results / "gaps.faulty_classes.csv").is_file()
+    return tables.has("gaps", "faulty_classes")
+
+
+def _damage(tables: _Tables, errors: dict[str, list[dict[str, str]]], texts: Callable[[str], list[bytes]]) -> Damage | None:
+    """What the errors can have cost. None: the results are from an older pack, which doesn't say where code is missing."""
+    if tables.templates is None:
+        return None
+    return assess(errors, Source(
+        texts, [row["path"] for row in tables.rows("gaps", "files") if row["path"]],
+        lambda result_set: [row for row in tables.rows("gaps", result_set) if not PROBE.search(row.get("path") or "")],
+        tables.key, tables.names, tables.templates))
 
 
 def _known_functions(tables: _Tables) -> None:
@@ -401,6 +420,8 @@ def _functions(tables: _Tables, has_shapes: bool) -> None:
         shape = (int(row["parameters"]), row["variadic"] == "true", row["linkage"])
         if (digest := tables.digest(row["function_key"])) in tables.shapes:
             tables.shapes[digest] = shared.setdefault(shape, shape)
+    if all(tables.has("gaps", name) for name in RESULT_SETS):
+        tables.templates = Templates()
     with tables.open("functions") as stream:
         for row in tables.functions("functions"):
             if (key := tables.key(row["function_key"])) is None:
@@ -413,6 +434,9 @@ def _functions(tables: _Tables, has_shapes: bool) -> None:
                 tables.names.setdefault(short.removeprefix("~"), set()).add(short)
                 if short in tables.watched:
                     tables.watched[short][key] = split_name(signature)[0][:-1]
+                if tables.templates is not None and row["kind"] in _TEMPLATES:
+                    words = [short, *(split_name(row["name"])[0][-2:-1] if row["is_virtual"] == "true" else ())]
+                    tables.templates.add(key, words, (row["path"], int(row["start_line"] or 0), int(row["end_line"] or 0)))
                 if linkage:
                     tables.linked.setdefault(short, set()).add(key)
                 if _special_member(row["name"]):
@@ -580,6 +604,7 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
             if row["in_source"] == "true" and row["compiled"] == "true":
                 compiled.append(row["path"])
     faulty: dict[str, str] = {}
+    errors: dict[str, list[dict[str, str]]] = {}
     called: list[tuple[str, str, int]] = []         # what code without a function calls
     for row in tables.rows("gaps", "gaps"):
         kind = _kind(tables, row, _GAP_KINDS)
@@ -595,6 +620,7 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
                 called.append((key, row["path"], int(row["line"] or 0)))
         elif not tables.probe(row["path"]):         # also in a library: its code can call the reviewed source
             faulty.setdefault(row["path"], f"{kind} in line {row['line']}: {row['detail']}")
+            errors.setdefault(row["path"], []).append(row)
     reviewed = list(reviewed)
     on_disk = {same(path): path for path in reviewed}
     compile_list = match_compile_lists(lists, in_source, compiled, same) if lists else None
@@ -603,6 +629,16 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
     counts = Counter({"files_with_code": 0, "files_not_in_this_build": 0, "files_of_other_compilers": 0,
                       "files_missing": 0, "files_with_errors": len(faulty)})
     mentioned: dict[tuple[str, str], list[Any]] = {}
+
+    def texts(path: str) -> list[bytes]:
+        found = archive.texts(path) if archive else []
+        if len(set(found)) != 1 and (root / path).resolve().is_relative_to(root) and (root / path).is_file():
+            return [(root / path).read_bytes()]
+        return found
+
+    if (damage := _damage(tables, errors, texts)) is not None:
+        faulty = {path: faulty.get(path) or f"compile_error: {reason}" for path, reason in damage.wide.items()}
+        counts.update(summary(damage))
 
     def mention(path: str, *, by_linker: bool = False, text: bytes | None = None) -> None:
         words, linker_names = mentions(root / path, text)
@@ -671,7 +707,19 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
         for key, name in sorted(not_joined.items()):
             gap("callers_not_recorded", "", f"the database also has a declaration of {name} with callers and as many parameters, "
                 "and doesn't say that it is another function", function=key)
-        faulty_classes = _faulty_classes(tables)
+        named: dict[tuple[str, str], tuple[str, int]] = {}
+        for word, place in damage.words.items() if damage else ():
+            if word != "operator":      # every operator has this name, and the ones that code can use are in ``unnamed``
+                for callee in tables.called_by_name(word):
+                    named.setdefault(callee, place)
+        for (name, key), (path, line) in sorted(named.items()):
+            gap("callers_not_recorded", path, "named where a compile error can have cost code", name, key, line)
+        unnamed = sorted(damage.unnamed.items()) if damage else []
+        for key, (path, line) in unnamed:
+            if key not in tables.program_roots:
+                gap("callers_not_recorded", path, "code that a compile error can have cost may call it without its name",
+                    function=key, line=line)
+        faulty_classes = _faulty_classes(tables, damage)
         for key, path in sorted(faulty_classes.items()):
             gap("callers_not_recorded", path, "its class or a base of it is declared in this file, which has compile errors, so "
                 "the function may override one that nothing shows", function=key)
@@ -688,7 +736,7 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
         for key, place in tables.unconstructed.items():
             gap("callers_not_recorded", "", "a library may call it through its base class, and no constructor of the class "
                 f"is known; declared at {place}", function=key)
-    counts.update(functions_named_in_them=len(mentioned), functions_with_c_linkage=len(c_functions),
+    counts.update(functions_named_in_them=len(mentioned), functions_named_at_places_of_errors=len(named), functions_with_c_linkage=len(c_functions),
                   special_members_that_call_nothing=len(trivial), special_members_that_call_only_such=calling_others,
                   functions_with_a_declaration_not_joined=len(not_joined), functions_of_classes_with_errors=len(faulty_classes),
                   functions_called_by_code_without_function=len({key for key, _, _ in called}),

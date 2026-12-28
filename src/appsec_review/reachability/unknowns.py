@@ -40,7 +40,8 @@ _CAUSES = (
     ("the database also has a declaration of", "declaration_not_joined"),
     ("its class or a base of it is declared in this file", "class_with_compile_errors"),
     ("compile_error", "source_with_compile_errors"), ("compilation_failed", "source_with_compile_errors"),
-    ("named in ", "source_with_compile_errors"),
+    ("named in ", "source_with_compile_errors"), ("named where a compile error", "source_with_compile_errors"),
+    ("code that a compile error can have cost", "source_with_compile_errors"),
     ("the build compiles this file", "source_not_in_the_database"), ("the database doesn't have this file", "source_not_in_the_database"),
     ("another compiler builds this file", "source_not_in_the_database"),
     ("code calls it, and nobody knows which function", "function_of_the_calling_code"),
@@ -319,7 +320,7 @@ class _Split:
                 ring += spread(fresh)
         faulty = _NUMBER["source_with_compile_errors"]
         if self.faulty and faulty in places:
-            places[faulty] = {(-1, file, 0) for file in self.faulty}
+            places[faulty] = {(-1, file, line) for file, line in self.faulty}
         paths.sites = self._sites(edges, places)
 
     def _sites(self, edges: dict[int, list[tuple[int, int]]], places: dict[int, set[tuple[int, int, int]]]
@@ -404,21 +405,24 @@ class _Split:
         for number, short in store.execute("SELECT id,short FROM functions"):
             if number in own:
                 by_name.setdefault(short, []).append(number)
-        self.faulty: set[int] = set()       # the files with compile errors, whose calls the other gaps of this fact are about
-        for kind, function, file, name, detail in store.execute(
-                "SELECT DISTINCT kind,function,file,name,detail FROM gaps WHERE kind<>'source_file_not_compiled'"):
+        # The files or places with compile errors, whose calls the other gaps of this fact are about.
+        self.faulty: set[tuple[int, int]] = set()
+        for kind, function, file, name, detail, line in store.execute(
+                "SELECT DISTINCT kind,function,file,name,detail,line FROM gaps WHERE kind<>'source_file_not_compiled'"):
             if GAPS[kind] != OWN:
                 continue
             fact = "caller_in_the_binary" if kind == "caller_not_named_in_binary" else next(
                 (fact for start, fact in _CAUSES if (detail or "").startswith(start)), "other_recorded_gap")
             functions: Iterable[int]
+            if fact == "source_with_compile_errors" and " compile error can have cost" in detail:
+                self.faulty.add((file, line))
             if name:
                 functions = by_name.get(short_name(name), ())
             elif function >= 0:
                 functions = (function,)
             elif file:
                 if fact == "source_with_compile_errors":
-                    self.faulty.add(file)
+                    self.faulty.add((file, 0))
                 functions = {number for number, in store.execute("SELECT id FROM functions WHERE file=?", (file,))}
             else:
                 continue

@@ -681,7 +681,7 @@ module Program {
   }
 
   /** Several entities can stand for one class. They have the same name, and sometimes other classes have it too. */
-  private string className(Class c) {
+  string className(Class c) {
     result = min(string n | n = c.getQualifiedName() or not exists(c.getQualifiedName()) and n = c.getName())
   }
 
@@ -721,11 +721,12 @@ module Program {
     )
   }
 
-  /** `path` is a file with a definition of the class `c` or, if there is none, with a declaration of it. */
-  private predicate classIn(string c, string path) {
+  /** `path` is a file with a definition of the class `c` in `line` or, if there is none, with a declaration of it. */
+  private predicate classIn(string c, string path, int line) {
     exists(Class each, Location l |
       c = className(each) and
       path = path(l.getFile()) and
+      line = l.getStartLine() and
       if exists(each.getDefinitionLocation())
       then l = each.getDefinitionLocation()
       else l = each.getADeclarationLocation()
@@ -733,19 +734,22 @@ module Program {
   }
 
   /**
-   * The class `c` or one of its bases is in `path`, a file with errors. Then the database can miss a base of it, and
+   * The class `c` or one of its bases is in `line` of `path`, a file with errors. Then the database can miss a base of it, and
    * doesn't show what the functions of `c` override.
    */
-  private predicate faultyClass(string c, string path) {
-    classIn(c, path) and hasErrors(path)
+  private predicate faultyClass(string c, string path, int line) {
+    classIn(c, path, line) and hasErrors(path)
     or
-    exists(string base | inherits(c, base) and faultyClass(base, path))
+    exists(string base | inherits(c, base) and faultyClass(base, path, line))
   }
 
-  /** `f` is a member of a class of which `path`, a file with errors, declares a part. */
-  predicate inFaultyClass(MemberFunction f, string path) {
-    inProgram(f) and faultyClass(className(f.getDeclaringType()), path)
+  /** `path`, a file with errors, declares the class of `f` or a base of it in `line`. */
+  predicate inFaultyClass(MemberFunction f, string path, int line) {
+    inProgram(f) and faultyClass(className(f.getDeclaringType()), path, line)
   }
+
+  /** `c` or a base of it is declared in a file with errors. */
+  predicate faulty(Class c) { faultyClass(className(c), _, _) }
 
   private predicate isOrInherits(string derived, string base) {
     derived = className(_) and base = derived or inherits+(derived, base)

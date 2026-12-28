@@ -27,7 +27,7 @@ HEADERS = {
     "roots.roots": "function_key,kind,path,line",
     "gaps.gaps": "kind,path,line,detail",
     "gaps.files": "path,compiled,in_source",
-    "gaps.faulty_classes": "function_key,path",
+    "gaps.faulty_classes": "function_key,path,line",
     "inputs.inputs": "function_key,kind,api,output,path,line",
     "input_returned.input_returned": "function_key,output,kind,certain,path,line",
     "input_parameters.input_parameters": "function_key,parameter,kind,path,line",
@@ -35,6 +35,14 @@ HEADERS = {
     "shapes.unresolved": "caller_key,path,line,column,arguments,absent",
     "shapes.callbacks": "caller_key,callee_key,path,line",
     "shapes.exports": "path,line,text,function_key",
+}
+DAMAGE = {        # results of an older pack don't have these
+    "gaps.damage": "kind,path,region,first,column,last,lost_first,lost_last,detail,compiled",
+    "gaps.named_types": "name,class_name",
+    "gaps.class_parts": "class_name,part",
+    "gaps.class_functions": "class_name,function_key,token",
+    "gaps.default_calls": "name,function_key",
+    "gaps.command_macros": "text",
 }
 MAIN, RUN, PARSE, PLUGIN = "k2|src/main.cpp:1:5:main()", "k2|src/main.cpp:9:6:Server::Run()", \
     "k2|src/parse.cpp:3:6:parse(char*)", "k2|src/parse.cpp:20:16:plugin_init()"
@@ -61,7 +69,7 @@ class Case:
                 "gaps.files": [[path, "true", "true"] for path in SOURCE],
                 **{name.replace("__", "."): table for name, table in tables.items()}}
         self.results.mkdir()
-        for name, header in HEADERS.items():
+        for name, header in (HEADERS | (DAMAGE if "gaps.damage" in rows else {})).items():
             query = name.partition(".")[0]
             if query in missing:
                 continue
@@ -186,7 +194,7 @@ def test_a_body_may_be_the_one_of_a_declaration_with_callers_that_was_not_joined
 
 def test_a_member_of_a_class_that_errors_may_have_cut_from_its_base_can_override_something(tmp_path):
     draw, size = "k2|src/shape.cpp:4:6:Shape::draw()", "k2|src/shape.cpp:14:6:Plain::size()"
-    case = Case(tmp_path, functions__functions=[function(MAIN), function(draw), function(size)], gaps__faulty_classes=[[draw, "src/shape.h"]])
+    case = Case(tmp_path, functions__functions=[function(MAIN), function(draw), function(size)], gaps__faulty_classes=[[draw, "src/shape.h", 2]])
     assert case.states("src/shape.cpp:4", "src/shape.cpp:14") == {
         "src/shape.cpp:4": ("unknown", "callers_not_recorded"), "src/shape.cpp:14": ("not_reachable",)}
     assert case.missing_facts() == {"class_with_compile_errors": 1}
@@ -336,6 +344,25 @@ def test_every_compile_error_keeps_what_the_file_names(tmp_path, errors):
     case = Case(tmp_path, source, gaps__gaps=[["compile_error", "src/main.cpp", *error] for error in errors])
     assert case.states("src/parse.cpp:3", "src/parse.cpp:20") == {
         "src/parse.cpp:3": ("unknown", "callers_not_recorded"), "src/parse.cpp:20": ("not_reachable",)}
+
+
+def test_lost_code_with_a_place_keeps_only_what_the_code_around_it_can_call(tmp_path):
+    source = {"src/main.cpp": "int main() {\n  parse(shared); }\nint other() { plugin_init(); }\n"}
+    box = "k2|src/parse.cpp:40:3:Box::Box()"
+    options = {"functions__functions": [function(key) for key in (MAIN, RUN, PARSE, PLUGIN, box)],
+               "gaps__damage": [["expression", "src/main.cpp", "function", 1, 5, 2, 2, 2, "", "src/main.cpp"]],
+               "gaps__named_types": [["shared", "Box"]], "gaps__class_functions": [["Box", box, ""]],
+               "gaps__faulty_classes": [[RUN, "src/main.cpp", 1]]}
+    # No message is in the file: the class with the error is in another one.
+    case = Case(tmp_path / "narrow", source, **options)
+    places = ("src/parse.cpp:3", "src/parse.cpp:20", "src/parse.cpp:40", "src/main.cpp:9")
+    assert [result for result, *_ in case.states(*places).values()] == ["unknown", "not_reachable", "unknown", "not_reachable"]
+    assert {row[2:] for row in case.gaps() if row[0] == "callers_not_recorded"} == {("parse",), ("Box::Box()",)}
+    assert case.missing_facts() == {"source_with_compile_errors": 2}
+    # Another message has no place, so the whole file counts, and with it the class and every name in the text.
+    options["gaps__gaps"] = [["compile_error", "src/main.cpp", 3, "bad"]]
+    case = Case(tmp_path / "wide", source, **options)
+    assert [result for result, *_ in case.states(*places).values()] == ["unknown"] * 4
 
 
 @pytest.mark.parametrize("in_source", ["true", "false"])

@@ -341,9 +341,10 @@ but the export isn't `complete`, so nothing is ruled out.
 
 **Classes with compile errors.** An error in a header can cost a class its base, and then the database doesn't show that a function of the
 class overrides another, also if the function's own file has no error. `gaps.faulty_classes` names the members of every class that a
-file with errors defines, and of every class derived from one. Each gets `callers_not_recorded` (`functions_of_classes_with_errors` in the
-manifest). If a compilation failed and no error has a place, every file that it includes counts as one with errors. Results without this
-table still convert, but the export isn't `complete`.
+file with errors defines, and of every class derived from one, with the line of that class. Each gets `callers_not_recorded`
+(`functions_of_classes_with_errors` in the manifest), unless every error of the file has a place, and none is in the head or a function
+declaration of this class. If a compilation failed and no error has a place, every file that it includes counts as one with errors.
+Results without this table still convert, but the export isn't `complete`.
 
 **What a virtual call can run.** The rows of a virtual call are the function that it names, unless that is pure virtual, and every
 function that overrides it, with three limits that follow from C++:
@@ -374,15 +375,38 @@ no list has, the lists aren't the whole build and count as "no compile list" in 
 | a header, while a listed file is missing or there is no compile list | the same |
 | assembler, Rust, Go, Swift, D | the same, but only for functions with C linkage and for C++ names in the linker's form |
 | in the compile list, but not in the source | `caller_files_missing`: nothing can be ruled out |
-| compiled with an error, also in a library | its own row, and `callers_not_recorded` for every function that its code names. The text comes from the source, or from the archive in the database (`--source-archive`) if the file is outside it. |
+| compiled with an error, also in a library | its own row, and `callers_not_recorded` for every function that the code around the errors can call, see below. If the errors have no such place: for every function that the file names. The text comes from the source, or from the archive in the database (`--source-archive`) if the file is outside it. |
 | with a type whose size the program computes, in `sizeof`, a cast or `va_arg`, such as `sizeof(int[count()])` | as after a compile error, because the database has no row for the call of `count` |
 | one of the last two, but its text is in neither | `caller_files_missing`: nothing can be ruled out |
 
-An error that is only a failed `static_assert` keeps these gaps, although the assertion itself loses no code. If the compiler
+**What a compile error can hide** (`damage.py`). An error costs the expression or declaration that has it, and every expression that uses
+the damaged type or variable. The compiler gives no message for such a use, which can be in any file, but the database has an
+error expression there. `gaps.damage` lists all these places, each with the function, class or declaration around it. A function gets
+`callers_not_recorded` if that code can call it:
+
+- its name is in that code, in a macro that the code uses (with every definition of the macro), or in a template with a
+  name from the lost lines, because the database has no instance that only lost code would make
+- the code can call it without its name, for something that is named there: constructors, destructors, conversions, operators whose
+  sign is there, and default arguments and member initialisers; also for the members and bases of that class
+
+Everything else in the file is as in a file without errors. Some errors can change code that isn't around them. Then the whole text
+of the file counts, and the file gets a row of its own, so everything in it is kept (`files_with_errors_that_count_whole`):
+
+- syntax errors, errors of the preprocessor, and a failed `static_assert`
+- an error without a place, 1,000 or more errors in one compilation (CodeQL stops there), or a compilation that ended early
+- a place whose code is not clear: brackets that don't match, `#include` in the middle, coroutines, or a file whose text isn't known
+
+`places_of_errors`, `names_at_places_of_errors`, `functions_named_at_places_of_errors` and `functions_called_there_without_name` in the
+manifest count the rest. Results of a query pack without `gaps.damage` count every file with an error whole.
+
+One effect leaves no trace in the database: a class that lost a member has another size, so a template argument, constant or
+`static_assert` condition computed from `sizeof` of it can choose other code. The same is true if a template tests
+whether the class has the damaged member. Dropped branches of `if constexpr` are found; another specialisation isn't.
+
+A failed `static_assert` counts whole, although the assertion itself loses no code. If the compiler
 accepted the assertion, CodeQL decided its condition differently, for example because it spells a type differently in
 `__PRETTY_FUNCTION__`. The same condition can choose a branch or a specialisation, and then the calls of the wrong one are
-recorded. Without an assertion nothing shows such a difference. CodeQL also keeps at most 1,000 errors per compiled file, so
-even a list of harmless errors doesn't show that there are no others.
+recorded. Without an assertion nothing shows such a difference.
 
 Code that isn't in the database can also call these, whether or not a file names them: every function with C linkage, also one
 that has a caller in the database, because that caller may be unused; and an override whose base method a library calls and
@@ -982,7 +1006,7 @@ for paths from untrusted input only, so it also has the functions of `possible_f
 | `fact`, `tool` | the absent fact, and what could supply it (`FACTS` in `unknowns.py`) |
 | `functions` | each function counts once: for the first absent fact on a path with the fewest absent facts |
 | `each_path_needs_it` | functions where every path needs this fact. Without it they can't be settled; with it alone they may still need another one |
-| `sites` | different places in the source where the fact is absent on such a path. For a fact about a function: the functions. For compile errors: the source files that have them, because their unknown calls may go to any function they name |
+| `sites` | different places in the source where the fact is absent on such a path. For a fact about a function: the functions. For compile errors: the places in the code that have them, or the source file if it counts whole |
 
 ## Cache
 
