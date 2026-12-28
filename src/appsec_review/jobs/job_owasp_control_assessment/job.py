@@ -1604,7 +1604,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             int(unit.job.config.settings["models"][settings.reviewer_profile]["max_input_tokens"]),
         ) * 4
         # Callers from the code graph have a bound of their own, per question.
-        callers = (CallContext(lambda: _resolver(unit), loaded["evidence"])
+        callers = (CallContext(lambda: _resolver(unit), loaded["evidence"],
+                               not_in_builds=loaded.get("not_in_builds", ()))
                    if loaded["assessment_mode"] == "assessment" else None)
         built = {}
         try:

@@ -24,6 +24,7 @@ from typing import Any, Mapping, Sequence
 
 from . import c_subjects, session_code
 from .c_procedures import C_PROCEDURE_FIELDS
+from .preprocessor import compiled_definitions, without_lines
 from .standards import digest
 
 
@@ -484,8 +485,13 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
     """
     scan = c_subjects.scan_excerpt(excerpt)
     original_lines = excerpt.splitlines()
+    functions = list(scan.functions)
+    if off := evidence.get("switched_off_lines"):
+        # What is recognised only on lines no reviewed build compiled is no question.
+        compiled = c_subjects.scan_excerpt(without_lines(excerpt, off, span[0])).functions
+        functions = compiled_definitions(functions, compiled, off, span[0])
     result = []
-    for item in scan.functions:
+    for item in functions:
         marked = item.families.get(rule.recognizer)
         if not marked:
             continue

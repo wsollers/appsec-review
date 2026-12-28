@@ -253,7 +253,19 @@ recorded build compiled get only what the others leave. The omitted count is rep
 (`compiled`, `not_compiled` or `unknown`), read from the build plan and trace summary that
 `job_codeql_analysis` published. `not_compiled` needs a complete compiler list from every build; anything
 else is `unknown` and keeps the earlier order. The label states what was built, never that code is safe or
-that a control does not apply. `max_subjects_per_control` is filled file by file in the
+that a control does not apply.
+
+Nobody is asked about code that no reviewed build contains. Where the CodeQL database of every build that could
+contain a file also has complete compiler records (command lines, and the text of every file the compiler read),
+the evidence leaves out files that no build compiled or included, and functions the preprocessor switched off in
+every build. Each is a counted gap that says "not in the reviewed builds": the code is unassessed, and a build that
+was not recorded may contain it. In a function that is only partly switched off, the record lists its
+`switched_off_lines`, the request marks those lines, and nothing recognised only there becomes a question. The
+stored excerpt stays the original source. A condition the records do not settle counts as compiled, and without
+usable records nothing is left out (`owasp_workbench/preprocessor.py`,
+`jobs/job_owasp_control_assessment/recorded_builds.py`).
+
+`max_subjects_per_control` is filled file by file in the
 same way, so one large file cannot take the whole quota of a component. A source file belongs to every
 Visual Studio project that lists it (`jobs/project_sources.py`); other files belong to the
 components with the closest folder. A file that several components share is assessed under each of them, and

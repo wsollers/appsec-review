@@ -12,7 +12,7 @@ import difflib
 from itertools import zip_longest
 import json
 import re
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .request import ModelRequest, ReviewModelRequest
 
@@ -366,6 +366,12 @@ _BUILD_MEMBERSHIP_NOTE = (
     "but it can be built elsewhere: the label alone never shows that code is safe or a control does not apply.")
 
 
+_OFF_LINE_MARK = "// [not in the reviewed builds]"
+_OFF_LINES_NOTE = (
+    f"Source lines ending in {_OFF_LINE_MARK} were switched off by the preprocessor in every build of this run. The "
+    "mark is not part of the source. Report no weakness that exists only on such lines, and never use them to show "
+    "that code is safe: another build may contain them.")
+
 _MAX_CODE_FACTS = 24
 _CODE_FACTS_NOTE = (
     "code_facts list what the code graph found in a component, as kind | place | description. They show where to look "
@@ -389,6 +395,16 @@ def _compact_code_facts(records: Any) -> list[str]:
             facts.append(fact)
     rounds = zip_longest(*by_kind.values())
     return [fact for facts in rounds for fact in facts if fact is not None][:_MAX_CODE_FACTS]
+
+
+def _with_off_lines_marked(excerpt: str, first_line: int, ranges: Sequence[Sequence[int]]) -> str:
+    lines = excerpt.split("\n")
+    for first, last in ranges:
+        for index in range(max(first - first_line, 0), min(last - first_line + 1, len(lines))):
+            text = lines[index].rstrip()
+            if text:
+                lines[index] = f"{text} {_OFF_LINE_MARK}"
+    return "\n".join(lines)
 
 
 def _compact_owasp_evidence_entry(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -420,6 +436,9 @@ def _compact_owasp_evidence_entry(record: Mapping[str, Any]) -> dict[str, Any]:
     entry["decisive_allowed"] = status["decisive_allowed"]
     if "excerpt" in record and record["excerpt"]:
         entry["excerpt"] = record["excerpt"]
+        if record.get("switched_off_lines") and loc.get("lines"):
+            entry["excerpt"] = _with_off_lines_marked(record["excerpt"], loc["lines"][0],
+                                                      record["switched_off_lines"])
     elif record.get("excerpt_omitted"):
         entry["excerpt_omitted"] = True
     return entry
@@ -914,6 +933,8 @@ def _encode_owasp_prompt(prompt: dict[str, Any], codec: WireCodec) -> dict[str, 
         ti["evidence"] = compact_ev
         if any(entry.get("build_membership") == "not_compiled" for entry in compact_ev.values()):
             ti["build_membership_note"] = _BUILD_MEMBERSHIP_NOTE
+        if any(_OFF_LINE_MARK in str(entry.get("excerpt")) for entry in compact_ev.values()):
+            ti["switched_off_note"] = _OFF_LINES_NOTE
 
     next_ev_idx = len(codec.ev_to_alias)
     for t_idx, turn_item in enumerate(prompt.get("transcript") or ()):

@@ -72,7 +72,10 @@ def test_the_accepted_builds_say_which_files_were_compiled(tmp_path):
     assert builds.membership("native/main.cpp") == "unknown"
     assert builds.scopes_reading(["src/client.cpp", "src/shared.h"]) == {TWIN}
     assert builds.scopes_reading(["src/shared.h"]) == {SYNTHETIC, TWIN}
-    assert all("build membership of its files is unknown" in reason for reason in reasons) and reasons
+    # Without compiler records nothing is left out: the lists only order and label.
+    assert not builds.leaves_out("src/old.cpp") and builds.off_lines("src/server.cpp", "#if 0\nint a;\n#endif") == ()
+    assert sum("build membership of its files is unknown" in reason for reason in reasons) == len(reasons) - 2
+    assert sum("switched off is still assessed" in reason for reason in reasons) == 2
 
 
 @pytest.mark.parametrize("damage", ["incomplete", "damaged", "missing"])

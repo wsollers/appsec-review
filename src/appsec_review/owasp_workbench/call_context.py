@@ -21,6 +21,7 @@ from appsec_review.retrieval.graph import _short_name
 from appsec_review.storage import canonical_json
 
 from . import c_subjects
+from .build_files import NOT_COMPILED
 
 # Controls whose reviewed procedure asks for the callers of the asked function.
 CALLER_CONTROLS = frozenset({"V16.3.4", "V16.5.1", "V16.5.3"})
@@ -67,8 +68,10 @@ _CAUSES = {
 class CallContext:
     """Adds the callers of a package's questions. Opens the code graph only when a question needs it."""
 
-    def __init__(self, open_resolver: Callable[[], Any], evidence: Iterable[Mapping[str, Any]]):
+    def __init__(self, open_resolver: Callable[[], Any], evidence: Iterable[Mapping[str, Any]], *,
+                 not_in_builds: Iterable[str] = ()):
         self._open, self._evidence, self._resolver = open_resolver, evidence, None
+        self._not_in_builds = tuple(not_in_builds)
         self._databases: list[sqlite3.Connection] = []
         self._deadline = 0.0
         self._found: dict[tuple[str, str], tuple[list[tuple[dict[str, Any], dict[str, Any]]], list[Any]]] = {}
@@ -137,9 +140,11 @@ class CallContext:
         self._files = {_spelling(item.path): item for item in self._resolver.scope.source_files}
         self._records = {(item.get("component_id"), item["evidence_id"]): item for item in self._evidence
                          if item.get("evidence_id")}
-        self._membership = {item["reference"]["locator"]["path"]: item["build_membership"]
-                            for item in self._records.values() if item.get("build_membership")
-                            and "path" in item["reference"]["locator"]}
+        # Files left out of the evidence can still hold callers; those keep their label.
+        self._membership = {**dict.fromkeys(self._not_in_builds, NOT_COMPILED),
+                            **{item["reference"]["locator"]["path"]: item["build_membership"]
+                               for item in self._records.values() if item.get("build_membership")
+                               and "path" in item["reference"]["locator"]}}
 
     def _callers(self, primary: Mapping[str, Any], component_id: str):
         key = (component_id, primary["evidence_id"])
