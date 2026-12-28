@@ -19,6 +19,7 @@ from .store import Program
 from .sweep import sweep
 from .tables import build_export
 from .totals import unknown_by_reason
+from .unknowns import unknowns
 
 if TYPE_CHECKING:
     from appsec_review.config.declared_entry_points import DeclaredEntryPoint
@@ -98,7 +99,8 @@ def main(arguments: list[str] | None = None) -> int:
             for path in options.store:
                 with Program(path) as program:
                     found = sweep(program, options.cache, progress)
-                    metrics.append({**program.meta, **found.metrics, "functions_by_reason": unknown_by_reason(program, found)})
+                    metrics.append({**program.meta, **found.metrics, "functions_by_reason": unknown_by_reason(program, found),
+                                    "unknown": unknowns(program, found).summary()})
         elif options.command == "export":
             files = options.source_files and options.source_files.read_text(encoding="utf-8").splitlines()
             metrics = build_export(options.results, options.output, database_sha256=options.database_sha256,

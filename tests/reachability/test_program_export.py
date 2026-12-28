@@ -17,6 +17,7 @@ from appsec_review.reachability.outside import definition_file, export, mentions
 from appsec_review.reachability.sweep import sweep
 from appsec_review.reachability.tables import build_export
 from appsec_review.reachability.totals import unknown_by_reason
+from appsec_review.reachability.unknowns import unknowns
 
 HEADERS = {
     "functions.functions": "function_key,name,path,start_line,end_line,has_body,is_virtual,kind,in_source,signature",
@@ -85,6 +86,10 @@ class Case:
         with Program(self.folder / "store") as program:
             tables = {table: program.store.execute(f"SELECT * FROM {table}").fetchall() for table in ("unresolved", "roots", "gaps")}
         return metrics, tables
+
+    def missing_facts(self):
+        with Program(self.folder / "store") as program:
+            return {row["fact"]: row["functions"] for row in unknowns(program, sweep(program)).summary()["missing_facts"]}
 
     def states(self, *places, **options):
         """Export, load and ask: result and reasons for each "file:line"."""
@@ -175,6 +180,8 @@ def test_a_body_may_be_the_one_of_a_declaration_with_callers_that_was_not_joined
     assert case.export()["source_files"]["functions_with_a_declaration_not_joined"] == 5
     assert case.gaps() == {("callers_not_recorded", "", name) for name in (
         "Box<int>::put(int)", "Box<Mode>::put(Mode)", "Item::operator<<(int)", "Item::operator()<int>(int)", "handler(int)")}
+    case.load()
+    assert case.missing_facts() == {"declaration_not_joined": 4}
 
 
 def test_a_member_of_a_class_that_errors_may_have_cut_from_its_base_can_override_something(tmp_path):
@@ -182,6 +189,7 @@ def test_a_member_of_a_class_that_errors_may_have_cut_from_its_base_can_override
     case = Case(tmp_path, functions__functions=[function(MAIN), function(draw), function(size)], gaps__faulty_classes=[[draw, "src/shape.h"]])
     assert case.states("src/shape.cpp:4", "src/shape.cpp:14") == {
         "src/shape.cpp:4": ("unknown", "callers_not_recorded"), "src/shape.cpp:14": ("not_reachable",)}
+    assert case.missing_facts() == {"class_with_compile_errors": 1}
     (case.results / "gaps.faulty_classes.csv").unlink()
     case.output.rename(tmp_path / "first")
     manifest = case.export()

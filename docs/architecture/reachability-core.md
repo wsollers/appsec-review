@@ -951,6 +951,39 @@ This list is closed and stable. A name keeps its meaning; a new cause gets a new
 | `several_functions_match` | different functions hold this line, and their answers differ |
 | `item_has_no_location` | the item has neither a key nor a path and line |
 
+### What unknown functions wait for
+
+`unknown` covers two different situations. `summary` splits them in its field `unknown` (`unknowns.py`). The stored states, the
+answers and the reasons don't change. Counts are for functions with a body; `without_body` counts the others.
+
+- `possible`: a path from a place where the program starts exists on which every uncertain step has a list of targets. No fact is
+  missing; the code has several legal targets.
+- `missing_fact`: every path has a step where a fact is absent.
+
+What a complete path may use, from strongest to weakest. A function counts for the strongest level that reaches it:
+
+| Level | Steps |
+|---|---|
+| `certain_calls` | only certain calls. The function runs; whether untrusted input gets there isn't shown |
+| `virtual_calls` | also virtual calls, each with the overrides that the type of the object allows |
+| `taken_addresses` | also calls through pointers: such a call in reached code can run each function that takes as many arguments and whose address is in global data or is taken by reached code |
+
+The lists hold the program's own classes and functions. A class or function of a prebuilt library isn't in them.
+
+A program starts at `main`, exports, thread starts, static initialisers, local input and untrusted input. `possible_from_input` counts
+functions with a complete path from untrusted input, `possible_from_another_start` those that only have one from another start. A path
+from another start shows that the code can run, not that input gets there.
+
+`missing_facts` ranks what is absent, for functions without a complete path from any start. `missing_facts_from_input` does the same
+for paths from untrusted input only, so it also has the functions of `possible_from_another_start`.
+
+| Field | Meaning |
+|---|---|
+| `fact`, `tool` | the absent fact, and what could supply it (`FACTS` in `unknowns.py`) |
+| `functions` | each function counts once: for the first absent fact on a path with the fewest absent facts |
+| `each_path_needs_it` | functions where every path needs this fact. Without it they can't be settled; with it alone they may still need another one |
+| `sites` | different places in the source where the fact is absent on such a path. For a fact about a function: the functions |
+
 ## Cache
 
 With a cache directory, the finished pass is kept as `<content hash>.<core version>.sweep`. It is written atomically and
@@ -1008,4 +1041,5 @@ python -m appsec_review.reachability pairs --store server.sqlite --items pairs.j
 They print the metrics as JSON: functions, edges and roots by kind, answers and reasons, functions without coverage,
 seconds and peak memory per phase, and whether the pass was reused. For a store with
 [evidence from binaries](#evidence-from-binaries), `summary` also has its totals under `evidence`. `summary` also has `functions_by_reason`: how many
-functions of the whole build have each reason, whether or not an item asks about them. One function can have several. The stores are opened read-only.
+functions of the whole build have each reason, whether or not an item asks about them. One function can have several. Its field `unknown`
+says [what the unknown functions wait for](#what-unknown-functions-wait-for). The stores are opened read-only.
