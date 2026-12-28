@@ -105,19 +105,33 @@ C# files that no usable build covers are put in one source-only scope: executor 
 - The database and each query result carry a gap: the results come from source-only extraction, package,
   framework and generated-code references may be unresolved, and missing results are not evidence of
   safety. For example, SQL queries through an unresolved database library are not reported.
-- The scope runs in the runtime of the `dotnet` build image, because the extractor needs `dotnet`. If that
-  image has no pinned ID, or the declared component releases are missing, the files stay a gap.
+- With the [Windows analysis container](#windows-analysis-container) on, the scope runs there. Its image has the
+  .NET runtime, and the library types of .NET, ASP.NET Core and .NET Framework 4.8.
+- On other hosts it runs in the runtime of the `dotnet` build image, because the extractor needs `dotnet`. If that
+  image has no pinned ID, or the declared component releases are missing, the files stay a gap. This image has
+  no .NET Framework types: SQL injection through `System.Data.SqlClient` is then not found.
 - The container has no network. The extractor tries a package restore for each project; a failed restore
   is not an error, and the references of that project stay unresolved.
 - A failed extraction is a gap that names the files as not assessed. It does not stop the other scopes.
-- The scope always runs in the Linux image, also when the Windows analysis container is on: that image
-  has no `dotnet`.
+- A Windows analysis image built before the .NET runtime was added fails with a gap that says to rebuild it. The
+  scope does not move to the Linux image.
 - A review without builds (`no_build`) keeps C# as `SKIPPED_POLICY`, because the package restore evaluates the
   target's project files.
 
-The queries use CodeQL's default threat model, which covers remote input only. Input from the command line, files or
-the environment is not a source, for built and source-only scopes. A command-line tool can therefore have
-no results although it passes its arguments to a shell ([T-5315](../TODO.md)).
+### Threat models for C#
+
+CodeQL's default threat model covers remote input only. `settings.csharp_threat_models` names the CodeQL threat
+models that the C# queries add to it, for built and source-only scopes. The default is `["file"]`: programs often
+open files that other people made. The command line, environment and registry are not sources, so a
+command-line tool can have no results although it passes its arguments to a shell.
+
+- Allowed values are `local` and its parts `commandargs`, `database`, `environment`, `file`, `stdin` and
+  `windows-registry`. An empty list keeps remote input only.
+- The added models are in the query policy of each C# result and in the identity of its query checkpoint. Other
+  languages keep their arguments and identities.
+- CodeQL 2.27.0 knows `File`, `FileInfo` and `FileStream` as file sources, but not `new StreamReader(path)`.
+- The setting is not written to the frozen configuration of a run unless it is configured, so sealed jobs stay
+  reusable. If `job_codeql_analysis` runs again, only its C# queries are new work.
 
 ## Runtime and checkpoints
 
@@ -382,8 +396,7 @@ JavaScript), the tool inventory, all query sets, and graph export with its query
 captured by a Windows build script of `job_project_build` is imported without further settings; other
 finished databases are listed under `settings.external_databases`
 ([declaration](job_project_build.md#windows-build-script-declarations-and-imported-codeql-runs)). A scope that
-replays a captured Linux build stays on the Linux image, because its compiler runs there, and so does the
-[source-only C# scope](#c-without-a-build), which needs `dotnet`. The Linux image is
+replays a captured Linux build stays on the Linux image, because its compiler runs there. The Linux image is
 therefore still required.
 
 Turn it on for one host in the untracked `APPSEC_REVIEW_EXCLUSIONS_FILE` (`data/local-exclusions.toml`):
@@ -870,6 +883,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.export_queries.compile_threads` | `8` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.compile_timeout_seconds` | `3600` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.csharp_source_fallback` | `true` (not in the base recipe) | coverage | boolean |
+| `settings.csharp_threat_models` | `["file"]` (not in the base recipe) | coverage | list of CodeQL [threat models](#threat-models-for-c) |
 | `settings.export_queries.max_bytes` | `268435456` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.row_limit` | `200000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.export_queries.timeout_seconds` | `7200` | coverage | positive integer; exact parser/cross-field bounds† |

@@ -33,9 +33,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3298) |
-| `execution` | `execution.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3116) |
-| `plan` | `plan.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2989) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3314) |
+| `execution` | `execution.scopes` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3132) |
+| `plan` | `plan.inventory` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_codeql_analysis/job.py#L3005) |
 
 ### Accepted input declarations
 
@@ -463,7 +463,8 @@ Source: [handler graph](../../src/appsec_review/jobs/job_codeql_analysis/job.py)
    the finalized `CODEQL_DATABASE` directory clump (`db_dir`) read-only into the per-action
    scratch container via `database_source=db_dir` (`database_storage="readonly-clump-bind"`, zero
    `shutil.copytree` duplication), select the exact pack/suite, narrow it to the rules rated at or above
-   `minimum_codeql_query_level` (`HIGH`; recorded as `query_selection`), and retain execution plus bounded
+   `minimum_codeql_query_level` (`HIGH`; recorded as `query_selection`), for C# add the configured
+   [threat models](codeql-analysis.md#threat-models-for-c), and retain execution plus bounded
    SARIF. A set that stalls or nears its time limit keeps the finished queries and names the rest in a
    `queries_unfinished` gap. SARIF over the size or result limit is reduced by an equal share per rule, with exact
    dropped counts in `sarif_reduction` and a `sarif_reduced` gap; CodeQL's own file is kept.

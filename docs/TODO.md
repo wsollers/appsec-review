@@ -531,7 +531,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5312 | [Assess session controls in C# and Python code](#t-5312-assess-session-controls-in-c-and-python-code) | review | open |
 | T-5313 | [Ask the remaining controls of network services that are not HTTP](#t-5313-ask-the-remaining-controls-of-network-services-that-are-not-http) | review | open |
 | T-5314 | [Leave out control questions about functions the linker dropped](#t-5314-leave-out-control-questions-about-functions-the-linker-dropped) | evidence | open |
-| T-5315 | [Decide the CodeQL threat model for programs without remote input](#t-5315-decide-the-codeql-threat-model-for-programs-without-remote-input) | codeql | open |
+| T-5315 | [Decide the CodeQL threat model for programs without remote input](#t-5315-decide-the-codeql-threat-model-for-programs-without-remote-input) | codeql | done (2026-12-28, fix/csharp-source-scan) |
 | T-5316 | [Count the source files in excluded directories](#t-5316-count-the-source-files-in-excluded-directories) | evidence | open |
 | T-5317 | [Analyze Java without a build when no build is usable](#t-5317-analyze-java-without-a-build-when-no-build-is-usable) | codeql | open |
 
@@ -7042,11 +7042,11 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 
 ### T-5315 — Decide the CodeQL threat model for programs without remote input
 
-- **State:** open
+- **State:** done (2026-12-28, fix/csharp-source-scan)
 - **Area:** codeql
-- **Why:** The CodeQL queries run with the default threat model, where only remote input is a source. Command-line tools and desktop programs that pass their arguments, files or environment to a sink get no results, and no gap says so. A synthetic C# tree of 17 command-line programs gave 0 results, and 34 with `--threat-model local`.
+- **Why:** The CodeQL queries run with the default threat model, where only remote input is a source. Command-line tools and desktop programs that pass their arguments, files or environment to a sink get no results, and no gap says so. A synthetic C# tree of 17 command-line programs gave 0 results, and results only when local input counted as a source. Decided: C# adds `file` (`settings.csharp_threat_models`), and not the command line, environment or registry.
 - **Scope:** Decide whether local input is a source for all projects, for selected ones, or not at all. Add the choice as a typed setting, record it with the query results, and include it in the query checkpoint identity.
-- **Done when:** the published results name the threat model that was used, and a fixture with a command-line injection gives a result when local input is on.
+- **Done when:** the published results name the threat model that was used, and a fixture with a command injection from a file gives a result.
 - **Refs:** `src/appsec_review/codeql/runtime.py`, `src/appsec_review/config/codeql.py`, `docs/operations/codeql-analysis.md`
 
 ### T-5316 — Count the source files in excluded directories
