@@ -15,16 +15,24 @@ A library is published when package evidence from outside the archive lists its 
 about itself is not enough, and neither is a name the project's source does not know: a prebuilt in-house library has
 both. A published library still does not count if the project's source could hold its classes. When none of these
 decides, the finding is ``undecided``: it stays in review and is counted, and the basis says what was missing.
+Steps 3, 5 and 6 rest on where the class was found. If the scanner also read an archive that lies in no such path
+and that cannot be read here, the class may be in there too, and the finding is ``undecided`` (``unread_archive``).
 Archives inside archives are not opened. No library is known by name here.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
+from contextlib import contextmanager
+import copy
 from dataclasses import dataclass, field
+import io
+import lzma
 from pathlib import Path, PurePosixPath
 import re
-from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Mapping, Sequence
+import struct
+import sys
+from typing import TYPE_CHECKING, Any, BinaryIO, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 import zipfile
 import zlib
 
@@ -36,7 +44,7 @@ from appsec_review.storage.validation import validation_scope
 if TYPE_CHECKING:
     import xml.etree.ElementTree as ET
 
-ORIGIN_RULE = "appsec-review/bytecode-origin/2"
+ORIGIN_RULE = "appsec-review/bytecode-origin/3"
 JVM_SOURCE_SUFFIXES = (".java", ".kt", ".kts", ".scala", ".groovy")
 VENDORED = "vendored"
 
@@ -46,10 +54,15 @@ _POM = re.compile(r"^META-INF/maven/[^/]+/[^/]+/pom\.properties$")
 _MAX_ENTRIES = 500_000
 _MAX_METADATA_FILES = 2_000
 _MAX_METADATA_BYTES = 256 * 1024
+_MAX_ALL_METADATA_BYTES = 32 * 1024 * 1024
+_READ_CHUNK = 64 * 1024
+_LOCAL_HEADER_BYTES = 30
 _SHOWN_ARCHIVES = 8
 # Evidence, in words, that a ``group:artifact`` is a published package; ``None`` if there is none.
 Published = Callable[[str], "str | None"]
-_READ_ERRORS = (OSError, ValueError, RuntimeError, NotImplementedError, EOFError, zipfile.BadZipFile, zlib.error)
+# What a damaged, encrypted or unsupported archive makes ``zipfile`` and its decoders raise.
+_READ_ERRORS = (OSError, ValueError, RuntimeError, EOFError, OverflowError, MemoryError, struct.error,
+                zipfile.BadZipFile, zlib.error, lzma.LZMAError)
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +89,7 @@ class Archive:
     path: str
     classes: frozenset[str]
     coordinates: tuple[tuple[str, str], ...] = ()       # (Maven group, artifact)
+    problem: str = ""                                   # why the coordinates are unknown
 
     def holds(self, class_name: str) -> bool:
         if self.path.lower().endswith(".class"):
@@ -89,27 +103,109 @@ def _properties(text: str) -> dict[str, str]:
     return {key.strip(): value.strip() for key, value in pairs}
 
 
+class EntrySizeError(ValueError):
+    """An entry is larger than its reader accepts, or does not have the size its archive states."""
+
+
+class _Listing(io.BufferedReader):
+    """Refuses a list of too many entries before ``zipfile``, which reads it in one piece, makes an object of each."""
+
+    max_entries = 0
+
+    def read(self, size: int | None = -1) -> bytes:
+        data = super().read(size)
+        if data.count(b"PK\x01\x02") > self.max_entries:
+            raise ValueError(f"more than {self.max_entries} entries")
+        return data
+
+
+@contextmanager
+def open_archive(file: Path | BinaryIO, max_entries: int = _MAX_ENTRIES,
+                 ) -> Iterator[tuple[zipfile.ZipFile, list[zipfile.ZipInfo]]]:
+    """The archive and its entries, if there are not too many and none shares bytes with another.
+
+    Entries that share bytes let a small file cost as much as a large one; no tool that builds archives makes them.
+    ``zipfile`` only warns about entries at the same place.
+    """
+    raw = file.open("rb", buffering=0) if isinstance(file, Path) else file
+    with _Listing(raw) as listing:                                              # type: ignore[arg-type]
+        listing.max_entries = max_entries
+        with zipfile.ZipFile(listing) as source:
+            entries, end = source.infolist(), 0
+            for item in sorted(entries, key=lambda entry: entry.header_offset):
+                if item.header_offset < end:
+                    raise ValueError(f"entry shares its bytes with another: {item.filename}")
+                end = item.header_offset + _LOCAL_HEADER_BYTES + len(item.orig_filename) + item.compress_size
+            if end > source.start_dir:
+                raise ValueError("an entry reaches into the list of entries")
+            yield source, entries
+
+
+def work_of(item: zipfile.ZipInfo) -> int:
+    """The bytes to read and, if the entry is compressed, to expand: long compressed data can expand to nothing."""
+    if item.compress_type == zipfile.ZIP_STORED:
+        return max(item.compress_size, item.file_size)
+    return item.compress_size + item.file_size
+
+
+def read_entry(source: zipfile.ZipFile, item: zipfile.ZipInfo, limit: int,
+               spend: Callable[[int], None] = lambda count: None) -> bytes:
+    """One whole entry of at most ``limit`` bytes; ``spend`` is told its ``work_of`` first, then what it holds beyond.
+
+    The size an archive states for an entry is a claim. ``zipfile`` cuts the content to it
+    without a word, after it has expanded as much as was asked for. Here the content is expanded in small steps, and
+    an entry that holds more or less than stated is an error.
+
+    JAR entries are stored or deflated. ``zipfile`` expands the other ZIP methods in whole blocks before it looks at
+    any size, and a few bytes of bzip2 can hold gigabytes, so those are refused.
+    """
+    stated = item.file_size
+    if stated > limit:
+        raise EntrySizeError(f"entry states {stated} bytes; the limit is {limit}")
+    if item.compress_size > 2 * stated + 1024:
+        raise EntrySizeError(f"entry states {stated} bytes but takes {item.compress_size} bytes compressed")
+    if item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise NotImplementedError(f"compression method {item.compress_type} is not part of the JAR format")
+    spend(work_of(item))
+    unbounded = copy.copy(item)
+    unbounded.file_size = sys.maxsize       # so that ``zipfile`` returns what is there, not what is stated
+    unbounded.CRC = None                    # type: ignore[assignment]  # checked below, once the size is right
+    content, held, checksum = io.BytesIO(), 0, 0
+    with source.open(unbounded) as stream:
+        while held <= stated and (chunk := stream.read1(_READ_CHUNK)):
+            held += len(chunk)
+            checksum = zlib.crc32(chunk, checksum)
+            content.write(chunk)
+    if held != stated:
+        spend(max(0, held - stated))
+        raise EntrySizeError(f"entry states {stated} bytes but holds {'more' if held > stated else held}")
+    if checksum != item.CRC:
+        raise zipfile.BadZipFile("entry does not match its checksum")
+    return content.getvalue()
+
+
 def read_archive(file: Path, path: str) -> Archive:
-    """The class names and the identity that one JAR-like file gives itself; a loose ``.class`` holds itself."""
+    """The class names and the identity that one JAR-like file gives itself; a loose ``.class`` holds itself.
+
+    An archive bundles what all its ``pom.properties`` say. If one of them cannot be read, none is used.
+    """
     if path.lower().endswith(".class"):
         return Archive(path, frozenset())
-    with zipfile.ZipFile(file) as source:
-        entries = source.infolist()
-        if len(entries) > _MAX_ENTRIES:
-            raise ValueError(f"archive has more than {_MAX_ENTRIES} entries")
+    with open_archive(file) as (source, entries):
         classes = frozenset(_CLASS_ROOTS.sub("", item.filename)[:-6].replace("/", ".") for item in entries
                             if item.filename.endswith(".class")
                             and not item.filename.endswith(("module-info.class", "package-info.class")))
-
-        def text(item: zipfile.ZipInfo) -> str:
-            if item.file_size > _MAX_METADATA_BYTES:
-                return ""
-            with source.open(item) as stream:
-                return stream.read(_MAX_METADATA_BYTES).decode("utf-8", "replace")
-
-        poms = [item for item in entries if _POM.match(item.filename)][:_MAX_METADATA_FILES]
-        coordinates = {(found["groupId"], found["artifactId"]) for found in map(_properties, map(text, poms))
-                       if found.get("groupId") and found.get("artifactId")}
+        poms = [item for item in entries if _POM.match(item.filename)]
+        if len(poms) > _MAX_METADATA_FILES or sum(map(work_of, poms)) > _MAX_ALL_METADATA_BYTES:
+            return Archive(path, classes, problem=f"its {len(poms)} pom.properties files exceed the limit")
+        coordinates = set()
+        for item in poms:
+            try:
+                found = _properties(read_entry(source, item, _MAX_METADATA_BYTES).decode("utf-8", "replace"))
+            except _READ_ERRORS as error:
+                return Archive(path, classes, problem=f"{item.filename[:300]} is unreadable: {type(error).__name__}")
+            if found.get("groupId") and found.get("artifactId"):
+                coordinates.add((found["groupId"], found["artifactId"]))
     return Archive(path, classes, tuple(sorted(coordinates)))
 
 
@@ -255,19 +351,30 @@ class ClassOrigins:
             return found(UNDECIDED, "mixed_source", f"source files of this class are {', '.join(kinds)}")
         if self._sources.owns(package):
             return found(FIRST_PARTY, "project_package", f"first-party source has package {package}")
+        unread = next((path for path in scanned if path not in self._archives
+                       and self._dispositions.classify(path) == FIRST_PARTY), None)
+
+        def by_archive(disposition: str, basis: str, detail: str) -> Origin:
+            if unread is not None:
+                return found(UNDECIDED, "unread_archive",
+                             f"{detail}; but archive {unread} could not be read and may hold this class too")
+            return found(disposition, basis, detail)
+
         paths = {self._dispositions.classify(item.path) for item in holding}
         if len(paths) == 1 and FIRST_PARTY not in paths:
-            return found(paths.pop(), "archive_path", f"archive {holding[0].path} is not first-party by its path")
+            return by_archive(paths.pop(), "archive_path",
+                              f"archive {holding[0].path} is not first-party by its path")
         same_name = self._sources.named(names)
         if same_name:
             return found(UNDECIDED, "source_name_only",
                          f"{same_name[0]} has the file name but not the package of this class")
         for archive in holding:
             if library := self._library(archive):
-                return found(VENDORED, "archive_identity", f"archive {archive.path} is a library: {library}")
+                return by_archive(VENDORED, "archive_identity", f"archive {archive.path} is a library: {library}")
         for archive in holding:
             if library := self._bundled(archive, package):
-                return found(VENDORED, "bundled_coordinates", f"archive {archive.path} bundles a library: {library}")
+                return by_archive(VENDORED, "bundled_coordinates",
+                                  f"archive {archive.path} bundles a library: {library}")
         if not holding:
             return found(UNDECIDED, "class_not_located", "no readable scanned archive lists this class")
         return found(UNDECIDED, "no_decisive_evidence",
@@ -323,10 +430,14 @@ class NativeOrigins:
         if self._run_root.resolve() not in file.parents or file_sha256(file) != reference["sha256"]:
             raise ValueError(f"run-owned artifact changed after acceptance: {reference['path']}")
         try:
-            return read_archive(file, path)
+            archive = read_archive(file, path)
         except _READ_ERRORS as error:
             self._gaps[f"bytecode origin: archive {path} is unreadable: {type(error).__name__}"] = None
             return None
+        if archive.problem:
+            self._gaps["bytecode origin: the libraries that archive "
+                       f"{path} names are unknown: {archive.problem}"] = None
+        return archive
 
     def origins(self, payloads: Mapping[str, Mapping[str, Any]]) -> dict[str, Origin]:
         """Origin per observation identity."""

@@ -311,7 +311,8 @@ def normalize_dependencies(
             infer_maximal_exposure(raw, source, evidence_id=observation["evidence_id"]))
         for key_name in ("source", "location", "path", "component_id", "candidate_id",
                          "ecosystem", "direct", "relationship", "scope", "version", "version_kind",
-                         "constraint", "release", "domain", "root_id", "package_root", "purl"):
+                         "constraint", "release", "domain", "root_id", "package_root", "purl",
+                         "archive_evidence"):
             if raw.get(key_name) is not None or (key_name == "version_kind" and key_name in raw):
                 observation[key_name] = raw[key_name]
         if observation not in entry["observations"]:

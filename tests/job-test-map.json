@@ -297,6 +297,7 @@
     },
     "job_dependency_intelligence": {
       "unit": [
+        "tests/unit/job_dependency_intelligence/test_archive_components.py",
         "tests/unit/job_dependency_intelligence/test_coordinate_consumers.py",
         "tests/unit/job_dependency_intelligence/test_publication_contract.py",
         "tests/unit/job_dependency_intelligence/test_contract.py",

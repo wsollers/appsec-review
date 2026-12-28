@@ -33,6 +33,7 @@ from appsec_review.runtime.artifacts import Artifact, resolve_artifact_inputs
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256, protected_json
 from appsec_review.storage.shared import put_bytes, reference, safe_path, verify_reference
 
+from .archives import is_archive
 from .discovery import _locality
 from .native_sbom_contracts import (
     DISCOVERY_IDENTITY, GAP_KINDS, MERGE_IDENTITY, METRIC_COUNTERS, METRICS_SCHEMA,
@@ -540,6 +541,12 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
     if exclusions:
         inherited.append(gap("upstream_partial", "target-catalog",
                              "catalog exclusions limit native source coverage"))
+        folders = [item["path"] for item in exclusions
+                   if isinstance(item, Mapping) and str(item.get("path")).endswith("/")]
+        if folders:
+            inherited.append(gap("upstream_partial", "target-catalog",
+                                 f"{len(folders)} excluded folder(s) were not searched for Java archives: "
+                                 f"{', '.join(folders[:20])}"))
     commands, artifacts, workspace_roots = [], [], {}
     language_handoff = frameworks["job_language_build"]
     language_ref = _resolve_handoff_json_ref(
@@ -813,10 +820,22 @@ def collect_inputs(unit: UnitContext, receipts: list[Mapping[str, Any]]) -> dict
         "native_workspace_roots": workspace_roots, "native_input_identities": inputs,
         "native_gaps": inherited, "native_exclusions": exclusions,
         "native_catalog_gaps": [format_gap_reason(item) for item in partition.get("gaps", ())],
+        "uncatalogued_archives": uncatalogued_archives(partition),
         "native_created": created.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "source_syft": source,
         "unity_inventory": unity_inventory, "unity_inventory_artifact": unity_ref,
     }
+
+
+def uncatalogued_archives(partition: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Archives the catalog names without admitting them as artifacts, each with the reason."""
+    named = [(item, str(item.get("reason") or item.get("kind") or "unknown"))
+             for item in partition.get("gaps", ()) if isinstance(item, Mapping)]
+    named += [(item, f"left out by the configured exclusion {item.get('pattern')} ({item.get('scope')})")
+              for item in partition.get("configured_exclusions", ()) if isinstance(item, Mapping)]
+    named += [(item, "not a binary archive (for example a storage pointer file)")
+              for item in partition.get("files", ())]
+    return [{"path": str(item["path"]), "reason": reason} for item, reason in named if is_archive(item.get("path"))]
 
 
 def collect_unity_inventory(unit: UnitContext, files: list[Mapping[str, Any]]) -> dict[str, Any]:

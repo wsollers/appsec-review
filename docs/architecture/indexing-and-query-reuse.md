@@ -559,6 +559,7 @@ native result, and the entry lists and Maven properties from the scanned archive
 | `source_name_only` | A first-party file has the name of the class but not its package | `undecided` |
 | `archive_identity` | The archive is one published library: its only Maven coordinate matches its file name, and package evidence lists that coordinate | `vendored` |
 | `bundled_coordinates` | The package lies in the group of a Maven coordinate that the archive says it bundles, and package evidence lists that coordinate | `vendored` |
+| `unread_archive` | One of the three archive rules above would apply, but a scanned archive outside the vendored directories could not be read or is not catalogued, so it may hold the class too | `undecided` |
 | `no_decisive_evidence`, `class_not_located`, `no_location`, `report_unreadable` | None of the above; the basis says what was missing | `undecided` |
 
 Package evidence is the pinned OSV index: a coordinate counts as published when an advisory lists exactly that Maven
@@ -570,7 +571,8 @@ count when its group is related to the packages or folders of the project's sour
 class of the library, or when a first-party file whose package is unknown (it is read from Java files only) has the
 name of one of the library's classes. Without the index every such lead is `undecided` and the product has a gap.
 OSV lists only packages that have an advisory, so a published library without one is `undecided` as well. There is no
-list of library names. An `undecided` lead is not called
+list of library names. When a `pom.properties` of an archive cannot be read, or there are too many, the archive keeps
+its classes, none of its coordinates are used, and the product has a gap. An `undecided` lead is not called
 first-party: it stays in review and in the menus, has its own counts (`undecided_lead_facts`,
 `undecided_high_critical`, `lead_origin:<basis>`) and one `origin undecided` gap. A `vendored` lead leaves review
 scope like a lead in a vendored file. Archives inside archives are not opened.

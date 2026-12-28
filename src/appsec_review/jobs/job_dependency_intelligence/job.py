@@ -74,11 +74,13 @@ from appsec_review.retrieval import (
     write_manifest,
 )
 from appsec_review.retrieval.index import INDEX_SCHEMA, load_verified_manifest
+from appsec_review.retrieval.model import producer_data_cuts
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import safe_path, verify_reference
 
+from .archives import ArchiveInventory, identity_is_candidate, is_archive, published_names, read_archives
 from .inference import ResolutionBudget, resolve_with_inference
 from .integration import (
     Converter,
@@ -111,10 +113,12 @@ from .native_advisories import (
     verified_snapshot,
 )
 from .native_inference_integration import inference_bounds, run_native_inference
+from .package_versions import PACKAGE_VERSION_RULE
 from .reachability import (
     DependencyIntelligenceSettings,
     OsvSnapshotSource,
     _normalize_declared_ecosystem,
+    _resolve_osv_source,
     evaluate_sca_reachability,
 )
 from .resolution import deduplicate_repositories, normalize_dependencies
@@ -191,6 +195,26 @@ def _dependency_identity(snapshot: str, dependency: Mapping[str, Any]) -> Logica
     """The inventory entity identity of one normalized dependency row (shared by every shard that cites it)."""
     return LogicalIdentity.derive(EntityKind.DEPENDENCY_PACKAGE, snapshot,
         {key: dependency.get(key) for key in ("dependency_id", "name", "version", "purl", "repository")})
+
+
+class _CountingIndexBuilder(IndexBuilder):
+    """Counts what the row store leaves out of long payloads; the JSON documents of this job keep everything."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._cuts: dict[tuple[str, str], list[int]] = {}
+
+    def add_entity(self, value: EntityRecord) -> None:
+        for key, amount in producer_data_cuts(value.payload).items():
+            total = self._cuts.setdefault(key, [0, 0])
+            total[0] += amount
+            total[1] += 1
+        super().add_entity(value)
+
+    def cut_gaps(self) -> list[str]:
+        return [f"index_rows_truncated: {amount} {unit} of {name} omitted on {rows} row(s); "
+                "the job's JSON documents keep them"
+                for (name, unit), (amount, rows) in sorted(self._cuts.items())]
 
 
 def _index_native_evidence(unit: UnitContext, builder: IndexBuilder, identities: Mapping[str, str],
@@ -412,6 +436,8 @@ def _evidence_advisories(run_root: Path) -> list[dict[str, Any]]:
                                 "purl": art_purl,
                                 "advisory": str(vuln["id"]),
                                 "severity": vuln.get("severity"),
+                                "aliases": [item for item in vuln["aliases"] if isinstance(item, str)]
+                                if isinstance(vuln.get("aliases"), list) else [],
                                 "scanner": payload.get("scanner_identity") or payload.get("tool_id") or "scanner",
                             }
                             if raw_eco is not None:
@@ -518,6 +544,23 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
               osv_snapshot: OsvSnapshotSource = None) -> Job:
     """``advisory_snapshot`` resolves the verified cve-bin-tool snapshot; tests inject a fixture, production
     uses :func:`native_advisories.verified_snapshot` (pointer, manifest, file hashes, build record)."""
+    def _archive_inventory(unit: UnitContext, native_inputs: Mapping[str, Any]) -> ArchiveInventory:
+        rows = [item for item in native_inputs["native_artifacts"]
+                if item.get("domain") == "target" and is_archive(item.get("target_relative_path"))]
+        database = None
+        if rows:
+            database, _, _ = _resolve_osv_source(
+                unit.job.repository_root, unit.job.run_root, osv_snapshot,
+                getattr(unit.job, "external_input_selection", None))
+        inventory = read_archives(unit.job.run_root, rows,
+                                  published=published_names(database) if database is not None else None,
+                                  uncatalogued=native_inputs.get("uncatalogued_archives", ()))
+        if inventory.archives:
+            path = (unit.job.output_file(DEPENDENCY_AUXILIARY_IO, "archive-inventory.json")
+                    if hasattr(unit.job, "output_file") else unit.unit_root / "archive-inventory.json")
+            atomic_json(path, inventory.document(unit.job.source_fingerprint))
+        return inventory
+
     def load(unit: UnitContext) -> Mapping[str, Any]:
         declared, catalog_sha = _target_dependencies(unit.job.run_root)
         language = load_accepted_language_build(unit.job.run_root)
@@ -536,6 +579,7 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
             raise ValueError("dependency-intelligence target differs from accepted language builds")
         receipts = [dict(item) for item in language.get("receipts", ())]
         native_inputs = collect_inputs(unit, receipts)
+        archives = _archive_inventory(unit, native_inputs)
         upstream_handoffs = {
             "job_target_catalog": catalog_sha,
             "job_language_build": language_sha,
@@ -550,7 +594,8 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
         )
         if cpp_compiled_sha is not None:
             upstream_handoffs["job_cpp_compiled_analysis"] = cpp_compiled_sha
-        return {**native_inputs, "declared": declared, "packages": packages,
+        return {**native_inputs, "declared": declared, "packages": [*packages, *archives.packages],
+                "archive_gaps": archives.gaps,
                 "receipts": receipts,
                 "upstream_handoffs": upstream_handoffs,
                 "gaps": normalize_upstream_producer_gaps(language.get("gaps", ()), unit_id=unit.unit_id),
@@ -585,7 +630,12 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
             loaded["declared"], loaded["packages"], discovery["candidates"],
             supported_hosts=tuple(unit.job.config.settings["repository_hosts"]),
             max_dependencies=int(unit.job.config.settings["dependency_limit"]))
-        gaps = [*discovery["gaps"], *normalization_gaps]
+        gaps = [*discovery["gaps"], *normalization_gaps,
+                *(_gap("", item["kind"], item["detail"]) for item in loaded["archive_gaps"]),
+                *(_gap(item["dependency_id"], "archive_identity_candidate",
+                       f"{item['name']} {item['version']} rests on an archive manifest and one matching published "
+                       "package name, not on a stated coordinate; its advisories are leads")
+                  for item in dependencies if identity_is_candidate(item))]
         return {"dependencies": dependencies, "gaps": gaps,
                 "native_discovery": _artifact(unit.job.run_root, path),
                 "native_discovery_document": discovery,
@@ -772,8 +822,8 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
                 / f"{ADVISORY_SHARD_ID}-{fingerprint}.sqlite"
             )
         )
-        builder = IndexBuilder(shard_path, name="observations", fingerprint=fingerprint,
-                               target_snapshot=unit.job.source_fingerprint, shard_id=ADVISORY_SHARD_ID)
+        builder = _CountingIndexBuilder(shard_path, name="observations", fingerprint=fingerprint,
+                                        target_snapshot=unit.job.source_fingerprint, shard_id=ADVISORY_SHARD_ID)
         identities = {str(row.get("dependency_id")): _dependency_identity(unit.job.source_fingerprint, row).value
                       for row in resolved["dependencies"] if isinstance(row, Mapping) and row.get("dependency_id")}
         for record in records:
@@ -786,7 +836,7 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
                 if target is not None:
                     builder.add_relation(RelationRecord(RelationKind.DERIVED_FROM, identity.value, target, True, 1.0,
                                                         payload={"match_basis": ADVISORY_MATCH_BASIS}))
-        all_gaps: list[Any] = [*gaps, *result["gaps"], *component_gaps]
+        all_gaps: list[Any] = [*gaps, *result["gaps"], *component_gaps, *builder.cut_gaps()]
         gap_texts = [format_gap_reason(gap)[:4096] for gap in all_gaps]
         builder.add_coverage("native-advisory-lookup", "partial" if gap_texts else "complete",
                              gap_texts[0] if gap_texts else None)
@@ -864,6 +914,7 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
                                "settings": asdict(sca_settings), "matcher": osv_matching.SCHEMA,
                                "semver": osv_matching.SEMVER,
                                "ecosystem_orderings": dict(osv_matching.ECOSYSTEM_ORDERINGS),
+                               "package_version_order": PACKAGE_VERSION_RULE,
                            }},
             parser_identity=PARSER_IDENTITY, normalizer_identity=NORMALIZER_IDENTITY,
             mapping_identity=MAPPING_IDENTITY)
@@ -881,9 +932,9 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
                 / f"{fingerprint}.sqlite"
             )
         )
-        builder = IndexBuilder(path, name="inventory", fingerprint=fingerprint,
-                               target_snapshot=unit.job.source_fingerprint,
-                               shard_id="dependency-intelligence")
+        builder = _CountingIndexBuilder(path, name="inventory", fingerprint=fingerprint,
+                                        target_snapshot=unit.job.source_fingerprint,
+                                        shard_id="dependency-intelligence")
         identities: dict[str, str] = {}
         gaps_by_dependency: dict[str, list[dict[str, str]]] = {}
         for gap in gaps:
@@ -946,6 +997,7 @@ def build_job(*, infer: Infer | None = None, scorecard_transport: Transport = ht
                         )
                     )
 
+        gaps = [*gaps, *(_gap("", "index_rows_truncated", text) for text in builder.cut_gaps())]
         builder.add_coverage("dependency-intelligence", "partial" if gaps else "complete",
                              format_gap_reason(gaps[0])[:4096] if gaps else None)
         sha = builder.build()

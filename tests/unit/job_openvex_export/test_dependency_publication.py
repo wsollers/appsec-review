@@ -207,6 +207,19 @@ def test_real_openvex_units_publish_conservative_dependency_companion_and_reject
             units.execute("acceptance.publish_handoff")
 
 
+def test_other_published_ids_of_an_advisory_reach_the_statement(tmp_path, monkeypatch):
+    disk = AcceptedInputDisk(tmp_path, monkeypatch)
+    document = produced_reachability(disk)
+    document["advisories"][0]["aliases"] = ["GHSA-aaaa-aaaa-aaaa"]
+    _, accepted = dependency(disk, document=document)
+    with admitted(disk, accepted):
+        verified = inputs.verify_inputs(disk.root, disk.settings, ROOT)
+        _, payload = dependency_projection(disk.root, verified, disk.settings, ROOT, "test-release")
+    [statement] = json.loads(payload)["statements"]
+    assert statement["vulnerability"]["name"] == "CVE-2026-12345"
+    assert "GHSA-aaaa-aaaa-aaaa" in statement["vulnerability"]["aliases"]
+
+
 def test_unadmitted_dependency_pointer_is_not_consumed_and_gate_pin_survives_pointer_movement(tmp_path, monkeypatch):
     disk = AcceptedInputDisk(tmp_path, monkeypatch)
     dependency(disk)

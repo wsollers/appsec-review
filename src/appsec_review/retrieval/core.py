@@ -5097,7 +5097,8 @@ class RetrievalCore:
                                  or payload.get("reachability") or payload.get("reachability_class") or "")
                         if package is not None and package not in {pkg, str(res.get("purl") or "")}:
                             continue
-                        if advisory_id is not None and adv != advisory_id:
+                        if advisory_id is not None and advisory_id not in {
+                                adv, *(res.get("cve_ids") or ()), *(res.get("aliases") or ())}:
                             continue
                         if reachability_class is not None and rc != reachability_class:
                             continue

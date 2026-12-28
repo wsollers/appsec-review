@@ -549,7 +549,9 @@ Scope of the first baseline is the existing accepted **source-directory Syft** i
 Existing artifact Syft/Grype scans are unchanged. Accepted artifact filename/loader evidence is
 used by native discovery, but separately produced artifact Syft inventories are not silently
 claimed merged. Record `artifact_inventory_not_merged` when such inventory coverage is relevant;
-adding it later requires an explicit accepted upstream dependency, not scraping run paths.
+adding it later requires an explicit accepted upstream dependency, not scraping run paths. Libraries that
+prebuilt Java archives name themselves are dependency components with their own evidence, outside this document;
+see [archive components](../operations/dependency-intelligence.md#libraries-in-prebuilt-java-archives).
 
 ### Downstream retrieval
 

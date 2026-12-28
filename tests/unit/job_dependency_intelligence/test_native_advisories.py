@@ -321,6 +321,60 @@ def test_unit_is_a_configured_disabled_gap_when_the_tool_flag_is_off(tmp_path: P
     assert document["coverage_disposition"] == "CONFIGURED_DISABLED"
 
 
+def _archived(dependency_id: str, name: str, version: str, purl: str | None, products: list[str],
+              vendors: list[str], ecosystem: str | None = "Maven") -> dict[str, Any]:
+    return _dependency(dependency_id, name, version, purl, ecosystem=ecosystem, observations=[{"archive_evidence": {
+        "identity": "coordinate", "advisory_products": products, "advisory_vendors": vendors}}])
+
+
+def _shard_payloads(unit: UnitContext, result: Mapping[str, Any]) -> list[dict[str, Any]]:
+    identity = IndexIdentity(**{**result["index_identity"], "gaps": tuple(result["index_identity"]["gaps"])})
+    with sqlite3.connect(unit.job.run_root / identity.relative_path) as connection:
+        return [json.loads(row[0]) for row in connection.execute("SELECT payload_json FROM entities")]
+
+
+def test_unit_folds_archives_that_name_one_library_and_keeps_native_components_apart(tmp_path: Path, snapshot) -> None:
+    with sqlite3.connect(Path(snapshot["directory"]) / "cve.db") as connection:
+        connection.executemany("INSERT INTO cve_range VALUES (?, ?, ?, '*', '', '', '', ?, 'NVD')", [
+            ("CVE-2020-0001", "exampledb", "driver-java", "8.0.13"),
+            ("CVE-2020-0002", "bigcorp", r"example_driver\/j", "8.0.13"),
+            ("CVE-2020-0003", "stranger", "driver-java", "9")])
+    name = "exampledb:driver-java"
+    dependencies = [
+        _archived("dep-manifest", name, "8.0.12", None, ["driver-java", r"example_driver\/j"], ["bigcorp"]),
+        _archived("dep-pom", name, "8.0.12", "pkg:maven/exampledb/driver-java@8.0.12", ["driver-java"], ["exampledb"]),
+        # A native component and an archive may share a plain name and release.
+        _dependency("dep-zlib", "zlib", "1.2.11", "pkg:generic/zlib@1.2.11"),
+        _archived("dep-zlib-jar", "zlib", "1.2.11", None, ["zlib"], ["zlib"], None),
+    ]
+    unit, _ = _unit(tmp_path, enabled=True, resolver=lambda *_: snapshot, dependencies=dependencies)
+    result = _handler(lambda *_: snapshot)(unit)
+    payloads = _shard_payloads(unit, result)
+    rows = {row["advisory_id"]: row for row in payloads if row.get("package_name") == name and "advisory_id" in row}
+    assert sorted(rows) == ["CVE-2020-0001", "CVE-2020-0002"]
+    assert all(row["dependency_ids"] == ["dep-manifest", "dep-pom"] for row in rows.values())
+    assert rows["CVE-2020-0001"]["purl"] == "pkg:maven/exampledb/driver-java@8.0.12"
+    summaries = [row for row in payloads if row["record_kind"] == "scan_summary"]
+    assert sorted(tuple(row["dependency_ids"]) for row in summaries) == [
+        ("dep-manifest", "dep-pom"), ("dep-zlib",), ("dep-zlib-jar",)]
+
+
+def test_folded_archives_keep_each_vendor_restriction_with_its_own_product(snapshot: dict[str, Any]) -> None:
+    """One archive supports no vendor for a rare title; that must not open the other's common product name."""
+    with sqlite3.connect(Path(snapshot["directory"]) / "cve.db") as connection:
+        connection.executemany("INSERT INTO cve_range VALUES (?, ?, ?, '*', '', '', '', '2', 'NVD')", [
+            ("CVE-2020-0001", "anyone", "rare_title"), ("CVE-2020-0002", "stranger", "core"),
+            ("CVE-2020-0003", "acme", "core")])
+    components, _, _ = select_components([
+        _archived("dep-a", "acme:core", "1.0", None, ["rare_title"], []),
+        _archived("dep-b", "acme:core", "1.0", None, ["core"], ["acme"])], BOUNDS)
+    with _connection(snapshot) as connection:
+        found = module.lookup(connection, components, BOUNDS)
+    assert [(row["cve_id"], row["dependency_ids"]) for row in found["matches"]] == [
+        ("CVE-2020-0001", ["dep-a", "dep-b"]), ("CVE-2020-0003", ["dep-a", "dep-b"])]
+    assert any(gap.startswith("vendor_unrelated: acme:core@1.0: 1 CVE") for gap in found["gaps"])
+
+
 def test_unit_names_an_unverifiable_snapshot_as_a_gap(tmp_path: Path) -> None:
     def failing(repository_root: Path, run_root: Path) -> Mapping[str, Any]:
         raise ValueError("cve-bin-tool manifest hash mismatch")

@@ -248,7 +248,7 @@ def dependency_projection(
             ))
             continue
         advisory = {key: row.get(key) for key in (
-            "advisory_id", "cve_ids", "package_name", "package_version", "purl", "ecosystem")}
+            "advisory_id", "cve_ids", "aliases", "package_name", "package_version", "purl", "ecosystem")}
         advisory["reachability"] = (
             "symbol_reachable" if row["reachability"] == "symbol_reachable" and row["call_sites"] else "unknown")
         advisory["coverage_complete"] = False
