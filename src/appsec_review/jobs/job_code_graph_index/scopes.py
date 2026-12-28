@@ -1294,10 +1294,11 @@ def _producer(scope: Mapping[str, Any], family: Family | None, catalog_release: 
 def _publish_one(run_root: Path, *, scope: Mapping[str, Any], family: Family | None, snapshot: str, identity: str,
                  entities: Sequence[EntityRecord], relations: Sequence[RelationRecord],
                  area: str, status: str, gaps: Sequence[str], catalog_release: str, unit_id: str,
-                 kind: str = DATABASE_KIND, facts_dir: Path | None = None) -> dict[str, Any]:
-    shard_id = (shard_id_for(scope["scope_id"], family) if family is not None else
-                producers_shard_id(scope["scope_id"]) if kind == PRODUCERS_KIND else
-                database_shard_id(scope["scope_id"]))
+                 kind: str = DATABASE_KIND, facts_dir: Path | None = None,
+                 shard_id: str | None = None) -> dict[str, Any]:
+    shard_id = shard_id or (shard_id_for(scope["scope_id"], family) if family is not None else
+                            producers_shard_id(scope["scope_id"]) if kind == PRODUCERS_KIND else
+                            database_shard_id(scope["scope_id"]))
     fingerprint = digest({"schema": INDEX_SCHEMA, "index": GRAPH_INDEX, "shard_id": shard_id,
                           "scope_identity": identity})
     attempt_id = str(scope.get("attempt_id", "legacy"))

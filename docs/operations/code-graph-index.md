@@ -211,6 +211,10 @@ primary graph's admissibility rules (T-5098/T-5099).
   process or an HTTP client, or a language in which the plain name means that function. The receiver's type counts
   where CodeQL or the C++ facts know it. The gap `alternate_cpg_sink_name_without_evidence` counts the other calls
   and lists their most common names. They are not stored as sinks and were not assessed.
+- For the C# database methods (`Query`, `Execute`, `ExecuteScalar` and their variants) the file itself can also give
+  this evidence: the type it declares the receiver with, such as `SQLiteConnection`, or, where it declares none, a
+  `using` of a database library. Such a `using` is not enough for `Execute`, because commands of a user interface
+  have a method with that name too.
 - For C and C++, `sql_execution.py` holds the one rule for calls that execute or prepare SQL. The call names, the
   modelled `sql_query` facts (and with them the `func:data:sql-query` tag) and the OWASP procedure for `V1.2.4` use
   it. The argument index of such a fact is null if the call doesn't show which argument is the query, as with the
@@ -237,8 +241,9 @@ primary graph's admissibility rules (T-5098/T-5099).
   group, it is split evenly by sender, language and folder. Each start chooses from the 64 sinks it finds first and
   takes the one whose function, then file, has the fewest paths so far, so a helper that everything uses, such as a
   log or an allocation, does not fill the list. The gaps `path_limit`, `start_path_limit`,
-  `work_limit`, `hop_limit` and `alternate_cpg_paths_not_followed` count what was left out. Interactive
-  `query_call_paths` lookups keep location order and their own limits.
+  `work_limit`, `hop_limit` and `alternate_cpg_paths_not_followed` count what was left out.
+  `query_call_paths` lookups keep location order and their own limits, see
+  [the lookup's rules](#alternate-graph-lookups-by-path).
 - Every class of sinks, which is a language with a `sink_class`, gets a stored path before the classes that have
   one get more, if any start reaches it within the hop limit (14 calls, setting `alternate_cpg.max_hops`). The job finds the nearest start of each sink in one
   search from all starts, without a work limit, so common sinks can't hide a rare class. Paths of known steps come
@@ -298,6 +303,30 @@ Python traversal, and forward cut gaps and truncation even when no path was foun
 pagination cannot enlarge the traversal beyond 1,024 nodes. Legacy shards without saved limits
 remain readable using the pre-existing query bounds; missing evidence qualifiers are never treated
 as exactness.
+
+### Alternate graph lookups by path
+
+`query_call_paths` first searches all paths in location order, with one budget for each language. Common sinks and
+helpers can use that up before a rare sink comes. If this search stopped early, or found nothing, a second search
+asks for one kind of sink at a time: each language with a `sink_class` that the lookup allows, or the sinks that it
+names. It grows an outline of calls from the sinks and from the starts until every way within `max_hops` must be in
+it, then follows real edges with the path-direction rules above. It needs no field that older graphs lack.
+
+- The first path to each kind of sink comes first, the languages in turn and short paths before long ones. The other
+  paths follow in the order of the first search. An answer whose first search was complete and fits one page keeps
+  that order.
+- A path without a weak step (a call linked by name only, a return, or a flow of unknown direction) is preferred, also
+  if it is longer. If there is only one with such a step, the answer has it with its low tier. If it is not known
+  whether a better one exists, a gap says so.
+- A gap for each of these reasons, before all other gaps, names the kinds of sinks without a path:
+  `this graph has no way from these starts to these sinks`; `there is none of at most N calls`, with the length of the
+  shortest way if it was found; `the search stopped at its limit, so it is not known if there is one`. Only the first
+  two are results. None of them covers calls that the graph lacks. If other paths were found and no class was asked
+  for, kinds without any way are not listed.
+- The second search reads at most 32,768 functions and edges for its outline, the edges of 1,024 functions, and the
+  records of 4,096 calls. It gives each kind of sink a share, the rare ones first. Of a class with more sinks than
+  its share it looks at some from all parts of the program, and then only a path that it finds counts, not its
+  absence. It also stops when a quarter of the lookup's time is left, so that the paths found so far are not lost.
 
 ### How a call gets its target
 
@@ -389,6 +418,33 @@ cross-check producer to that fact. Any other mapped diagnostic becomes an analyz
 and unlocated diagnostics are counted in `analyzer_checks_unmapped` and `analyzer_diagnostics_unlocated`
 gaps on the `sink_site` coverage row; the per-scope summary is under `cross_check.analyzer_sinks`. See
 `docs/architecture/seeded-neighborhoods.md` section 9.
+
+## Facts for the sinks of the alternate graph
+
+Security tagging, the OWASP procedures, the threat model and the claim check read sinks as `sink_site` facts, not
+as nodes of the alternate graph. CodeQL and the C++ and Python models write such facts before that graph is built.
+The graph also finds sinks by the name of the call, in every language. After the graph is published, the job
+(`graph_sinks.py`, rule `graph-sink-names/1`) writes a fact for each of its sinks that has none:
+
+- The facts are in one more shard per scope, `graph-<scope_id>-sink_site-graph`. A file that no CodeQL scope plans
+  gets the scope `syntactic-<language>`. They are written after the graph, so they add no node or path to it.
+- They say how they were found: `basis` is `written_name`, `resolution_tier` is `syntactic_fallback` and the
+  producer is `tree-sitter`. Security tagging gives tags from such facts the confidence `medium`, not `high`.
+- A call that already has a fact of the same class gets no second one, and the existing fact stays as it is.
+- In a C or C++ file that no build compiled the fact is marked `not_compiled_by_build` and can't be used as direct
+  evidence, like the other facts of such files. If one of several builds compiled the file, the fact belongs to
+  that build.
+- The gap `graph_sink_without_fact` names the language, number and reason of the sinks that still have no fact. The
+  reasons are a language that no later step supports, such as PHP, Swift if it is not enabled, a file that is not
+  first-party, a class that no fact class fits, a file that can't be read, a call without an exact place, and the
+  limit on facts per scope.
+- The count `sink_facts_from_graph` gives their number, and `facts` includes them. The scorecard and the coverage
+  rows of the scopes are made earlier and do not include them.
+
+The graph stores one sink for calls with the same name in one block when one of them already has a fact, so a
+second call there gets no fact of its own.
+
+A run made before this step existed needs `job_code_graph_index` again, and then the jobs after it.
 
 ## Sink classification
 

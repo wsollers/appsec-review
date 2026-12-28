@@ -18,8 +18,9 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from contextlib import ExitStack, closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
+import heapq
 from itertools import chain, islice
 import json
 import os
@@ -45,6 +46,13 @@ _MAX_PARAMETERS = 32_766
 # Nodes whose edges a walk reads together, and SQLite instructions between two deadline checks.
 _WALK_BATCH = 128
 _DEADLINE_STEPS = 1_000_000
+# What ``WaySearch`` may do in one lookup: functions and edges in its outline, functions whose real edges it
+# reads, and calls whose record it reads to see if only their name leads to the target.
+MAX_OUTLINE_WORK = 32_768
+MAX_WAY_FUNCTIONS = 1024
+MAX_CHECKED_CALLS = 4096
+MAX_NAMED_SINKS_BYTES = 400
+_NO_LIMIT = 1 << 30
 
 _META_SCHEMA = "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;"
 _SCHEMA = """
@@ -887,3 +895,622 @@ class DiskCpgView:
                  for shard, relations in wanted.items()
                  for relation_id, position, edge in iter_cpg_edges(self._shard(shard), only=relations)}
         return [found[edge["relation"], edge["position"]] for edge in edges]
+
+
+SinkClass = tuple[str, str | None]
+Way = tuple[tuple[str, ...], tuple[Mapping[str, Any], ...], tuple[str, ...]]
+# What the search for a way to some sinks came to.
+FOUND, NO_WAY, TOO_FAR, STOPPED = "found", "no_way", "too_far", "stopped"
+
+
+@dataclass(slots=True)
+class _Side:
+    """How far the outline has grown from one end. ``partial`` if that end has more nodes than are looked at."""
+
+    waiting: set[int]
+    partial: bool = False
+    later: set[int] = field(default_factory=set)
+    done: set[int] = field(default_factory=set)
+    depth: int = 0
+    started: bool = False
+
+    @property
+    def exhausted(self) -> bool:
+        return self.started and not self.waiting and not self.partial
+
+
+@dataclass(slots=True)
+class SinkGroup:
+    """Sinks for which one way is wanted: those of one language and class, or the ones that a lookup names."""
+
+    key: SinkClass | None
+    count: int
+    named: Collection[str] | None = None
+    side: _Side | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class WayResult:
+    """``calls`` is the length of the shortest way, if known. ``settled`` is false if a way without a weak step
+    may exist although only one with such a step was found."""
+
+    status: str
+    ways: tuple[Way, ...] = ()
+    calls: int | None = None
+    settled: bool = True
+
+
+class _Outline:
+    """The functions around the ends of a search, and the edges between them.
+
+    It takes all nodes with one ``definition_key`` for one function and ignores the direction of data flows, which
+    needs no record from the shard. So it can have ways that do not exist but it misses none, and the number of
+    calls that it says a function is away from a sink is never too high.
+    """
+
+    def __init__(self, view: DiskCpgView, starts: "Candidates | _KindCandidates") -> None:
+        self._view, self._starts = view, starts
+        self._start_ranks = (None if isinstance(starts, _KindCandidates) else {view.rank(node_id) for node_id in starts})
+        self.function: dict[int, int] = {}   # Each node's rank with the one that stands for its function here.
+        self.nodes: dict[int, list[int]] = {}
+        self.starts: set[int] = set()
+        self.sinks: dict[SinkClass, set[int]] = defaultdict(set)
+        # Target -> (source, calls, 0 no weak step or not known here, 1 may be linked by name only, 2 weak, record)
+        self.into: dict[int, list[tuple[int, int, int, int, int]]] = defaultdict(list)
+        self._out_known: set[int] = set()
+        self._in_known: set[int] = set()
+        self.work = 0
+        # If something calls an entry point fact, whose step into its function is no call.
+        self.enters_facts = False
+
+    def _is_start(self, rank: int, kind: str, entry: int, language: str | None) -> bool:
+        if self._start_ranks is not None:
+            return rank in self._start_ranks
+        starts = self._starts
+        return (kind in starts._kinds and bool(entry or not starts._entrypoint_only)
+                and (starts._language is None or (language or "unknown") == starts._language))
+
+    def admit(self, ranks: Iterable[int]) -> None:
+        missing = [rank for rank in dict.fromkeys(ranks) if rank not in self.function]
+        for at in range(0, len(missing), _BATCH):
+            self._admit(missing[at:at + _BATCH])
+
+    def _admit(self, ranks: list[int]) -> None:
+        columns = ("n.rank, n.node_kind, n.is_entrypoint, n.language, n.sink_class, COALESCE(n.path, ''), "
+                   f"COALESCE(n.name, ''), {_LANGUAGE}, n.has_in")
+        rows = read_packed(self._view._database, columns, f"nodes n WHERE n.rank {_LISTED}", (json.dumps(ranks),))
+        wanted = {tuple(row[5:8]) for row in rows if row[1] == "function"}
+        if wanted:
+            names = sorted({_key("x", name) for _path, name, _language in wanted})
+            rows += [row for row in read_packed(
+                self._view._database, columns, "node_keys k CROSS JOIN nodes n ON n.rank = k.rank "
+                f"WHERE k.key IN ({','.join('?' * len(names))}) AND n.node_kind='function' AND n.path {_LISTED}",
+                [*names, json.dumps(sorted({path for path, _name, _language in wanted}))])
+                if tuple(row[5:8]) in wanted]
+        first: dict[tuple[str, ...], int] = {}
+        for rank, kind, entry, language, sink_class, *key, has_in in sorted(rows, key=lambda row: row[0]):
+            if rank in self.function:
+                continue
+            function = first.setdefault(tuple(key), rank) if kind == "function" else rank
+            self.function[rank] = function
+            self.nodes.setdefault(function, []).append(rank)
+            self.work += 1
+            self.enters_facts |= kind == "entrypoint" and bool(has_in)
+            if self._is_start(rank, kind, entry, language):
+                self.starts.add(function)
+            if kind == "sink":
+                self.sinks[key[2], sink_class].add(function)
+
+    def neighbours(self, functions: Collection[int], *, forward: bool, room: int) -> tuple[set[int], set[int]] | None:
+        """What is one step from these functions, without and with a call. None if that is more than ``room``."""
+        from appsec_review.jobs.job_code_graph_index.alternate_cpg import INTERPROCEDURAL_EDGE_KINDS
+
+        near, far = ("source", "target") if forward else ("target", "source")
+        known, other = (self._out_known, self._in_known) if forward else (self._in_known, self._out_known)
+        kinds = sorted({*INTERPROCEDURAL_EDGE_KINDS, _CLOSURE})
+        ranks = [rank for function in functions for rank in self.nodes[function]]
+        rows = read_packed(
+            self._view._database, f"seq, {near}, {far}, edge_kind, tier, relation, position",
+            f"(SELECT e.seq, e.{near}, e.{far}, e.edge_kind, e.resolution_tier='syntactic_fallback' AS tier, e.relation, "
+            f"e.position FROM edges e WHERE e.{near} {_LISTED} AND e.edge_kind IN ({','.join('?' * len(kinds))}) LIMIT ?)",
+            (json.dumps(ranks), *kinds, max(0, room) + 1))
+        if len(rows) > room:
+            return None
+        rows.sort()
+        self.work += len(rows)
+        self.admit(row[2] for row in rows)
+        steps: tuple[set[int], set[int]] = set(), set()
+        for _seq, here, there, kind, fallback, relation, position in rows:
+            one, two = self.function[here], self.function[there]
+            calls = int(kind not in ("FN_TO_SINK", "ENTRYPOINT_TO_FN"))
+            steps[calls].add(two)
+            if two not in other:
+                source, target = (one, two) if forward else (two, one)
+                doubt = 2 if kind == _CLOSURE else int(kind == "CALLS" and bool(fallback))
+                self.into[target].append((source, calls, doubt, relation, position))
+        known.update(functions)
+        return steps
+
+
+class WaySearch:
+    """Goes straight to sinks that a search over all paths from an entry point has no room to reach.
+
+    The search over paths looks at each path on its own, so common sinks and helpers use up its limit long before a
+    rare sink comes. This search asks for one kind of sink at a time, and for the way to it and not for all paths. An
+    ``_Outline`` grows from the sinks and from the starts, a call at a time and where it is smaller, until it must
+    contain every way within the limit. Its distances then lead a search over the real edges, with the rules of
+    ``alternate_cpg._search_paths``, from start to sink with few steps aside.
+
+    All its limits are numbers of functions and edges, so an answer does not depend on the host. ``out_of_time`` only
+    ends a search that would lose the whole lookup's answer.
+    """
+
+    def __init__(self, view: DiskCpgView, starts: "Candidates | _KindCandidates", *, max_hops: int,
+                 check_deadline: Callable[[], None], out_of_time: Callable[[], bool]) -> None:
+        self._view, self._starts, self._max_hops = view, starts, max_hops
+        self._check_deadline, self._out_of_time = check_deadline, out_of_time
+        self._outline = _Outline(view, starts)
+        self._forward: _Side | None = None
+        self._from_facts = not isinstance(starts, _KindCandidates)
+        self._functions_left = MAX_WAY_FUNCTIONS
+        self._calls_left = MAX_CHECKED_CALLS
+        self._name_only: dict[tuple[int, int], bool] = {}
+        self._unread = False   # If the limit left calls whose record was not read.
+
+    def run(self, groups: Sequence[SinkGroup], *, want: int = 1) -> list[WayResult]:
+        """The result for each group. ``want`` is how many sinks of a group to find a way to, if that is cheap."""
+        found: dict[int, WayResult] = {}
+        languages = self._starts.languages()
+        if not self._view.cross_language_edge and "unknown" not in languages:
+            found = {number: WayResult(NO_WAY) for number, group in enumerate(groups)
+                     if group.key is not None and group.key[0] not in languages}
+        order = sorted(set(range(len(groups))) - found.keys(), key=lambda number: (groups[number].count, number))
+        self._load_sinks([groups[number] for number in order if groups[number].named is None])
+        for done, number in enumerate(order):
+            left = len(order) - done
+            found[number] = self._find(groups[number], want, (MAX_OUTLINE_WORK - self._outline.work) // left,
+                                       self._functions_left // left)
+        return [found[number] for number in range(len(groups))]
+
+    def _load_sinks(self, groups: Sequence[SinkGroup]) -> None:
+        """Where the outline of each group begins."""
+        if not groups:
+            return
+        most = min(MAX_OUTLINE_WORK // 4, 2 * MAX_OUTLINE_WORK // len(groups))
+        classes = sorted({group.key[1] for group in groups if group.key[1] is not None})
+        named = f"n.sink_class IN ({','.join('?' * len(classes))})"
+        if any(group.key[1] is None for group in groups):
+            named += " OR n.sink_class IS NULL"
+        rows = read_packed(
+            self._view._database, "rank, language, sink_class",
+            f"(SELECT n.rank, {_LANGUAGE} AS language, n.sink_class, row_number() OVER (PARTITION BY {_LANGUAGE}, "
+            f"n.sink_class ORDER BY n.rank) AS place, count(*) OVER (PARTITION BY {_LANGUAGE}, n.sink_class) AS total "
+            f"FROM nodes n WHERE n.node_kind='sink' AND ({named})) WHERE place % (1 + (total - 1) / ?) = 0",
+            (*classes, most))
+        found: dict[SinkClass, set[int]] = defaultdict(set)
+        for rank, language, sink_class in rows:
+            found[language, sink_class].add(rank)
+        for group in groups:
+            group.side = _Side(found[group.key], partial=group.count > most)
+
+    # The outline
+
+    def _goals(self, group: SinkGroup) -> set[int]:
+        if group.named is None:
+            return self._outline.sinks.get(group.key, set())
+        ranks = map(self._view.rank, group.named)
+        return {self._outline.function[rank] for rank in ranks if rank in self._outline.function}
+
+    def _horizon(self, group: SinkGroup) -> int:
+        """Every way with at most this many calls is in the outline."""
+        starts, sinks = self._forward, group.side
+        if starts is not None and starts.exhausted or sinks.exhausted:
+            return _NO_LIMIT
+        before, after = 0 if starts is None else starts.depth, 0 if sinks.partial else sinks.depth
+        # Steps from an entry point fact or to a sink are no calls. The side at that end knows them once it has grown.
+        unknown = self._outline.enters_facts or not after or not before and self._from_facts
+        return max(0, before + after - unknown)
+
+    def _grow(self, group: SinkGroup, most: int) -> bool:
+        """Take the outline one call further, on the side with fewer functions if there is room for that and else on
+        the other one. False if there is no room."""
+        if self._forward is None and len(self._starts) <= MAX_OUTLINE_WORK // 4 and (
+                not group.side.waiting or len(self._starts) < len(group.side.waiting)):
+            seeds = self._starts.first(len(self._starts))
+            self._view.load_nodes(seeds)
+            self._forward = _Side({self._view.rank(node_id) for node_id in seeds})
+        sides = [side for side in (group.side, self._forward) if side is not None and side.waiting]
+        return any(self._extend(side, group, most) for side in sorted(sides, key=lambda side: len(side.waiting)))
+
+    def _extend(self, side: _Side, group: SinkGroup, most: int) -> bool:
+        outline = self._outline
+        if most <= outline.work:
+            return False
+        if not side.started:
+            room = max(1, (most - outline.work) // 8)
+            if side is group.side and len(side.waiting) > room:
+                # Too many to look at all of them, but some from all parts of the program are likely to do.
+                ranks = sorted(side.waiting)
+                side.waiting, side.partial = set(ranks[::-(-len(ranks) // room)]), True
+            if len(side.waiting) > most - outline.work:
+                return False
+            outline.admit(side.waiting)
+            side.waiting, side.started = {outline.function[rank] for rank in side.waiting}, True
+        batch = 4 * _WALK_BATCH
+        while side.waiting:
+            self._check_deadline()
+            now = set(heapq.nsmallest(batch, side.waiting))
+            steps = None if self._out_of_time() else outline.neighbours(
+                now, forward=side is self._forward, room=most - outline.work)
+            if steps is None:
+                if batch == 1 or self._out_of_time():
+                    return False
+                batch //= 8 if batch > 8 else batch
+                continue
+            side.done |= now
+            side.waiting = (side.waiting | steps[0]) - side.done
+            side.later |= steps[1]
+        side.waiting, side.later = side.later - side.done, set()
+        side.depth += 1
+        return True
+
+    def _distances(self, goals: Iterable[int], limit: int, *, sure: bool) -> dict[int, int]:
+        """The fewest calls, up to ``limit``, from each function of the outline to a goal. ``sure`` leaves weak
+        steps out."""
+        into = self._outline.into
+        distance: dict[int, int] = {}
+        now, calls = set(goals), 0
+        while now and calls <= limit:
+            steps: tuple[set[int], set[int]] = set(), set()
+            while now:
+                distance.update(dict.fromkeys(now, calls))
+                near: set[int] = set()
+                doubtful: dict[tuple[int, int], tuple[int, int]] = {}
+                for function in now:
+                    for source, step, doubt, relation, position in into.get(function, ()):
+                        if source in distance or sure and doubt == 2:
+                            continue
+                        if sure and doubt:
+                            doubtful[relation, position] = source, step
+                        else:
+                            (steps[1] if step else near).add(source)
+                unknown = sorted(record for record, (source, step) in doubtful.items()
+                                 if source not in (steps[1] if step else near))
+                weak = self._only_named(unknown)
+                for record in unknown:
+                    if record not in weak:
+                        source, step = doubtful[record]
+                        (steps[1] if step else near).add(source)
+                now = near - distance.keys()
+            now = steps[1] - distance.keys()
+            calls += 1
+        return distance
+
+    def _only_named(self, records: Sequence[tuple[int, int]]) -> set[tuple[int, int]]:
+        """Which of these calls only a name links to its target, as far as the lookup may read their records."""
+        from appsec_review.jobs.job_code_graph_index.flow_direction import name_only_call
+
+        unread = [record for record in records if record not in self._name_only]
+        self._unread |= len(unread) > self._calls_left
+        unread = unread[:self._calls_left]
+        self._calls_left -= len(unread)
+        for at in range(0, len(unread), _BATCH):
+            self._check_deadline()
+            part = unread[at:at + _BATCH]
+            edges = self._view.full_edges([{"relation": relation, "position": position} for relation, position in part])
+            self._name_only.update(zip(part, map(name_only_call, edges), strict=True))
+        return {record for record in records if self._name_only.get(record)}
+
+    def weak_steps(self, edges: Sequence[Mapping[str, Any]]) -> list[bool]:
+        """For each edge if it is a weak step: linked by name only, a return, or a flow of unknown direction."""
+        from appsec_review.jobs.job_code_graph_index.flow_direction import STEP_RETURN, STEP_UNKNOWN, step_class
+
+        doubtful = {(edge["relation"], edge["position"]) for edge in edges
+                    if edge["edge_kind"] == "CALLS" and edge["resolution_tier"] == "syntactic_fallback"}
+        self._only_named(sorted(doubtful))
+        # A call that could not be read is not known to be sure.
+        return [step_class(edge) in (STEP_RETURN, STEP_UNKNOWN)
+                or (record := (edge["relation"], edge["position"])) in doubtful and self._name_only.get(record, True)
+                for edge in edges]
+
+    # The search over the real edges
+
+    def _find(self, group: SinkGroup, want: int, work: int, functions: int) -> WayResult:
+        if group.named is not None:
+            group.side = _Side({self._view.rank(node_id) for node_id in group.named})
+        most, last = self._outline.work + work, self._functions_left - functions
+        limit = self._max_hops
+        settled, horizon = True, self._horizon(group)
+        while True:
+            grown = horizon < limit and self._grow(group, most)
+            horizon = self._horizon(group)
+            # As long as the outline can grow, only a way that is surely the shortest counts.
+            reach = min(limit, horizon) if grown and not group.side.partial else limit
+            settled = True
+            if self._nearest(group, reach) <= reach:
+                sure = self._distances(self._goals(group), reach, sure=True)
+                found, settled = self._ways(group, sure, reach, want, last + functions // 2, sure=True)
+                ways = _short(found)
+                if ways:
+                    return WayResult(FOUND, ways, _calls(ways[0]))
+            if not grown or horizon >= limit:
+                break
+        settled = settled and horizon >= limit and not self._unread
+        # No way without a weak step. Any way will do, and if there is none within the limit, how long one is.
+        most, beyond = min(most, self._outline.work + work // 4), False
+        while True:
+            reach = max(limit, horizon)
+            found, complete = [], True
+            if self._nearest(group, reach) <= reach:
+                distance = self._distances(self._goals(group), reach, sure=False)
+                found, complete = self._ways(group, distance, reach, want, last, sure=False)
+            if found:
+                calls, ways = _calls(found[0]), _short(way for way in found if _calls(way) <= limit)
+                if ways:
+                    return WayResult(FOUND, ways, _calls(ways[0]), settled)
+                return WayResult(TOO_FAR, calls=calls if calls > limit else None)
+            beyond = beyond or horizon >= limit and (complete or self._nearest(group, limit) > limit)
+            if horizon == _NO_LIMIT and complete:
+                return WayResult(NO_WAY)
+            if not complete or not beyond or not self._grow(group, most):
+                return WayResult(TOO_FAR if beyond else STOPPED)
+            horizon = self._horizon(group)
+
+    def _nearest(self, group: SinkGroup, limit: int) -> int:
+        """The fewest calls from a start to a goal in the outline, or more than ``limit``."""
+        starts, into = self._outline.starts, self._outline.into
+        now = set(self._goals(group)) if starts else set()
+        seen: set[int] = set()
+        calls = 0
+        while now and calls <= limit:
+            steps: tuple[set[int], set[int]] = set(), set()
+            while now:
+                if not now.isdisjoint(starts):
+                    return calls
+                seen |= now
+                steps[0].clear()
+                for function in now:
+                    for source, step, *_record in into.get(function, ()):
+                        if source not in seen:
+                            steps[step].add(source)
+                now = set(steps[0])
+            now = steps[1] - seen
+            calls += 1
+        return _NO_LIMIT + 1
+
+    def _ways(self, group: SinkGroup, distance: Mapping[int, int], limit: int, want: int, last: int, *,
+              sure: bool) -> tuple[list[Way], bool]:
+        """The shortest ways of at most ``limit`` calls to up to ``want`` sinks, and if the search was complete.
+
+        Functions are taken in the order of the calls to them and the fewest that the outline says must follow. A
+        function can be reached before and after the first call, which decides if data may still return to a caller.
+        """
+        from appsec_review.jobs.job_code_graph_index.alternate_cpg import _TIER_RANK, _UNCOUNTED_HOP_KINDS, _is_start
+        from appsec_review.jobs.job_code_graph_index.flow_direction import (
+            STEP_CALL, STEP_RETURN, STEP_UNKNOWN, step_class,
+        )
+
+        view, outline = self._view, self._outline
+        ways: list[Way] = []
+        waiting: list[tuple[int, int, int, bool, str]] = [
+            (distance[start], distance[start], start, False, "") for start in outline.starts
+            if distance.get(start, limit + 1) <= limit]
+        heapq.heapify(waiting)
+        calls_to: dict[tuple[str, bool], int] = {}
+        came: dict[tuple[str, bool], tuple[Mapping[str, Any], tuple[str, bool]] | None] = {}
+        first: dict[tuple[str, bool], str] = {}   # Where the way to it starts.
+        done: set[tuple[str, bool]] = set()
+        reached: set[str] = set()
+        extra = None   # How far the search may still go for more than one way.
+        while waiting:
+            if self._functions_left <= (last if extra is None else max(last, extra)) or self._out_of_time():
+                return ways, bool(ways)
+            self._check_deadline()
+            _estimate, left, rank, bound, node_id = heapq.heappop(waiting)
+            if not node_id:
+                view.nodes.load_ranks(outline.nodes[rank])
+                for own in outline.nodes[rank]:
+                    start = view.nodes.at(own)["node_id"]
+                    if start in self._starts and view.function_of(start) == start and _is_start(view, start, self._starts):
+                        calls_to[start, False], came[start, False], first[start, False] = 0, None, start
+                        heapq.heappush(waiting, (left, left, own, False, start))
+                continue
+            state = node_id, bound
+            if state in done:
+                continue
+            done.add(state)
+            if came[state] is not None and node_id not in reached and self._is_goal(group, node_id):
+                reached.add(node_id)
+                ways.append(_way_to(state, came))
+                if len(ways) >= want:
+                    return ways, True
+                extra = self._functions_left - 64 if extra is None else extra
+            if view.nodes[node_id]["node_kind"] == "sink":
+                continue
+            read = len(view._interprocedural["forward"])
+            upcoming = [entry[4] for entry in waiting[:4] if entry[4]]
+            edges = sorted(view.interprocedural_edges(node_id, "forward", upcoming), key=lambda edge: (
+                step_class(edge), _TIER_RANK.get(str(edge["resolution_tier"]), 9)))
+            self._functions_left -= len(view._interprocedural["forward"]) - read
+            follow = []
+            for edge in edges:
+                step = step_class(edge)
+                left_there = distance.get(outline.function.get(view.rank(edge["target_id"]), -1))
+                if left_there is None or bound and step == STEP_RETURN or edge["target_id"] == first[state]:
+                    continue
+                after = edge["target_id"], bound or step in (STEP_CALL, STEP_UNKNOWN)
+                calls = calls_to[state] + (edge["edge_kind"] not in _UNCOUNTED_HOP_KINDS)
+                if calls + left_there <= limit and calls < calls_to.get(after, _NO_LIMIT):
+                    follow.append((edge, after, calls, left_there))
+            weak = self.weak_steps([edge for edge, *_rest in follow]) if sure else [False] * len(follow)
+            for (edge, after, calls, left_there), is_weak in zip(follow, weak, strict=True):
+                if not is_weak and calls < calls_to.get(after, _NO_LIMIT):
+                    calls_to[after], came[after], first[after] = calls, (edge, state), first[state]
+                    first_of_all = -1 if self._is_goal(group, after[0]) else left_there
+                    heapq.heappush(waiting, (calls + left_there, first_of_all, view.rank(after[0]), *after[::-1]))
+        return ways, True
+
+    def _is_goal(self, group: SinkGroup, node_id: str) -> bool:
+        if group.named is not None:
+            return node_id in group.named
+        node = self._view.nodes[node_id]
+        return node["node_kind"] == "sink" and (str(node["language"] or "unknown"), node["sink_class"]) == group.key
+
+
+def _calls(way: Way) -> int:
+    from appsec_review.jobs.job_code_graph_index.alternate_cpg import _UNCOUNTED_HOP_KINDS
+
+    return sum(edge["edge_kind"] not in _UNCOUNTED_HOP_KINDS for edge in way[1])
+
+
+def _short(ways: Iterable[Way]) -> tuple[Way, ...]:
+    """Without ways that have more steps than a path may have, calls or not."""
+    return tuple(way for way in ways if len(way[1]) <= 16)
+
+
+def _way_to(state: tuple[str, bool],
+            came: Mapping[tuple[str, bool], tuple[Mapping[str, Any], tuple[str, bool]] | None]) -> Way:
+    nodes, edges = [state[0]], []
+    while (step := came[state]) is not None:
+        edge, state = step
+        nodes.append(state[0])
+        edges.append(edge)
+    return tuple(nodes[::-1]), tuple(edges[::-1]), tuple(str(edge["edge_id"]) for edge in reversed(edges))
+
+
+def sink_groups(view: DiskCpgView, sink_class: str | None, language: str | None) -> list[SinkGroup]:
+    """Each language and class of sinks in the graph that a lookup asks for."""
+    rows = view._database.execute(
+        "SELECT language, sink_class, sum(nodes) FROM kind_counts WHERE node_kind='sink' "
+        "AND (?1 IS NULL OR sink_class=?1) AND (?2 IS NULL OR language=?2) GROUP BY language, sink_class",
+        (sink_class, language)).fetchall()
+    return [SinkGroup((found, kind), count) for found, kind, count in sorted(rows, key=lambda row: (row[0], row[1] or ""))]
+
+
+def _sinks_text(groups: Sequence[SinkGroup], found: Mapping[int, WayResult]) -> str:
+    """The kinds of sinks by name, those with the shortest way first and each language in turn, as far as short."""
+    named: list[str] = []
+    room = MAX_NAMED_SINKS_BYTES
+    for number in _in_turn(found, lambda number: (found[number].calls or 0, -groups[number].count, number),
+                           lambda number: groups[number].key[0]):
+        group, calls = groups[number], found[number].calls
+        text = (f"{group.key[0]} {group.key[1] or 'unclassified'} ({group.count} sink{'s' if group.count > 1 else ''}"
+                + (f", {calls} calls)" if calls else ")"))
+        room -= len(text.encode()) + 2
+        if room < 0:
+            return ", ".join([*named, f"and {len(found) - len(named)} more"])
+        named.append(text)
+    return ", ".join(named)
+
+
+def _in_turn(numbers: Iterable[int], order: Callable[[int], Any], language: Callable[[int], str]) -> list[int]:
+    turn: Counter[str] = Counter()
+    places = []
+    for number in sorted(numbers, key=order):
+        name = language(number)
+        places.append((turn[name], name, number))
+        turn[name] += 1
+    return [number for _turn, _name, number in sorted(places)]
+
+
+def _way_gaps(groups: Sequence[SinkGroup], results: Mapping[int, WayResult], *, nothing: bool, asked: bool,
+              max_hops: int) -> list[str]:
+    """What an answer says about the sinks that it has no path to. The part that must not be cut off comes first."""
+    known = {
+        STOPPED: "the search stopped at its limit, so it is not known if there is one",
+        TOO_FAR: f"there is none of at most {max_hops} calls",
+        NO_WAY: "this graph has no way from these starts to these sinks",
+    }
+    gaps = []
+    for status, reason in known.items():
+        found = {number: result for number, result in results.items() if result.status == status}
+        if not found or status == NO_WAY and not (nothing or asked):
+            continue
+        text = f"no Alternate CPG inter-procedural path matched within max_hops={max_hops}"
+        if not nothing:
+            text += f" for {len(found)} kind(s) of sinks"
+        text += f": {reason}"
+        if status == TOO_FAR:
+            calls = min((result.calls for result in found.values() if result.calls), default=None)
+            text += f"; the shortest way needs {calls} calls" if calls else "; if there is a longer one is not known"
+        if len(groups) > 1:
+            text += f": {_sinks_text(groups, found)}"
+        gaps.append(text + ". Calls that the graph lacks, such as unresolved dynamic dispatch, are not excluded")
+    return gaps
+
+
+def cover_sinks(
+    view: DiskCpgView,
+    chains: Sequence[Way],
+    cuts: Collection[str],
+    *,
+    source: str | None,
+    sink: str | None,
+    sink_class: str | None,
+    entrypoint_only: bool,
+    language: str | None,
+    max_hops: int,
+    limit: int,
+    check_deadline: Callable[[], None],
+    out_of_time: Callable[[], bool],
+) -> tuple[list[Way], list[str]]:
+    """The paths of a lookup with one to each kind of sink first, and what to say about kinds without one.
+
+    ``chains`` and ``cuts`` are what the search over all paths found and why it stopped. Only for kinds that it has no
+    path without a weak step to, and only if it stopped early or found nothing, ``WaySearch`` looks for a way. The
+    order is the same for each page: it depends on the first paths, which do not change when more are asked for.
+    """
+    from appsec_review.jobs.job_code_graph_index.alternate_cpg import canonical_cpg_language
+
+    language = canonical_cpg_language(language) if language else None
+    starts = view.candidates(source, {"function"} if source is None else {"function", "entrypoint"},
+                             entrypoint_only=entrypoint_only and source is None, language=language)
+    if sink is None:
+        groups = sink_groups(view, sink_class, language)
+    else:
+        named = view.candidates(sink, {"sink", "function"}, sink_class=sink_class, language=language)
+        groups = [SinkGroup(None, len(named), named)] if named else []
+    if not starts or not groups:
+        return list(chains), [
+            f"no Alternate CPG inter-procedural path matched within max_hops={max_hops}: the graph has no such "
+            f"{'sink' if starts else 'start'}, so there was nothing to search. Code that the graph lacks is not excluded"]
+    first = chains[:max(limit + 1, 50)]
+    complete = len(chains) < max(limit + 1, 50) and not set(cuts) - {"hop_limit"}
+    if complete and 0 < len(chains) <= limit:
+        return list(chains), []
+
+    search = WaySearch(view, starts, max_hops=max_hops, check_deadline=check_deadline, out_of_time=out_of_time)
+    number_of = {group.key: number for number, group in enumerate(groups)}
+    lead: dict[int, Way] = {}
+    sure: set[int] = set()
+    for way in first:
+        node = view.nodes[way[0][-1]]
+        number = 0 if sink is not None else number_of[str(node["language"] or "unknown"), node["sink_class"]]
+        if number not in sure and not any(search.weak_steps(way[1])):
+            lead[number] = way
+            sure.add(number)
+        lead.setdefault(number, way)
+    results: dict[int, WayResult] = {}
+    more: list[Way] = []
+    if not chains or not complete:
+        missing = [number for number in range(len(groups)) if number not in sure]
+        want = min(limit, 8) if len(groups) == 1 or sink_class is not None else 1
+        results = dict(zip(missing, search.run([groups[number] for number in missing], want=want), strict=True))
+    for number, result in results.items():
+        if result.ways and (number not in lead or not any(search.weak_steps(result.ways[0][1]))):
+            lead[number] = result.ways[0]
+        more.extend(result.ways)
+        if complete and result.status == STOPPED:
+            # The search over all paths did not stop early, so it knows more.
+            results[number] = WayResult(TOO_FAR if cuts else NO_WAY)
+    order = _in_turn(lead, lambda number: (_calls(lead[number]), number),
+                     lambda number: str(view.nodes[lead[number][0][-1]]["language"] or "unknown"))
+    shown = {way[2]: way for way in (*(lead[number] for number in order), *more, *chains)}
+    gaps = _way_gaps(groups, {number: result for number, result in results.items() if number not in lead},
+                     nothing=not shown, asked=sink_class is not None, max_hops=max_hops)
+    unsure = {number: result for number, result in results.items()
+              if number in lead and (result.status == STOPPED or not result.settled)}
+    if unsure:
+        gaps.append("the paths shown have a weak step, and the search stopped before it was known if there is one "
+                    "without" + (f": {_sinks_text(groups, unsure)}" if len(groups) > 1 else ""))
+    return list(shown.values()), gaps

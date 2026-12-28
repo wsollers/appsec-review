@@ -857,6 +857,9 @@ def collect_graph_facts(indexes: AcceptedIndexes, scope: Scope, vocabulary: Voca
                     producer={"name": row.payload["producer"]["name"], "rule_id": rule["id"],
                               "version": rules.sha256, "graph_producer": dict(row.payload["producer"])},
                     evidence=[evidence],
+                    # Only the written name of the call says what it does.
+                    confidence=("medium" if row.payload["result"].get("resolution_tier") == "syntactic_fallback"
+                                else "high"),
                     flow_role="sink" if row.kind == "sink_site" and vocabulary.namespace(tag).flow_role else None)
                     for subject in subjects)
     for (shard_id, family, method), count in sorted(inexact.items()):

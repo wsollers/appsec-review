@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from dataclasses import dataclass
 from functools import lru_cache
 import atexit
+import copy
 import hashlib
 import json
 import os
@@ -12,9 +13,9 @@ from pathlib import Path
 import re
 import threading
 import time
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
-from appsec_review.storage import FileLock, LockUnavailable
+from appsec_review.storage import LockUnavailable
 
 
 MAX_RECORD_BYTES = 64 * 1024
@@ -326,20 +327,208 @@ _EVENT_ID_SLOT = f"__appsec_eid_{os.urandom(16).hex()}__"
 _SEQ_SLOT = -9007199254740991
 _EID_NEEDLE = f'"event_id":"{_EVENT_ID_SLOT}"'.encode("ascii")
 _SEQ_NEEDLE = f'"schema":"appsec-review/telemetry-event/1","sequence":{_SEQ_SLOT},'.encode("ascii")
-_PIPELINE_LOCKS_GUARD = threading.Lock()
-_PIPELINE_LOCKS: dict[Path, threading.Lock] = {}
 # Maps absolute pipeline.jsonl Path -> (st_dev, st_ino, st_size, st_mtime_ns, next_sequence, last_line)
 _TAIL_CACHE: dict[Path, tuple[int, int, int, int, int, bytes]] = {}
 
 
-def _pipeline_thread_lock(lock_path: Path) -> threading.Lock:
-    key = lock_path.absolute()
-    with _PIPELINE_LOCKS_GUARD:
-        found = _PIPELINE_LOCKS.get(key)
+_BINARY = getattr(os, "O_BINARY", 0)
+
+
+class _Batch:
+    """What one thread wants appended in one piece, and what became of it."""
+
+    __slots__ = ("content", "settled", "error", "left", "wake")
+
+    def __init__(self, content: Any):
+        self.content = content
+        self.settled = False
+        self.error: Exception | None = None
+        self.left = False
+        self.wake = threading.Lock()
+        self.wake.acquire()
+
+    def settle(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.settled = True
+
+
+class _SharedAppend:
+    """Lets the threads that append to one file share their appends.
+
+    Each thread queues its batch. One of them, the leader, writes all that is queued while the others sleep.
+    A group then costs the same few system calls as one batch. This matters because every system call gives
+    up the interpreter lock, and a thread that wants it back waits milliseconds for each busy thread.
+
+    A thread returns when its own batch is written or has failed. The leader leads one group only.
+    """
+
+    def __init__(self) -> None:
+        self.guard = threading.Lock()  # Never held during a system call.
+        self.waiting: list[_Batch] = []
+        self.taken: list[_Batch] = []
+        self.leader: _Batch | None = None
+
+    def run(self, batch: _Batch, write_group: Callable[[], None]) -> None:
+        try:
+            with self.guard:
+                self.waiting.append(batch)
+                if self.leader is None:
+                    self.leader = batch
+            while not batch.settled and self.leader is not batch:
+                batch.wake.acquire(timeout=1.0)
+            if not batch.settled:
+                write_group()
+        finally:
+            self._leave(batch)
+        if batch.error is not None:
+            raise batch.error
+
+    def take(self) -> list[_Batch]:
+        """Everything queued now, the leader's batch first."""
+        with self.guard:
+            self.taken, self.waiting = self.waiting, []
+            return self.taken
+
+    def wake_settled(self) -> None:
+        settled = [batch for batch in self.taken if batch.settled]
+        self.taken = [batch for batch in self.taken if not batch.settled]
+        for batch in settled:
+            if batch is not self.leader:
+                batch.wake.release()
+
+    def _leave(self, batch: _Batch) -> None:
+        if self.leader is not batch:
+            if batch.settled:
+                return
+            with self.guard:  # The wait was interrupted.
+                if self.leader is not batch:
+                    batch.left = True
+                    if batch in self.waiting:
+                        self.waiting.remove(batch)
+                    return
+        self.wake_settled()
+        with self.guard:
+            # After an error the rest of the group is written by the next leader.
+            self.waiting = [item for item in (*self.taken, *self.waiting) if item is not batch and not item.left]
+            self.taken = []
+            self.leader = following = self.waiting[0] if self.waiting else None
+        if following is not None:
+            following.wake.release()
+
+
+_SHARED_APPENDS_GUARD = threading.Lock()
+_SHARED_APPENDS: dict[Path, _SharedAppend] = {}
+
+
+def _shared_append(path: Path) -> _SharedAppend:
+    key = path.absolute()
+    with _SHARED_APPENDS_GUARD:
+        found = _SHARED_APPENDS.get(key)
         if found is None:
-            found = threading.Lock()
-            _PIPELINE_LOCKS[key] = found
+            found = _SHARED_APPENDS[key] = _SharedAppend()
         return found
+
+
+def _write_batches(fd: int, payloads: Sequence[tuple[_Batch, bytes]],
+                   start: int | None = None) -> tuple[list[_Batch], BaseException | None]:
+    """Append the payloads in one piece; return the batches that are whole in the file, and the error if any.
+
+    The first batch that is not whole gets the error. ``start`` is the file's size, if no one else can append.
+    """
+    view = memoryview(b"".join(payload for _batch, payload in payloads))
+    written = 0
+    failure: BaseException | None = None
+    try:
+        while written < len(view):
+            written += os.write(fd, view[written:])
+    except BaseException as error:
+        failure = error
+        if start is not None:
+            try:
+                written = os.fstat(fd).st_size - start  # A signal can hide the last write's result.
+            except OSError:
+                pass
+    whole: list[_Batch] = []
+    end = 0
+    for batch, payload in payloads:
+        end += len(payload)
+        if end > written:
+            if isinstance(failure, Exception):
+                batch.settle(failure)
+            break
+        whole.append(batch)
+    return whole, failure
+
+
+class _LogLock:
+    """The kernel lock of ``FileLock`` on the same file, taken with as few system calls as possible."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.fd: int | None = None
+
+    def acquire(self, deadline: float) -> None:
+        delay = 0.0001
+        while True:
+            try:
+                self._try()
+                return
+            except (FileNotFoundError, NotADirectoryError):
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                failure = self._create()
+                if failure is None:
+                    continue
+            except OSError as exc:
+                failure = exc
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise LockUnavailable(f"lock is already held: {self.path}") from failure
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2.0, 0.002)
+
+    def _try(self) -> None:
+        if self.fd is None:
+            self.fd = os.open(self.path, os.O_RDWR | _BINARY)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(self.fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _create(self) -> OSError | None:
+        try:
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT | _BINARY, 0o666)
+        except OSError as exc:
+            return exc
+        try:
+            os.write(fd, b"\0")
+        except OSError:  # On Windows another process may hold the lock on this byte already.
+            pass
+        finally:
+            os.close(fd)
+        return None
+
+    def release(self) -> None:
+        if self.fd is None:
+            return
+        fd, self.fd = self.fd, None
+        try:
+            # Closing alone keeps the lock if a process forked meanwhile has the same open file.
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
 
 
 # The only records a lookup worker may hold back for a moment; see ``PipelineLog.hold_lookups``.
@@ -387,6 +576,9 @@ class PipelineLog:
     Every record is appended under the kernel lock and written through at once; the file is fsynced for
     error, failure and stop records and once at interpreter exit (``sync_all``), so a killed worker loses
     nothing and a machine crash loses at most the records since the last synced one.
+
+    Threads that write at the same time share one append (``_SharedAppend``): one lock, one write and at most
+    one fsync for all of them. Each still returns only when its own record is written.
 
     A lookup worker process asks for the one exception with ``hold_lookups``: its lookup records are kept
     for a moment and appended together under one lock. The lock is there because every process of the run
@@ -468,102 +660,127 @@ class PipelineLog:
         return record
 
     def _append(self, entries: Sequence[_Entry]) -> None:
-        """Number the entries and append them in one piece under the run's log lock."""
+        """Number the entries and append them in one piece, together with those of other waiting threads."""
         from appsec_review.observability.spans import operation_phase
 
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        cache_key = self.path.absolute()
-        proc_lock = _pipeline_thread_lock(self.lock_path)
-        lock = FileLock(self.lock_path)
+        shared = _shared_append(self.path)
         deadline = time.monotonic() + 30.0
-        with operation_phase("telemetry.lock_wait"):
-            proc_lock.acquire()
-            try:
-                delay = 0.0001
-                while True:
-                    try:
-                        lock.__enter__()
-                        break
-                    except LockUnavailable:
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            raise
-                        time.sleep(min(delay, remaining))
-                        delay = min(delay * 2.0, 0.002)
-            except BaseException:
-                proc_lock.release()
-                raise
+        # For the thread that writes the group the wait ends at the file lock; for the others when it is written.
+        with operation_phase("telemetry.lock_wait") as waiting:
+            shared.run(_Batch(entries), lambda: self._write_group(shared, waiting, deadline))
 
+    def _write_group(self, shared: _SharedAppend, waiting: Any, deadline: float) -> None:
+        lock = _LogLock(self.lock_path)
         fd: int | None = None
         try:
-            if not self.path.exists():
-                sequence, valid_length, recovered_bytes = 1, 0, 0
-            else:
-                fd = os.open(self.path, os.O_RDWR | os.O_APPEND)
-                stat = os.fstat(fd)
-                if stat.st_size == 0:
-                    sequence, valid_length, recovered_bytes = 1, 0, 0
-                else:
-                    cached = _TAIL_CACHE.get(cache_key)
-                    if (
-                        cached is not None
-                        and (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns) == cached[:4]
-                        and _pread_bytes(fd, 1, stat.st_size - 1) == b"\n"
-                    ):
-                        last_seq = _tail_sequence(cached[5])
-                        if last_seq + 1 != cached[4]:
-                            raise ValueError("invalid pipeline log tail sequence")
-                        sequence, valid_length, recovered_bytes = cached[4], stat.st_size, 0
-                    else:
-                        sequence, valid_length, recovered_bytes, _ = _append_position_fd(fd, stat.st_size)
-
-            if recovered_bytes:
-                assert fd is not None
-                os.ftruncate(fd, valid_length)
-                with operation_phase("telemetry.fsync"):
-                    os.fsync(fd)
-                entries[0].record["details"]["log_recovery"] = {"incomplete_tail_bytes": recovered_bytes}
-                entries[0].parts = None
-
-            lines = [entry.numbered(sequence + place) for place, entry in enumerate(entries)]
-            sequence += len(entries) - 1
-            line = lines[-1]
-            if fd is None:
-                fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o666)
-            view = memoryview(b"".join(lines))
-            written = 0
-            while written < len(view):
-                written += os.write(fd, view[written:])
-            coarse_ns = os.fstat(fd).st_mtime_ns
-            fine_ns = time.time_ns()
-            if fine_ns == coarse_ns:
-                fine_ns += 1
-            os.utime(fd, ns=(fine_ns, fine_ns))
-            after = os.fstat(fd)
-            if any(entry.needs_fsync for entry in entries):
-                with operation_phase("telemetry.fsync"):
-                    os.fsync(fd)
-            else:
-                with _TOUCHED_LOCK:
-                    _TOUCHED.add(self.path)
-            _TAIL_CACHE[cache_key] = (
-                after.st_dev,
-                after.st_ino,
-                after.st_size,
-                after.st_mtime_ns,
-                sequence + 1,
-                line[:-1],
-            )
-        finally:
-            if fd is not None:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
+            lock.acquire(deadline)
+            waiting.__exit__()
             try:
-                lock.__exit__(None, None, None)
+                fd = os.open(self.path, os.O_RDWR | os.O_APPEND | _BINARY)
+            except FileNotFoundError:
+                sequence, start, torn_bytes = 1, 0, 0
+            else:
+                sequence, start, torn_bytes = self._position(fd)
+            if torn_bytes:
+                os.ftruncate(fd, start)
+                self._sync(fd)
+
+            payloads: list[tuple[_Batch, bytes]] = []
+            last_line = b""
+            for batch in shared.take():
+                entries: Sequence[_Entry] = batch.content
+                try:
+                    if torn_bytes:
+                        entries[0].record["details"]["log_recovery"] = {"incomplete_tail_bytes": torn_bytes}
+                        entries[0].parts = None
+                    lines = [entry.numbered(sequence + place) for place, entry in enumerate(entries)]
+                except Exception as error:
+                    batch.settle(error)
+                    continue
+                torn_bytes = 0
+                sequence += len(lines)
+                last_line = lines[-1]
+                payloads.append((batch, b"".join(lines)))
+            if not payloads:
+                return
+            if fd is None:
+                fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_APPEND | _BINARY, 0o666)
+            whole, failure = _write_batches(fd, payloads, start)
+
+            to_sync = [batch for batch in whole if any(entry.needs_fsync for entry in batch.content)]
+            if len(to_sync) < len(whole):
+                self._touch()
+            for batch in whole:
+                if batch not in to_sync:
+                    batch.settle()
+            shared.wake_settled()
+            if to_sync:
+                self._sync_batches(fd, to_sync)
+                shared.wake_settled()
+            if failure is None:
+                self._remember_tail(fd, sequence, last_line[:-1])
+            elif not isinstance(failure, Exception):
+                raise failure
+        finally:
+            try:
+                lock.release()
             finally:
-                proc_lock.release()
+                if fd is not None:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+
+    def _position(self, fd: int) -> tuple[int, int, int]:
+        """The next sequence, the size of the complete records and the size of a torn one after them."""
+        stat = os.fstat(fd)
+        cached = _TAIL_CACHE.get(self.path.absolute())
+        if (
+            cached is not None
+            and stat.st_size > 0
+            and (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns) == cached[:4]
+            and _pread_bytes(fd, 1, stat.st_size - 1) == b"\n"
+        ):
+            if _tail_sequence(cached[5]) + 1 != cached[4]:
+                raise ValueError("invalid pipeline log tail sequence")
+            return cached[4], stat.st_size, 0
+        return _append_position_fd(fd, stat.st_size)[:3]
+
+    def _remember_tail(self, fd: int, next_sequence: int, last_line: bytes) -> None:
+        """Let the next append skip reading the tail if the file is unchanged by then."""
+        now_ns = time.time_ns()
+        try:
+            # The kernel's own time is too coarse to tell two changes apart.
+            os.utime(fd if os.utime in os.supports_fd else self.path, ns=(now_ns, now_ns))
+            stat = os.fstat(fd)
+        except OSError:
+            return  # The records are written; the next append reads the tail.
+        _TAIL_CACHE[self.path.absolute()] = (
+            stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, next_sequence, last_line)
+
+    def _sync(self, fd: int) -> None:
+        from appsec_review.observability.spans import operation_phase
+
+        with operation_phase("telemetry.fsync"):
+            os.fsync(fd)
+
+    def _sync_batches(self, fd: int, batches: Sequence[_Batch]) -> None:
+        try:
+            self._sync(fd)
+        except BaseException as error:
+            self._touch()
+            failure = error if isinstance(error, Exception) else OSError("the log sync was interrupted")
+            for batch in batches:
+                batch.settle(copy.copy(failure))  # Each thread raises its own.
+            if failure is not error:
+                raise
+        else:
+            for batch in batches:
+                batch.settle()
+
+    def _touch(self) -> None:
+        with _TOUCHED_LOCK:
+            _TOUCHED.add(self.path)
 
     def read(self) -> tuple[list[dict[str, Any]], bool]:
         if not self.path.exists():
@@ -662,20 +879,16 @@ class PipelineLog:
                 status, reset, consumed)
 
 
-_EVENT_LOG_LOCK = threading.Lock()
-
-
-def _reset_event_log_lock() -> None:
-    global _EVENT_LOG_LOCK, _PIPELINE_LOCKS_GUARD, _TOUCHED_LOCK
-    _EVENT_LOG_LOCK = threading.Lock()
-    _PIPELINE_LOCKS_GUARD = threading.Lock()
+def _reset_after_fork() -> None:
+    global _SHARED_APPENDS_GUARD, _TOUCHED_LOCK
+    _SHARED_APPENDS_GUARD = threading.Lock()
     _TOUCHED_LOCK = threading.Lock()
-    _PIPELINE_LOCKS.clear()
+    _SHARED_APPENDS.clear()
     _TAIL_CACHE.clear()
 
 
 if hasattr(os, "register_at_fork"):
-    os.register_at_fork(after_in_child=_reset_event_log_lock)
+    os.register_at_fork(after_in_child=_reset_after_fork)
 
 
 class EventLog:
@@ -695,11 +908,8 @@ class EventLog:
             **scrubbed_fields,
         }
         line = json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
-        # The operation sampler thread appends progress beside job-thread events.
-        with _EVENT_LOG_LOCK:
-            with self.path.open("a", encoding="utf-8", newline="\n") as stream:
-                stream.write(line)
-                stream.flush()
+        shared = _shared_append(self.path)
+        shared.run(_Batch(line.encode("utf-8")), lambda: self._write_group(shared))
         if self.pipeline:
             merged = {**self.base, **scrubbed_fields}
             unit_id = str(merged.get("unit_id", ""))
@@ -716,3 +926,15 @@ class EventLog:
                 orchestrator=str(merged.get("orchestrator", "application")),
                 details=scrubbed_fields,
             )
+
+    def _write_group(self, shared: _SharedAppend) -> None:
+        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | _BINARY, 0o666)
+        try:
+            whole, failure = _write_batches(fd, [(batch, batch.content) for batch in shared.take()])
+            for batch in whole:
+                batch.settle()
+            shared.wake_settled()
+        finally:
+            os.close(fd)
+        if failure is not None and not isinstance(failure, Exception):
+            raise failure

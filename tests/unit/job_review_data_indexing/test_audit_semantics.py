@@ -8,11 +8,11 @@ from types import SimpleNamespace
 import jsonschema
 import pytest
 
-from appsec_review.indexing import links, matrix, products
+from appsec_review.indexing import derive, links, matrix, products
 from appsec_review.indexing.derive import Derived, fact, publish_derived
 from appsec_review.indexing.inventory import InventoryInputs, build_inventory
 from appsec_review.indexing.store import ShardSet, accepted_handoff, as_identity, digest
-from appsec_review.jobs.job_review_data_indexing.job import JOB_ID, build_job
+from appsec_review.jobs.job_review_data_indexing.job import JOB_ID, _self_rows, build_job
 from appsec_review.jobs.job_owasp_control_assessment.job import PRODUCES as OWASP_PRODUCES
 from appsec_review.owasp_workbench.indexes import publish_manifest, publish_shard
 from appsec_review.retrieval import (
@@ -315,6 +315,26 @@ def test_canonical_threat_producer_flow_counts_survive_index_and_reader(tmp_path
     assert payload["coverage_status"] == "partial"
     assert any("24 of 40" in gap for gap in payload["gaps"])
     assert response["coverage_gaps"]
+
+
+def test_published_shard_counts_every_gap_and_says_when_its_list_was_cut(tmp_path, monkeypatch):
+    def publish(shard_id, count):
+        return publish_derived(
+            tmp_path, index="precomputed", shard_id=shard_id, job_id=JOB_ID, unit_id="precompute.test", rule="test",
+            rule_version="test/1", snapshot=SNAPSHOT, inputs={"n": count},
+            build=lambda: Derived(gaps=[f"gap {i}" for i in range(count)], coverage=[("test", "partial", None)]))
+
+    everything = publish("qs-all", 342)
+    assert everything["gaps"] == [f"gap {i}" for i in range(342)] and everything["gap_count"] == 342
+    assert everything["index_identity"]["gaps"][-1] == "truncated: 293 additional gap(s) omitted"
+
+    monkeypatch.setattr(derive, "PUBLISHED_GAP_LIMIT", 10)
+    cut = publish("qs-cut", 342)
+    assert cut["gap_count"] == 342
+    assert cut["gaps"] == [*(f"gap {i}" for i in range(9)), "truncated: 333 additional gap(s) omitted"]
+    row = _self_rows("2026-10-10-0001", SNAPSHOT, [
+        {"query_set": "ci_trust", "status": "partial", **cut}], [], {})[0]
+    assert (row["coverage"]["gap_count"], row["coverage"]["truncation_count"]) == (342, 1)
 
 
 def _core(tmp_path, count=80, *, limits=None, shards=1, query_set="threat_boundaries", results=None):

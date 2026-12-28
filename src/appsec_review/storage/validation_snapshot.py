@@ -964,7 +964,7 @@ def _extract_shard_record(
     swift_enabled: bool,
 ) -> tuple[PrevalidatedShardRecord, str | None]:
     from appsec_review.retrieval._query_work import connect_shard
-    from appsec_review.retrieval.index import _selected_custody_rows
+    from appsec_review.retrieval.custody_rows import selected_custody_rows
     from appsec_review.retrieval.shard_counts import count_rows
 
     rel_path = str(shard["relative_path"])
@@ -993,7 +993,7 @@ def _extract_shard_record(
         relation_count = int(database.execute("SELECT count(*) FROM relations").fetchone()[0])
         declared_entities = sum(json.loads(meta_dict.get("entity_kind_counts", "{}")).values())
         declared_relations = sum(json.loads(meta_dict.get("relation_kind_counts", "{}")).values())
-        custody_rows = tuple(dict.fromkeys(_selected_custody_rows(database)))
+        custody_rows = tuple(dict.fromkeys(selected_custody_rows(database)))
 
     rec = PrevalidatedShardRecord(
         relative_path=concrete_rel,

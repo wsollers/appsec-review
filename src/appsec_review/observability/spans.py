@@ -49,7 +49,7 @@ _PHASES = frozenset({
     "storage.fsync", "storage.copy", "build.output_classify",
     "graph.read_shards", "graph.synthesize", "graph.syntax", "graph.semantic", "graph.contradictions",
     "graph.call_links", "graph.path_search", "graph.fingerprint", "graph.node_records", "graph.edge_records",
-    "graph.edge_groups", "graph.path_records", "graph.manifest", "graph.verify_shards", "graph.scorecard",
+    "graph.edge_groups", "graph.path_records", "graph.sink_facts", "graph.manifest", "graph.verify_shards", "graph.scorecard",
     "telemetry.lock_wait", "telemetry.fsync", "telemetry.aggregate",
 })
 MAX_SPAN_PHASES = 32

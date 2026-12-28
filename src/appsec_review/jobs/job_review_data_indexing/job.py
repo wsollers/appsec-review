@@ -27,7 +27,9 @@ from appsec_review.indexing.behavior import PROJECTION_RULE as BEHAVIOR_PROJECTI
 from appsec_review.indexing.build_facts import build_command_facts, capture_events
 from appsec_review.indexing.derive import Derived, fact, publish_derived
 from appsec_review.indexing.history_coverage import history_coverage
-from appsec_review.indexing.inventory import InventoryInputs, accepted_owasp_publication, build_inventory, dataset_id
+from appsec_review.indexing.inventory import (
+    InventoryInputs, accepted_owasp_publication, build_inventory, dataset_id, truncation_count,
+)
 from appsec_review.indexing.links import LINK_RULES, LinkContext, rule_versions
 from appsec_review.indexing.metrics import build_metric_vectors
 from appsec_review.indexing.products_base import AcceptedShards, merge_product, to_derived
@@ -1552,11 +1554,12 @@ def build_job(*, providers: Providers = registry_providers,
             status = {"SUCCEEDED": "complete", "UNAVAILABLE": "unavailable"}.get(published["terminal_status"], "partial")
             unit.job.events.write("PRECOMPUTED_PRODUCT_PUBLISHED", query_set=query_set, status=status,
                                   fact_count=published["counts"].get("entities", 0), reused=published["reused"],
-                                  gap_count=len(published["gaps"]),
+                                  gap_count=_gap_total(published),
                                   owasp_manifest_sha256=inputs["owasp"], unit_id=unit.unit_id)
             return {"query_set": query_set, "rule_version": version, "status": status,
                     "fact_count": published["counts"].get("entities", 0), "reused": published["reused"],
-                    "counts": published["counts"], "gaps": published["gaps"], "index_identity": published["index_identity"],
+                    "counts": published["counts"], "gaps": published["gaps"], "gap_count": _gap_total(published),
+                    "index_identity": published["index_identity"],
                     "terminal_status": "SUCCEEDED" if status == "complete" else "COMPLETED_WITH_GAPS"}
         return handler
 
@@ -2004,14 +2007,20 @@ _SELF_OUTPUT_META: dict[str, dict[str, Any]] = {
 }
 
 
+def _gap_total(output: Mapping[str, Any]) -> int:
+    """Every gap found, including those left out of the bounded list."""
+    return int(output.get("gap_count", len(output["gaps"])))
+
+
 def _self_rows(run_id: str, snapshot: str, product_outputs: Sequence[Mapping[str, Any]],
                link_outputs: Sequence[Mapping[str, Any]],
                completed_artifacts: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Inventory rows for this job's own indexed outputs, which exist only after its units ran."""
     rows: list[dict[str, Any]] = []
 
-    def row(kind: str, scope: str, identity: Mapping[str, Any], state: str, gaps: Sequence[str],
+    def row(kind: str, scope: str, identity: Mapping[str, Any], state: str, item: Mapping[str, Any],
             query_set: str | None = None) -> dict[str, Any]:
+        gaps = item["gaps"]
         meta = _SELF_OUTPUT_META[kind]
         return {"schema": "appsec-review/dataset-inventory-row/1",
                 "dataset_id": dataset_id(run_id, JOB_ID, meta["step"], scope, kind), "run_id": run_id,
@@ -2026,14 +2035,14 @@ def _self_rows(run_id: str, snapshot: str, product_outputs: Sequence[Mapping[str
                           "fingerprint": identity["fingerprint"], "schema": identity["schema"]},
                 "artifacts": None, "record_count": None, "relation_count": None, "query_set": query_set,
                 "coverage": {"state": state, "reason": gaps[0] if gaps else None, "gaps": list(gaps)[:10],
-                             "gap_count": len(gaps), "truncation_count": 0}}
+                             "gap_count": _gap_total(item), "truncation_count": truncation_count(gaps)}}
 
     for item in product_outputs:
         rows.append(row("precomputed_products", item["query_set"], item["index_identity"], item["status"],
-                        item["gaps"], item["query_set"]))
+                        item, item["query_set"]))
     for item in link_outputs:
         state = {"SUCCEEDED": "complete", "UNAVAILABLE": "unavailable"}.get(item["terminal_status"], "partial")
-        rows.append(row("cross_domain_links", item["rule"], item["index_identity"], state, item["gaps"]))
+        rows.append(row("cross_domain_links", item["rule"], item["index_identity"], state, item))
 
     for kind, reference in sorted(completed_artifacts.items()):
         meta = _SELF_OUTPUT_META[kind]
