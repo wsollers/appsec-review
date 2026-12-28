@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 import json
 import re
 import sqlite3
+import threading
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 DEFAULT_QUERY_CACHE_MAX_ENTRIES = 2_048
@@ -197,11 +198,16 @@ class CachedBatchResolveEntry:
     size_bytes: int
 
 
+def _held_bytes(entry: CachedQueryEntry | CachedBatchResolveEntry) -> int:
+    return max(64, int(entry.size_bytes))
+
+
 class BoundedQueryCache:
     """LRU cache bounded by both entry count (``2,048``) and total bytes (``<=32 MiB``).
 
-    Threads may share it without a lock: every step is one dictionary operation, and an entry another thread
-    has just evicted is looked up again. Only the hit counts can miss one.
+    Threads may share it. The lock covers the dictionary steps only, never the computing or reading of an answer.
+    They need one: a key holds the core's ``RetrievalLimits``, whose hash and comparison run Python code, so
+    another thread can get in during any single dictionary operation.
     """
 
     def __init__(
@@ -212,7 +218,9 @@ class BoundedQueryCache:
     ) -> None:
         if max_entries < 0 or max_bytes < 0:
             raise ValueError("cache bounds must be non-negative")
+        self._lock = threading.Lock()
         self._entries: OrderedDict[tuple[Any, ...], CachedQueryEntry | CachedBatchResolveEntry] = OrderedDict()
+        self._total_bytes = 0
         self._max_entries = max_entries
         self._max_bytes = max_bytes
         self.hits = 0
@@ -229,47 +237,53 @@ class BoundedQueryCache:
 
     @property
     def total_bytes(self) -> int:
-        return sum(max(64, int(entry.size_bytes)) for entry in tuple(self._entries.values()))
+        return self._total_bytes
 
     def __len__(self) -> int:
         return len(self._entries)
 
     def clear(self) -> None:
-        self._entries.clear()
+        with self._lock:
+            self._entries.clear()
+            self._total_bytes = 0
 
     def stats(self) -> dict[str, int]:
-        return {
-            "entries": len(self._entries),
-            "total_bytes": self.total_bytes,
-            "max_entries": self._max_entries,
-            "max_bytes": self._max_bytes,
-            "hits": self.hits,
-            "misses": self.misses,
-            "evictions": self.evictions,
-        }
+        with self._lock:
+            return {
+                "entries": len(self._entries),
+                "total_bytes": self._total_bytes,
+                "max_entries": self._max_entries,
+                "max_bytes": self._max_bytes,
+                "hits": self.hits,
+                "misses": self.misses,
+                "evictions": self.evictions,
+            }
 
     def get(self, key: tuple[Any, ...]) -> CachedQueryEntry | CachedBatchResolveEntry | None:
-        entry = self._entries.get(key)
-        if entry is None:
-            self.misses += 1
-            return None
-        with suppress(KeyError):
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                self.misses += 1
+                return None
             self._entries.move_to_end(key)
-        self.hits += 1
-        return entry
+            self.hits += 1
+            return entry
 
     def put(self, key: tuple[Any, ...], entry: CachedQueryEntry | CachedBatchResolveEntry) -> None:
-        size = max(64, int(entry.size_bytes))
+        size = _held_bytes(entry)
         if self._max_entries <= 0 or size > self._max_bytes:
             return
-        self._entries.pop(key, None)
-        total = self.total_bytes
-        while self._entries and (len(self._entries) >= self._max_entries or total + size > self._max_bytes):
-            with suppress(KeyError):
+        with self._lock:
+            replaced = self._entries.pop(key, None)
+            if replaced is not None:
+                self._total_bytes -= _held_bytes(replaced)
+            while self._entries and (len(self._entries) >= self._max_entries
+                                     or self._total_bytes + size > self._max_bytes):
                 _, evicted = self._entries.popitem(last=False)
-                total -= max(64, int(evicted.size_bytes))
+                self._total_bytes -= _held_bytes(evicted)
                 self.evictions += 1
-        self._entries[key] = entry
+            self._entries[key] = entry
+            self._total_bytes += size
 
 
 def make_cached_query_entry(
@@ -354,7 +368,8 @@ class ShardRouter:
     """Lazy in-memory shard routing directory attached to ``RetrievalCore``.
 
     Threads may share it without a lock: what it keeps is computed from immutable shards, so a value another
-    thread has just replaced or dropped is computed again with the same result.
+    thread has just replaced or dropped is computed again with the same result. This holds as long as its keys
+    are tuples of plain strings, numbers and booleans, which makes each dictionary operation one indivisible step.
     """
 
     def __init__(self) -> None:
