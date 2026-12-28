@@ -7,7 +7,9 @@ from appsec_review.retrieval import EntityKind, EntityRecord, LogicalIdentity, R
 from appsec_review.threat_model.contract import EvidenceRecord, InputState, Publication, SourceSpan
 from appsec_review.threat_model.lanes.interactions import SOCKET_CALL_ARGUMENTS
 from appsec_review.threat_model.reference import language_matches
-from appsec_review.threat_model.view import BuildProject, CallArgument, CapturedBuild, CapturedText, InputStatus, Page
+from appsec_review.threat_model.view import (
+    BuildPresence, BuildProject, CallArgument, CapturedBuild, CapturedText, InputStatus, LineRange, Page,
+)
 
 SHA_A = "a" * 64
 SHA_B = "b" * 64
@@ -61,6 +63,7 @@ class FakeEvidenceView:
         self._symbols: dict[str, set[str]] = {}
         self._projects: tuple[BuildProject, ...] = ()
         self._texts: dict[tuple[str, str], str] = {}
+        self._presence: dict[LineRange, BuildPresence] = {}
         self._native: dict[str, tuple[Any, ...] | None] = {}
         self.queries: list[tuple[Any, ...]] = []
 
@@ -165,6 +168,13 @@ class FakeEvidenceView:
         self.queries.append(("captured_sources", scope_id, paths))
         texts = {path: self._texts[scope_id, path] for path in paths if (scope_id, path) in self._texts}
         return CapturedText(texts, len(paths) - len(texts))
+
+    def add_build_presence(self, lines: LineRange, presence: BuildPresence) -> "FakeEvidenceView":
+        self._presence[lines] = presence
+        return self
+
+    def build_presence(self, ranges: tuple[LineRange, ...]) -> dict[LineRange, BuildPresence]:
+        return {item: self._presence[item] for item in ranges if item in self._presence}
 
     def add_build_project(self, *projects: BuildProject) -> "FakeEvidenceView":
         self._projects += projects

@@ -927,6 +927,130 @@ def test_archived_source_text_counts_only_with_the_digest_of_the_plan(tmp_path: 
     assert IndexEvidenceView(root).captured_sources("scope-other", ("src/net.h",)).unread == 1
 
 
+def _capture_two_builds(root: Path, held: Mapping[str, str], options: Mapping[str, str], *,
+                        not_planned: Mapping[str, tuple[str, ...]] = {}) -> tuple[Path, list[dict[str, Any]]]:
+    """Two builds that both read every file of ``held``; returns the summary's path and rows.
+
+    ``options`` gives each scope its command line. ``not_planned`` are files a scope's build read
+    although they lie outside the folder the scope is configured for.
+    """
+    base = root / "jobs" / BUILD_JOB
+    codeql = root / "jobs" / CODEQL_JOB
+    plan_path = codeql / "default" / "current" / "out" / "codeql_plan_and_summary" / "plan.json"
+    summary_path, receipts = plan_path.with_name("summary.json"), next(base.rglob("accepted-language-builds.json"))
+    plan, summary, rows = json.loads(plan_path.read_text()), [], []
+    first = plan["scopes"][0]
+    for item in first["files"]:
+        item["sha256"] = hashlib.sha256(held.get(item["path"].lower(), "").encode()).hexdigest()
+    plan["scopes"] = []
+    for scope, unit in (("scope-cpp", "script_app"), ("scope-two", "script_two")):
+        outside = not_planned.get(scope, ())
+        plan["scopes"].append({**first, "scope_id": scope, "external_database_id": unit,
+                               "files": [item for item in first["files"] if item["path"] not in outside]})
+        rows.append({"build_unit_id": unit, "captured_codeql_database": {"id": unit, "language": "cpp"}})
+        summary.append({"scope_id": scope, "source_coverage": {
+            "scope_files_in_database": len(held) - len(outside), "outside_target_files_in_database": len(outside),
+            "extraction": {"status": "complete", "logs_read": 1}}})
+        out = codeql / scope / "attempt_0001" / "out" if scope == "scope-cpp" else _publish_instance(root, CODEQL_JOB, scope)
+        database = out / "codeql_database" / "database"
+        logs = database / "log" / "extractor"
+        logs.mkdir(parents=True)
+        (database / "codeql-database.yml").write_text('sourceLocationPrefix: "D:\\\\work\\\\tree"\n')
+        (logs / "0.log").write_text("\r\n".join((
+            "[E 0] Current directory: D:\\work\\tree", "[E 0] Command: extractor --mimic cl",
+            "[E 0] Processed command line: extractor --microsoft --microsoft_version 1938 -D_WIN32 "
+            f"{options.get(scope, '')} -- D:\\work\\tree\\src\\Net.cpp", "")), newline="")
+        with zipfile.ZipFile(database / "src.zip", "w") as archive:
+            for name, body in held.items():
+                archive.writestr(f"D_/work/tree/{name}", body)
+    atomic_json(plan_path, plan)
+    atomic_json(summary_path, {"scopes": summary})
+    atomic_json(receipts, {"receipts": rows})
+    return summary_path, summary
+
+
+def test_each_captured_build_says_whether_its_settings_keep_the_lines(tmp_path: Path) -> None:
+    root = _captured_run(tmp_path)
+    text = ("int always();\n#ifdef SERVER_BUILD\nint served();\n#else\nint shown();\n#endif\n"
+            "#if VENDOR_SWITCH(2)\nint maybe();\n#endif\n#define SET_ELSEWHERE\n")
+    header = ("#ifndef NET_H\n#define NET_H\nint n;\n#endif\n#ifndef SET_ELSEWHERE\nint m;\n#endif\n"
+              "#define SET_HERE\n#ifndef SET_HERE\nint k;\n#endif\n")
+    summary_path, summary = _capture_two_builds(
+        root, {"src/net.cpp": text, "src/net.h": header}, {"scope-cpp": "-DSERVER_BUILD=1"})
+
+    lines = {name: ("src/Net.cpp", line, line) for name, line in (("both", 1), ("server", 3), ("client", 5), ("open", 8))}
+    found = IndexEvidenceView(root).build_presence((*lines.values(), ("src/unused.cpp", 1, 1), ("docs/a.md", 1, 1)))
+    assert set(found) == set(lines.values()), "no build read the other files"
+    assert found[lines["both"]].contained == ("scope-cpp", "scope-two")
+    assert (found[lines["server"]].contained, found[lines["server"]].excluded) == (("scope-cpp",), ("scope-two",))
+    assert (found[lines["client"]].contained, found[lines["client"]].excluded) == (("scope-two",), ("scope-cpp",))
+    assert set(found[lines["open"]].unknown) == {"scope-cpp", "scope-two"} and not found[lines["open"]].contained
+
+    # A guard only this file defines lets the first read in; a macro set before or elsewhere stays open.
+    guarded, elsewhere, earlier = (("src/net.h", line, line) for line in (3, 6, 10))
+    found = IndexEvidenceView(root).build_presence((guarded, elsewhere, earlier))
+    assert found[guarded].contained == ("scope-cpp", "scope-two")
+    assert not found[elsewhere].contained and not found[earlier].contained
+
+    # Compiler logs that are not all there prove nothing about either build.
+    summary[0]["source_coverage"]["extraction"]["logs_read"] = 2
+    atomic_json(summary_path, {"scopes": summary})
+    partial = IndexEvidenceView(root).build_presence(tuple(lines.values()))
+    assert set(partial[lines["server"]].unknown) == {"scope-cpp"} and partial[lines["server"]].excluded == ("scope-two",)
+
+
+def test_a_command_line_value_that_names_a_header_macro_is_followed(tmp_path: Path) -> None:
+    text = "#include \"net.h\"\n#if TARGET_KIND != KIND_FIRST\nint second();\n#endif\n"
+    header = "#define KIND_FIRST 0\n#define KIND_SECOND 1\n"
+    root = _captured_run(tmp_path)
+    _capture_two_builds(root, {"src/net.cpp": text, "src/net.h": header}, {
+        "scope-cpp": "-DTARGET_KIND=KIND_SECOND", "scope-two": "-DTARGET_KIND=KIND_FIRST"})
+    (found,) = IndexEvidenceView(root).build_presence((("src/Net.cpp", 3, 3),)).values()
+    # The header may be read after the test, where the name still counts as 0: open, never left out.
+    assert found.excluded == ("scope-two",) and set(found.unknown) == {"scope-cpp"}
+
+
+def test_a_file_a_build_read_outside_its_scope_is_no_proof_of_absence(tmp_path: Path) -> None:
+    text = "#ifdef SERVER_BUILD\nint served();\n#endif\n"
+    held = {"src/net.cpp": "int n;\n", "src/net.h": text}
+    root = _captured_run(tmp_path)
+    _capture_two_builds(root, held, {"scope-two": "-DSERVER_BUILD"}, not_planned={"scope-two": ("src/net.h",)})
+    at = ("src/net.h", 2, 2)
+    found = IndexEvidenceView(root).build_presence((at,))[at]
+    assert found.contained == ("scope-two",) and found.excluded == ("scope-cpp",)
+
+
+@pytest.mark.parametrize("damage", ["archive", "command"])
+def test_build_records_that_cannot_be_read_settle_nothing_and_do_not_stop_the_job(tmp_path: Path, monkeypatch, damage: str,
+                                                                                  ) -> None:
+    from appsec_review.jobs.job_codeql_analysis import source_coverage
+
+    root = _captured_run(tmp_path)
+    _capture_two_builds(root, {"src/net.cpp": "int n;\n", "src/net.h": "int h;\n"}, {})
+    if damage == "archive":
+        monkeypatch.setattr(source_coverage, "_CONTENT_FILE_BYTES", 3)
+    else:
+        def refuse(line: str) -> list[str]:
+            raise ValueError("No closing quotation")
+        monkeypatch.setattr("appsec_review.jobs.job_owasp_control_assessment.recorded_builds.split_windows", refuse)
+    at = ("src/Net.cpp", 1, 1)
+    found = IndexEvidenceView(root).build_presence((at,))[at]
+    assert dict(found.unknown) == dict.fromkeys(("scope-cpp", "scope-two"), "the build's compiler records cannot be used")
+
+
+def test_a_capture_no_scope_read_leaves_its_build_open_and_one_of_another_language_does_not(tmp_path: Path) -> None:
+    root = _captured_run(tmp_path)
+    _capture_two_builds(root, {"src/net.cpp": "#if 0\nint n;\n#endif\n", "src/net.h": "int h;\n"}, {})
+    receipts = next((root / "jobs" / BUILD_JOB).rglob("accepted-language-builds.json"))
+    rows = json.loads(receipts.read_text())["receipts"]
+    atomic_json(receipts, {"receipts": [*rows, *(
+        {"build_unit_id": f"script_{language}", "captured_codeql_database": {"id": language, "language": language}}
+        for language in ("cpp", "java"))]})
+    at = ("src/Net.cpp", 2, 2)
+    found = IndexEvidenceView(root).build_presence((at,))[at]
+    assert found.excluded == ("scope-cpp", "scope-two") and set(found.unknown) == {"script_cpp"}
+
+
 def test_build_projects_are_read_from_the_accepted_catalog_document(tmp_path: Path) -> None:
     root = tmp_path / "run"
     documents = _publish_instance(root, "job_target_catalog", "default") / "catalog_documents"

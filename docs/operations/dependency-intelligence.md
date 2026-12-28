@@ -128,7 +128,8 @@ other. A record that is related to several CVEs without saying which it is stays
 A scanner row that states only a package name joins the dependency of that name for which the pinned index has the
 same advisory. A name with a Maven group, npm scope, vendor or module path must match in full, because one advisory
 often covers a library and its forks. Names are compared as in the OSV index, without regard to case; `group/artifact`
-and a Package URL without a conflicting version name the same Maven package as `group:artifact`. Any other such row stays unresolved with `sca_dependency_binding_unresolved`.
+and a Package URL without a conflicting version name the same Maven package as `group:artifact`.
+Any other such row stays unresolved with `sca_dependency_binding_unresolved`.
 `max_advisories` counts these rows; what it leaves out is the gap `sca_advisories_truncated:omitted=<n>`.
 
 Reachability reads only target-domain files named by the accepted catalog partition and verifies
@@ -220,10 +221,10 @@ for example because of its size or a configured exclusion, is `archive_unreadabl
 searched; one catalog gap counts and names them.
 
 Reading has a budget per catalogued archive, with everything nested in it: 64 MB of work plus 8 times the size of the
-file, at most 512 MB; of that at most 32 MB and 5,000 files for metadata; and 1,000,000 nested entries. A compressed entry costs its compressed size plus its expanded
-size, because compressed data can be long and expand to nothing; a stored entry costs its size once. What the budget
-leaves unread is one `archive_unreadable` gap with a count and the first name. An archive with more than 500,000
-entries, or whose entries share bytes in the file, is not read at all.
+file, at most 512 MB; of that at most 32 MB and 5,000 files for metadata; and 1,000,000 nested entries. A compressed
+entry costs its compressed size plus its expanded size, because compressed data can be long and expand to nothing; a
+stored entry costs its size once. What the budget leaves unread is one `archive_unreadable` gap with a count and the
+first name. An archive with more than 500,000 entries, or whose entries share bytes in the file, is not read at all.
 Only stored and deflated entries are read, the two methods of the JAR format; any other method, an encrypted entry
 and damaged data are the gap of that entry. The size an archive states for an entry is not trusted: the budget is
 also charged with what an entry holds beyond it, and an entry that holds more or less than stated is not used and

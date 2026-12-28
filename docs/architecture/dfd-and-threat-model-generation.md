@@ -258,7 +258,7 @@ Maps evidence to a closed interaction vocabulary:
 | `environment_read` / `argument_read` | graph `environment`, `argv` sources |
 | `local_ipc` | graph `ipc` sources |
 | `privilege_change` | prioritization `privilege_shift` |
-| `auth_verify` | calls that check somebody's identity, such as `pam_authenticate`, `LogonUser`, `AcceptSecurityContext`, `BeginAuthSession` and `jwt_decode` |
+| `auth_verify` | calls that check somebody's identity, such as `pam_authenticate`, `LogonUser`, `AcceptSecurityContext`, `BeginAuthSession` and `jwt_decode`; and calls that check only a shared key or a certificate (see below) |
 | `secret_read` | calls that read a stored key or credential, such as `CredRead`, `CryptUnprotectData` and `PEM_read_PrivateKey` |
 
 A call that only encrypts, hashes or computes a checksum has no interaction of its own: it is not
@@ -276,10 +276,27 @@ crosses the network boundary; `local_user` becomes `argument_read`, which is loc
 the source class. An entry listed as uncertain is marked `(possible)` and counted in a gap. When the
 code graph names no such function, a gap says so.
 
+The declared sender is written for the function, not for the program. The assembly qualifies it, and
+keeps the declared value in the text, when code declared for a logged-in user is in a program that is
+fed by a server: only that program has functions declared as fed by a server, and another program
+has logged-in-user functions and none fed by a server. An unknown (`peer_unidentified`) gives the
+count and the reason. When no other program can be shown to be the server, the declared value stays
+as it is and the unknown says so.
+
 A program that signs in to somebody else's service (`InitializeSecurityContext`, an LDAP bind, a game
 platform login) counts as `network_connect`, not `auth_verify`: it proves its own identity and
-checks nobody's. When the authentication piece has no `auth_verify` site, its summary says so and
-a gap is recorded.
+checks nobody's.
+
+Some `auth_verify` calls do not check who the user is. The catalog marks them with `proves`:
+`shared_key` for the server-side pre-shared-key callbacks of the public TLS libraries (such as
+`SSL_CTX_set_psk_server_callback`), which show only that the client holds the key, and
+`peer_certificate` for a program's own certificate check (`SSL_CTX_set_cert_verify_callback`). The flow
+and the mitigation say which it is. Such a call does not make a caller an "authenticated caller", and
+the question where a connection is tied to a user account stays open. `SSL_CTX_set_verify` is not in
+the catalog: the same call switches the check on or off, and the evidence does not hold its arguments.
+
+When the authentication piece has no place that checks who the user is, its summary says so and a gap
+is recorded. The catalog knows only the calls it lists, so this does not mean there is none.
 
 When a data flow carries input to an operation that has no interaction, the input is placed at the
 flow's entry point, where it arrives, and not at the operation where the flow ends. A flow whose entry
@@ -400,11 +417,14 @@ format is the review's (`path:start-end#bstart-end@file_sha256`).
   short description only when evidence names it (a declared operation, a store product),
   otherwise `null`. There is one flow per process, peer and interaction, not one per call site:
   `attributes` carries `direction` (`inbound` or `outbound`), `site_count`, and `ownership`, the
-  weakest rule that tied its sites to the process (`source_path`, `build_unit` or `source_root`),
-  so a reader can see when a flow rests on unit-wide attribution. A site with no owner, or one
-  that several programs of a build could contain, has no process and no flow. Each kind is
-  counted once in a `location_unresolved` gap. The call sites themselves are the
+  weakest rule that tied its sites to the process (`source_path`, `build_presence`, `build_unit` or
+  `source_root`), so a reader can see when a flow rests on unit-wide attribution. A site with no
+  owner, or one that several programs of a build could contain, has no process and no flow. Each
+  kind is counted once in a `location_unresolved` gap. The call sites themselves are the
   `entry_points[]` of the threat model.
+- A peer that comes from a package stands only for code in the package's own language, in the
+  directory of the manifest that declares it. Other network code gets the generic peer. A package
+  whose language is not known gets no traffic.
 - `boundaries[]`: `{id, kind, inside[], evidence[], basis}` with `kind` one of `network`,
   `file_content`, `local_user`, `launch_environment`, `process`, `deployment_exposure`,
   `privilege`, `loaded_code`. A boundary exists only where an evidenced flow crosses it: it is
@@ -431,6 +451,28 @@ How elements are established:
   project lists and no debug symbols place belongs to the program of the build when only one could
   contain it. When several could, it belongs to none of them and is counted once
   (`assembly.build_wide_interactions`).
+- Two captured builds can compile one file and keep different parts of it. For each interaction
+  site the job asks every captured CodeQL build whether it kept those lines, and the answer decides
+  before the file lists do:
+
+  1. A code-graph fact that CodeQL exported from the build's own database proves that the build has
+     the lines. The graph is not complete, so a missing fact proves nothing.
+  2. Otherwise the `#if` conditions around the lines are evaluated with the settings recorded in that
+     build's compiler logs, for each compilation that read the file. The logs count only when all of
+     the accepted number are there, and a file's text only when it has the digest of the plan. A macro
+     that a command-line value names is followed to its definitions. A build lacks a whole file only
+     when no compiler run read it, from any folder.
+
+  Code that several builds kept belongs to each of their programs. It is then one entry point per
+  program, with its own id, and `shared_entry_point_count` on the process says how many of its
+  entry points other programs have too. Code that no build kept belongs to none
+  (`assembly.interactions_no_build_compiled`). When the records don't settle it, the site has no
+  program (`assembly.interactions_with_unsettled_build`), or only the programs that are settled
+  (`assembly.interactions_with_partly_settled_build`). A build that kept the code but has several
+  possible programs leaves only its own answer open. These gaps count the reasons and name the
+  files. Limits: the CodeQL database has no published digest of its own, and code that is kept is
+  not shown to be called. This uses inputs that the job already has. When they are missing, the
+  file lists decide as before.
 - A compiled file that no project or build point lists belongs to the one program or library whose
   debug symbols (PDB or DWARF) name it. Its path is in `symbol_source_paths` as well as in
   `source_paths`. The binary is matched by its recorded artifact identity, not by name. Object files
@@ -489,9 +531,13 @@ How elements are established:
   exists, the store behind a data-store element. Sensitivity is never assigned; it is an
   `unknown` of kind `asset_sensitivity_unknown`.
   `held_by` names only the programs and stores that evidence ties to the asset: a name the evidence
-  gives, a program that lists the asset's file or the other half of its module, or the only program
-  its build, source root or component can mean. Otherwise it is empty, the asset raises no threat's
+  gives, every program whose captured build compiled a place the asset cites (as for interaction
+  sites, section 6.2), and for places no build recorded a program that lists the asset's file or the
+  other half of its module, or the only program its build, source root or component can mean. Otherwise it is empty, the asset raises no threat's
   priority, and a `location_unresolved` gap (`assembly.assets_without_holder`) counts such assets.
+  When another program may have one of the places too, the asset keeps its known holders and
+  `assembly.assets_with_partly_settled_holders` counts it. That includes an asset seen at more places
+  than `max_evidence_refs_per_element` lets it cite when a captured build has none of the cited ones.
   A `generic-api-key` hit is an asset only when its value is literal: a hit whose own retained scanner
   result shows a name without quotes in program source (an identifier, enum constant or macro) is not.
   Values in configuration, shell and unknown files stay, quoted or not. The scanner finding is kept and
@@ -570,9 +616,12 @@ The job sets `strict_gaps=True`. Every gap is built with `interchange.producer_g
 | Lane read its input and established nothing | `empty_result` | `<lane>` | no |
 | A bounded query, the element count or the render reached its limit | `truncated` | the query or bound name | no |
 | A citation did not resolve | `location_unresolved` | the element id | no |
+| Code-graph records, or files whose calls could not be read, left out for one reason | `producer_reported_gap` | the record, or `graph.not_established.<hash>` or `syntax.call_language.<hash>` for several | no |
 | Reference data or an input record failed validation | `parser_error` | file or record | no |
 | Model call failed, timed out or returned invalid output after retries | `producer_failed` | the partition | yes |
 | Model call budget exhausted before every partition was sent | `truncated` | `elaboration.model_review` | no |
+
+A reason that repeats is one gap. It gives the number of sites and files, and lists files with their counts up to a limit.
 
 No input gap is retryable. The runtime never reuses an accepted attempt that has a retryable gap,
 and running this job again over the same pinned inputs repeats the gap. The gap closes when its

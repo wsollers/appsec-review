@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from appsec_review.threat_model.contract import (
     AssetKind,
     AssetSensitivity,
@@ -24,6 +26,7 @@ from appsec_review.threat_model.contract import (
 )
 from appsec_review.threat_model.lanes import extract_declarations
 from appsec_review.threat_model.reference import load_reference
+from appsec_review.threat_model.view import BuildPresence
 from tests.test_generic_key_hits import observed
 from tests.test_threat_model_index_view import CATALOG, Run, admitted, entity
 from tests.threat_model_support import FakeEvidenceView, record, span
@@ -103,7 +106,10 @@ def test_dependencies_and_native_spdx_emit_datastores_external_entities_boundari
             {
                 "spdxVersion": "SPDX-2.3",
                 "packages": [
-                    {"SPDXID": "SPDXRef-stripe", "name": "stripe", "component_id": "comp-billing"},
+                    {"SPDXID": "SPDXRef-stripe", "name": "stripe", "component_id": "comp-billing",
+                     "externalRefs": [{"referenceType": "purl", "referenceLocator": "pkg:pypi/stripe@5.0"}],
+                     "sourceInfo": "acquired package info from installed python package manifest file: "
+                                   "/billing/requirements.txt, /jobs/requirements.txt"},
                     {"SPDXID": "SPDXRef-kafka", "name": "confluent-kafka", "component_id": "comp-events"},
                 ],
             },
@@ -119,6 +125,10 @@ def test_dependencies_and_native_spdx_emit_datastores_external_entities_boundari
     assert stores["confluent-kafka"].attributes["store_type"] == "queue"
 
     externals = {f.attributes["name"]: f for f in res.facts if f.kind is FactKind.EXTERNAL_ENTITY}
+    (stripe,) = [item.attributes for name, item in externals.items() if "stripe" in name]
+    assert (stripe["ecosystems"], stripe["manifests"]) == (
+        ("pypi",), ("billing/requirements.txt", "jobs/requirements.txt"))
+    assert externals["auth0-python"].attributes["ecosystems"] == ()
     assert externals["auth0-python"].attributes["entity_type"] == "idp"
     assert externals["stripe"].attributes["entity_type"] == "third_party_api"
     # SPDX citations must be run_artifact citations carrying the package SPDXID locator
@@ -516,6 +526,35 @@ def test_symbols_beyond_one_batch_give_the_facts_of_a_single_read() -> None:
     assert once.facts and batched.facts == once.facts
     assert not [gap for gap in batched.gaps if gap["code"] == "truncated"]
     assert {row.records_read for row in batched.ledger if row.output_kind == "declaration_symbols"} == {40}
+
+
+def test_an_asset_carries_what_the_builds_recorded_about_the_places_it_cites() -> None:
+    view = FakeEvidenceView().add(*(
+        record("job_target_catalog", "declaration_symbols", "symbol", f"sym:{line}", {"symbol": "UserPiiRepository"},
+               at=span("shared/login.cpp", line)) for line in (3, 9)))
+    presence = BuildPresence(contained=("scope-s",), excluded=("scope-c",))
+    for line in (3, 9):
+        view.add_build_presence(("shared/login.cpp", line, line), presence)
+
+    facts = extract_declarations(view, REF, Limits()).facts
+    (asset,) = [fact for fact in facts if fact.kind is FactKind.ASSET_HINT]
+    assert len(asset.evidence) == 2
+    assert [dict(item) for item in asset.attributes["build_presence"]] == [
+        {"path": "shared/login.cpp", "contained": ("scope-s",), "excluded": ("scope-c",), "unknown": {}, "proven": ()}]
+
+
+@pytest.mark.parametrize("batch", (1, 100))
+def test_an_asset_seen_at_more_places_than_it_cites_says_so(batch: int) -> None:
+    def seen(places: int) -> bool:
+        view = FakeEvidenceView().add(*(
+            record("job_target_catalog", "declaration_symbols", "symbol", f"sym:{line}", {"symbol": "UserPiiRepository"},
+                   at=span("shared/login.cpp", line)) for line in range(1, places + 1)))
+        facts = extract_declarations(view, REF, Limits(max_evidence_refs_per_element=2, max_query_rows=batch)).facts
+        (asset,) = [fact for fact in facts if fact.kind is FactKind.ASSET_HINT]
+        assert len(asset.evidence) == 2
+        return "more_places" in asset.attributes
+
+    assert (seen(2), seen(3), seen(5)) == (False, True, True)
 
 
 def test_an_available_input_without_records_is_a_named_gap() -> None:

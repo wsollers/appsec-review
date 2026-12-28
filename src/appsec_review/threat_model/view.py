@@ -44,13 +44,14 @@ class CapturedBuild:
 
     ``scope_id`` is the CodeQL scope that read the capture, which code-graph records name.
     ``paths`` are the target files in the capture; empty when the list could not be confirmed, and
-    ``problem`` then says why.
+    ``problem`` then says why. ``language`` is the CodeQL language of the capture, when it is named.
     """
     build_unit_id: str
     scope_id: str | None
     paths: tuple[str, ...] = ()
     evidence: tuple[EvidenceRecord, ...] = ()
     problem: str | None = None
+    language: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,6 +81,29 @@ class CapturedText:
     """Source text by target path. ``unread`` files were asked for and are not in ``texts``."""
     texts: Mapping[str, str] = field(default_factory=dict)
     unread: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class BuildPresence:
+    """What each captured build's own records say about one range of source lines, by CodeQL scope id.
+
+    A build whose capture no scope read is named by its build unit, always under ``unknown``.
+    ``unknown`` says per scope why its records do not settle it. ``proven`` is the part of
+    ``contained`` a published CodeQL fact shows; the rest follows from the preprocessor conditions
+    around the lines and that build's settings.
+    """
+    contained: tuple[str, ...] = ()
+    excluded: tuple[str, ...] = ()
+    unknown: Mapping[str, str] = field(default_factory=dict)
+    proven: tuple[str, ...] = ()
+
+    def attributes(self) -> dict[str, Any]:
+        """The form a fact carries it in."""
+        return {"contained": self.contained, "excluded": self.excluded, "unknown": dict(self.unknown),
+                "proven": self.proven}
+
+
+LineRange = tuple[str, int, int]  # target path, first line, last line
 
 
 class EvidenceView(Protocol):
@@ -131,6 +155,9 @@ class EvidenceView(Protocol):
 
         A file whose bytes are not the ones the accepted CodeQL plan recorded is left out.
         """
+
+    def build_presence(self, ranges: tuple[LineRange, ...]) -> Mapping[LineRange, BuildPresence]:
+        """Which captured builds compiled these lines; a range of a file none of them read is left out."""
 
 
 @dataclass(frozen=True, slots=True)

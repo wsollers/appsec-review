@@ -611,6 +611,33 @@
       ]
     },
     {
+      "name": "SSL_CTX_set_cert_verify_callback",
+      "interaction": "auth_verify",
+      "proves": "peer_certificate",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "SSL_CTX_set_psk_find_session_callback",
+      "interaction": "auth_verify",
+      "proves": "shared_key",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "SSL_CTX_set_psk_server_callback",
+      "interaction": "auth_verify",
+      "proves": "shared_key",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
       "name": "SSL_CTX_use_PrivateKey_file",
       "interaction": "secret_read",
       "languages": [
@@ -629,6 +656,24 @@
     {
       "name": "SSL_read",
       "interaction": "network_receive",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "SSL_set_psk_find_session_callback",
+      "interaction": "auth_verify",
+      "proves": "shared_key",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "SSL_set_psk_server_callback",
+      "interaction": "auth_verify",
+      "proves": "shared_key",
       "languages": [
         "c",
         "cpp"
@@ -966,6 +1011,15 @@
       ]
     },
     {
+      "name": "gnutls_psk_set_server_credentials_function",
+      "interaction": "auth_verify",
+      "proves": "shared_key",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
       "name": "gss_accept_sec_context",
       "interaction": "auth_verify",
       "languages": [
@@ -1104,6 +1158,15 @@
     {
       "name": "mbedtls_pk_parse_keyfile",
       "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "mbedtls_ssl_conf_psk_cb",
+      "interaction": "auth_verify",
+      "proves": "shared_key",
       "languages": [
         "c",
         "cpp"
@@ -1378,6 +1441,24 @@
       "interaction": "deserialize",
       "languages": [
         "php"
+      ]
+    },
+    {
+      "name": "wolfSSL_CTX_set_psk_server_callback",
+      "interaction": "auth_verify",
+      "proves": "shared_key",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "wolfSSL_set_psk_server_callback",
+      "interaction": "auth_verify",
+      "proves": "shared_key",
+      "languages": [
+        "c",
+        "cpp"
       ]
     },
     {
