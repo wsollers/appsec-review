@@ -47,7 +47,9 @@ from appsec_review.jobs.job_evidence_collection.adapters import (
     adapter_registry,
     checkov_unreported_inputs,
     partition_cppcheck_sources,
+    semgrep_language_gaps,
     semgrep_rule_languages,
+    semgrep_scanned_inputs,
     semgrep_unscanned_inputs,
 )
 from appsec_review.jobs.job_evidence_collection.evidence import (
@@ -614,6 +616,7 @@ def _checkpoint_identity(unit: UnitContext, adapter: ToolAdapter, catalog: ScanC
         "releases": {key: policy.releases.values.get(key) for key in
                      ("platform", "validation", adapter.tool_id, f"rules_{adapter.tool_id}")},
         **_rule_pack_identity(unit, adapter),
+        **({"language_rule_coverage": 1} if adapter.tool_id in SEI_CERT_TOOLS else {}),
         "job_settings": dict(unit.job.config.settings),
         "task_settings": dict(unit.job.config.step(unit.step_id).task(unit.task_id).settings),
     }
@@ -726,6 +729,8 @@ class _InvocationOutcome:
     attempt: int = 0
     native_outputs: list[dict[str, Any]] = field(default_factory=list)
     observation_source: dict[str, Any] | None = None
+    # Inputs the engine reported as read (Semgrep/OpenGrep only).
+    read_files: frozenset[str] = frozenset()
 
 
 def osv_project_groups(paths: Iterable[str],
@@ -1160,6 +1165,7 @@ def _run_invocation(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalo
                                                                    tool_id=adapter.tool_id)),
                         _container_relative)
                     gaps.extend(dropped_gaps)
+                    outcome.read_files = semgrep_scanned_inputs(output.read_bytes(), _container_relative)
                     known = {item.path for item in reported_not_applicable}
                     reported_not_applicable.extend(
                         InputDecision(path, adapter.tool_id, ReasonCode.TOOL_REPORTED_UNSUPPORTED_INPUT, reason)
@@ -1423,6 +1429,12 @@ def _execute_tool(unit: UnitContext, adapter: ToolAdapter, catalog: ScanCatalog,
         gaps.append(f"{adapter.tool_id} scanned {isolated_files} file(s) without repository headers because the "
                     "full header context exceeded its time or memory bound; findings that depend on "
                     "macros, types or functions declared in other files may be missing")
+    if adapter.tool_id in SEI_CERT_TOOLS and any(outcome.output is not None for outcome in outcomes):
+        languages = {str(item["path"]): item.get("language") for item in catalog.files}
+        gaps.extend(semgrep_language_gaps(
+            adapter.tool_id, {path: languages.get(path) for path in selection.files},
+            {path for outcome in outcomes for path in outcome.read_files},
+            _semgrep_rule_files(repository_root=unit.job.repository_root, tool_id=adapter.tool_id)))
     reported_not_applicable = [item for outcome in outcomes for item in outcome.not_applicable]
     failed = [outcome for outcome in outcomes if outcome.error_class is not None]
     # One failed project is a named gap beside the others' evidence; FAILED only when none ran.

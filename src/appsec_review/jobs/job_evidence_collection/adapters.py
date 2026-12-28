@@ -11,6 +11,8 @@ from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping
 import xml.etree.ElementTree as ET
 
+import yaml
+
 from appsec_review import blint_report
 from appsec_review.config.cppcheck import CppcheckProfile, parse_cppcheck_profile
 from appsec_review.jobs.job_tree_sitter_ast.model import (
@@ -1502,6 +1504,52 @@ def semgrep_unscanned_inputs(payload: bytes, given: Iterable[str], rule_language
         return ([f"engine did not scan {len(gaps)} given input(s) whose language has configured rules: {sample}"],
                 skipped)
     return [], skipped
+
+
+def semgrep_scanned_inputs(payload: bytes, relative: Callable[[str], str]) -> frozenset[str]:
+    """Inputs that Semgrep/OpenGrep reports as read (``paths.scanned``)."""
+    document = _json(payload)
+    paths = document.get("paths") if isinstance(document, Mapping) else None
+    scanned = paths.get("scanned") if isinstance(paths, Mapping) else None
+    return frozenset(relative(str(item)) for item in scanned) if isinstance(scanned, list) else frozenset()
+
+
+def semgrep_language_gaps(tool_id: str, given: Mapping[str, str | None], read: Iterable[str],
+                          rule_files: Iterable[Path]) -> list[str]:
+    """One gap per language that no loaded rule above ``INFO`` severity names.
+
+    ``given`` maps each selected input to its cataloged language. Rules for every file type
+    (``generic``, ``regex``) are not rules for a language and are not counted.
+    """
+    files: dict[frozenset[str], list[str]] = {}
+    for path in given:
+        names = SEMGREP_SUFFIX_LANGUAGES.get(PurePosixPath(path).suffix.lower())
+        if names:
+            files.setdefault(names, []).append(path)
+    if not files:
+        return []
+    rules: list[tuple[frozenset[str], bool]] = []
+    try:
+        for rule_file in rule_files:
+            for rule in yaml.safe_load(rule_file.read_text(encoding="utf-8"))["rules"]:
+                rules.append((frozenset(str(name).lower() for name in rule["languages"]),
+                              str(rule["severity"]).upper() == "INFO"))
+    except (OSError, UnicodeError, yaml.YAMLError, KeyError, TypeError) as exc:
+        return [f"{tool_id} rule coverage per language is unknown: a loaded rule file could not be read "
+                f"({type(exc).__name__})"]
+    read = set(read)
+    gaps: list[str] = []
+    for names, paths in sorted(files.items(), key=lambda item: sorted(item[0])):
+        informational = [info for languages, info in rules if languages & names]
+        if not all(informational):
+            continue
+        language = given[paths[0]] or sorted(names)[0]
+        have = (f"only {len(informational)} informational review-signal rule(s) and no security rule"
+                if informational else "no rule")
+        gaps.append(f"{language} was not assessed by {tool_id}: the loaded rule packs have {have} for it; "
+                    f"{len(read.intersection(paths))} of {len(paths)} selected {language} file(s) were read, "
+                    "and the absence of findings in them is not evidence of safety")
+    return gaps
 
 
 def _shellcheck_parser(payload: bytes) -> list[dict[str, Any]]:
