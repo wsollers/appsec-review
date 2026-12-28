@@ -211,11 +211,11 @@ def _assess_controls(
                             and ev.locator == anchor.locator.removesuffix("/obligation/subject") + "/final_outcome"
                             for ev in fact.evidence)):
                 rest = "Verify permission policy on the remaining operations and entry paths."
-            elif (attrs.get("mitigation_kind") == BOUNDS_RULE and anchor.entity_kind == "dataflow_path"
+            elif (attrs.get("mitigation_kind") == BOUNDS_RULE and anchor.entity_kind == "entry_point"
                   and anchor.publication.job == "job_code_graph_index" and anchor.basis is Basis.VERIFIED_SEMANTIC
-                  and any(ev.entity_kind == "guard_fact" and ev.rule == BOUNDS_RULE
-                          and ev.basis is Basis.VERIFIED_SEMANTIC and ev.publication.job == anchor.publication.job
-                          for ev in fact.evidence)
+                  and {"dataflow_path", "guard_fact"} <= {
+                      ev.entity_kind for ev in fact.evidence if ev.rule == BOUNDS_RULE
+                      and ev.basis is Basis.VERIFIED_SEMANTIC and ev.publication.job == anchor.publication.job}
                   and attrs.get("failure_mode") == expected.failure_mode == "FM-BUFFER-WRITE"):
                 rest = "Verify lower bounds, other uses of lengths and indices, and the remaining paths."
             else:

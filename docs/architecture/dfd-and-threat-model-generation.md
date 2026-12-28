@@ -267,6 +267,10 @@ platform login) counts as `network_connect`, not `auth_verify`: it proves its ow
 checks nobody's. When the authentication piece has no `auth_verify` site, its summary says so and
 a gap is recorded.
 
+When a data flow carries input to an operation that has no interaction, the input is placed at the
+flow's entry point, where it arrives, and not at the operation where the flow ends. A flow whose entry
+point is not in the graph adds no input and is counted in a gap.
+
 It also holds a dependency-name table (package or library name to `database`, `tls`,
 `compression`, `scripting`, `http_client`, `serialization`), because `dependency_context` has no
 functional category. Each fact records which rule matched and its **basis**:

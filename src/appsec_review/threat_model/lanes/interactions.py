@@ -299,13 +299,7 @@ def _graph_candidate(
             return _candidate(record, resolved[0], Basis.VERIFIED_SEMANTIC, flow_rule,
                               source_class=_text(source_block.get("source_class")) or _text(payload.get("source_class")),
                               sink_class=sink_klass, callee=api_name, **common)
-        src_klass = _text(source_block.get("source_class")) or _text(payload.get("source_class"))
-        resolved_src = _resolve_source_interaction(src_klass, api_name, language, rules)
-        if resolved_src is None:
-            return None
-        flow_rule = resolved_src[1].replace("graph.entry_point.", f"graph.{kind}.")
-        return _candidate(record, resolved_src[0], Basis.VERIFIED_SEMANTIC, flow_rule,
-                          source_class=src_klass, callee=api_name, **common)
+        return None
     klass = _text(result.get("sink_class")) or _text(payload.get("sink_class")) or _text(payload.get("interaction"))
     api_name = (_text(_mapping(result, "api").get("display"))
                 or _text(result.get("callee")) or _text(payload.get("callee")))
@@ -314,6 +308,19 @@ def _graph_candidate(
         return None
     return _candidate(record, resolved[0], Basis.VERIFIED_SEMANTIC, resolved[1],
                       sink_class=klass, callee=api_name, **common)
+
+
+def _flow_source_id(record: EvidenceRecord, rules: InteractionRules) -> str | None:
+    """The entry point a path starts at, when the path's source class is an interaction.
+
+    A path record sits at the path's end, so it can't say where the input arrives. Empty text means
+    the path has such a source and names no entry point.
+    """
+    source = _mapping(_mapping(record.payload, "result"), "source")
+    klass = _text(source.get("source_class")) or _text(record.payload.get("source_class"))
+    if klass is None or _resolve_source_interaction(klass, None, None, rules) is None:
+        return None
+    return _text(source.get("entry_point")) or ""
 
 
 def _syntax_candidate(
@@ -728,6 +735,8 @@ def interactions(
     candidates: list[_Candidate] = []
     mitigation_candidates: list[_MitigationCandidate] = []
     receive_paths: list[tuple[_Candidate, EvidenceRecord]] = []
+    located_sources: dict[str, _Candidate | None] = {}
+    unlocated_sources = 0
     bounded_guards: dict[tuple[str, str, str], tuple[EvidenceRef, str]] = {}
     gaps: list[Mapping[str, Any]] = []
     ledger: list[InputLedgerRow] = []
@@ -749,11 +758,23 @@ def interactions(
         return any(key in payload for key in ("family", "admissibility", "cross_check", "producer"))
 
     def graph(record: EvidenceRecord, kind: str) -> _Candidate | None:
+        found = graph_reading(record, kind)
+        if kind == "entry_point":
+            located_sources[record.entity_id] = found
+        return found
+
+    def graph_reading(record: EvidenceRecord, kind: str) -> _Candidate | None:
+        nonlocal unlocated_sources
         if _is_non_first_party(record, dispositions):
             return None
         payload = record.payload
         is_enveloped = _has_normalizer_envelope(payload)
         candidate = _graph_candidate(record, kind, rules, dispositions=dispositions)
+        if candidate is None and kind in {"dataflow_path", "taint_flow"}:
+            source_id = _flow_source_id(record, rules)
+            if source_id is not None:
+                candidate = located_sources.get(source_id)
+                unlocated_sources += source_id not in located_sources
         if kind in {"entry_point", "sink_site"} or is_enveloped:
             if candidate is None and kind in {"entry_point", "sink_site"}:
                 # Still inspect qualified sink_site sanitizer metadata if enveloped & eligible.
@@ -857,6 +878,12 @@ def interactions(
             count, unlocated = take(rows(GRAPH_INPUT, kind), lambda record, kind=kind: graph(record, kind))
             read += count
             unlocated_gap(f"graph.{kind}", unlocated)
+        if unlocated_sources:
+            gaps.append(producer_gap(
+                GapCode.LOCATION_UNRESOLVED,
+                f"{unlocated_sources} data flows name an input whose place in the code was not found; "
+                "the input was not added",
+                unit_id=unit_id, scope_id="graph.flow_source"))
         for kind in ("flow_summary", "guard_fact", "guard", "sanitizer", "validator"):
             for record in rows(GRAPH_INPUT, kind):
                 read += 1
@@ -983,7 +1010,7 @@ def interactions(
             mitigation_facts.append(Fact(
                 FactKind.MITIGATION_HINT, [BOUNDS_RULE, path.entity_id, guard_id],
                 "Destination upper bound on one received-data path", Basis.VERIFIED_SEMANTIC,
-                (candidate.reference, guard), {
+                (cite(path, Basis.VERIFIED_SEMANTIC, BOUNDS_RULE), guard), {
                     "source": "code_analysis", "mitigation_kind": BOUNDS_RULE,
                     "control_id": "V1.4.1", "failure_mode": "FM-BUFFER-WRITE",
                     "operation_ref": candidate.reference.ref, "path": candidate.path,

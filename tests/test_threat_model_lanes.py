@@ -352,3 +352,26 @@ def test_crypto_signal_is_not_a_secret_read_but_credential_calls_are() -> None:
         ("secret_read", "src/login_store.cpp", "CredReadW"),
         ("secret_read", "src/login_store.cpp", "CryptUnprotectData"),
     }
+
+
+def test_input_at_the_start_of_a_data_flow_is_placed_where_it_arrives() -> None:
+    def flow(identity: str, entry: str) -> Any:
+        return record(*GRAPH_INPUT, "dataflow_path", identity, _graph_envelope("dataflow_path", {
+            "source": {"entry_point": entry, "source_class": "remote"},
+            "sink": {"sink_site": "sink:copy", "sink_class": "memory_write"},
+        }), at=span("src/strings.cpp", 400))
+
+    entry = record(*GRAPH_INPUT, "entry_point", "entry:recv", _graph_envelope("entry_point", {
+        "source_class": "remote", "api_or_parameter": {"api": "recv"},
+    }), at=span("src/socket.cpp", 12))
+    view = FakeEvidenceView()
+    view.add(entry, flow("flow:known", "entry:recv"), flow("flow:unknown", "entry:absent"))
+
+    result = extract_interactions(view, load_reference(ROOT), Limits())
+
+    site, = (fact for fact in result.facts if fact.kind is FactKind.INTERACTION)
+    assert (site.attributes["interaction"], site.attributes["path"], site.attributes["callee"]) == (
+        "network_receive", "src/socket.cpp", "recv")
+    assert {ev.entity_id for ev in site.evidence} == {"entry:recv"}
+    gap, = (item for item in result.gaps if item["scope_id"] == "graph.flow_source")
+    assert gap["reason"].startswith("1 data flows")

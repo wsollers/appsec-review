@@ -243,11 +243,13 @@ def test_only_an_admitted_path_and_its_bounding_guard_establish_partial_support(
     path = graph("dataflow_path", "path:receive", {
         "source": {"entry_point": "entry:receive", "source_class": "remote"}, "sink": sink,
         "guards": ["guard:size"]}, 20)
+    entry = graph("entry_point", "entry:receive", {
+        "source_class": "remote", "api_or_parameter": {"api": "recv"}}, 6)
     guard = graph("guard_fact", "guard:size", {
         "sink": sink, "guard_state": "dominating", "polarity": "true_branch", "constrains_sink_operand": True,
         "destination": {"object_bytes": 16}, "comparison": {"operator": "<=", "operands": [
             {"role": "lhs", "kind": "variable"}, {"role": "rhs", "kind": "constant", "value": 16}]}}, 14)
-    facts = interactions(FakeEvidenceView().add(path, guard), reference(), LIMITS).facts
+    facts = interactions(FakeEvidenceView().add(entry, path, guard), reference(), LIMITS).facts
     assembly = built(process("server"), *facts)
     hints = tuple(f for f in facts if f.kind is FactKind.MITIGATION_HINT)
     bound = bind_boundary_controls(assembly, hints, LIMITS)
@@ -256,7 +258,7 @@ def test_only_an_admitted_path_and_its_bounding_guard_establish_partial_support(
     supported, = (a for a in length.control_assessments if a.state is ControlAssessmentState.PARTIALLY_SUPPORTED)
     assert (supported.expected.requirement_id, supported.expected.failure_mode) == ("V1.4.1", "FM-BUFFER-WRITE")
     assert "16-byte destination" in supported.established and "lower bounds" in supported.missing_fact
-    assert {e.entity_id for e in length.mitigation.evidence} == {"path:receive", "guard:size"}
+    assert {e.entity_id for e in length.mitigation.evidence} == {"entry:receive", "path:receive", "guard:size"}
     assert not next(t for t in threats if t.template_id == "receive-operation-permission").mitigation.evidence
     _, surviving, gaps = resolve_citations(bound, threats, lambda ev: ev.entity_id != "guard:size")
     changed = next(t for t in surviving if t.id == length.id)
