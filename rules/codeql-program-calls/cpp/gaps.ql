@@ -34,15 +34,13 @@ private predicate uses(Expr e, Function f) {
   )
 }
 
-/** Lost code that runs a function which nothing names: through a pointer, a virtual call or a new thread. */
+/** Lost code that runs a function which nothing names: through a pointer or a new thread. */
 private predicate open(Call call) {
   Program::lost(call) and
   (
     not exists(call.getTarget())
     or
     call instanceof ExprCall
-    or
-    call.(FunctionCall).isVirtual() and not exists(Program::virtualTarget(call))
     or
     Program::threadStart(call, _) and
     not exists(Expr routine | Program::threadStart(call, routine) and exists(Program::named(routine)))

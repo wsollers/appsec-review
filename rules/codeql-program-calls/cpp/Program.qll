@@ -680,11 +680,116 @@ module Program {
     not v instanceof Parameter
   }
 
+  /** Several entities can stand for one class. They have the same name, and sometimes other classes have it too. */
+  private string className(Class c) {
+    result = min(string n | n = c.getQualifiedName() or not exists(c.getQualifiedName()) and n = c.getName())
+  }
+
+  private predicate inherits(string derived, string base) {
+    exists(Class c | derived = className(c) and base = className(c.getABaseClass()))
+  }
+
+  private predicate isOrInherits(string derived, string base) {
+    derived = className(_) and base = derived or inherits+(derived, base)
+  }
+
+  /** The object of a call as the code writes it: with the outermost cast, if it has one. */
+  private Expr object(FunctionCall call) {
+    exists(Expr e | call.isVirtual() and e = call.getQualifier() |
+      if exists(cast(e)) then result = cast(e) and not exists(cast(result)) else result = e
+    )
+  }
+
+  private Cast cast(Expr e) { result = e.getConversion+() and not result.isImplicit() }
+
+  private Class classAt(Type t) {
+    exists(Type u | u = t.getUnspecifiedType() |
+      result = u or
+      result = u.(PointerType).getBaseType() or
+      result = u.(ReferenceType).getBaseType()
+    )
+  }
+
+  /**
+   * The object of `call` has the type that the code gives, and not one derived from it: it is a variable, or the
+   * object whose constructor or destructor makes the call. Then the call runs the function that it names.
+   */
+  private predicate exactObject(FunctionCall call) {
+    exists(Expr e | e = object(call) |
+      e.(VariableAccess).getTarget().getUnspecifiedType() instanceof Class
+      or
+      e instanceof ThisExpr and
+      exists(Function f | f = call.getEnclosingFunction() | f instanceof Constructor or f instanceof Destructor)
+    )
+  }
+
+  /** The number of parameters stands for the types: they can be written in several ways. */
+  private predicate memberNamed(string c, string name, MemberFunction f) {
+    inProgram(f) and
+    c = className(f.getDeclaringType()) and
+    if f instanceof Destructor then name = "~" else name = f.getName() + "/" + f.getNumberOfParameters()
+  }
+
+  private predicate calledIn(string c, string name) {
+    memberNamed(c, name, any(FunctionCall call | call.isVirtual()).getTarget())
+  }
+
+  /** A member of a class below `c` that can override `name` in `c`, although the database doesn't link it to anything. */
+  pragma[nomagic]
+  private MemberFunction unlinkedOverrider(string c, string name) {
+    exists(string below |
+      calledIn(c, name) and
+      inherits+(below, c) and
+      memberNamed(below, name, result) and
+      not exists(result.getAnOverriddenFunction())
+    )
+  }
+
+  /** What a call of `declared` runs, for an object of any class. */
+  private MemberFunction dispatched(MemberFunction declared) {
+    declared = any(FunctionCall call | call.isVirtual()).getTarget() and
+    (
+      result = declared and not declared instanceof PureVirtualFunction
+      or
+      result = overrider+(declared)
+      or
+      exists(string c, string name | memberNamed(c, name, declared) and result = unlinkedOverrider(c, name))
+    )
+  }
+
+  private predicate callFor(MemberFunction declared, string object) {
+    exists(FunctionCall call | declared = call.getTarget() and object = className(classAt(object(call).getType())))
+  }
+
+  /**
+   * What a call of `declared` runs for an object that the code knows as an `object`: the functions of the classes
+   * that a class derived from `object` has or inherits.
+   */
+  private MemberFunction dispatchedFor(MemberFunction declared, string object) {
+    callFor(declared, object) and
+    result = dispatched(declared) and
+    exists(string whole |
+      isOrInherits(whole, object) and isOrInherits(whole, className(result.getDeclaringType()))
+    )
+  }
+
+  /**
+   * What `call` can run. If the program has no function for it, this is the declaration: then another program or
+   * library implements it.
+   */
+  cached
   Function virtualTarget(FunctionCall call) {
     call.isVirtual() and
-    exists(MemberFunction declared, MemberFunction each | declared = call.getTarget() |
-      (each = declared and not declared instanceof PureVirtualFunction or each = overrider+(declared)) and
-      result = withBody(each)
+    exists(MemberFunction declared, MemberFunction each | declared = call.getTarget() and result = withBody(each) |
+      if exactObject(call)
+      then each = declared
+      else
+        if exists(dispatchedFor(declared, className(classAt(object(call).getType()))))
+        then each = dispatchedFor(declared, className(classAt(object(call).getType())))
+        else
+          if exists(dispatched(declared))
+          then each = dispatched(declared)
+          else each = declared
     )
   }
 

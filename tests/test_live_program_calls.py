@@ -278,6 +278,49 @@ def test_live_input_functions_with_a_body_in_a_hardened_header_are_inputs(tmp_pa
     assert not [row for row in inputs if row[0] == "own_recv"]
 
 
+DISPATCH = {"main.cpp": """\
+struct Task { virtual ~Task() {} virtual void run() = 0; virtual int size() { return 0; } };
+struct Fast : Task { void run() override {} };
+struct Slow : Task { void run() override {} int size() override { return 1; } };
+struct Slower : Slow { void run() override {} };
+struct Mixin { virtual void mix() {} virtual ~Mixin() {} };
+struct Mixed : Slow, Mixin { void mix() override {} };
+struct Outside { virtual void nobody() = 0; };
+struct Made { Made() { hook(); } virtual void hook() {} };
+struct MadeMore : Made { void hook() override {} };
+template <class T> struct Box { virtual void put(T) = 0; };
+template <class T> struct Shelf : Box<T> { void put(T) override {} };
+void any(Task *t) { t->run(); }
+void slow(Slow *t) { t->run(); }
+void slow_size(Slow &t) { t.size(); }
+void fast(Fast *t) { t->size(); }
+void cast(Task *t) { static_cast<Slower *>(t)->run(); }
+void value() { Slow s; s.run(); }
+void across(Slow *s) { dynamic_cast<Mixin *>(s)->mix(); }
+void outside(Outside *o) { o->nobody(); }
+void put(Box<int> *b) { b->put(1); }
+void remove(Slow *s) { delete s; }
+Shelf<int> shelf;
+Shelf<char> other_shelf;
+"""}
+
+
+@pytest.mark.time_budget(900, reason="builds a CodeQL database and compiles two queries of the pack")
+def test_live_a_virtual_call_runs_what_the_type_of_its_object_allows(tmp_path: Path) -> None:
+    results = Results(tmp_path, DISPATCH, "g++ -std=c++17 -c main.cpp -o /tmp/main.o",
+                      {name: QUERIES[name] for name in ("calls", "functions")}, 850)
+    name = {row["function_key"]: row["signature"] for row in results.rows("functions")}
+    found: dict[str, set[str]] = {}
+    for row in results.rows("calls"):
+        assert row["kind"] != "unresolved_virtual"
+        if row["kind"] == "virtual":
+            found.setdefault(name[row["caller_key"]].partition("(")[0], set()).add(name[row["callee_key"]].partition("(")[0])
+    assert found == {
+        "any": {"Fast::run", "Slow::run", "Slower::run"}, "slow": {"Slow::run", "Slower::run"}, "slow_size": {"Slow::size"},
+        "fast": {"Task::size"}, "cast": {"Slower::run"}, "value": {"Slow::run"}, "across": {"Mixin::mix", "Mixed::mix"},
+        "outside": {"Outside::nobody"}, "put": {"Shelf<int>::put"}, "remove": {"Slow::~Slow", "Slower::~Slower", "Mixed::~Mixed"},
+        "Made::Made": {"Made::hook"}}
+
 @pytest.mark.time_budget(1500, reason="builds a CodeQL database and compiles six queries of the pack")
 def test_live_every_call_has_its_function_and_no_other(tmp_path: Path) -> None:
     results = Results(tmp_path, OWNERS, OWNERS_BUILD, QUERIES, 1400)

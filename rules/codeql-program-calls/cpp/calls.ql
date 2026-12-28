@@ -67,11 +67,6 @@ predicate edge(Function caller, Function callee, string kind, Element at) {
 predicate open(Expr at, string kind, string text) {
   kind = "unresolved_pointer" and text = at.(ExprCall).getExpr().toString()
   or
-  kind = "unresolved_virtual" and
-  at.(FunctionCall).isVirtual() and
-  not exists(Program::virtualTarget(at)) and
-  text = Program::name(at.(FunctionCall).getTarget())
-  or
   kind = "unresolved_thread" and
   exists(Expr routine | Program::threadStart(at, routine) |
     not exists(Expr other |

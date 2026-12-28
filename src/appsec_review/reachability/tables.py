@@ -60,7 +60,7 @@ _NOT_JOINED = "functions.same_function is missing: a function that the database 
 _FINISHED = {"pointer_calls": "pointer_targets"}
 _CALLS = {"lambda": "direct", "library_callback": "callback"}
 # Code that several functions may own has a node of its own. Only one of them has it, so what it calls is no certain call.
-_SHARED_CALLS = {**dict.fromkeys(("direct", "constructor", "destructor", "virtual"), "possible_call"),
+_SHARED_CALLS = {**dict.fromkeys(("direct", "constructor", "destructor", "virtual", "virtual_single"), "possible_call"),
                  "thread_start": "thread_start_possible"}
 _FUNCTION_KINDS = frozenset(("function", "template", "template_instance", "template_without_instance", "compiler_generated",
                              "shared_code"))
@@ -420,6 +420,8 @@ def _calls(tables: _Tables, pointers: bool, has_shapes: bool) -> None:
                     continue
                 kind = _kind(tables, row, _CALL_KINDS if callee else _UNRESOLVED_KINDS)
                 kind, line = _CALLS.get(kind, kind), int(row["line"] or 0)
+                if kind == "virtual" and row.get("candidates") == "1":
+                    kind = "virtual_single"
                 if caller in tables.shared:
                     kind = _SHARED_CALLS.get(kind, kind)
                 elif kind == "shared_code":

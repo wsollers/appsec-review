@@ -124,6 +124,15 @@ def test_calls_without_a_target_keep_their_kind_and_argument_count(tmp_path):
     assert sorted(row[-2:] for row in tables["unresolved"]) == [("pointer", -1), ("pointer", -1), ("pointer", 2), ("virtual", -1)]
 
 
+def test_a_virtual_call_with_one_target_is_certain_beside_another_call_on_its_line(tmp_path):
+    case = Case(tmp_path, calls__calls=[call(MAIN, RUN, "virtual"), call(MAIN, PARSE, "virtual", column=20),
+                                        *([*call(MAIN, callee, "virtual", line=9)[:3], 2, "src/main.cpp", 9, 3, ""] for callee in (PLUGIN, PARSE))])
+    case.export()
+    assert sorted(row[2] for row in case.rows("calls")) == ["virtual", "virtual", "virtual_single", "virtual_single"]
+    metrics, _ = case.load()
+    assert metrics["edges"] == {"virtual_call": 2, "virtual_call_single": 2}
+
+
 SET, SET_BODY = "k2|Item::set(Mode)", "k2|src/item.cpp:4:12:Item::set(Mode const)"
 
 

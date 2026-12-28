@@ -28,7 +28,8 @@ COLUMNS = {
 OPTIONAL = {"inputs": "input_facts_missing", "input_returned": "input_facts_missing", "input_parameters": "input_facts_missing",
             "pointer_targets": "pointer_targets_missing"}
 CALLS = {"direct": "direct_call", "constructor": "constructor_call", "destructor": "destructor_call", "callback": "callback",
-         "virtual": "virtual_call_by_site", "possible_call": "virtual_call", "function_pointer": "pointer_call",
+         "virtual": "virtual_call_by_site", "virtual_single": "virtual_call_single", "possible_call": "virtual_call",
+         "function_pointer": "pointer_call",
          "lambda": "address_taken", "address_taken": "address_taken", "thread_start": "thread_start",
          "thread_start_possible": "thread_start_possible"}
 ROOTS = {"main": "main", "winmain": "main", "dllmain": "entry_point", "export": "export", "thread_start": "thread_start",

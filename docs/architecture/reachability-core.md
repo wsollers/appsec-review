@@ -337,6 +337,20 @@ outside a class and everything in an unnamed namespace stay as they are, because
 the complete mangled names differ, nothing is joined. A virtual call of one of the two may run what overrides the other. `left_out.declarations_of_functions_with_a_body` counts the pairs. Results of a query pack without this table still convert,
 but the export isn't `complete`, so nothing is ruled out.
 
+**What a virtual call can run.** The rows of a virtual call are the function that it names, unless that is pure virtual, and every
+function that overrides it, with three limits that follow from C++:
+
+- The object has a class. A function stays only if some class of the program is, or is derived from, both the class of the object at the
+  call and the class of the function. An explicit cast around the object counts. If this leaves nothing, the limit isn't used.
+- If the object is a variable of a class type, not a pointer or reference, only the named function can run. The same is true for calls on
+  `this` in a constructor or destructor.
+- A function of a derived class with the same name and number of parameters, which the database links to no function that it
+  overrides, counts as an override. That happens if the database has a class or function more than once.
+
+If the program has no function for a call, for example for an interface of the operating system, the row names the declaration. It has
+no body, so it is `unknown`. Classes are compared by their qualified name, which can only join too many.
+A call with exactly one row has the kind `virtual_single` in `calls.jsonl` and is certain, also if other calls are on its line.
+
 **Functions without a row.** Every function with a body must have a row in `functions`. If a key with a place appears in another
 table only, the export isn't `complete`, and a `producer_gap` names one such function.
 
@@ -393,7 +407,7 @@ and becomes a gap. A row is an object with the names below, or a list in this or
 | File | Columns | Becomes |
 |---|---|---|
 | `functions.jsonl` | `key`, `name`, `path`, `start_line`, `end_line`, `has_body`; optional `is_virtual`, `parameters`, `variadic`, `signature`, `generated`, `column`, `full_name` | functions. The store doesn't keep the last two. |
-| `calls.jsonl` | `caller`, `callee`, `kind`, `path`, `line`, `target_text`; optional `arguments` | `direct`: `direct_call`; `virtual`: `virtual_call_by_site`; `function_pointer`: `pointer_call`; `lambda`, `address_taken`: `address_taken`; `thread_start`: `thread_start`; `callback`: `callback`; `shared_code`: `virtual_call` to the shared code and `input_returned_possible` back; `possible_call`: `virtual_call`; `unresolved_pointer`, `_virtual`, `_thread`, `_template`: unresolved call of that kind; `unresolved` or an empty callee: unresolved call |
+| `calls.jsonl` | `caller`, `callee`, `kind`, `path`, `line`, `target_text`; optional `arguments` | `direct`: `direct_call`; `virtual`: `virtual_call_by_site`; `virtual_single`: `virtual_call_single`; `function_pointer`: `pointer_call`; `lambda`, `address_taken`: `address_taken`; `thread_start`: `thread_start`; `callback`: `callback`; `shared_code`: `virtual_call` to the shared code and `input_returned_possible` back; `possible_call`: `virtual_call`; `unresolved_pointer`, `_virtual`, `_thread`, `_template`: unresolved call of that kind; `unresolved` or an empty callee: unresolved call |
 | `roots.jsonl` | `function`, `kind`, `path`, `line` | roots; `winmain` is `main`, `dllmain` is `entry_point`, `static_initializer` is `static_initialiser` |
 | `inputs.jsonl` | `function`, `source`, `api`, `argument`, `path`, `line` | `untrusted_input` with `call_path` for network, pipe or IPC, and file; `local_input` for command line and environment. `untrusted_sources` changes that. |
 | `input_returned.jsonl` | `function`, `output`, `source`, `path`, `line` | outputs. `output` is `return`, a parameter index or a member name |
