@@ -515,7 +515,9 @@ class ClubCoordinationStore:
                 original_deadline_ns = now_ns + _NS_PER_SECOND * min(
                     seconds for seconds in (club_deadline_seconds, stage_stall_seconds) if seconds
                 )
-                id_key_hex = secrets.token_hex(32)
+                # The same IDs in every attempt of a run: requests hold them, and a paid answer is reused
+                # for an identical request only. Tokens stay secret and belong to one attempt.
+                id_key_hex = hashlib.sha256(f"independent-review-club/ids/1|{self._run_id}".encode("utf-8")).hexdigest()
                 token_key_hex = secrets.token_hex(32)
                 conn.execute(
                     """
@@ -781,7 +783,7 @@ class ClubCoordinationStore:
         participant_id = self._derive_id(
             "ptc",
             24,
-            f"participant|{self._run_id}|{self._attempt_id}|manager",
+            f"participant|{self._run_id}|manager",
         )
         with self._write_tx() as conn:
             existing = conn.execute(
@@ -803,7 +805,7 @@ class ClubCoordinationStore:
         team_id = self._derive_id(
             "tm",
             16,
-            f"team|{self._run_id}|{self._attempt_id}|{team_index}",
+            f"team|{self._run_id}|{team_index}",
         )
         if not OPAQUE_TEAM_RE.fullmatch(team_id):
             raise IntegrityError(f"generated team_id violated opaque format: {team_id!r}")
@@ -830,7 +832,7 @@ class ClubCoordinationStore:
                 participant_id = self._derive_id(
                     "ptc",
                     24,
-                    f"participant|{self._run_id}|{self._attempt_id}|team:{team_index}:{role.value}",
+                    f"participant|{self._run_id}|team:{team_index}:{role.value}",
                 )
                 conn.execute(
                     """
@@ -1192,7 +1194,7 @@ class ClubCoordinationStore:
             assignment_id = self._derive_id(
                 "asg",
                 24,
-                f"assignment|{self._run_id}|{self._attempt_id}|{logical_key}",
+                f"assignment|{self._run_id}|{logical_key}",
             )
             if not OPAQUE_ASSIGNMENT_RE.fullmatch(assignment_id):
                 raise IntegrityError("generated assignment_id violated opaque format")
@@ -1544,7 +1546,7 @@ class ClubCoordinationStore:
                     assignment_id = self._derive_id(
                         "asg",
                         24,
-                        f"assignment|{self._run_id}|{self._attempt_id}|{logical_key}",
+                        f"assignment|{self._run_id}|{logical_key}",
                     )
                     conn.execute(
                         """
@@ -1660,7 +1662,7 @@ class ClubCoordinationStore:
                 assignment_id = self._derive_id(
                     "asg",
                     24,
-                    f"assignment|{self._run_id}|{self._attempt_id}|{logical_key}",
+                    f"assignment|{self._run_id}|{logical_key}",
                 )
                 attempt_num = 1
                 conn.execute(
@@ -2529,7 +2531,7 @@ class ClubCoordinationStore:
             message_id = self._derive_id(
                 "msg",
                 24,
-                f"message|{self._run_id}|{self._attempt_id}|team|{logical_key}",
+                f"message|{self._run_id}|team|{logical_key}",
             )
             if not OPAQUE_MESSAGE_RE.fullmatch(message_id):
                 raise IntegrityError("generated message_id violated opaque format")
@@ -2632,7 +2634,7 @@ class ClubCoordinationStore:
             message_id = self._derive_id(
                 "msg",
                 24,
-                f"message|{self._run_id}|{self._attempt_id}|cross_team|{logical_key}",
+                f"message|{self._run_id}|cross_team|{logical_key}",
             )
             if not OPAQUE_MESSAGE_RE.fullmatch(message_id):
                 raise IntegrityError("generated message_id violated opaque format")

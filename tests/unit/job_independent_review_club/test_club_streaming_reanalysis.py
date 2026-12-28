@@ -65,6 +65,18 @@ from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SNAPSHOT = "e" * 64
+selecting_team = threading.local()
+
+
+def _note_selecting_team(mgr: ClubManager) -> None:
+    """The request does not say which team asks, so a fake that answers by team learns it here."""
+    select = mgr._select_and_claim_area
+
+    def _noted(team: Any, iteration: int) -> Any:
+        selecting_team.index = team.team_index
+        return select(team, iteration)
+
+    mgr._select_and_claim_area = _noted  # type: ignore[method-assign]
 
 
 def _base_settings(
@@ -311,8 +323,7 @@ def test_club_streaming_overlap_area1_challenges_while_team_claims_next_area_and
         sink_lbl = next((e["label"] for e in area_ents if e.get("kind") == "sink_site"), sym_lbl)
 
         if req.role == "club_team_lead" and task_name == "select_and_frame_area":
-            asg = mgr.store.get_assignment(str(inner["assignment_id"]))
-            is_team1 = asg is not None and asg["team_id"] == mgr._teams[0].team_id
+            is_team1 = selecting_team.index == 0
             if is_team1:
                 states = {str(b["area_id"]): str(b["state"]) for b in mgr.store.list_board()}
                 chosen = "area:alpha" if states["area:alpha"] == "available" else "area:gamma"
@@ -435,6 +446,7 @@ def test_club_streaming_overlap_area1_challenges_while_team_claims_next_area_and
         retry_backoff_seconds=(),
     )
     mgr_ref.append(mgr)
+    _note_selecting_team(mgr)
 
     orig_claim = mgr.store.claim_primary_area
 
@@ -1315,8 +1327,7 @@ def test_club_deterministic_canonical_outputs_under_worker_jitter(
             sink_lbl = next((e["label"] for e in area_ents if e.get("kind") == "sink_site"), sym_lbl)
 
             if req.role == "club_team_lead" and task_name == "select_and_frame_area":
-                asg = mgr.store.get_assignment(str(inner["assignment_id"]))
-                is_t0 = asg is not None and asg["team_id"] == mgr._teams[0].team_id
+                is_t0 = selecting_team.index == 0
                 if is_t0:
                     st = {str(b["area_id"]): str(b["state"]) for b in mgr.store.list_board()}
                     chosen = "area:alpha" if st["area:alpha"] == "available" else "area:gamma"
@@ -1412,6 +1423,7 @@ def test_club_deterministic_canonical_outputs_under_worker_jitter(
             retry_backoff_seconds=(),
         )
         mgr_box.append(mgr)
+        _note_selecting_team(mgr)
         orig_claim = mgr.store.claim_primary_area
 
         def _claim_hook(lead_token, area_id: str, reason: str):

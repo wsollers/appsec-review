@@ -1184,7 +1184,12 @@ def _is_empty_source(raw_core: Any, eid: str) -> bool:
     return False
 
 
-def select_club_specialist_persona(area: ComponentBoardItem, team_index: int = 0) -> str:
+def _area_number(area: ComponentBoardItem) -> int:
+    """Spreads personas over areas; which team takes an area depends on timing, the area does not."""
+    return int(sha256_hex({"area_id": area.area_id})[:8], 16)
+
+
+def select_club_specialist_persona(area: ComponentBoardItem, choice: int = 0) -> str:
     """Deterministically select the SAST-blind specialist persona best matched to the module slice."""
     path_text = " ".join((area.name.lower(), *(p.lower() for p in area.source_paths)))
     tag_text = " ".join(t.lower() for t in area.behavior_tags)
@@ -1213,7 +1218,7 @@ def select_club_specialist_persona(area: ComponentBoardItem, team_index: int = 0
         )
         matched = [persona for kws, persona in tag_rules if any(kw in tag_text for kw in kws)]
     if matched:
-        return matched[team_index % len(matched)]
+        return matched[choice % len(matched)]
     if any(p.endswith((".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".rs")) for p in area.source_paths):
         return "memory_safety_native"
     return "generalist"
@@ -1232,7 +1237,7 @@ def _shown_shared_boundaries(names: Sequence[str]) -> dict[str, Any]:
 
 
 def _shown_area(area: ComponentBoardItem) -> dict[str, Any]:
-    return {**area.to_dict(), **_shown_shared_boundaries(area.shared_boundaries)}
+    return {**area.definition(), **_shown_shared_boundaries(area.shared_boundaries)}
 
 
 def build_inline_dfd_threat_context(
@@ -3247,6 +3252,12 @@ def relabel_for_model(value: Any, label_by_entity: Mapping[str, str]) -> Any:
                 "recipient_team_id",
                 "assignment_id",
                 "attempt_id",
+                # Who asked, and when a reading was sealed, says nothing about the code and changes on a restart.
+                "team_id",
+                "message_id",
+                "followup_id",
+                "sealed_at_ns",
+                "seal_sha256",
             }:
                 continue
             out[str(k)] = relabel_for_model(v, label_by_entity)
@@ -5575,6 +5586,7 @@ class ClubManager:
         self._caller_entities_cache: dict[Any, Any] = {}
         self._dfd_route_peers_cache: dict[str | tuple[str, ...], tuple[tuple[str, ...], tuple[dict[str, Any], ...]]] = {}
         self._selecting_areas: set[str] = set()
+        self._cells_asked: Counter[str] = Counter()
         self._answering_message_ids: set[str] = set()
         self._stealable_runners: dict[str, tuple[str, Callable[[ExecutionToken, AssignmentLease], _AssignmentOutcome], Future[_AssignmentOutcome]]] = {}
 
@@ -6116,13 +6128,11 @@ class ClubManager:
             )
         return refined_list
 
-    def _reviewer_personas(self, team_index: int, area: ComponentBoardItem | None = None) -> tuple[str, str]:
-        if area is None:
-            return "generalist", "generalist"
-        return "generalist", select_club_specialist_persona(area, team_index)
+    def _reviewer_personas(self, area: ComponentBoardItem) -> tuple[str, str]:
+        return "generalist", select_club_specialist_persona(area, _area_number(area))
 
-    def _blue_persona(self, team_index: int) -> str:
-        return _BLUE_PERSONAS[team_index % len(_BLUE_PERSONAS)]
+    def _blue_persona(self, area: ComponentBoardItem) -> str:
+        return _BLUE_PERSONAS[_area_number(area) % len(_BLUE_PERSONAS)]
 
     def _add_gap(self, gap: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -6700,7 +6710,6 @@ class ClubManager:
             )
             enriched_input = {
                 **relabeled_task_input,
-                "assignment_id": lease.assignment_id,
                 "area_entities": model_facing_area_entities(labelled_entities),
                 "locator_paths": list(all_paths[:64]),
                 **({"module_dfd_threat_boundaries": dfd_context} if dfd_context else {}),
@@ -6726,7 +6735,7 @@ class ClubManager:
                 task=task,
                 task_input=enriched_input,
                 round=round_num,
-                round_delta_sha256=sha256_hex({"attempt_id": lease.attempt_id, "phase": phase_name}),
+                round_delta_sha256=sha256_hex({"phase": phase_name}),
                 evidence_set=all_entities,
                 guidance_bundle_sha256=bundle_sha,
                 guidance_text=prompt_text,
@@ -6752,6 +6761,14 @@ class ClubManager:
                 expand=expander,
             )
             cid = cell_fingerprint(spec, capability)
+            # The team is not part of the request, so a restart in which another team takes the area asks the
+            # same question. Equal questions within one attempt still get a cell each.
+            with self._lock:
+                self._cells_asked[cid] += 1
+                asked = self._cells_asked[cid]
+            if asked > 1:
+                spec = replace(spec, round_delta_sha256=sha256_hex({"phase": phase_name, "repeat": asked}))
+                cid = cell_fingerprint(spec, capability)
 
             pending_returned_refs: list[str] = []
             last_exc: list[BaseException] = []
@@ -7199,8 +7216,8 @@ class ClubManager:
                         "entity_count": len(entry.get("entity_ids", ())),
                     })
 
-                sel_pkg_id = f"board:{team.team_id}:{iteration}:{attempt_idx}"
-                sel_pkg_sha = canonical_digest({"board": compact_candidates, "team_id": team.team_id, "attempt": attempt_idx})
+                sel_pkg_id = f"board:{iteration}:{attempt_idx}"
+                sel_pkg_sha = canonical_digest({"board": compact_candidates, "attempt": attempt_idx})
                 sel_outcome = self._execute_assignment(
                     token=team.lead,
                     team_id=team.team_id,
@@ -8181,8 +8198,6 @@ class ClubManager:
                 "prp",
                 {
                     "run_id": self._run_id,
-                    "attempt_id": self._attempt_id,
-                    "team_id": team.team_id,
                     "area_id": area.area_id,
                     "claim_id": cid,
                     "index": idx,
@@ -8382,7 +8397,7 @@ class ClubManager:
 
         rescue_pkg_id = f"rescue:{area.area_id}:r{round_num}"[:256]
         rescue_pkg_sha = canonical_digest({
-            "area": area.to_dict(),
+            "area": area.definition(),
             "rescue_profile": rescue_tag,
             "round": round_num,
             "phase": phase_name,
@@ -8439,7 +8454,7 @@ class ClubManager:
         selection_outcome: _AssignmentOutcome | None,
     ) -> _AreaChallengeState | None:
         area_started_ns = self._clock_ns()
-        outside_persona, inside_persona = self._reviewer_personas(team.team_index, area)
+        outside_persona, inside_persona = self._reviewer_personas(area)
 
         # 1. Parallel isolated outside_in and inside_out initial readings (neither sees the other).
         outside_lease_ready = threading.Event()
@@ -9352,7 +9367,7 @@ class ClubManager:
         area = state.area
         props_list = state.props_list
         bounce_index = state.bounce_index
-        blue_persona = self._blue_persona(team.team_index)
+        blue_persona = self._blue_persona(area)
 
         prop_cites = tuple(sorted({
             str(c)
@@ -9389,8 +9404,6 @@ class ClubManager:
                 "prp",
                 {
                     "run_id": self._run_id,
-                    "attempt_id": self._attempt_id,
-                    "team_id": team.team_id,
                     "area_id": area.area_id,
                     "claim_id": claim_identity(
                         normalize_entities(prop_entry["affected_entities"], self._enclosing_symbol),

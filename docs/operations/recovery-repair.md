@@ -118,8 +118,9 @@ If the validation code has changed, the repair request differs and is asked live
   use each other's answers, because the cell that starts first asks for all of them. An attempt without a
   `max_batches` cap reuses everything that a capped one of the same run paid for. A run started with `appsec-review` and one started with Dagster don't share
   answers for jobs with units.
-- `job_independent_review_club` reuses almost nothing, because its requests contain IDs that are new in every attempt.
-  Once it has finished, it is kept as a whole like any other job.
+- A restarted `job_independent_review_club` reuses its answers for an area even if another team takes it this time.
+  Which areas are still free, and which team's question has arrived, depends on timing, so the choice of an area or an
+  answer with other questions in it can be asked again, and what follows from it too.
 
 Dagster graph assembly and deployment-only asset verification stay separate from job execution
 contracts (`Job.produces` and `Job.consumes` in `src/appsec_review/jobs/artifacts.py`). Actual
@@ -135,9 +136,9 @@ fingerprint changes cause whole-job recomputation, never partial or fallback out
   `SUCCEEDED`, `COMPLETED_WITH_GAPS`, or `NOT_APPLICABLE`) is reused as a whole (`REUSE`), while any
   failed, interrupted, or topologically restarted execution reruns from scratch in a fresh
   `jobs/job_independent_review_club/default/attempt_NNNN/` directory without importing prior area
-  claims, sealed `outside_in`/`inside_out` observations, or partial propositions. Its requests contain
-  assignment IDs of the attempt, so [paid answers](#reusing-paid-answers-after-a-restart) are
-  almost never reused either: a restarted club costs the full amount again.
+  claims, sealed `outside_in`/`inside_out` observations, or partial propositions. Its requests don't
+  name the attempt, team or assignment, so [paid answers](#reusing-paid-answers-after-a-restart)
+  are reused.
 - **Attempt-scoped `club_board.sqlite3`:** the SQLite coordination database and its
   `team_inbox` / `cross_team_inbox` mailbox rows are attempt-local operational state, never
   published under `out/` and never reused across attempts or read by downstream jobs.

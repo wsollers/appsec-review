@@ -3083,7 +3083,7 @@ def issue_area_capability(
     )
 
     resolved_package_id = package_id if package_id is not None else area.area_id
-    resolved_package_sha = package_sha256 if package_sha256 is not None else canonical_digest(area.to_dict())
+    resolved_package_sha = package_sha256 if package_sha256 is not None else canonical_digest(area.definition())
 
     return CellCapability.issue(
         run_id=scope.run_id,
