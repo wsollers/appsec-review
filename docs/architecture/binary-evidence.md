@@ -60,8 +60,8 @@ callers or absence. The summary counts such groups as `not_settled`.
 Calls in inlined code belong to the inlined function, not to the one around it. Lists that several calls share are written once
 as a `target_set`.
 
-A pointer call is `complete` only if the index says so, every target has a key, and nothing else on that line could be meant.
-Candidates can only be complete with the basis `every address-taken function of this type in this binary`.
+A pointer call is `complete` only if its targets are proven, the index says that they are all, every target has a key, and
+nothing else on that line could be meant. Candidates are never complete.
 
 ## Several binaries
 

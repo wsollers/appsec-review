@@ -9,11 +9,12 @@ import pytest
 
 from appsec_review.reachability import Program, query, query_pairs
 from appsec_review.reachability.__main__ import main
-from appsec_review.reachability.evidence import EVERY, SCHEMA
+from appsec_review.reachability.evidence import SCHEMA
 from appsec_review.reachability.export import load_export
 
 ONE, TWO, THREE = "1" * 64, "2" * 64, "3" * 64
 FILE = "src/a.cpp"
+OF_TYPE = "every address-taken function of this type in this binary"
 DOC = Path(__file__).parents[2] / "docs" / "architecture" / "reachability-core.md"
 
 
@@ -107,7 +108,7 @@ def call_targets(caller, targets, *, line=7, complete=True, certainty="proven", 
 
 
 def candidates(caller, targets, **changes):
-    return call_targets(caller, targets, certainty="candidate", basis=EVERY, **changes)
+    return call_targets(caller, targets, certainty="candidate", basis=OF_TYPE, **changes)
 
 
 def target_set(name, targets):
@@ -207,21 +208,22 @@ def test_a_lifted_function_can_still_be_the_target_of_an_open_call(program):
 def test_targets_narrow_one_call_and_not_another(program):
     program.load(binaries=())
     assert [program.pair(caller, "second")["result"] for caller in ("parse", "setup")] == ["unknown", "unknown"]
-    found = program.load((ONE, [target_set("hook", ["first"]), candidates("parse", "hook")]))
+    found = program.load((ONE, [target_set("hook", ["first"]), call_targets("parse", "hook")]))
     assert (found["open_calls_closed"], found["calls_with_target_set"], found["edges_added"]) == (1, 1, 0)
     assert program.pair("parse", "second")["result"] == "not_reachable"
     assert program.pair("setup", "second")["result"] == "unknown"
     [answer] = program.pair("parse", "first")["builds"]
     assert (answer["result"], answer["binary_edges"]) == ("unknown", 1)
     assert {name: answer["path"][1][name] for name in ("edge", "certain", "via", "call_path", "call_line")} == {
-        "edge": "binary_call", "certain": False, "via": f"bin/1 sha256 {ONE} (reader 4), candidate: {EVERY}", "call_path": FILE,
+        "edge": "binary_call", "certain": False, "via": f"bin/1 sha256 {ONE} (reader 4), proven: data flow", "call_path": FILE,
         "call_line": 7}
 
 
 @pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize(("targets", "changes", "reason"), [
     (["first"], {"complete": False}, "not_complete"), (["first", "nobody"], {}, "unknown_target"),
-    (["first"], {"certainty": "candidate"}, "candidate_basis"), ([], {}, "no_targets")])
+    (["first"], {"certainty": "candidate"}, "candidate"),
+    (["first"], {"certainty": "candidate", "basis": OF_TYPE}, "candidate"), ([], {}, "no_targets")])
 def test_a_partial_list_only_adds_calls(program, shared, targets, changes, reason):
     rows = [target_set(1, targets), call_targets("parse", 1, **changes)] if shared else [call_targets("parse", targets, **changes)]
     found = program.load((ONE, rows))
@@ -234,11 +236,17 @@ def test_a_call_is_closed_only_if_every_binary_lists_its_targets(program):
     first = ONE, [call_targets("parse", ["first"])]
     for files, binaries, reason in (([first], (), "binaries_not_listed"), ([first], (ONE, TWO), "binary_without_row"),
                                     ([first, (TWO, [])], (ONE, TWO), "binary_without_row"),
-                                    ([first, (TWO, [candidates("parse", ["first"])])], (ONE, TWO), "mixed_certainty")):
+                                    ([first, (TWO, [candidates("parse", ["first"])])], (ONE, TWO), "candidate")):
         assert program.load(*files, binaries=binaries)["open_calls_left_open"] == {reason: 1}
         assert program.pair("parse", "second")["result"] == "unknown"
     assert program.load(first, (TWO, [call_targets("parse", [])]), binaries=(ONE, TWO))["open_calls_closed"] == 1
     assert program.pair("parse", "second")["result"] == "not_reachable"
+
+
+def test_candidates_of_every_binary_do_not_close_a_call(program):
+    """A cast can give the pointer a function of another type, so a list by type is never proof."""
+    program.load((ONE, [candidates("parse", ["first"])]), (TWO, [candidates("parse", ["first"])]), binaries=(ONE, TWO))
+    assert [program.pair("parse", target)["result"] for target in ("first", "second")] == ["unknown", "unknown"]
 
 
 def test_two_binaries_with_different_lists_leave_the_call_open_with_both(program):
@@ -449,7 +457,7 @@ def test_the_example_in_the_page_loads(program):
     (program.folder / "page.jsonl").write_text(text)
     found = load_export(export, program.folder / "page", build="server", evidence=[program.folder / "page.jsonl"],
                         binaries=[ONE])["evidence"]
-    assert (found["open_calls_closed"], found["open_calls_left_open"], found["gaps_lifted"]) == (2, {"not_complete": 1}, 1)
+    assert (found["open_calls_closed"], found["open_calls_left_open"], found["gaps_lifted"]) == (1, {"candidate": 1, "not_complete": 1}, 1)
     assert (found["edges_added"], found["calls_with_target_set"], found["warnings"]) == (3, 1, [])
 
 

@@ -9,7 +9,6 @@ import pytest
 from appsec_review.reachability import Program
 from appsec_review.reachability.__main__ import main
 from appsec_review.reachability.binary_index import LAMBDAS, SHARED, WEAK, write_evidence
-from appsec_review.reachability.evidence import EVERY
 from appsec_review.reachability.export import load_export
 from appsec_review.reachability.peelf_index import (
     DIRECT, NO_TARGET, SIGNATURE, STORED, VIRTUAL, Absent, Callers, Code, PeelfIndex, Result, Site, Symbol, class_name,
@@ -263,8 +262,8 @@ def test_known_callers_of_lambdas_on_one_line(tmp_path, lambdas, references, exp
 
 
 # -- what a later schema can say ----------------------------------------------------------------------------
-@pytest.mark.parametrize(("basis", "proven", "closes"), [("constant pointer", True, True), (EVERY, False, True), (SIGNATURE, False, False)],
-                         ids=("proven", "every-of-type", "signature"))
+@pytest.mark.parametrize(("basis", "proven", "closes"), [("constant pointer", True, True), (SIGNATURE, False, False)],
+                         ids=("proven", "signature"))
 def test_a_closed_call_is_complete_only_if_every_target_has_a_key(tmp_path, basis, proven, closes):
     case = Case(tmp_path, [("run", 1), ("step", 2)], [("run", 1, "unresolved_pointer")])
     index = Fake({1: [[RUN]], 2: [[STEP]], 3: [[at("foreign", 7)]]})

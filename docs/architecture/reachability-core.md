@@ -458,7 +458,7 @@ One file per binary, `appsec-review/program-evidence/1`, one JSON object per lin
 ```jsonl
 {"schema": "appsec-review/program-evidence/1", "build": "server", "key_version": "k2", "database_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "tool": "example-reader", "tool_version": "1.0", "binary": "bin/server", "binary_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "symbols_sha256": "2222222222222222222222222222222222222222222222222222222222222222"}
 {"kind": "target_set", "set": "void (Message *)", "targets": ["k2|src/chat.cpp:10:6:on_chat(Message *)", "k2|src/move.cpp:12:6:on_move(Message *)"]}
-{"kind": "call_targets", "caller": "k2|src/net.cpp:40:6:dispatch(Message *)", "path": "src/net.cpp", "line": 52, "target_set": "void (Message *)", "complete": true, "certainty": "candidate", "basis": "every address-taken function of this type in this binary"}
+{"kind": "call_targets", "caller": "k2|src/net.cpp:40:6:dispatch(Message *)", "path": "src/net.cpp", "line": 52, "target_set": "void (Message *)", "complete": true, "certainty": "candidate", "basis": "address-taken functions of this type"}
 {"kind": "call_targets", "caller": "k2|src/timer.cpp:8:6:tick()", "path": "src/timer.cpp", "line": 11, "targets": ["k2|src/timer.cpp:20:6:save()"], "complete": true, "certainty": "proven", "basis": "the pointer has one constant value"}
 {"kind": "call_targets", "caller": "k2|src/timer.cpp:8:6:tick()", "path": "src/timer.cpp", "line": 14, "targets": ["k2|src/timer.cpp:30:6:log()"], "complete": false, "certainty": "candidate", "basis": "values found in one caller"}
 {"kind": "no_other_callers", "function": "k2|src/admin.cpp:5:6:reset(int)", "references": ["k2|src/admin.cpp:30:6:admin_menu()"], "inlined_at": [], "without_key": 0, "image_gaps": 0, "basis": "all references to the function's address"}
@@ -479,8 +479,8 @@ Every field is required, and no other field is allowed.
 
 `complete: true` says that the list has every function that *any* call through a pointer on that line of that caller can run,
 in the whole process. If a target has no key, the row must say `complete: false`. `certainty` is `proven` if the targets come
-from the value of the pointer, and `candidate` if they only fit. Candidates are complete only with the `basis`
-`every address-taken function of this type in this binary`, word for word; with any other they count as not complete.
+from the value of the pointer, and `candidate` if they only fit. **Candidates never close a call**, whatever `complete` says: a
+list by type leaves out a function of another type that a cast put into the pointer.
 
 `basis` names the method, not the place: at most 500 characters, and at most 1,000 different texts per file.
 
@@ -494,9 +494,7 @@ closed or lifted**, because nobody knows whether another binary calls the functi
 - each binary needs its own row for the function or the call. A binary that doesn't have the function says so with
   `"references": []` in a `no_other_callers` row, and one that doesn't have the call with `"targets": []` and `"complete": true`.
   `not_in_binary` isn't enough: other code of that binary may still refer to the function.
-- a pointer can come from another binary. For a call with candidates, a binary that doesn't have the call must therefore still list
-  its own address-taken functions of the type. If two binaries give lists that differ, the call stays open with the targets of
-  both.
+- a pointer can come from another binary. If two binaries give lists that differ, the call stays open with the targets of both.
 
 The list is the operator's statement. A plugin that isn't on it, or that is loaded later, isn't covered.
 
@@ -524,9 +522,8 @@ It counts the rest and goes on with less:
 | `several_open_calls` | more than one open call on the line, so nobody knows which one the row is about |
 | `not_a_pointer_or_virtual_call` | the start of a thread, or a call in a template |
 | `complete_lists_differ` | two complete lists aren't the same. This is a disagreement. |
-| `not_complete`, `unknown_target`, `candidate_basis` | see above |
+| `not_complete`, `unknown_target`, `candidate` | see above |
 | `binaries_not_listed`, `binary_without_row` | see above |
-| `mixed_certainty` | the binaries don't agree on `certainty` |
 | `no_targets` | every list is empty |
 | `source_call_not_listed` | the export has a target for a pointer call on this line that isn't in the list. This is a disagreement. |
 | `other_calls_on_the_line` | the export has a virtual call on this line that it did resolve |
@@ -548,9 +545,9 @@ Other calls of the same function or type stay as they were. A target set is stor
 longer count for.
 
 Each of these has a `via` that names its source, such as
-`bin/server sha256 1111... (example-reader 1.0), candidate: every address-taken function of this type in this binary`. After the
-bracket comes `proven`, `candidate`, `reference`, `inlined copy` or `not in the binary`. If the export has a call from the
-same function to the same target, the export's call is kept and the binary's isn't added.
+`bin/server sha256 1111... (example-reader 1.0), candidate: address-taken functions of this type`. After the bracket comes
+`proven`, `candidate`, `reference`, `inlined copy` or `not in the binary`. If the export has a call from the same function to the
+same target, the export's call is kept and the binary's isn't added.
 
 A `binary_call` is possible, never certain, also if it is `proven`. A path has one only if no path of the same strength does
 without, and `binary_edges` in the answer counts them. `callers_known_from` cites the evidence that lifted the

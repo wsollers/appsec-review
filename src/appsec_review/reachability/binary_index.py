@@ -14,7 +14,7 @@ from pathlib import Path
 import re
 from typing import Any, NamedTuple, Protocol, TextIO
 
-from .evidence import EVERY, SCHEMA
+from .evidence import SCHEMA
 from .export import COLUMNS
 from .peelf_index import DIRECT, Absent, Callers, Code, PeelfIndex, Site, Symbol
 from .store import Program, clean_path, publish
@@ -437,10 +437,8 @@ class _Converter:
         for (method, proven), results in sorted(place.indirect.items()):
             found = self.resolve(next(iter(results)) if len(results) == 1 else frozenset().union(*results))
             sure = proven and exact and not found.missing and not found.possible
-            # The loader takes this sentence, word for word, as the claim that every one of them is in the list.
-            whole = sure or method == EVERY and exact and not found.missing and not found.notes
             if found.every or is_open:
-                rows.append(_Row(found.every, basis(method, found), sure, complete and whole))
+                rows.append(_Row(found.every, basis(method, found), sure, complete and sure))
         return rows
 
     def _call_rows(self) -> Iterator[tuple[int, int, int, _Row]]:

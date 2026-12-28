@@ -22,8 +22,6 @@ from .store import _RAW as RAW, BINARY, BY_SITE, CODES, Builder, FromBinaries, c
 from .tables import KEY_VERSION
 
 SCHEMA = "appsec-review/program-evidence/1"
-# The only claim that makes a list of candidates complete.
-EVERY = "every address-taken function of this type in this binary"
 CERTAINTIES = ("proven", "candidate")
 BASES, BASIS_CHARS = 1000, 500      # per file and per text: they stay in memory, and name a method, not a place
 
@@ -36,7 +34,7 @@ _FIELDS = {"target_set": frozenset(("kind", "set", "targets")),
            "end": frozenset(("kind", "rows"))}
 _SHA = re.compile("[0-9a-f]{64}")
 # Why one row can't close a call or lift a gap, the first that applies. 0 is no reason.
-_OPEN = ("", "not_complete", "unknown_target", "candidate_basis")
+_OPEN = ("", "not_complete", "unknown_target", "candidate")
 _KEPT = ("", "without_key", "image_gaps", "unknown_reference", "inlined_copies_unknown")
 _POINTER, _VIRTUAL = CODES["pointer_call"], frozenset((CODES["virtual_call_single"], CODES["virtual_call"], BY_SITE))
 _CLOSABLE = ("pointer", "virtual")   # a thread start hands its target on, and a template isn't in the binary
@@ -45,8 +43,8 @@ _PENDING = 1 << 24                  # bytes that wait for the next write
 _CHUNK = 1 << 18
 _STAGE = """
 CREATE TABLE lists(digest BLOB PRIMARY KEY, targets BLOB);
-CREATE TABLE places(caller INTEGER, file INTEGER, line INTEGER, source INTEGER, list BLOB, state INTEGER, certainty INTEGER,
-  via INTEGER, PRIMARY KEY(caller, file, line, source, list, state, certainty, via)) WITHOUT ROWID;
+CREATE TABLE places(caller INTEGER, file INTEGER, line INTEGER, source INTEGER, list BLOB, state INTEGER, via INTEGER,
+  PRIMARY KEY(caller, file, line, source, list, state, via)) WITHOUT ROWID;
 CREATE TABLE set_calls(caller INTEGER, list BLOB, file INTEGER, line INTEGER, via INTEGER,
   PRIMARY KEY(caller, list, file, line, via)) WITHOUT ROWID;
 CREATE TABLE callers(function INTEGER, source INTEGER, rows INTEGER, state INTEGER, others INTEGER, via INTEGER,
@@ -260,7 +258,7 @@ class Evidence:
         file = self._file(path)
         if not file:
             line = 0
-        state = 1 if not complete else 2 if missing else 3 if certainty == "candidate" and basis != EVERY else 0
+        state = 1 if not complete else 2 if missing else 3 if certainty == "candidate" else 0
         if targets is None:
             if size:
                 self._put("set_calls", caller, digest, file, line, via)
@@ -272,8 +270,7 @@ class Evidence:
         if not line:
             self._not_open += 1
         else:
-            self._put("places", caller, file, line, self._source, b"" if state or not size else digest, state,
-                      CERTAINTIES.index(certainty), via)
+            self._put("places", caller, file, line, self._source, b"" if state or not size else digest, state, via)
 
     def _no_other_callers(self, row: dict[str, Any]) -> None:
         without_key, image_gaps = _count(row["without_key"], "without_key"), _count(row["image_gaps"], "image_gaps")
@@ -318,11 +315,11 @@ class Evidence:
                 "SELECT f.id,u.path,u.line,u.key,u.calls,u.kind FROM unresolved u JOIN functions f USING(key) WHERE u.line>0")))
         held: list[tuple[Any, ...]] = []
         for place, found in groupby(stage.execute(
-                "SELECT caller,file,line,source,list,state,certainty,calls,kind FROM places LEFT JOIN open USING(caller,file,line) "
+                "SELECT caller,file,line,source,list,state,calls,kind FROM places LEFT JOIN open USING(caller,file,line) "
                 "ORDER BY caller,file,line"), key=itemgetter(0, 1, 2)):
             rows = list(found)
             lists = {row[4] for row in rows if row[4]}
-            if rows[0][7] is None:
+            if rows[0][6] is None:
                 self._not_open += len(rows)
                 continue
             self._disagreements["complete_lists_differ"] += len(lists) > 1
@@ -354,9 +351,9 @@ class Evidence:
 
     def _why_open(self, rows: list[tuple[Any, ...]], lists: set[bytes]) -> str:
         """Why the rows about one place don't close its open call. Empty: they do, if the export doesn't object."""
-        if rows[0][7] > 1:
+        if rows[0][6] > 1:
             return "several_open_calls"
-        if rows[0][8] not in _CLOSABLE:
+        if rows[0][7] not in _CLOSABLE:
             return "not_a_pointer_or_virtual_call"
         if len(lists) > 1:
             return "complete_lists_differ"
@@ -366,8 +363,6 @@ class Evidence:
             return "binaries_not_listed"
         if self._all != {row[3] for row in rows}:
             return "binary_without_row"
-        if len({row[6] for row in rows}) > 1:
-            return "mixed_certainty"
         return "" if lists else "no_targets"
 
     def _compare(self, exported: int) -> None:
@@ -558,4 +553,4 @@ def _callers_not_recorded(store: sqlite3.Connection, count: int) -> bytearray:
     return found
 
 
-__all__ = ["EVERY", "SCHEMA", "Evidence"]
+__all__ = ["SCHEMA", "Evidence"]
