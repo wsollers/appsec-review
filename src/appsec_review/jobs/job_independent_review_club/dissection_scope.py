@@ -2345,7 +2345,8 @@ def _assemble_dissection_board_impl(
                     ast_ph = ",".join("?" for _ in _CALLABLE_AST_NODE_TYPES)
                     ast_rows = db.execute(
                         f"SELECT e.identity, l.path, l.start_line, l.end_line FROM entities e LEFT JOIN locations l ON l.entity_id = e.identity "
-                        f"WHERE e.kind = 'ast_node' AND e.name IN ({ast_ph})",
+                        # The unary plus makes SQLite find them by name: by kind it would read every syntax node.
+                        f"WHERE +e.kind = 'ast_node' AND e.name IN ({ast_ph}) ORDER BY e.identity",
                         _CALLABLE_AST_NODE_TYPES,
                     )
                     for ast_row in ast_rows:

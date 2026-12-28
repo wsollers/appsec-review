@@ -1263,8 +1263,9 @@ def _load_analysis_scopes_and_compiled(
         ts_sql = (
             f"SELECT e.identity, e.kind, e.native_id, e.name, {loc_cols} "
             # CROSS JOIN keeps the few function rows first; a file's locations cover every syntax node.
+            # The unary plus makes SQLite find them by name: by kind it would read every syntax node.
             f"FROM entities e CROSS JOIN locations l ON l.entity_id = e.identity "
-            f"WHERE ((e.kind = 'ast_node' AND e.name IN ({placeholders})) OR e.kind = 'source_file') "
+            f"WHERE ((+e.kind = 'ast_node' AND e.name IN ({placeholders})) OR e.kind = 'source_file') "
             f"AND l.path IN (SELECT value FROM json_each(?)) "
             f"ORDER BY e.identity"
         )
