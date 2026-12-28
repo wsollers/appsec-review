@@ -660,7 +660,7 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         stage = str(t_in.get("review_stage") or "")
         if schema == "appsec-review/owasp-review-stage/1" and stage in {"consider", "elaborate", "assess"}:
             actions = [stage]
-        elif stage == "conclude":
+        elif stage == "conclude" or not stage and (t_in.get("contract") or {}).get("actions") == ["final"]:
             actions = ["final"]
         else:
             actions = ["retrieve", "final"]
@@ -696,6 +696,8 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
                 },
             },
         }
+        if actions == ["final"]:
+            expected_format["variants"].pop("retrieve")
         invariants = (
             "Exact `(row_id, obligation_id)` bijection: `results` (or `assessments`/`questions`/`criteria` in staged mode) MUST cover every supported obligation in scope once and no unlisted IDs.",
             "Decisive evidence rule: `outcome == \"satisfied\"` requires non-empty `supporting` citing complete, unredacted, unambiguous (`decisive_allowed: true`) source evidence; `outcome == \"not_satisfied\"` requires non-empty `contradictory` citing `decisive_allowed: true` source evidence; otherwise use `\"cannot_verify\"`.",

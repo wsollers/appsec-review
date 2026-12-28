@@ -98,7 +98,7 @@ class OwaspSettings:
     # workbench selects subjects only from first_party sources. Empty (the default) keeps every file first-party.
     source_dispositions: SourceDispositions = field(default_factory=SourceDispositions)
     review_flow: ReviewFlow = ReviewFlow.STAGED
-    # Stops the assessor of the direct flow. The requests keep naming max_turns, so recorded answers still replay.
+    # Rounds of the direct flow's assessor. Its requests name this limit, and the last one accepts only verdicts.
     max_assessor_rounds: int = 2
     # Verdicts are always reviewed; this is the share of the assessor's cannot_verify answers reviewed too.
     cannot_verify_review_share: float = 0.0

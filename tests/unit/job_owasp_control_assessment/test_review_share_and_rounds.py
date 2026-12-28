@@ -12,6 +12,8 @@ from appsec_review.config.loader import load_config
 from appsec_review.config.operational import MaterialConfigurationChange, operational_changes
 from appsec_review.config.owasp import parse_resolved_settings, parse_settings
 from appsec_review.inference import ModelResult
+from appsec_review.inference.response_contract import compile_request_response_contract
+from appsec_review.inference.wire_codec import encode_request_for_wire
 from appsec_review.owasp_workbench import assessment
 from appsec_review.owasp_workbench.standards import digest
 from tests.unit.job_owasp_control_assessment.test_audit_assessment import PROFILE, unknown_turn
@@ -111,38 +113,56 @@ def always_reading(calls, final_at=None):
     return infer
 
 
-def test_the_assessor_stops_after_its_rounds_with_the_same_requests_as_before(case, tmp_path):  # noqa: F811
-    bodies = {}
-    for rounds in (2, 4):
-        calls = []
-        result = run(case, tmp_path / str(rounds), always_reading(calls),
-                     settings=replace(case[2], max_turns=4, max_assessor_rounds=rounds),
-                     reviewer_profile={**PROFILE, "model": "another"})
-        bodies[rounds] = [body(request) for request in calls if request.model == PROFILE["model"]]
-        if rounds == 2:
-            assert len(calls) == 2  # No rescue model, no reviewer.
-            stopped = result
-    assert bodies[2] == bodies[4][:2] and len(bodies[4]) == 4
+def test_the_last_round_says_so_and_a_part_that_still_reads_ends_without_a_verdict(case, tmp_path):  # noqa: F811
+    calls = []
+    stopped = run(case, tmp_path, always_reading(calls),
+                  settings=replace(case[2], max_turns=4, max_assessor_rounds=2),
+                  reviewer_profile={**PROFILE, "model": "another"})
+    first, last, repair = calls  # One turn that asks for the verdicts; no rescue model, no reviewer.
+    assert first.task_input["contract"]["actions"] == ["retrieve", "final"]
+    assert "last_round" not in first.task_input["contract"] and "retrieve" in first.task_input["contract"]
+    for request in (last, repair):
+        contract, left = request.task_input["contract"], request.task_input["remaining_budget"]
+        assert contract["actions"] == ["final"] and "retrieve" not in contract
+        assert contract["last_round"] == assessment.LAST_ROUND
+        assert (left["final_required"], left["remaining_turns"], left["max_requests_this_turn"]) == (True, 1, 0)
+        sent = compile_request_response_contract(request)
+        assert sent["enumerated_fields"]["action"]["allowed"] == ["final"]
+        assert "retrieve" not in sent["expected_format"]["variants"]
+        prompt, _ = encode_request_for_wire(request)
+        assert prompt.task_input["contract"]["last_round"] == assessment.LAST_ROUND
+        assert "retrieve" not in prompt.task_input["contract"]
+    assert not last.repair_errors and repair.repair_errors == (assessment.VERDICT_REPAIR,)
     row, = stopped["results"]
-    assert stopped["worker"]["status"] == "round_limit" and stopped["terminal_state"] == "succeeded"
+    assert stopped["worker"]["status"] == "round_limit" and stopped["terminal_state"] == "incomplete"
     # Only the first round's read was done: nothing could have used the second one.
     assert stopped["worker"]["retrieval_requests"] == 1
     assert (row["status"], row["execution_completion"]) == ("cannot_verify", "round_limit")
     assert "worker: round_limit, it still asked for source after 2 round(s) and gave no verdict" in row["gaps"]
 
 
-def test_a_verdict_in_the_last_round_counts_and_the_reviewer_keeps_its_turns(case, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("retries", [0, 1])
+def test_one_more_turn_can_still_give_the_verdicts(case, tmp_path, retries):  # noqa: F811
+    calls = []
+    result = run(case, tmp_path, always_reading(calls, final_at=3),
+                 settings=replace(case[2], max_turns=4, max_assessor_rounds=2),
+                 worker_profile={**PROFILE, "retries": retries})
+    assert len(calls) == 3 and result["terminal_state"] == "succeeded"
+    assert [item["outcome"] for item in result["worker"]["attempts"]] == [
+        "succeeded", "invalid_or_provider_error", "succeeded"]
+
+
+def test_each_role_is_told_the_rounds_it_has(case, tmp_path):  # noqa: F811
     left = {"control_assessor": set(), "independent_reviewer": set()}
 
     def infer(request, **options):
-        remaining = request.task_input["remaining_budget"]["remaining_turns"]
-        left[request.role].add(remaining)
-        last = 3 if request.role == "control_assessor" else 1
-        return answer(request, served=request.model) if remaining == last else (
+        budget = request.task_input["remaining_budget"]
+        left[request.role].add(budget["remaining_turns"])
+        return answer(request, served=request.model) if budget["final_required"] else (
             always_reading([])(request, **options))
 
     result = run(case, tmp_path, infer, settings=replace(case[2], max_turns=4))
-    assert left == {"control_assessor": {4, 3}, "independent_reviewer": {4, 3, 2, 1}}
+    assert left == {"control_assessor": {2, 1}, "independent_reviewer": {4, 3, 2, 1}}
     assert result["results"][0]["verification_status"] == "independently_assessed"
 
 

@@ -160,7 +160,6 @@ def test_owasp_retry_and_verified_reuse_count_only_new_calls(tmp_path, monkeypat
 
 def test_owasp_denied_and_budgeted_retrievals_are_not_source_resolution(tmp_path, monkeypatch):
     args = investigate_fixture(tmp_path, monkeypatch)
-    args["settings"] = replace(args["settings"], max_turns=1)
     def infer(*args, **kwargs):
         return ModelResult({"schema": assessment.TURN_SCHEMA, "action": "retrieve", "requests": [
             {"source_identity": "outside", "locator": None}, {"source_identity": "outside", "locator": None}]})
@@ -174,7 +173,6 @@ def test_owasp_denied_and_budgeted_retrievals_are_not_source_resolution(tmp_path
 @pytest.mark.parametrize("fails", [False, True])
 def test_owasp_expansion_records_truncation_or_error_without_source_text(tmp_path, monkeypatch, fails):
     args = investigate_fixture(tmp_path, monkeypatch)
-    args["settings"] = replace(args["settings"], max_turns=1)
     args["packages"] = [{"component": {"component_id": "component"}, "evidence_references": [
         {"reference": {"source_identity": "allowed"}}]}]
     def materialize(*args, **kwargs):

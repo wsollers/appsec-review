@@ -544,7 +544,8 @@ Assessment dispatches actual configured `Infer` requests over bounded packages. 
 **blinded reviewer** receives the original evidence, never the worker's answer or transcript.
 It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of those without a verdict it
 answers the share set by `cannot_verify_review_share` (none by default); the others stay `cannot_verify` and
-are counted as not reviewed. `max_assessor_rounds` limits the worker's rounds in the direct flow.
+are counted as not reviewed. `max_assessor_rounds` limits the worker's rounds in the direct flow;
+the last round of either role accepts only verdicts.
 Models propose; application validation and deterministic joins derive states. Assumptions,
 evidence requests, dissent, counterevidence, hypotheses and limitations remain in the publication.
 Malformed scalar identifiers, outcomes, hypothesis fields, citations and retrieval locators are

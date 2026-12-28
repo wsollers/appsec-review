@@ -3011,7 +3011,7 @@ max_tag_records = 500000
 max_subjects_per_control = 8
 max_batches = 10000
 max_turns = 4
-# Direct flow only: the assessor's rounds (requests answered with a read or a verdict) before it is stopped without one.
+# Direct flow only: the assessor's rounds (requests answered with a read or a verdict). The last one must give verdicts.
 max_assessor_rounds = 2
 # Share (0-1) of the assessor's cannot_verify answers that the independent reviewer also answers.
 cannot_verify_review_share = 0.0

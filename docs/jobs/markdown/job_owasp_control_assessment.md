@@ -390,8 +390,10 @@ flowchart LR
 The [assessment flow](../../operations/owasp-control-assessment.md#assessment-flow) is `staged` by default:
 consider, elaborate, gather evidence, assess, conclude. Set `review_flow = "direct"` for
 the previous retrieve/final protocol. The verifier uses the same configured flow from scratch.
-In the direct flow the assessor gets `max_assessor_rounds` rounds per part (2 by default). A part that still asks
-for source in its last round ends as `round_limit`: its rows stay `cannot_verify` with a named gap.
+In the direct flow the assessor gets `max_assessor_rounds` rounds per part (2 by default) and the reviewer
+`max_turns`. The last round is announced and accepts only verdicts. An answer that still asks for source gets one
+more turn that asks for the verdicts; if that fails too, the part ends as `round_limit`, its rows stay
+`cannot_verify` with a named gap and the batch ends as `incomplete`.
 Both staged roles use `settings.max_text_chars` for questions, criteria and assessment bases.
 Conclusions must cite assessed references in `supporting` for `satisfied` and
 `contradictory` for `not_satisfied`, or narrow to `cannot_verify`. A malformed turn
@@ -590,7 +592,7 @@ and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_
 | Source lines outside the subject, excerpt/character caps, structured metadata and routing-only evidence notices | The evidence establishes only its stated scope; tags/priority/graph context are not control proof. |
 | Worker failed; `batch not launched: max_batches cap; row remains accounted and unresolved` | Failed/capped batch still needs terminal rows. |
 | `worker: <status>`, `reviewer: <status>` | Missing evidence, transport, timeout, invalid answer or bounded protocol failure; inspect the retained model receipt. |
-| `worker: round_limit, it still asked for source after N round(s) and gave no verdict` | The assessor used its `max_assessor_rounds`; the affected obligations stay `cannot_verify`. |
+| `worker: round_limit, it still asked for source after N round(s) and gave no verdict` | The assessor asked for source in its last round and again when asked for the verdicts; the affected obligations stay `cannot_verify`. |
 | `reviewer: N obligation(s) that the assessor could not verify were not selected for independent review` | `cannot_verify_review_share` left them out; they stay `cannot_verify`. |
 | `not assessed: the first pass found nothing here that the control applies to` | `first_pass_profile` names a cheaper model and it set the question aside; the obligation's `not_asked` has its reason. Nothing was assessed; this is not a clean result. |
 | `not assessed: the settings do not ask controls of the ? group`, `not assessed: outside the ? share that is asked of the ? group` | `control_groups` leaves the question out; the obligation's `not_asked` names the group. Nothing was assessed; this is not a clean result. |

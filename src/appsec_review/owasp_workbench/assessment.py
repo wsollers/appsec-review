@@ -108,6 +108,22 @@ MAX_NAMED_OBLIGATIONS = 8
 REVIEW_NOT_DISPATCHED = "reviewer: not_dispatched"
 NOT_SELECTED_FOR_REVIEW = "not selected for the independent review of cannot_verify answers"
 ROUND_LIMIT = "round_limit"
+LAST_ROUND = ("This is the last round. Return action final with one answer for every obligation in scope; no more "
+              "source can be read. Judge from the source you have, and use cannot_verify only where that source does "
+              "not decide the question.")
+VERDICT_REPAIR = ("No more source can be read: this was the last round. Return action final now, with one answer for "
+                  "every obligation in scope, from the source you already have.")
+
+
+class _NoVerdict(ValueError):
+    """The last round asked for source instead of giving the verdicts."""
+
+
+def _round_limit(settings: OwaspSettings, role: str) -> int:
+    """How many rounds ``role`` has; the staged flow's turns are its stages."""
+    if settings.review_flow is ReviewFlow.DIRECT and role == "control_assessor":
+        return min(settings.max_turns, settings.max_assessor_rounds)
+    return settings.max_turns
 CONTROL_UNRESOLVED = "material obligations remain unresolved; no safe/unsafe conclusion"
 MAX_PART_WORKERS = 4
 DYNAMIC_POOL_MAX_WORKERS = 10
@@ -584,6 +600,8 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
     remaining_queries = max(0, settings.max_queries - queries)
     min_this_turn = min(min_requests, remaining_queries) if remaining_queries > 0 else 0
     max_this_turn = min(max_requests, remaining_queries)
+    round_limit = _round_limit(settings, role)
+    final_required = turn + 1 >= round_limit or queries >= settings.max_queries
     expected_supported = obligation_scope(view)
     if settings.review_flow is ReviewFlow.STAGED:
         stage = stage or Stage.CONSIDER
@@ -608,7 +626,7 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
             "capability_limits": {"max_queries": settings.max_queries,
                                   "min_requests_per_turn": min_requests,
                                   "max_requests_per_turn": max_requests,
-                                  "max_turns": settings.max_turns,
+                                  "max_turns": round_limit,
                                   "max_source_lines": settings.max_source_lines,
                                   "max_text_chars": settings.max_text_chars,
                                   "max_list_items": settings.max_list_items,
@@ -617,9 +635,8 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
             "remaining_budget": {"remaining_queries": remaining_queries,
                                  "min_requests_this_turn": min_this_turn,
                                  "max_requests_this_turn": max_this_turn,
-                                 "remaining_turns": settings.max_turns - turn,
-                                 "final_required": turn + 1 == settings.max_turns
-                                 or queries >= settings.max_queries}}
+                                 "remaining_turns": round_limit - turn,
+                                 "final_required": final_required}}
     schema = TURN_SCHEMA
     if stage is not None:
         task["review_stage"] = stage.value
@@ -638,6 +655,10 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
         else:
             schema = STAGE_SCHEMA
             task["contract"] = stage_contract(stage, expected_supported, settings)
+    elif final_required:
+        task["contract"].pop("retrieve", None)
+        task["contract"].update(actions=["final"], last_round=LAST_ROUND)
+        task["remaining_budget"].update(min_requests_this_turn=0, max_requests_this_turn=0)
     return ReviewModelRequest(
         schema, role, str(batch["assignment"]["persona"] or "general"), "owasp",
         guidance["bundle_sha256"], text, task, tuple(transcript),
@@ -1576,7 +1597,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             ),
         }
 
-    for turn in range(settings.max_turns):
+    round_limit = _round_limit(settings, role)
+    for turn in range(round_limit):
         retry_reason = None
         repair_errors: tuple[str, ...] = ()
         rejected_output: str | None = None
@@ -1585,6 +1607,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         prior_retry_error: BaseException | None = None
         retry = 0
         max_turn_attempts = policy.attempts
+        final_required = not staged and (turn + 1 >= round_limit or queries - refunded >= settings.max_queries)
+        asked_for_verdict = False
         while retry < max_turn_attempts:
             active_stage = staged.stage if staged else None
 
@@ -1699,6 +1723,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         stripped = staged.check_conclusion(stripped)
                     return stripped
                 if not staged and candidate.get("action") == "retrieve":
+                    if final_required:
+                        raise _NoVerdict("OWASP model asked for source in its last round")
                     remaining_for_turn = max(0, settings.max_queries - queries + refunded)
                     effective_min = min(min_requests, max(1, remaining_for_turn))
                     _validate_retrieval(
@@ -1913,6 +1939,27 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         continue
                     break
                 return _run_halves(sub_parts)
+            if retry_error is not None and isinstance(retry_error.__cause__, _NoVerdict):
+                terminal = ("retrieval_budget" if turn + 1 < round_limit else
+                            ROUND_LIMIT if role == "control_assessor" else "turn_limit")
+                if asked_for_verdict or safety.active():
+                    break
+                try:
+                    engine.deadline.remaining()
+                except ExecutionLimit:
+                    terminal = "execution_deadline"
+                    break
+                asked_for_verdict = True
+                repair_errors = (VERDICT_REPAIR,)
+                rejected_output = redact(canonical_json(_clean(result.proposal)).decode())[0]
+                max_turn_attempts += 1
+                if engine.calls >= engine.max_calls:
+                    engine.extend_for_remediation(
+                        extra_calls=1, extra_timeout_seconds=int(profile["timeout_seconds"]))
+                prior_retry_error = retry_error
+                retry_reason = failure_category(retry_error).value
+                retry += 1
+                continue
             if retry_error is not None and is_remediable_output_failure(retry_error):
                 diag = extract_output_fault_diagnostics(
                     retry_error,
@@ -2013,9 +2060,6 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             if staged.stage is not Stage.GATHER:
                 terminal = "turn_limit"
                 continue
-        if not staged and role == "control_assessor" and turn + 1 >= settings.max_assessor_rounds:
-            terminal = ROUND_LIMIT  # No round is left that could use the reads it asks for.
-            break
         requests = proposal["requests"]
         responses: list[Mapping[str, Any]] = []
         reads_done: list[dict[str, Any]] = []
@@ -2063,7 +2107,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         safe_responses = _clean(responses)
         evidence = safe_responses
         if not stopped and any("reference" in answer for answer in safe_responses):
-            can_read_again = (not staged and turn + 2 < settings.max_turns
+            can_read_again = (not staged and turn + 2 < round_limit
                               and queries - refunded < settings.max_queries + len(safe_responses))
             asked = _clean(proposal)
             reading = {"cell_id": request.cell_id, "can_read_again": can_read_again}
@@ -2617,7 +2661,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                     continue
             if role_status == ROUND_LIMIT:
                 gaps.append(f"{role}: {ROUND_LIMIT}, it still asked for source after "
-                            f"{settings.max_assessor_rounds} round(s) and gave no verdict")
+                            f"{_round_limit(settings, 'control_assessor')} round(s) and gave no verdict")
             elif role_status not in {"succeeded", "reused"}:
                 gaps.append(f"{role}: {role_status}"
                             + _lost_to_budget(package, role, role_status, answered_ids - unreviewed, reviewed_ids))
@@ -2651,8 +2695,9 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         "schema": "appsec-review/validator-batch-result/1", "batch_id": batch["batch_id"],
         "fingerprint": batch["fingerprint"], "terminal_state": "succeeded"
         if worker["status"] in {"succeeded", "reused"}
-        # A batch that only ran out of rounds did what it was asked to; its rows name the missing verdicts.
-        or worker["status"] == ROUND_LIMIT and all(
+        # Not failed, but some questions have no answer; the rows name them.
+        else "incomplete"
+        if worker["status"] == ROUND_LIMIT and all(
             status in {"succeeded", "reused", ROUND_LIMIT} for status in worker["row_status"].values())
         else "failed"
         if worker["proposal"] is not None or any(item.get("dispatched") for item in worker["attempts"])
