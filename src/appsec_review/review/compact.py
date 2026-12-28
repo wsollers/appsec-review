@@ -796,10 +796,13 @@ def expand_red(compact: Mapping[str, Any], labels: LabelTable, *, invocation: Re
         else:
             if lead in noted:
                 reason = noted[lead][1]
-            else:
+            elif label := labels.label_for(lead):
                 reason = "the answer did not account for this lead"
-                unanswered.extend(filter(None, (labels.label_for(lead),)))
+                unanswered.append(label)
                 expansion.note(f"lead {lead[-12:]} was not accounted for; recorded as blocked with a gap")
+            else:
+                reason = "the package view had no room for this lead; omitted_rows.jsonl lists it"
+                expansion.note(f"lead {lead[-12:]} was not shown; recorded as blocked with a gap")
             accounting.append({"observation_id": lead, "outcome": "blocked", "proposal_ids": [],
                                "gap_ids": [new_gap("missing" if lead not in noted else "unresolved",
                                                    f"lead {lead}", reason)], "reason": reason})
