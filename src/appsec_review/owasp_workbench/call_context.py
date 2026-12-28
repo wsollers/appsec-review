@@ -7,6 +7,9 @@ answer still needs evidence of the asked function itself, and a link the graph o
 Compiler facts cover only part of a large build, so the calls come from both the compiler's call-site facts and the
 merged graph, which also holds what was read from the source text. A question whose callers are not known says so
 and why. Callers that exist but are not sent, and questions the graph cannot answer, are also counted as gaps.
+
+Questions about access control get the functions that the asked one calls as well: first those that by their name
+decide or check something, then those that change something. The check is often one call away.
 """
 from __future__ import annotations
 
@@ -19,17 +22,21 @@ from typing import Any
 
 from appsec_review.graph.contract import Dispatch, Family
 from appsec_review.retrieval._query_work import read_packed
-from appsec_review.retrieval.cpg_callers import functions_at, incoming_calls, indirect_call
+from appsec_review.retrieval.cpg_callers import functions_at, incoming_calls, indirect_call, outgoing_calls
 from appsec_review.retrieval.cpg_index import alternate_cpg_shards
 from appsec_review.retrieval.graph import _short_name
 from appsec_review.storage import canonical_json
 
-from . import c_subjects
+from . import c_subjects, request_code
 from .build_files import NOT_COMPILED
 
 # Controls whose reviewed procedure asks for the callers of the asked function.
 CALLER_CONTROLS = frozenset({"V16.3.4", "V16.5.1", "V16.5.3"})
+# Controls whose reviewed procedure asks for the checks around the asked function, in its callers and in what it calls.
+CALLEE_CONTROLS = frozenset(request_code.CONTROL_PHASE)
 MAX_FUNCTIONS = 3  # per question
+MAX_CALLEES = 4  # per question
+_NAME_ONLY = 3  # rank of a link that rests on the name alone
 MAX_BYTES = 16_000  # of their evidence records, per question
 _MAX_CALLS = 400  # calls of one function read from one index part
 _MAX_READ = 12  # callers opened for one question before the rest is only counted
@@ -37,6 +44,13 @@ RULE = ("The linked functions call the function a question asks about. They are 
         "never the assessed subject: an answer needs evidence of the asked function itself. A link marked `possible` "
         "is not an established call. There can be callers that are not linked. `unknown` lists the questions whose "
         "callers are not known, and why: that is missing information and never shows that nothing calls the function.")
+
+CHECK_RULE = ("The linked functions call the function a question asks about (`caller`) or are called by it (`callee`). They "
+              "are context for its prerequisites and never the assessed subject: an answer needs evidence of the asked "
+              "function itself. A link marked `possible` is not an established call. There can be callers and called "
+              "functions that are not linked, so a check that is not shown can still exist. `unknown` lists the questions "
+              "with callers or called functions that are not known, and why: that is missing information and never shows "
+              "that there is no check.")
 
 _LISTED = "IN (SELECT value FROM json_each(?))"
 _UNNAMED = re.compile(r"\((?:unnamed|anonymous)[^()]*\)(?:::)?")
@@ -69,6 +83,23 @@ _CAUSES = {
     "source": "{callers} caller(s) of {functions} asked function(s) have no readable, complete function in accepted "
               "first-party source within the line limit and were not sent",
 }
+_CALLEE_CAUSES = {
+    "no_graph": "the accepted code graph holds no call facts; {functions} asked function(s) were sent without the "
+                "functions they call",
+    "no_symbol": "the accepted code graph has no function at the place of {functions} asked function(s); they were "
+                 "sent without the functions they call",
+    "no_callee": "the accepted code graph records no checking or changing function that {functions} asked function(s) "
+                 "call and that is matched by more than its name; such calls are not excluded",
+    "unfinished": "the lookup of what {functions} asked function(s) call did not finish; they were sent without it",
+    "bound": "{callers} checking or changing function(s) that {functions} asked function(s) call are over the bound of "
+             f"{MAX_CALLEES} functions and {MAX_BYTES} bytes per question and were not sent",
+    "calls": f"the accepted code graph records more than {_MAX_CALLS} calls in {{functions}} asked function(s); the "
+             "rest of these calls were not looked at",
+    "component": "{callers} checking or changing function(s) that {functions} asked function(s) call belong to another "
+                 "component and were not sent",
+    "source": "{callers} checking or changing function(s) that {functions} asked function(s) call have no readable, "
+              "complete function in accepted first-party source within the line limit and were not sent",
+}
 
 # What a question without a linked caller says about it.
 _UNKNOWN = {
@@ -83,7 +114,19 @@ _UNKNOWN = {
     "source": "a caller is known but has no readable, complete function in accepted first-party source",
     "bound": "a caller is known but is over the limit of functions or bytes per question",
 }
+_UNKNOWN_CALLEE = {
+    "no_graph": "the code graph holds no call facts",
+    "no_symbol": "the code graph has no function at this place",
+    "no_callee": "the code graph has no call from this function to a checking or changing function that is matched by "
+                 "more than its name",
+    "unfinished": "the lookup did not finish",
+    "calls": "the code graph has more calls in this function than were looked at",
+    "component": "one is known but belongs to another component",
+    "source": "one is known but has no readable, complete function in accepted first-party source",
+    "bound": "one is known but is over the limit of functions or bytes per question",
+}
 _NOT_SENT = "a caller is known but did not fit into this request"
+_NONE_SENT = "a caller or called function is known but did not fit into this request"
 
 
 class CallContext:
@@ -96,14 +139,16 @@ class CallContext:
         self._databases: list[sqlite3.Connection] = []  # call-site facts of the builds
         self._graphs: list[sqlite3.Connection] = []  # the merged graph
         self._deadline = 0.0
-        self._found: dict[tuple[str, str], tuple[list[tuple[dict[str, Any], dict[str, Any]]], list[Any]]] = {}
+        self._found: dict[tuple[str, str, str], tuple[list[tuple[dict[str, Any], dict[str, Any]]], list[Any]]] = {}
         self._causes = {name: _Cause(text) for name, text in _CAUSES.items()}
+        self._callee_causes = {name: _Cause(text) for name, text in _CALLEE_CAUSES.items()}
 
     def attach(self, package: dict[str, Any]) -> None:
         """Add ``call_context`` and the linked records to a package that needs them; leave any other as it is."""
         control = package["control"]["id"]
-        if control not in CALLER_CONTROLS:
+        if control not in CALLER_CONTROLS | CALLEE_CONTROLS:
             return
+        checks = control in CALLEE_CONTROLS
         component_id = str(package["component"]["component_id"])
         records = {record.get("evidence_id"): record for record in package["evidence_references"]}
         links: dict[str, dict[str, Any]] = {}
@@ -116,21 +161,26 @@ class CallContext:
                             if _function(records.get(identity))), None)
             if primary is None:
                 continue
-            found, missing = self._callers(primary, component_id)
-            for name, callers in missing:
-                cause = self._causes[name]
-                cause.functions.add(primary["evidence_id"])
-                cause.callers.update(callers)
-                cause.places.add((component_id, control))
+            found, missing = self._linked("caller", primary, component_id)
+            self._count(self._causes, missing, primary, (component_id, control))
             if not found:
                 unknown[primary["evidence_id"]] = "; ".join(_UNKNOWN[name] for name, _ in missing)
+            if checks:
+                called, absent = self._linked("callee", primary, component_id)
+                self._count(self._callee_causes, absent, primary, (component_id, control))
+                reasons = [f"callers: {unknown[primary['evidence_id']]}"] if not found else []
+                if not called:
+                    reasons.append("called functions: " + "; ".join(_UNKNOWN_CALLEE[name] for name, _ in absent))
+                if reasons:
+                    unknown[primary["evidence_id"]] = ". ".join(reasons)
+                found = [*called, *found]
             for record, link in found:
                 links.setdefault(canonical_json(link).decode(), link)
                 if record["evidence_id"] not in records:
                     added[record["evidence_id"]] = record
         if not links and not unknown:
             return
-        package["call_context"] = _context(RULE, list(links.values()), unknown)
+        package["call_context"] = _context(CHECK_RULE if checks else RULE, list(links.values()), unknown)
         if not added:
             return
         package["evidence_references"] = [*package["evidence_references"], *added.values()]
@@ -140,9 +190,18 @@ class CallContext:
 
     def gaps(self) -> dict[str, set[tuple[str, str]]]:
         """One counted gap per cause, with the components and controls it concerns."""
-        return {"caller context: " + cause.text.format(
-                    functions=len(cause.functions), callers=len(cause.callers)): cause.places
-                for cause in self._causes.values() if cause.functions}
+        return {label + cause.text.format(functions=len(cause.functions), callers=len(cause.callers)): cause.places
+                for label, causes in (("caller context: ", self._causes), ("callee context: ", self._callee_causes))
+                for cause in causes.values() if cause.functions}
+
+    @staticmethod
+    def _count(causes: Mapping[str, _Cause], missing: Iterable[Any], primary: Mapping[str, Any],
+               place: tuple[str, str]) -> None:
+        for name, functions in missing:
+            cause = causes[name]
+            cause.functions.add(primary["evidence_id"])
+            cause.callers.update(functions)
+            cause.places.add(place)
 
     def close(self) -> None:
         for database in (*self._databases, *self._graphs):
@@ -168,21 +227,22 @@ class CallContext:
                 opened.append(database)
         self._files = {_spelling(item.path): item for item in self._resolver.scope.source_files}
         self._records = {(item.get("component_id"), item["evidence_id"]): item for item in self._evidence
-                         if item.get("evidence_id")}
+                         if item.get("evidence_id") and not c_subjects.only_remote_request(item)}
         # Files left out of the evidence can still hold callers; those keep their label.
         self._membership = {**dict.fromkeys(self._not_in_builds, NOT_COMPILED),
                             **{item["reference"]["locator"]["path"]: item["build_membership"]
                                for item in self._records.values() if item.get("build_membership")
                                and "path" in item["reference"]["locator"]}}
 
-    def _callers(self, primary: Mapping[str, Any], component_id: str):
-        key = (component_id, primary["evidence_id"])
+    def _linked(self, relation: str, primary: Mapping[str, Any], component_id: str):
+        key = (relation, component_id, primary["evidence_id"])
         if key not in self._found:
             self._start()
             core = self._resolver.core
             self._deadline = core.clock() + core.limits.timeout_ms / 1000
             try:
-                self._found[key] = self._look_up(primary, component_id)
+                look_up = self._look_up if relation == "caller" else self._look_up_callees
+                self._found[key] = look_up(primary, component_id)
             except sqlite3.OperationalError as exc:
                 if "interrupted" not in str(exc):
                     raise
@@ -199,11 +259,51 @@ class CallContext:
         if symbols:
             recorded, whole = self._calls(symbols)
             calls, complete = _merged([*recorded, *calls]), complete and whole
+        # Established calls come first, and one of each caller before its second.
+        ordered = sorted(calls, key=lambda item: (item["rank"], item["path"] or "", item["line"] or 0, item["caller"]))
+        links, gaps = self._links("caller", ordered, MAX_FUNCTIONS, primary, component_id)
+        if not complete:
+            gaps.append(("calls", ()))
+        if not links and not gaps:
+            gaps.append(("no_caller", ()))
+        return links, gaps
+
+    def _look_up_callees(self, primary: Mapping[str, Any], component_id: str):
+        """What the asked function calls to check or to change something, in turns, best established first."""
+        if not self._graphs:
+            return [], [("no_graph", ())]
+        known, complete, found = False, True, []
+        for database, asked, unnamed in self._asked(primary):
+            known = True
+            called, whole = outgoing_calls(database, asked, _MAX_CALLS)
+            complete &= whole
+            found += [{"reason": item.reason or unnamed, "rank": max(item.rank, 2 if unnamed else 0),
+                       "path": item.path, "sha256": item.sha256, "line": item.line, "caller": _short(item.name),
+                       "sited": False, "approximate": False} for item in called if item.rank < _NAME_ONLY]
+        if not known:
+            return [], [("no_symbol", ())]
+        kinds: tuple[list[Any], list[Any]] = ([], [])
+        for call in sorted(_merged(found), key=lambda item: (item["rank"], item["path"] or "", item["line"] or 0,
+                                                             item["caller"])):
+            kind = request_code.called_function(call["caller"])
+            if kind is not None:
+                kinds[kind].append(call)
+        ordered = [call for _, _, call in sorted(
+            ((turn, kind, call) for kind, calls in enumerate(kinds) for turn, call in enumerate(calls)),
+            key=lambda item: item[:2])]
+        links, gaps = self._links("callee", ordered, MAX_CALLEES, primary, component_id)
+        if not complete:
+            gaps.append(("calls", ()))
+        if not links and not gaps:
+            gaps.append(("no_callee", ()))
+        return links, gaps
+
+    def _links(self, relation: str, calls: Iterable[Mapping[str, Any]], most: int, primary: Mapping[str, Any],
+               component_id: str):
+        """The records of these calls' other ends within the bounds, and what was left out, by cause."""
         own = primary["reference"]["locator"]
         links, missing, used, opened = [], {}, 0, set()
-        # Established calls come first, and one of each caller before its second.
-        for call in sorted(calls, key=lambda item: (item["rank"], item["path"] or "", item["line"] or 0,
-                                                    item["caller"])):
+        for call in calls:
             named = (call["path"], call["caller"])
             function = None
             read = {item[:3] for item in opened}
@@ -222,29 +322,36 @@ class CallContext:
                     missing.setdefault(cause, set()).add(function or named)
                     continue
                 size = len(canonical_json(record))
-                if len(links) < MAX_FUNCTIONS and used + size <= MAX_BYTES:
+                if len(links) < most and used + size <= MAX_BYTES:
                     used += size
                     links.append((record, {
                         "evidence_id": record["evidence_id"], "primary_evidence_id": primary["evidence_id"],
-                        "relation": "caller", "match": "possible" if call["reason"] else "exact",
+                        "relation": relation, "match": "possible" if call["reason"] else "exact",
                         **({"reason": call["reason"]} if call["reason"] else {}),
                         **({"call_line": call["line"]} if call["sited"] else {})}))
                     continue
             missing.setdefault("bound", set()).add(function or named)
         gaps: list[Any] = [(cause, tuple((component_id, item) for item in callers))
                            for cause, callers in sorted(missing.items())]
-        if not complete:
-            gaps.append(("calls", ()))
-        if not links and not gaps:
-            gaps.append(("no_caller", ()))
         return links, gaps
 
     def _graph_calls(self, primary: Mapping[str, Any]) -> tuple[bool, list[dict[str, Any]], bool]:
         """If the merged graph has the asked function, the calls that lead to it, and if these are all of them."""
+        known, complete, calls = False, True, []
+        for database, asked, unnamed in self._asked(primary):
+            known = True
+            found, whole = incoming_calls(database, asked, _MAX_CALLS)
+            complete &= whole
+            calls += [{"reason": call.reason or unnamed, "rank": max(call.rank, 2 if unnamed else 0),
+                       "path": call.path, "sha256": call.sha256, "line": call.line, "caller": _short(call.caller),
+                       "sited": call.sited, "approximate": False} for call in found]
+        return known, _merged(calls), complete
+
+    def _asked(self, primary: Mapping[str, Any]) -> Iterable[tuple[sqlite3.Connection, list[str], str | None]]:
+        """The asked function in each part of the merged graph, with the reason if only its place matches."""
         locator = primary["reference"]["locator"]
         first, last = locator["lines"]
         short = _short(primary["source_subject"]["name"])
-        known, complete, calls = False, True, []
         for database in self._graphs:
             here = functions_at(database, locator["path"], locator["file_sha256"], first, last)
             asked, unnamed = [item for item in here if short and _short(item.name) == short], None
@@ -253,15 +360,8 @@ class CallContext:
                 asked = [item for item in here if item.name.startswith("<anonymous@") and item.start <= first + 1
                          and item.end == last]
                 unnamed = "the called function was matched only by its place; the code graph has no name for it"
-            if not asked:
-                continue
-            known = True
-            found, whole = incoming_calls(database, [item.identity for item in asked], _MAX_CALLS)
-            complete &= whole
-            calls += [{"reason": call.reason or unnamed, "rank": max(call.rank, 2 if unnamed else 0),
-                       "path": call.path, "sha256": call.sha256, "line": call.line, "caller": _short(call.caller),
-                       "sited": call.sited, "approximate": False} for call in found]
-        return known, _merged(calls), complete
+            if asked:
+                yield database, [item.identity for item in asked], unnamed
 
     def _symbols(self, primary: Mapping[str, Any]) -> dict[str, str | None]:
         """The graph identities of the asked function, each with the reason it is only a possible match, if any."""
@@ -430,7 +530,8 @@ def keep_links(value: Mapping[str, Any], *, primaries: Iterable[str], records: I
     unknown = {identity: item["reason"] for item in context.get("unknown", ())
                for identity in item["primary_evidence_ids"] if identity in primaries}
     unknown |= dict.fromkeys({link["primary_evidence_id"] for link in own}
-                             - {link["primary_evidence_id"] for link in links}, _NOT_SENT)
+                             - {link["primary_evidence_id"] for link in links},
+                             _NONE_SENT if any(link["relation"] == "callee" for link in own) else _NOT_SENT)
     kept = {key: item for key, item in value.items() if key != "call_context"}
     return {**kept, "call_context": _context(context["rule"], links, unknown)} if links or unknown else kept
 

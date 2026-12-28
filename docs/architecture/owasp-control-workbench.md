@@ -188,6 +188,7 @@ parenthesis); macro bodies, K&R definitions and unbalanced braces are named scan
 | `c_file_path/1` | `fopen`/`open`/`realpath`/`stat`/`unlink`-family and `fstream` on a non-literal path | `V5.3.2` |
 | `c_session_state/1` | functions that create, refresh, validate, expire or destroy an authenticated session, by their own name, a call they make or the session state they write or test; types that hold a session's lifetime or tie it to a user (`session_code.py`) | `V7.2.2`, `V7.2.3`, `V7.3.1`, `V7.3.2`, `V7.4.1` |
 | `c_sign_in/1` | functions that sign a user in, take over the session token of a sign-in answer, or check a token, ticket, password or the credential of a new connection (`session_code.py`) | `V7.2.1`, `V7.2.4`, `V16.3.1` |
+| `c_remote_request/1` | functions that act on a request or message of a remote sender (`request_code.py`) | `V8.2.1`, `V8.2.2`, `V8.3.1` |
 | `c_log_sink/1` | `syslog`, `fprintf(stderr, ...)`, `std::cerr`, output calls in `log*`/`audit*` functions and calls to them (not `login`, `logout`, `logical` or `log2`) | `V16.2.1`, `V16.2.5`, `V16.4.1` |
 | `c_error_path/1` | error returns (`-1`, `NULL`, `false`, `EXIT_FAILURE`), `exit`/`abort`, `throw`, `errno`/`perror` | `V16.3.4`, `V16.5.1`, `V16.5.3` |
 
@@ -357,13 +358,29 @@ cannot hide the class (run `2026-11-16-0005` lost `target:cli` that way). A comp
 cap drops is a **gap** ("target class not read: routing cap omitted tag records"), never a
 limitation. A control family applies only to a component whose class admits it
 (`applicability-rules/4`): ASVS fully for `target:web-api`, and for `target:network-service` (a
-non-HTTP listener) only the transport-agnostic ASVS 5.0 chapters V1, V2, V5, V7 and V16 (V1.4 holds
-the memory-safety controls); the web-only chapters stay `not_applicable` citing the class, and the
+non-HTTP listener) only the transport-agnostic ASVS 5.0 chapters V1, V2, V5, V7, V8 and V16 (V1.4 holds
+the memory-safety controls, V8 access control). The web-only chapters (V3, V4, V10 and V17) stay
+`not_applicable` citing the class. The others (V6, V9 and V11 to V15) can apply to such a program but have no
+question for it, so they are `unsupported_missing_evidence`: missing coverage, not "not applicable". The
 ledger verdict is `partially_applicable` with `admitted_chapters`. MASVS needs `target:mobile`; any
 other class is a not-applicable ledger line, not a gap. A component whose accepted sources no
 recogniser reads (Python and C/C++ are read; T-5013) gets `unsupported_missing_evidence` with the
 reason "no supported source language for this component" on every admitted row. A component with
-no class is `cannot_determine`, not N/A, and is not dispatched.
+no class is `cannot_determine`, not N/A, and is not dispatched, unless its accepted records show that it
+receives data over a network (a listener tag, or an entry point that the reviewed builds compile and that takes
+remote input). Such a component is asked what a network service is asked, and keeps the gap that its class is
+unresolved.
+
+The C/C++ access control questions (V8.2.1, V8.2.2 and V8.3.1) are about functions that act on what another
+machine sent (`request_code.py`, `c_remote_request/1`). Such a function has the sender in its hands, as a
+parameter whose type or name says connection, session, client, peer or caller, or is the handler of a message or
+request; and it changes something itself or hands the work to a function that does. No transport or framework is
+named. Left out are answers and notices that a client receives, requests the program sends itself, and code that
+only moves bytes. V8.2.1 asks about the operation, V8.2.2 about the object that the sender names, V8.3.1 about
+values the sender claims (an owner, a price, a role). These records serve only the access control questions; the
+evidence, batches and request text of other controls do not depend on them. They have bounds of their own: up to
+256 functions per component beside `max_evidence_per_component`, and up to four times `max_subjects_per_control`
+questions per control. A handler over these bounds or over the subject line limit is a counted gap.
 
 Collation derives a class from what a component's own files do, so a library that only offers functions gets
 none. `owasp_workbench/linked_classes.py` gives such a first-party library the classes of the programs that contain
@@ -478,6 +495,11 @@ This is missing information, not evidence that nothing calls the function. The g
 source text that more than 4 functions could be meant by, links a call through a base class only to that class, and
 does not follow every pointer or macro. The same causes are counted in the job's gaps. The question is still asked.
 Packages of all other controls are unchanged by this step.
+
+The access control questions (V8.2.1, V8.2.2 and V8.3.1) get the same callers and also what the asked function
+calls (`relation: callee`), because the check is often one call away. Up to 4 called functions go with a question,
+in turns: one that by its name checks or decides something, then one that changes something. Calls matched by name
+only are not sent. The caller bounds, labels and gap causes apply; the gaps are counted apart as `callee context`.
 
 ### The same question in several components
 

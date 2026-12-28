@@ -15,7 +15,9 @@ from appsec_review.start_refusal import SteadyThreadPoolExecutor
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
+from .build_files import NOT_COMPILED
 from .call_context import CallContext
+from .c_subjects import only_remote_request
 from .guidance import assign, load_registry
 from .standards import StandardCatalog, control_records, digest
 
@@ -57,10 +59,17 @@ FAMILY_TARGET_CLASSES = {"ASVS": "target:web-api", "MASVS": "target:mobile"}
 # transport-agnostic ASVS 5.0 chapters, named by chapter id in the ingested catalog: V1 Encoding and
 # Sanitization (its V1.4 holds the memory-safety controls ASVS 4.0 kept at V5.4), V2 Validation and
 # Business Logic, V5 File Handling, V7 Session Management and V16 Security Logging and Error Handling.
-# Every other chapter is web-only for that class and stays not_applicable with the class cited.
+# V8 Authorization applies as well (``REQUEST_CHAPTERS``): who may do what is decided wherever a program
+# acts on what another machine sent. It is kept apart so that the rows of the other chapters, and with them
+# the answers already paid for, stay as they are. The ``WEB_ONLY_CHAPTERS`` are about browsers, web services,
+# OAuth and WebRTC and stay not_applicable with the class cited. Every other chapter applies to a network
+# service but has no reviewed question for one: it is unresolved, never not_applicable.
 FAMILY_PARTIAL_TARGET_CLASSES: Mapping[str, Mapping[str, frozenset[str]]] = {
     "ASVS": {"target:network-service": frozenset({"V1", "V2", "V5", "V7", "V16"})},
 }
+REQUEST_CHAPTERS = frozenset({"V8"})
+WEB_ONLY_CHAPTERS = frozenset({"V3", "V4", "V10", "V17"})
+_NETWORK_FACETS = frozenset({"mechanism:http", "mechanism:networked-listener", "mechanism:rpc"})
 UNRESOLVED_OUTCOMES = frozenset({"cannot_determine", "unsupported_missing_evidence"})
 
 
@@ -79,7 +88,8 @@ def class_admission(family: str, control_id: str, classes: set[str]
     """``(admitted, basis_class, admitted_chapters)`` of one control for a component's target classes.
 
     The full class admits every chapter (``admitted_chapters`` is None); a partial class admits only
-    its chapters; no class admits nothing. A family with no gate is admitted with no basis.
+    its chapters, V8 with a chapter set of its own; no class admits nothing. A family with no gate is
+    admitted with no basis.
     """
     required = FAMILY_TARGET_CLASSES.get(family)
     if required is None:
@@ -88,8 +98,34 @@ def class_admission(family: str, control_id: str, classes: set[str]
         return True, required, None
     for partial, chapters in sorted(FAMILY_PARTIAL_TARGET_CLASSES.get(family, {}).items()):
         if partial in classes:
+            if family == "ASVS" and chapter_of(control_id) in REQUEST_CHAPTERS:
+                return True, partial, REQUEST_CHAPTERS
             return chapter_of(control_id) in chapters, partial, chapters
     return False, None, None
+
+
+def _partial_chapters(family: str, basis: str) -> list[str]:
+    chapters = FAMILY_PARTIAL_TARGET_CLASSES[family][basis] | (REQUEST_CHAPTERS if family == "ASVS" else frozenset())
+    return sorted(chapters, key=_chapter_order)
+
+
+def _receives_requests(tags: Iterable[str], graph_context: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether accepted facts show that a component gets data from another machine.
+
+    That is a tag for a listener, an HTTP or a remote-procedure mechanism, which declared entry points carry as
+    well, or a remote entry point in the code graph that a recorded build does not leave out.
+    """
+    if _NETWORK_FACETS.intersection(tags):
+        return True
+    for record in graph_context:
+        if not isinstance(record, Mapping) or record.get("kind") != "entry_point":
+            continue
+        context = record.get("context")
+        result = context.get("result") if isinstance(context, Mapping) else None
+        if (isinstance(result, Mapping) and result.get("source_class") == "remote"
+                and result.get("build_membership") != NOT_COMPILED):
+            return True
+    return False
 
 
 def _unsupported_source(component: Mapping[str, Any]) -> bool:
@@ -129,6 +165,9 @@ FACET_COMPONENT_ROLES: Mapping[str, tuple[str, ...]] = {
 _TAG = re.compile(r"^[a-z][a-z0-9-]*(?::[a-z0-9][a-z0-9.-]*){1,3}$")
 _NO_CLASS = "collation assigned no target class to this component; applicability cannot be determined"
 _CLASS_NOT_READ = "target class not read: routing cap omitted tag records; applicability cannot be determined"
+_NO_CLASS_NETWORK = ("collation assigned no target class to this component, but accepted facts show that it receives "
+                     "data over a network; only the controls of a network service are asked, the rest cannot be "
+                     "determined")
 _CLASS_GAPS = (_NO_CLASS, _CLASS_NOT_READ)
 _MAX_NAMED_COMPONENTS = 40
 INHERITED_BASIS = "inherited"
@@ -229,8 +268,9 @@ def classify_components(
         # D9: a class the routing cap kept from being read is an unread class, not an unassigned one.
         unread = bool(raw.get("tag_records_omitted")) or raw.get("tag_scan_complete") is False
         gaps = list(raw.get("gaps", ()))
+        network = not target_classes and _receives_requests(tags, raw.get("graph_context", ()))
         if not target_classes:
-            gaps.append(_CLASS_NOT_READ if unread else _NO_CLASS)
+            gaps.append(_NO_CLASS_NETWORK if network else _CLASS_NOT_READ if unread else _NO_CLASS)
         result = {
             "schema": CLASSIFICATION_SCHEMA,
             "target_id": str(raw.get("target_id", "target")),
@@ -248,6 +288,7 @@ def classify_components(
             "graph_context": list(raw.get("graph_context", ())),
             "source_support": dict(raw["source_support"]) if isinstance(raw.get("source_support"), Mapping) else None,
             "target_class_unread": bool(unread and not target_classes),
+            **({"network_evidence": True} if network else {}),
             **({"target_class_links": dict(raw["target_class_links"])} if raw.get("target_class_links") else {}),
             "evidence_fingerprint": raw.get("evidence_fingerprint"),
             "limitations": list(raw.get("limitations", ())),
@@ -330,7 +371,7 @@ def target_class_ledger(classifications: Sequence[Mapping[str, Any]], rows: Sequ
                 "component_id": cid, "family": family, "required_class": required, "target_classes": classes,
                 "verdict": verdict,
                 "basis_class": required if required in classes else basis,
-                "admitted_chapters": sorted(partial[basis], key=_chapter_order) if basis else None,
+                "admitted_chapters": _partial_chapters(family, basis) if basis else None,
                 "reason": ("target class not read: routing cap omitted tag records" if component.get("target_class_unread")
                            else "collation assigned no target class" + _link_reason(component)) if not classes else
                           f"class {required if required in classes else basis or ', '.join(classes)} decides {family}; "
@@ -350,7 +391,7 @@ def select_profiles(catalogs: Mapping[str, StandardCatalog], *, asvs_level: int 
     # D4: every selected family records why it is selected, so the selection record is auditable.
     gate = ("applicability is decided per component by the target-class gate: target:web-api admits every "
             "ASVS chapter, target:network-service the transport-agnostic chapters "
-            + ", ".join(sorted(FAMILY_PARTIAL_TARGET_CLASSES["ASVS"]["target:network-service"], key=_chapter_order))
+            + ", ".join(_partial_chapters("ASVS", "target:network-service"))
             + "; target:mobile admits MASVS")
     reasons = {
         "ASVS": [f"selected by configuration policy asvs_level={asvs_level}: {counts.get('ASVS', 0)} controls at this level",
@@ -406,30 +447,40 @@ def build_applicability(catalogs: Mapping[str, StandardCatalog],
             class_citations = [item for item in component.get("tag_citations", ())
                                if str(item.get("tag", "")).startswith("target:")]
             admitted, basis_class, admitted_chapters = class_admission(family, str(control["id"]), classes)
+            if component.get("network_evidence") and family == "ASVS":
+                # No class, but it receives data over a network: ask what a network service is asked.
+                admitted, _, admitted_chapters = class_admission(family, str(control["id"]), {"target:network-service"})
             if admitted_chapters is not None:
                 # A network service is admitted by its class; its `network` role is inside the boundary.
                 family_match = bool(roles.intersection(allowed | {"network"}))
             basis = ", ".join(str(item.get("assignment_id") or item.get("identity")) for item in class_citations)
             gated = True
-            if not classes:
+            if not classes and not admitted:
                 outcome = "cannot_determine"
                 # D9: an unread class (routing cap) is named as such, never as an unassigned one.
                 reason = ("component target class not read: routing cap omitted tag records"
                           if component.get("target_class_unread") else
                           "component target class is unresolved: collation assigned no target tag"
                           + _link_reason(component))
-                gaps = ["target class unresolved; no control of this component is dispatched"]
+                gaps = ["target class unresolved; no control of this component is dispatched"
+                        if not component.get("network_evidence") else
+                        "target class unresolved; only the controls of a network service are asked"]
             elif not admitted and admitted_chapters is None:
                 outcome = "not_applicable"
                 reason = (f"component target class {', '.join(sorted(classes))} excludes {family}: "
                           f"{required_class} is required; basis {basis}")
                 gaps = []
-            elif not admitted:
+            elif not admitted and chapter_of(str(control["id"])) in WEB_ONLY_CHAPTERS:
                 outcome = "not_applicable"
                 reason = (f"component target class {basis_class} admits {family} only for the transport-agnostic "
-                          f"chapters {', '.join(sorted(admitted_chapters, key=_chapter_order))}; "
+                          f"chapters {', '.join(_partial_chapters(family, str(basis_class)))}; "
                           f"{chapter_of(str(control['id']))} is web-only; basis {basis}")
                 gaps = []
+            elif not admitted:
+                outcome = "unsupported_missing_evidence"
+                reason = (f"{chapter_of(str(control['id']))} can apply to a component of class {basis_class}, but no "
+                          "reviewed question covers it for a program that is not a web service")
+                gaps = [reason]
             elif _unsupported_source(component):
                 # D2: the class admits the control, but no recogniser reads this component's sources.
                 outcome = "unsupported_missing_evidence"
@@ -626,8 +677,12 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
         component = component_by_id[row["component_id"]]
         observations = [dict(item) for item in by_component[row["component_id"]]
                         if item.get("control_id") in {None, row["control_id"]}]
+        handlers = [item for item in observations if only_remote_request(item)]
+        if handlers:
+            observations = [item for item in observations if not only_remote_request(item)]
         omitted = max(0, len(observations) - max_evidence)
-        observations = observations[:max_evidence]
+        observations = [*observations[:max_evidence],
+                        *(handlers if chapter_of(row["control_id"]) in REQUEST_CHAPTERS else ())]
         package = {
             "schema": "appsec-review/finding-package/1",
             "row_id": row_id, "batch_id": batch["batch_id"],

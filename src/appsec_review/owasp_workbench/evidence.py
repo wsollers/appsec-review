@@ -121,6 +121,7 @@ _HINT_KINDS = ("sink_site", "entry_point", "dataflow_path", "tool_observation")
 # These kinds never become a subject, a hint or an extra record, and there can be millions of them.
 _UNINDEXED_KINDS = _SOURCE_KINDS | _CONCLUSION_KINDS | {"component", "project", "tag_assignment", "priority_item"}
 _MAX_NAMED_PATHS = 20
+_MAX_REQUEST_SUBJECTS = 256  # per component, on top of the evidence cap
 _MAX_EXTRA_RECORDS = 60
 _AUTHORITATIVE_INDEX = {
     "source_file": "source", "component": "components", "project": "components",
@@ -1129,6 +1130,8 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
     remaining = settings.max_discovery_bytes
     # Subjects are chosen before any excerpt is built, so one large file cannot use the whole evidence cap.
     chosen: list[tuple[Any, Mapping[str, Any], list[SourceSubject], tuple[Range, ...]]] = []
+    # Functions that act on a remote sender's request, per file; they get places of their own.
+    acting: list[tuple[Any, Mapping[str, Any], list[SourceSubject], tuple[Range, ...]]] = []
     switched_off, only_there = 0, 0
     left_out: list[Collection[str]] = []
     unread_files, displaced_hints = 0, 0
@@ -1214,6 +1217,8 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
                                      if item.kind != "module" or kind not in in_functions])
         if selected:
             chosen.append((source, location, selected, off))
+        if requests := [item for item in parsed if item.requests]:
+            acting.append((source, location, requests, off))
     evidence, omitted_subjects, omitted_context, omitted_uncompiled = [], 0, 0, 0
     # The files left out by every build are last in the order, so they share only what the others leave.
     first_uncompiled = next((number for number, (source, *_) in enumerate(chosen)
@@ -1263,6 +1268,11 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
                     f"included, {samples.get(NOT_COMPILED, 0)} from files no recorded build compiled, "
                     f"{samples.get(UNKNOWN, 0)} from files whose build membership is unknown; a file that no recorded "
                     "build compiled may still be used elsewhere")
+    placed = {(source.path, selected[number].first, selected[number].last)
+              for (source, _, selected, _), positions in zip(chosen, places) for number in positions}
+    handlers, more = _request_evidence(resolver, component_id, acting, placed, membership if builds else {},
+                                       max_lines=settings.max_source_lines)
+    left_out.extend([(c_subjects.REMOTE_REQUEST,)] * more)
     if omitted_by_kind is not None:
         for families in left_out:
             for kind in families:
@@ -1281,7 +1291,51 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
             evidence.append({"component_id": component_id, **value})
     gaps.extend(f"accepted non-subject record could not be read; {len(found)} omitted, first {found[0]}: {error}"
                 for error, found in sorted(unreadable.items()))
-    return evidence, [f"{component_id}: {gap}" for gap in gaps]
+    return [*evidence, *handlers], [f"{component_id}: {gap}" for gap in gaps]
+
+
+def _request_evidence(resolver: EvidenceResolver, component_id: str,
+                      files: Sequence[tuple[Any, Mapping[str, Any], Sequence[SourceSubject], Sequence[Range]]],
+                      placed: Collection[tuple[str, int, int]], membership: Mapping[str, str], *, max_lines: int
+                      ) -> tuple[list[dict[str, Any]], int]:
+    """The functions that act on a remote sender's request and are not in the evidence yet, and how many are left out.
+
+    They come on top of the evidence cap, up to a bound of their own, so no other control loses a function to them.
+    The files take turns, and files that no recorded build compiled come last.
+    """
+    waiting: tuple[dict[int, list[int]], dict[int, list[int]]] = ({}, {})
+    omitted = 0
+    for number, (source, _, subjects, _) in enumerate(files):
+        for position, item in enumerate(subjects):
+            if (source.path, item.first, item.last) in placed:
+                continue
+            if item.last - item.first + 1 > max_lines:
+                omitted += 1
+                continue
+            waiting[membership.get(source.path) == NOT_COMPILED].setdefault(number, []).append(position)
+    order = [place for group in waiting for place in _file_rounds(group)]
+    omitted += max(0, len(order) - _MAX_REQUEST_SUBJECTS)
+    evidence = []
+    taken: dict[int, list[int]] = {}
+    for number, position in sorted(order[:_MAX_REQUEST_SUBJECTS]):
+        taken.setdefault(number, []).append(position)
+    for number, positions in taken.items():
+        source, location, subjects, off = files[number]
+        items = [subjects[position] for position in positions]
+        records = resolver.materialize_each(source.identity, component_id=component_id, locators=[
+            {"kind": "source", "path": source.path, "file_sha256": location["file_sha256"],
+             "lines": [item.first, item.last], "source_custody": location.get("producer_location")} for item in items])
+        for item, record in zip(items, records, strict=True):
+            subject = record.get("source_subject") or {}
+            if record["truncated"] or subject.get("complete") is not True:
+                omitted += 1
+                continue
+            value = _marked(record, item, off)
+            value["source_subject"] = {**value["source_subject"],
+                                       "recognisers": {c_subjects.REMOTE_REQUEST: list(item.requests)}}
+            evidence.append({"component_id": component_id, **value,
+                             **({"build_membership": membership[source.path]} if source.path in membership else {})})
+    return evidence, omitted
 
 
 def _routing_record(row: Mapping[str, Any]) -> dict[str, Any]:

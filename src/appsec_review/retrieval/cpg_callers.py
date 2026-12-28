@@ -1,4 +1,4 @@
-"""The functions at one place of the merged code graph, and the calls that lead to them.
+"""The functions at one place of the merged code graph, the calls that lead to them and the calls they make.
 
 Compiler facts of a large build cover only the neighbourhood of its findings. All other functions and calls were read
 from the source text and are only in the ``alternate-cpg`` shard. That shard can be many gigabytes: these lookups
@@ -54,6 +54,17 @@ class GraphCall(NamedTuple):
     reason: str | None
 
 
+class GraphCallee(NamedTuple):
+    """One called function with its own place; ``rank`` and ``reason`` as for a call."""
+
+    name: str
+    path: str | None
+    sha256: str | None
+    line: int | None
+    rank: int
+    reason: str | None
+
+
 def functions_at(database: sqlite3.Connection, path: str, file_sha256: str, first: int, last: int
                  ) -> list[GraphFunction]:
     """The functions of the graph that start on these lines of this version of a file."""
@@ -93,6 +104,31 @@ def incoming_calls(database: sqlite3.Connection, identities: Collection[str], li
         calls.append(GraphCall(name, *place, sited, rank, reason))
     calls.sort(key=lambda call: (call.rank, call.path or "", call.line or 0, call.caller))
     return calls[:limit], complete and len(calls) <= limit
+
+
+def outgoing_calls(database: sqlite3.Connection, identities: Collection[str], limit: int
+                   ) -> tuple[list[GraphCallee], bool]:
+    """At most ``limit`` functions with a known place that these functions call, and if that is all of them."""
+    from appsec_review.jobs.job_code_graph_index.alternate_cpg import iter_cpg_edges
+
+    relations = {row[0]: row[1:] for row in read_packed(
+        database, "relation_id, target_id, exact",
+        f"(SELECT relation_id, target_id, exact FROM relations WHERE kind='CALLS' AND source_id {_LISTED} "
+        "ORDER BY exact DESC, relation_id LIMIT ?)", (json.dumps(sorted(identities)), limit + 1))}
+    places = {identity: row for identity, *row in read_packed(
+        database, "e.identity, e.name, l.path, l.file_sha256, l.start_line",
+        f"entities e JOIN locations l ON l.entity_id=e.identity WHERE e.identity {_LISTED}",
+        (json.dumps(sorted({row[0] for row in relations.values()})),))}
+    best: dict[str, GraphCallee] = {}
+    for relation, _, edge in iter_cpg_edges(database, only=sorted(relations)):
+        target, exact = relations[relation]
+        if target not in places:
+            continue
+        rank, reason = _strength(edge, bool(exact))
+        if target not in best or rank < best[target].rank:
+            best[target] = GraphCallee(*places[target], rank, reason)
+    return (sorted(best.values(), key=lambda item: (item.rank, item.path or "", item.line or 0, item.name))[:limit],
+            len(relations) <= limit)
 
 
 def indirect_call(targets: int) -> tuple[int, str]:

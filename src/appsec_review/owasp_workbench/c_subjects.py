@@ -20,12 +20,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from functools import lru_cache
 import re
-from typing import Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 from appsec_review.process_launch import PROCESS_LAUNCHES
 from appsec_review.sql_execution import SQL_CALL_NAMES, SQL_TEXT, is_sql_execution, query_position
 
-from . import session_code
+from . import request_code, session_code
 
 
 LANGUAGE = "c-cpp"
@@ -58,13 +58,14 @@ LOG_SINK = "c_log_sink/1"
 ERROR_PATH = "c_error_path/1"
 SQL_SINK = "c_sql_execution/1"
 SIGN_IN = "c_sign_in/1"
+REMOTE_REQUEST = "c_remote_request/1"
 FAMILIES = (INPUT_ENTRY, COMMAND_SINK, FORMAT_SINK, COPY_SINK, ALLOCATION_SIZE, MEMORY_RELEASE, FILE_PATH,
-            SESSION_STATE, LOG_SINK, ERROR_PATH, SQL_SINK, SIGN_IN)
+            SESSION_STATE, LOG_SINK, ERROR_PATH, SQL_SINK, SIGN_IN, REMOTE_REQUEST)
 FAMILY_LABELS = {
     INPUT_ENTRY: "input entry", COMMAND_SINK: "command sink", FORMAT_SINK: "format sink",
     COPY_SINK: "copy sink", ALLOCATION_SIZE: "allocation size", MEMORY_RELEASE: "memory release",
     FILE_PATH: "file path", SESSION_STATE: "session state", LOG_SINK: "log sink", ERROR_PATH: "error path",
-    SQL_SINK: "SQL execution", SIGN_IN: "sign-in",
+    SQL_SINK: "SQL execution", SIGN_IN: "sign-in", REMOTE_REQUEST: "remote request",
 }
 
 _ENTRY_CALLS = frozenset({
@@ -138,6 +139,8 @@ class CFunction:
     session_phases: frozenset[str] = frozenset()
     # Sign-in only: whether the code signs somebody in, checks a credential or sends one.
     sign_in_phases: frozenset[str] = frozenset()
+    # Remote request only: what the code does for the sender (``request_code.PHASES``).
+    request_phases: frozenset[str] = frozenset()
 
     @property
     def recognized(self) -> bool:
@@ -640,6 +643,9 @@ def _function(text: str, blanked: str, name: str, first: int, last: int, start: 
     sign_in_sites = session_code.sign_in_sites(text[start:end], body, written_name)
     for offset in sign_in_sites:
         mark(SIGN_IN, offset)
+    requests = request_code.request_sites(body, written_name)
+    for offset in requests:
+        mark(REMOTE_REQUEST, offset)
     if session_function:
         mark(SESSION_STATE, 0, mentions)
     else:
@@ -653,13 +659,22 @@ def _function(text: str, blanked: str, name: str, first: int, last: int, start: 
                      tuple(sorted(set(entries))),
                      tuple(sorted({lines_offset + body.count("\n", 0, offset) for offset in query_builds})),
                      {family: tuple(sorted(lines)) for family, lines in sorted(mentions.items())},
-                     frozenset().union(*session_sites.values()), frozenset().union(*sign_in_sites.values()))
+                     frozenset().union(*session_sites.values()), frozenset().union(*sign_in_sites.values()),
+                     frozenset().union(*requests.values()))
 
 
 def _type(text: str, blanked: str, name: str, first: int, last: int, start: int, end: int) -> CFunction:
     phases = session_code.type_phases(name, blanked[start:end])
     return CFunction("type", name, first, last, start, end, {SESSION_STATE: (first,)} if phases else {}, (),
                      session_phases=phases)
+
+
+def only_remote_request(record: Mapping[str, Any]) -> bool:
+    """Whether a function is in the evidence only because it acts on a remote sender's request.
+
+    Such a record has a place of its own beside the evidence cap and serves only the controls that ask about it.
+    """
+    return set((record.get("source_subject") or {}).get("recognisers") or ()) == {REMOTE_REQUEST}
 
 
 def normalized(text: str, item: CFunction) -> str:

@@ -24,13 +24,15 @@ from pathlib import PurePosixPath
 import textwrap
 from typing import Any, Mapping, Sequence
 
-from . import c_subjects, session_code
+from . import c_subjects, request_code, session_code
 from .c_procedures import C_PROCEDURE_FIELDS
 from .preprocessor import compiled_definitions, without_lines
 from .standards import digest
 
 
 VERSION = "owasp-proof-obligations/3"
+# A server has a handler for each operation it offers, and each one needs its own access check.
+_REQUEST_SUBJECT_FACTOR = 4
 _ASVS_COMMIT = "5cf9b032440be53ce345ab3c130fda46ba1ce7a2"
 _MASVS_COMMIT = "8e133d09f4140518ed04cc254b18be9ff4990ffc"
 _STATIC_LIMITS = (
@@ -503,6 +505,9 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
         if (rule.recognizer == c_subjects.SIGN_IN
                 and not session_code.SIGN_IN_PHASES[rule.control] & item.sign_in_phases):
             continue
+        if (rule.recognizer == c_subjects.REMOTE_REQUEST
+                and request_code.CONTROL_PHASE[rule.control] not in item.request_phases):
+            continue
         pieces = original_lines[item.first - 1:item.last]
         site_locator = {"kind": "source", "path": path, "file_sha256": sha,
                         "source_custody": locator.get("source_custody"),
@@ -644,6 +649,8 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
         file, taken = turns.get(site["locator"]["path"], (len(turns), 0))
         turns[site["locator"]["path"]] = (file, taken + 1)
         ranked.append((taken, file, identity))
+    if any(item.recognizer == c_subjects.REMOTE_REQUEST for item in rules):
+        max_subjects *= _REQUEST_SUBJECT_FACTOR
     kept = {identity for _, _, identity in sorted(ranked)[:max_subjects]}
     obligations = []
     for site, evidence_ids in (value for value in ordered if value[0]["subject_id"] in kept):
@@ -673,6 +680,10 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
             gaps.append("no accepted source function was recognised as "
                         f"{session_code.SIGN_IN_LABELS[rule.control]}; the control is not assessed and nothing is "
                         "concluded about it")
+        elif rule.recognizer == c_subjects.REMOTE_REQUEST:
+            action = request_code.PHASE_LABELS[request_code.CONTROL_PHASE[rule.control]]
+            gaps.append(f"no accepted source function was recognised as {action}; the control is not assessed and "
+                        "nothing is concluded about it")
     elif len(rules) > 1:
         found = {item.language for item in site_rules.values()}
         gaps.extend(f"no resolving {language} subject/evidence for this bounded procedure"

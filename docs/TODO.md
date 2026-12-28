@@ -529,6 +529,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5310 | [Report a library CVE once and export it without a dependency bundle](#t-5310-report-a-library-cve-once-and-export-it-without-a-dependency-bundle) | evidence | open |
 | T-5311 | [Record the compiler's own options in a Windows project build](#t-5311-record-the-compilers-own-options-in-a-windows-project-build) | windows | open |
 | T-5312 | [Assess session controls in C# and Python code](#t-5312-assess-session-controls-in-c-and-python-code) | review | open |
+| T-5313 | [Ask the remaining controls of network services that are not HTTP](#t-5313-ask-the-remaining-controls-of-network-services-that-are-not-http) | review | open |
 
 ## Active entries
 
@@ -7016,6 +7017,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Recognise functions, methods and types that create, keep or end a session in C# and Python, with the phases of `session_code.py`, and add reviewed procedures for the five controls. Include sessions that the framework manages through configuration. Do not add a word match: an id getter, a telemetry session and an issue tracker's ticket stay out.
 - **Done when:** a C# and a Python component with session code get questions for each phase their code has, each with its own source, and a component without session code still gets none and says why.
 - **Refs:** T-5011, T-5013, `src/appsec_review/owasp_workbench/session_code.py`, `src/appsec_review/owasp_workbench/c_procedures.py`, `src/appsec_review/owasp_workbench/engine.py`, `docs/architecture/owasp-control-workbench.md`
+
+### T-5313 — Ask the remaining controls of network services that are not HTTP
+
+- **State:** open
+- **Area:** review
+- **Why:** A native network service gets access control questions for `V8.2.1`, `V8.2.2` and `V8.3.1` only. `V8.1.x` (documented rules), `V8.2.3` (access per field) and `V8.4.1` (tenants) have no question, and neither do V6, V9 and V11 to V15 for C and C++. The rows say `unsupported_missing_evidence`, but nobody looks at the code.
+- **Scope:** Add recognisers and reviewed procedures for the controls of these chapters that a native service can break: credential and token checks, cryptography, transport protection, uploads, secrets in configuration. Also recognise a handler that gets its sender from a member or a global instead of a parameter.
+- **Done when:** each added control gives a native service questions with their own source, a component without such code gets none and says why, and the questions of other controls stay the same.
+- **Refs:** T-5013, T-5312, `src/appsec_review/owasp_workbench/request_code.py`, `src/appsec_review/owasp_workbench/c_procedures.py`, `src/appsec_review/owasp_workbench/engine.py`, `docs/architecture/owasp-control-workbench.md`
 
 ## Legacy backlog
 

@@ -41,8 +41,9 @@ from the accepted `tags` index, derives the component roles from them (the contr
 from the chapter role map, since the ingested catalogs carry none), and gates applicability on
 the class. A component that is not `target:web-api` gets every selected ASVS control as
 `not_applicable` with the target-class citation, except that `target:network-service` (a non-HTTP
-listener) admits the transport-agnostic ASVS 5.0 chapters V1, V2, V5, V7 and V16 (ledger verdict
-`partially_applicable`, rows carry `admitted_chapters`); one that is not `target:mobile` is
+listener) admits the transport-agnostic ASVS 5.0 chapters V1, V2, V5, V7, V8 and V16 (ledger verdict
+`partially_applicable`, rows carry `admitted_chapters`) and reports the chapters that could apply but have no
+question for it (V6, V9, V11 to V15) as `unsupported_missing_evidence`; one that is not `target:mobile` is
 `not_applicable` for MASVS; such a component produces no batch, no `OWASP_WORKER_STARTED` event and
 no `control_evidence` fact, and the job ends `SUCCEEDED` with a not-applicable ledger when the
 pinned catalogs report no gap of their own. This is implemented: `classify_components` reads the
@@ -55,7 +56,8 @@ component whose accepted sources no recogniser reads (Python and C/C++ are read;
 admitted row, an admitted control with no procedure for the component's languages is
 `unsupported_missing_evidence` naming the missing recogniser ("no C/C++ recogniser for this
 control"), and a component without a `target:*` tag is `cannot_determine` for every control and
-is not dispatched; when the tag cap dropped a target or facet record the reason is "target class
+is not dispatched, unless its records show that it receives data over a network: then it is asked what a network
+service is asked; when the tag cap dropped a target or facet record the reason is "target class
 not read: routing cap omitted tag records" and the component carries a gap. Review data indexing
 projects only attempted or reused, subject-bound assessments into `control_evidence`.
 `not_applicable`, `cannot_determine`, `unsupported_missing_evidence`, unassessed and subjectless rows

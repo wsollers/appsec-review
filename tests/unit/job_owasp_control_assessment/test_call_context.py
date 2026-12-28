@@ -482,3 +482,52 @@ def test_a_function_the_graph_does_not_name_is_matched_by_place_but_a_lambda_in_
     item.merged.call("poll", "operator", "src/app.cpp", 9, dispatch="direct")
     link, = _links(item.package()[0]).values()
     assert link["match"] == "possible" and "matched only by its place" in link["reason"]
+
+
+HANDLER = {
+    "src/handler.cpp": ("void MoveBoxMsg::Execute(const PeerConnection& connection) const {\n"
+                        "  Player* player = connection.GetPlayer();\n  if (!Ready(player, boxId))\n    return;\n"
+                        "  MoveItems(boxId, player);\n  LogStats(boxId);\n}\n"),
+    "src/box.cpp": ("bool CanOpenBox(Player* player, int box) {\n  return OwnerOf(box) == player;\n}\n"
+                    "void MoveItems(int box, Player* player) {\n  player->Add(TakeAll(box));\n}\n"
+                    "void LogStats(int box) {\n  stats[box]++;\n}\n"
+                    "bool ValidateBox(int box) {\n  return box > 0;\n}\n"
+                    "void Dispatch(PeerConnection& connection, Msg& msg) {\n  msg.Execute(connection);\n}\n"),
+}
+
+
+def test_an_access_question_carries_the_checks_and_changes_the_handler_calls(world):
+    item = world(HANDLER)
+    for name, path, first, last in (("MoveBoxMsg::Execute", "src/handler.cpp", 1, 7), ("CanOpenBox", "src/box.cpp", 1, 3),
+                                    ("MoveItems", "src/box.cpp", 4, 6), ("LogStats", "src/box.cpp", 7, 9),
+                                    ("ValidateBox", "src/box.cpp", 10, 12), ("Dispatch", "src/box.cpp", 13, 15)):
+        item.merged.symbol(name, path, first, last)
+    execute = "MoveBoxMsg::Execute"
+    item.merged.call(execute, "CanOpenBox", "src/handler.cpp", 3, dispatch="direct")
+    item.merged.call(execute, "MoveItems", "src/handler.cpp", 5, dispatch="direct")
+    item.merged.call(execute, "LogStats", "src/handler.cpp", 6, dispatch="direct")
+    item.merged.call(execute, "ValidateBox", "src/handler.cpp", 3, how="name_only")
+    item.merged.call("Dispatch", execute, "src/box.cpp", 14)
+    package, _ = item.package("V8.2.2")
+    records = {row["evidence_id"]: row["source_subject"]["name"] for row in package["evidence_references"]}
+    linked = {(link["relation"], records[link["evidence_id"]]) for link in package["call_context"]["links"]}
+    # Neither what only the name matches nor what checks and changes nothing.
+    assert linked == {("callee", "CanOpenBox"), ("callee", "MoveItems"), ("caller", "Dispatch")}
+    assert "a check that is not shown can still exist" in package["call_context"]["rule"]
+    question, = (row for row in package["proof_obligations"] if row["supported"])
+    assert [records[identity] for identity in question["evidence_ids"]] == [execute]
+
+
+def test_called_functions_over_the_bound_are_a_counted_gap(world, monkeypatch):
+    monkeypatch.setattr(call_context, "MAX_CALLEES", 1)
+    item = world(HANDLER)
+    item.merged.symbol("MoveBoxMsg::Execute", "src/handler.cpp", 1, 7)
+    item.merged.symbol("CanOpenBox", "src/box.cpp", 1, 3)
+    item.merged.symbol("MoveItems", "src/box.cpp", 4, 6)
+    item.merged.call("MoveBoxMsg::Execute", "MoveItems", "src/handler.cpp", 5, dispatch="direct")
+    item.merged.call("MoveBoxMsg::Execute", "CanOpenBox", "src/handler.cpp", 3, dispatch="direct")
+    package, provider = item.package("V8.2.2")
+    records = {row["evidence_id"]: row["source_subject"]["name"] for row in package["evidence_references"]}
+    assert [records[link["evidence_id"]] for link in package["call_context"]["links"]] == ["CanOpenBox"]
+    assert any(reason.startswith("callee context: 1 checking or changing function(s)") and "over the bound" in reason
+               for reason in provider.gaps())

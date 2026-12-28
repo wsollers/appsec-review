@@ -73,25 +73,27 @@ def test_network_service_target_admits_only_the_transport_agnostic_asvs_chapters
     ledger = {(entry["component_id"], entry["family"]): entry for entry in matrix["ledger"]["entries"]}
     asvs = ledger[("component:0001", "ASVS")]
     assert asvs["verdict"] == "partially_applicable" and asvs["basis_class"] == "target:network-service"
-    assert asvs["admitted_chapters"] == ["V1", "V2", "V5", "V7", "V16"] and asvs["citations"]
+    assert asvs["admitted_chapters"] == ["V1", "V2", "V5", "V7", "V8", "V16"] and asvs["citations"]
     assert ledger[("component:0001", "MASVS")]["verdict"] == "not_applicable"
     assert ledger[("component:0002", "ASVS")]["verdict"] == "not_applicable"
     svc_rows = [row for row in matrix["rows"] if row["component_id"] == "component:0001" and row["standard"] == "ASVS"]
-    admitted = [row for row in svc_rows if row["control_id"].split(".")[0] in {"V1", "V2", "V5", "V7", "V16"}]
-    web_only = [row for row in svc_rows if row not in admitted]
+    admitted = [row for row in svc_rows if row["control_id"].split(".")[0] in {"V1", "V2", "V5", "V7", "V8", "V16"}]
+    web_only = [row for row in svc_rows if row["control_id"].split(".")[0] in {"V3", "V4", "V10", "V17"}]
     assert web_only and {row["outcome"] for row in web_only} == {"not_applicable"}
     assert all("target:network-service admits ASVS only for the transport-agnostic chapters" in row["reason"]
                and "web-only" in row["reason"] for row in web_only)
-    assert all(row["admitted_chapters"] == ["V1", "V2", "V5", "V7", "V16"] and row["basis_class"] == "target:network-service"
-               for row in svc_rows)
+    assert all(row["admitted_chapters"] == (["V8"] if row["control_id"].startswith("V8.") else
+                                            ["V1", "V2", "V5", "V7", "V16"])
+               and row["basis_class"] == "target:network-service" for row in svc_rows)
     dispatched = [row for row in admitted if row["outcome"] in {"applicable", "conditional"}]
-    assert [row["control_id"] for row in dispatched] == ["V1.2.4"]
+    assert [row["control_id"] for row in dispatched] == ["V1.2.4", "V8.2.1", "V8.3.1"]
     assert {row["outcome"] for row in admitted if row not in dispatched} == {"unsupported_missing_evidence"}
     assert all("no reviewed versioned proof procedure" in row["reason"] for row in admitted if row not in dispatched)
-    assert outputs["batching.partition_work"]["batch_count"] == 1 and transport.calls
+    # The access control rows have a batch of their own; the fixture has no web operation to ask about.
+    assert outputs["batching.partition_work"]["batch_count"] == 2 and transport.calls
     assert outputs["join.deterministic_join"]["coverage_disposition"] == "partial"
     joined = outputs["join.deterministic_join"]["joined"]["results"]
-    assert sum(row["applicability"] in {"applicable", "conditional"} for row in joined) == 1
+    assert sum(row["applicability"] in {"applicable", "conditional"} for row in joined) == 3
     selection = outputs["standards_selection.select_profiles"]["selection"]
     assert all(item["reasons"] for item in selection["selections"])
 
@@ -157,7 +159,7 @@ CPP_SERVER = (
     "  free(session);\n"
     "}\n"
 )
-ADMITTED = {"V1", "V2", "V5", "V7", "V16"}
+ADMITTED = {"V1", "V2", "V5", "V7", "V8", "V16"}
 
 
 def _cpp_fixture(tmp_path):
@@ -188,7 +190,8 @@ def test_cpp_network_service_is_assessed_through_the_worker_pool(tmp_path) -> No
     unresolved = [row for row in admitted if row["control_id"] not in dispatched]
     assert unresolved and {row["outcome"] for row in unresolved} == {"unsupported_missing_evidence"}
     assert all("no C/C++ recogniser for this control" in row["reason"] for row in unresolved)
-    assert all(row["outcome"] == "not_applicable" and "web-only" in row["reason"] for row in rows if row not in admitted)
+    assert all(row["outcome"] == "not_applicable" and "web-only" in row["reason"] for row in rows
+               if row["control_id"].split(".")[0] in {"V3", "V4", "V10", "V17"})
     # Batches group by domain/persona; the four cells take them round-robin; packages carry bounded subjects.
     work = outputs["batching.partition_work"]["work"]
     assert outputs["batching.partition_work"]["batch_count"] >= 1
