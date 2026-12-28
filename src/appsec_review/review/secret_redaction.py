@@ -40,7 +40,12 @@ from appsec_review.review.credential_context import (
     presented_as_credential,
 )
 from appsec_review.review.named_credentials import named_credential_values
-from appsec_review.review.readable_names import reads_as_name, reads_as_symbol, split_known_suffix
+from appsec_review.review.readable_names import (
+    reads_as_name,
+    reads_as_symbol,
+    split_known_suffix,
+    technology_name,
+)
 
 REDACTION_RULE = "appsec-review/secret-redaction/1"
 _MARK = "<redacted:"
@@ -105,6 +110,8 @@ _PATH_RUN = re.compile(r"[A-Za-z0-9+/\\_\-=.@~]+")
 _PATH_LOOKBACK = 256
 # Characters around a value that are read for a credential word, so a very long line stays cheap.
 _CONTEXT_REACH = 128
+# From this length on a stem with a technology word in it must also be readable without that word.
+_LONG_TECHNOLOGY_NAME = 14
 _CONTEXT_VALUE = 1024
 _LINES_ABOVE = 12
 _LIST_ENTRY = re.compile(r"\s*[-*]\s+[^\s:]+\s*$")
@@ -1192,6 +1199,57 @@ def redact_path_field(path: str) -> str:
     ) + lines
 
 
+def redact_keeping_technology_names(text: str, redact: Callable[[str], str]) -> str:
+    """``redact(text)`` for a report, with names such as ``AudioMixer_Win32.cpp`` judged without their technology word.
+
+    Applies to the segments of a path to a known kind of file. A segment whose rest is made of words goes through
+    ``redact`` as a plain name without digits, so every rule about its surroundings still applies: when the plain name
+    is hidden, so is the real one. A long segment whose rest is not made of words goes through as a random one and is
+    hidden, technology word or not.
+    ``redact_prose_secrets`` itself does not do this, because its output is part of model requests.
+    """
+    base = "report_file_name"
+    while base in text:
+        base += "_x"
+    shown: dict[str, str] = {}
+    plain_names: dict[str, str] = {}
+
+    def plain_name(segment: str) -> str:
+        stem, suffix = split_known_suffix(segment)
+        if _PATH_SEGMENT.fullmatch(segment) is None or _KNOWN_SECRET_TOKEN.search(segment):
+            return segment
+        words = technology_name(stem)
+        if words is None or (not words and len(stem) < _LONG_TECHNOLOGY_NAME):
+            return segment
+        if segment not in plain_names:
+            found = _SECRET_KEY_TERM.search(stem)
+            term = found.group(0) if found else ""
+            if words:
+                index = "".join(chr(ord("a") + int(digit)) for digit in str(len(plain_names)))
+                plain = "_".join((base, index, term or "part", "end"))
+            else:
+                plain = (term + "x7Q" * len(stem))[:len(stem)]
+            plain_names[segment] = plain + suffix
+            shown[plain] = stem if words else placeholder(len(stem))
+        return plain_names[segment]
+
+    def run(match: re.Match[str]) -> str:
+        path = match.group(0).rstrip(".")
+        pieces = _PATH_SEPARATORS.split(path)
+        if not split_known_suffix(pieces[-1])[1]:
+            return match.group(0)
+        if len(pieces) == 1 and presented_as_credential(text, match.start(), match.start() + len(path)):
+            return match.group(0)
+        return "".join(
+            piece if index % 2 or not piece else plain_name(piece) for index, piece in enumerate(pieces)
+        ) + match.group(0)[len(path):]
+
+    redacted = redact(_PATH_RUN.sub(run, text))
+    for plain in sorted(shown, key=len, reverse=True):
+        redacted = redacted.replace(plain, shown[plain])
+    return redacted
+
+
 def redact_message(text: str | None, *, bound: int = 240) -> str | None:
     """A scanner or audit message with any credential literal removed; bounded."""
     if text is None:
@@ -1204,6 +1262,7 @@ __all__ = [
     "assignments_safe_prose_token",
     "placeholder",
     "redact_code_secrets",
+    "redact_keeping_technology_names",
     "redact_message",
     "redact_path_field",
     "redact_prose_secrets",

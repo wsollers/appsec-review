@@ -56,7 +56,12 @@ from appsec_review.reporting.model import (
 )
 from appsec_review.reporting.tokens import BoxKind
 from appsec_review.review.models import IntegrityError
-from appsec_review.review.secret_redaction import redact_code_secrets, redact_path_field, redact_prose_secrets
+from appsec_review.review.secret_redaction import (
+    redact_code_secrets,
+    redact_keeping_technology_names,
+    redact_path_field,
+    redact_prose_secrets,
+)
 from appsec_review.storage import atomic_bytes
 
 RENDERER_ID = "appsec-review-detailed-finding-report/1"
@@ -137,9 +142,9 @@ def sanitize_report_text(value: Any, *, code: bool = False, single_line: bool = 
         return f"__OWASP_GAP_TOK_{idx}__"
 
     text = _OWASP_GAP_RE.sub(_stash_gap, text)
-    if code:
-        text = redact_code_secrets(text)
-    text = redact_prose_secrets(text)
+    text = redact_keeping_technology_names(
+        text, lambda plain: redact_prose_secrets(redact_code_secrets(plain) if code else plain)
+    )
     for idx, tok in enumerate(saved_gaps):
         text = text.replace(f"__OWASP_GAP_TOK_{idx}__", tok)
     text = _REDACT_MARKER_RE.sub("[REDACTED]", text)
@@ -164,7 +169,7 @@ def sanitize_report_path(value: Any, *, max_len: int = 512) -> str:
     text = "" if value is None else str(value).strip()
     if len(text) > max_len or _PATH_VALUE_RE.fullmatch(text) is None:
         return sanitize_report_text(value, code=True, max_len=max_len)
-    return _REDACT_MARKER_RE.sub("[REDACTED]", redact_path_field(text))
+    return _REDACT_MARKER_RE.sub("[REDACTED]", redact_keeping_technology_names(text, redact_path_field))
 
 
 def assert_no_redaction_markers(text: str, *, artifact_name: str) -> None:
