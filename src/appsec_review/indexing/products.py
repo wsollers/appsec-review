@@ -1484,8 +1484,9 @@ def _control_resolver(run_root: Path, snapshot: str, publication: Mapping[str, A
 
     upstream = publication["accepted_upstream_manifest"]
     path = safe_path(run_root, upstream["path"])
+    from appsec_review.config.timeouts import retrieval_limits
     core = RetrievalCore(run_root.parent, run_root.name, manifest_path=path,
-                         manifest_sha256=upstream["sha256"])
+                         manifest_sha256=upstream["sha256"], limits=retrieval_limits(None))
     if core.manifest["target_snapshot"] != snapshot:
         core.close()
         raise ValueError("OWASP publication concerns a different target snapshot")

@@ -16,6 +16,7 @@ import time
 from typing import Any
 from uuid import uuid4
 
+from appsec_review.config.timeouts import retrieval_limits
 from appsec_review.config.owasp import AssessmentMode, parse_resolved_settings as parse_settings
 from appsec_review.applicability import resolved_configuration_identity
 from appsec_review.inference import Infer
@@ -102,6 +103,10 @@ from appsec_review.owasp_workbench.assessment import (
     run_batch,
 )
 from appsec_review.owasp_workbench.build_files import name_uncompiled_citations
+from appsec_review.owasp_workbench.containment import (
+    EARLY_STOP_MINIMUM, FailureTally, containable_failure, error_text, failed_batch, require_mostly_assessed,
+    unreviewed_batch,
+)
 from appsec_review.owasp_workbench.engine import (
     DEFAULT_MAX_WORKERS,
     MAX_OPEN_BATCHES,
@@ -581,7 +586,8 @@ def _core(unit: UnitContext) -> tuple[RetrievalCore, Path]:
     safe_path(unit.job.run_root, Path(unit.job.input_manifest_path).relative_to(unit.job.run_root).as_posix())
     path, sha256 = resolve_context_manifest(unit.job)
     return RetrievalCore(unit.job.run_root.parent, unit.job.run_id, manifest_path=path,
-                         manifest_sha256=sha256, selection=SOURCE_SELECTION), path
+                         manifest_sha256=sha256, selection=SOURCE_SELECTION,
+                         limits=retrieval_limits(unit.job)), path
 
 
 def _resolver(unit: UnitContext) -> EvidenceResolver:
@@ -916,6 +922,7 @@ class _EarlyReviews:
         self._own_parts: CapacityExecutor | None = None
         self._resolver: Any = None
         self._stopped = threading.Event()
+        self._stop_error: Exception | None = None
 
     def open(self, resolver: Any, part_pool: CapacityExecutor | None, *, limit: int | None) -> None:
         if part_pool is None:
@@ -973,14 +980,21 @@ class _EarlyReviews:
                 "batch_id": batch["batch_id"], "launched": True, "result": reviewed})
         except Exception as error:
             if is_fail_closed_exception(error):
+                self._stop_error = self._stop_error or error
                 raise
             PipelineLog(self._unit.job.run_root).write(
                 "OWASP_EARLY_REVIEW_LEFT_TO_VERIFICATION", run_id=self._unit.job.run_id,
                 job_id="job_owasp_control_assessment", attempt_id=self._unit.job.attempt_id,
                 step_id="validation", task_id="independent_review",
-                details={"batch_id": batch["batch_id"], "error_class": type(error).__name__})
+                details={"batch_id": batch["batch_id"], "error_class": type(error).__name__,
+                         "error": error_text(error)})
         finally:
             self._release(pos)
+
+    def check(self) -> None:
+        """Raise a started review's failure that must stop the job, without waiting for the others."""
+        if self._stop_error is not None:
+            raise self._stop_error
 
     def finish(self) -> None:
         """Wait for the started reviews; only a failure that must stop the review is raised."""
@@ -1013,6 +1027,25 @@ def _independent_review(unit: UnitContext, *, batch: Mapping[str, Any], packages
         resolver=resolver, infer=infer, worker_result=validated["worker"],
         validation_retrieval=validated["metrics"].get("retrieval"), part_pool=part_pool,
         attempt_id=unit.job.attempt_id, unit_id=unit_id)
+
+
+def _log_contained(unit: UnitContext, *, step_id: str, batch_id: str, error: Exception) -> None:
+    PipelineLog(unit.job.run_root).write(
+        "OWASP_BATCH_FAILED", run_id=unit.job.run_id, job_id="job_owasp_control_assessment",
+        attempt_id=unit.job.attempt_id, step_id=step_id, task_id="contained_failure",
+        details={"batch_id": batch_id, "error_class": type(error).__name__, "error": error_text(error)})
+
+
+def _contained_review(unit: UnitContext, *, batch: Mapping[str, Any], validated: Mapping[str, Any],
+                      **arguments: Any) -> dict[str, Any]:
+    """The independent review; one that fails on its own leaves the first pass unreviewed, by name."""
+    try:
+        return _independent_review(unit, batch=batch, validated=validated, **arguments)
+    except Exception as error:
+        if not containable_failure(error):
+            raise
+        _log_contained(unit, step_id="verification", batch_id=batch["batch_id"], error=error)
+        return unreviewed_batch(validated, error)
 
 
 def batch_lpt_priority(
@@ -1653,6 +1686,13 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             part_pool=part_pool,
                             attempt_id=unit.job.attempt_id, unit_id=_uid))
                         if typed.mode is AssessmentMode.ASSESSMENT else None)
+                except Exception as error:
+                    if typed.mode is not AssessmentMode.ASSESSMENT or not containable_failure(error):
+                        raise
+                    _log_contained(unit, step_id="validation", batch_id=batch["batch_id"], error=error)
+                    result = failed_batch(assess_batch(
+                        batch, packages_by_batch[batch["batch_id"]], fail=True,
+                        assessment_mode=typed.mode.value), error)
                 finally:
                     _close_resolver_thread_pool(batch_resolver)
                 if ready and not is_admitted:
@@ -1669,6 +1709,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 reviews: "_EarlyReviews | None" = None,
             ) -> dict[int, dict[str, Any]]:
                 limit = _retry_limit(call_limit)
+                tally = FailureTally()
                 outcomes: dict[int, dict[str, Any]] = {}
                 remaining_positions: list[int] = []
                 for pos in positions:
@@ -1698,6 +1739,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                         reviews.open(base_resolver, shared_part_pool, limit=limit)
 
                     def _process_one(pos: int) -> dict[str, Any] | None:
+                        if reviews is not None:
+                            reviews.check()
                         if batches_dir is not None:
                             existing = _read_spool_record(
                                 batches_dir / f"batch_{pos:06d}.json", key_sha=key_sha,
@@ -1719,6 +1762,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                 _atomic_spool_json(batches_dir / f"batch_{pos:06d}.json", record)
                             if review:
                                 reviews.start(pos, record)
+                            tally.add(record["result"])
+                            tally.check(minimum=EARLY_STOP_MINIMUM)
                             return record
                         finally:
                             if claim_path is not None:
@@ -2008,7 +2053,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     bid = batch["batch_id"]
                     batch_resolver = _clone_resolver(base_resolver)
                     try:
-                        return _independent_review(
+                        return _contained_review(
                             unit, batch=batches_by_id[bid], packages=packages_by_batch[bid], validated=batch,
                             settings=settings, typed=typed, resolver=batch_resolver, infer=transport(),
                             part_pool=review_part_pool, unit_id=unit.unit_id)
@@ -2172,7 +2217,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     batch_res = _clone_resolver(base_res)
                     canonical_cell = CELLS[pos % len(CELLS)]
                     try:
-                        reviewed = _independent_review(
+                        reviewed = _contained_review(
                             unit, batch=batches_by_id[bid], packages=packages_by_batch[bid], validated=val_b,
                             settings=settings, typed=typed, resolver=batch_res, infer=transport(),
                             part_pool=part_pool, unit_id=f"verification.{canonical_cell}")
@@ -2570,6 +2615,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 "invocation_guidance": invocation_guidance}
 
     def publish(unit: UnitContext) -> Mapping[str, Any]:
+        require_mostly_assessed(unit.output("verification.independent_review").get("batch_results", []))
         joined = unit.output("join.deterministic_join")["joined"]
         validation = {cell: unit.output(f"validation.{cell}")["failed_batch_count"] for cell in CELLS}
         value = {"schema": SCHEMA, "selection": unit.output("standards_selection.select_profiles")["selection"],

@@ -9,13 +9,15 @@ from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import re
+import sqlite3
 import sys
 import threading
+import time
 from typing import Any, Collection, Iterator, Mapping, Sequence
 
 from appsec_review.config.owasp import OwaspSettings
 from appsec_review.jobs.project_sources import ProjectListing, project_listing
-from appsec_review.retrieval.core import RetrievalCore, retrieval_caller
+from appsec_review.retrieval.core import RetrievalCore, RetrievalGap, retrieval_caller
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity, normalize_relative_path
 from appsec_review.retrieval.source_resolution import read_source_bytes
 from appsec_review.retrieval.source_text import decode_source_text
@@ -32,6 +34,18 @@ from .subject_selection import (
     LANGUAGE_LABELS, SELECTION_RULE, SourceSubject, max_excerpt_chars, parse_gaps, parse_subjects, select_subjects,
     subject_language,
 )
+
+
+# Pauses before a lookup that was interrupted or failed is asked again.
+LOOKUP_RETRY_PAUSES = (0.2, 1.0)
+
+
+class EvidenceLookupError(ValueError):
+    """An evidence lookup did not complete after its retries; nothing is known about the record."""
+
+
+class _LookupInterrupted(Exception):
+    """The index answered that it ran out of time or failed; the answer is not a real truncation."""
 
 
 UPSTREAM_JOBS: tuple[str, ...] = (
@@ -337,6 +351,17 @@ class EvidenceResolver:
 
     @retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_evidence", if_unset=True)
     def _entity(self, identity: str) -> Mapping[str, Any]:
+        for pause in (*LOOKUP_RETRY_PAUSES, None):
+            try:
+                return self._entity_once(identity)
+            except (sqlite3.OperationalError, RetrievalGap, _LookupInterrupted) as error:
+                if pause is None:
+                    raise EvidenceLookupError(
+                        f"citation lookup did not complete: {type(error).__name__}: {error}") from error
+                time.sleep(pause)
+        raise AssertionError("unreachable")
+
+    def _entity_once(self, identity: str) -> Mapping[str, Any]:
         cached = self._entity_cache.get(identity)
         if cached is not None:
             value, shards = cached
@@ -360,6 +385,9 @@ class EvidenceResolver:
                                     limit=min(self.core.limits.max_results, max(1, len(self.scope.shards))),
                                     cursor=cursor)
                 if result["truncated"]:
+                    if result.get("status") in {"timeout", "error"}:
+                        raise _LookupInterrupted("; ".join(map(str, result.get("coverage_gaps", ())))
+                                                 or str(result["status"]))
                     raise ValueError("citation lookup was truncated")
                 for item in result["results"]:
                     shard = self.shards.get((item["index"], item["shard_id"]))
