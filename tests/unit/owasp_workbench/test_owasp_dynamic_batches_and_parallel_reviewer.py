@@ -247,7 +247,7 @@ def _prepare_batches_and_context(
     reviewer_key = settings["reviewer_profile"]
     settings["models"] = {
         **dict(settings["models"]),
-        reviewer_key: {**dict(settings["models"][reviewer_key]), "provider": "openai-compatible", "enabled": True, "retries": 0, "timeout_seconds": 10},
+        reviewer_key: {**dict(settings["models"][reviewer_key]), "provider": "openai-compatible", "model": "claude-sonnet-5-5", "enabled": True, "retries": 0, "timeout_seconds": 10},
     }
     job_cfg = replace(base_job_cfg, settings=settings)
 

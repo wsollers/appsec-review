@@ -176,7 +176,7 @@ def test_byte_budget_reads_highest_review_priority_first_and_counts_the_rest(acc
 
 def test_one_index_location_past_the_end_of_its_source_is_omitted_and_counted(accepted, settings):
     boundary = accepted({"app.py": SQL}, hints=(("app.py", 1, 2),))
-    hint = deepcopy(next(row for row in boundary.rows if row["kind"] == "symbol"))
+    hint = deepcopy(next(row for row in boundary.rows if row["kind"] == "sink_site"))
     hint["identity"], hint["location"]["end_line"] = "past-the-end", 99
     boundary.rows.append(hint)
     items, gaps = evidence.component_evidence(boundary.resolver, "api", boundary.files, settings)

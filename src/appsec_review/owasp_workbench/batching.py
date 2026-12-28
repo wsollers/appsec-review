@@ -188,7 +188,7 @@ def _apply(view: dict[str, Any], tier: str) -> dict[str, Any] | None:
 
 
 def trim(view: Mapping[str, Any], *, estimate: Callable[[Mapping[str, Any]], int], budget: int,
-         before: int) -> tuple[dict[str, Any], list[str], int]:
+         before: int, tiers: Sequence[str] = TRIM_TIERS) -> tuple[dict[str, Any], list[str], int]:
     """Trim a one-row view tier by tier until the request fits; the view, the tiers applied, the estimate."""
     trimmed = {**view, "evidence": dict(view["evidence"]),
                "components": {key: dict(value) for key, value in view["components"].items()},
@@ -196,7 +196,7 @@ def trim(view: Mapping[str, Any], *, estimate: Callable[[Mapping[str, Any]], int
     applied: list[str] = []
     notes: dict[str, Any] = {}
     size = before
-    for tier in TRIM_TIERS:
+    for tier in tiers:
         note = _apply(trimmed, tier)
         if note is None:
             continue

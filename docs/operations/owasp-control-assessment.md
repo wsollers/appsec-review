@@ -67,7 +67,8 @@ The handoff's `gaps` are missing coverage (catalog and result gaps); the method 
 under `limitations`; `coverage_disposition` is `partial` while any row is unresolved and
 `complete` otherwise. `selection.json` records a `reasons` list per family.
 Unit control outputs use `ProducerStatus` and strict `appsec-review/producer-gap/1` records,
-including the publication receipt's complete gap list. Domain rows and the workbench result
+including the publication receipt's complete gap list. Each record names its component and controls in
+`scope_id` and is written once; a pending review is a gap only if the review never answered. Domain rows and the workbench result
 artifact retain their descriptive gap text; those payloads are not additional control records.
 
 Direct CLI `start`, `resume` and `plan-resume` also select security tagging and OWASP after
@@ -136,6 +137,13 @@ gap, not a conclusion. Inspect `parts[].stage_receipt` on a completed or reused 
 part for the ordered `stage_products` and final proposal; a failed staged dispatch
 retains its completed products on the part. Neither a plan nor an intermediate outcome
 is a verified control result.
+
+Reads are fitted to the model's input limit. If a turn asks for more than fits, the answers are shortened to whole
+lines or left out, and the model is told which. In the direct flow it can ask again; the staged flow has one read
+batch. Source that was asked for and never delivered is a limitation on the affected obligations, and
+`parts[].unread_sources` counts it. In `pipeline.jsonl`, such an `OWASP_RETRIEVAL_COMPLETED` event has
+`returned` (`shortened` or `not_returned`) and, for a shortened read, `returned_lines`. If you see many of these,
+use a model with a larger `max_input_tokens`, or lower `max_source_lines`.
 
 For comparison, set `review_flow = "direct"` in the OWASP settings of the base config or
 a selected model profile. This uses the prior retrieve/final loop for **both** roles.
@@ -283,7 +291,8 @@ of a missing control. Dissent, assumptions, evidence requests and limitations mu
 High/Critical or ship-blocking hypotheses are still provisional.
 
 Review data indexing projects results into PRECOMPUTED `control_evidence`; eligible adverse
-hypotheses become provisional `owasp_control` leads and enter lead/hunt packages. Original refs,
+hypotheses, and failed obligations without one, become provisional `owasp_control` leads and enter
+lead/hunt packages; each lead shows whether an independent review confirmed it. Original refs,
 scope, independent counterevidence and authority links remain intact. Every PRECOMPUTED
 interpretation is indirect for every final predicate; red/blue/verifier roles must retrieve original
 evidence and establish their own predicates. They do not inherit an OWASP verdict as direct proof.

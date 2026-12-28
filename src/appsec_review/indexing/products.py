@@ -1495,7 +1495,9 @@ def _control_resolver(run_root: Path, snapshot: str, publication: Mapping[str, A
 def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any],
                         reference: Mapping[str, Any], resolver: Any) -> dict[str, Any]:
     """Re-resolve the original references, including the independent review and counterevidence."""
-    from appsec_review.owasp_workbench.engine import control_evidence_references, verified_control_gap_candidate
+    from appsec_review.owasp_workbench.engine import (
+        CONTROL_CWE_IDS, control_evidence_references, verified_control_gap_candidate,
+    )
     from appsec_review.owasp_workbench.evidence import redact
 
     _DIAGNOSTIC_TOKEN_SPAN = re.compile(
@@ -1615,9 +1617,7 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
         "limitations": clean(record.get("limitations") or []), "gaps": gaps,
         "message": "; ".join(item["mechanism"] for item in anchored)[:1024],
         "interpretation": "analyst-assessed context, never direct vulnerability or component-safety proof",
-        "rule_cwe": {"V1.2.4": ["CWE-89"], "V6.2.1": ["CWE-521"],
-                     "V8.2.1": ["CWE-862"], "V8.3.1": ["CWE-862"]}.get(
-                         str(record.get("control_identity", "")).split(":")[-1], []),
+        "rule_cwe": list(CONTROL_CWE_IDS.get(str(record.get("control_identity", "")).split(":")[-1], ())),
         "evidence_truncated": 0, "unresolved_evidence": unresolved,
         "assessment_bounds": dict(publication.get("assessment_bounds") or {}),
         "accepted_upstream_manifest": dict(publication.get("accepted_upstream_manifest") or {}),

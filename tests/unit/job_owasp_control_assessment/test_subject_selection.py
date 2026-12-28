@@ -376,9 +376,10 @@ def test_c_subject_bounds_and_scanner_gaps_are_named(accepted, settings):
 def test_c_subject_cap_and_index_hints_order_functions(accepted, settings):
     source = C_SERVER + "\nint other(const char *a) {\n  return system(a);\n}\n"
     boundary = accepted({"src/request.c": source}, languages=C_FILES, hints=(("src/request.c", 31, 33),))
-    [item], gaps = select(boundary, replace(settings, max_evidence_per_component=1))
-    assert item["source_subject"]["name"] == "other"
-    assert any("2 complete recognized subjects omitted" in gap for gap in gaps)
+    items, gaps = select(boundary, replace(settings, max_evidence_per_component=2))
+    # The rarest kind has the first place; among the functions that run commands the hinted one is taken.
+    assert {item["source_subject"]["name"] for item in items} == {"serve_file", "other"}
+    assert any("1 complete recognized subjects omitted" in gap for gap in gaps)
 
 
 CPP_SQL = (

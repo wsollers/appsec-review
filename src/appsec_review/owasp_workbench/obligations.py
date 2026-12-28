@@ -522,11 +522,13 @@ def subjects(rule: Procedure, evidence: Mapping[str, Any]) -> list[str]:
 
 def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
                 evidence: Sequence[Mapping[str, Any]], *, max_subjects: int,
-                languages: Sequence[str] | None = None) -> list[dict[str, Any]]:
+                languages: Sequence[str] | None = None,
+                omitted_by_kind: Mapping[str, int] | None = None) -> list[dict[str, Any]]:
     """One question per recognised subject, plus one gap for what the evidence leaves open.
 
     Each source is read by the procedure of its own language. ``languages`` are those of the component: the gap
-    names each of them that has a procedure but no subject.
+    names each of them that has a procedure but no subject. ``omitted_by_kind`` says, for each recogniser, how many
+    matching functions the evidence selection found and left out; they count as omitted subjects of this row.
     """
     if type(max_subjects) is not int or max_subjects < 1:
         raise ValueError("max_subjects must be a positive integer")
@@ -624,6 +626,11 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
     omitted = [value for value in ordered if value[0]["subject_id"] not in kept]
     if omitted:
         gaps.append(f"{len(omitted)} subjects omitted by max_subjects_per_control")
+    left_out = sum(int((omitted_by_kind or {}).get(kind, 0)) for kind in {item.recognizer for item in rules})
+    if left_out:
+        noun = "function was" if left_out == 1 else "functions were"
+        gaps.append(f"{left_out} matching {noun} found in the component but omitted by the evidence cap or "
+                    "source limits")
     if not ordered:
         gaps.append("no resolving subject/evidence for this bounded procedure")
     elif len(rules) > 1:
@@ -632,8 +639,8 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
                     for language in sorted((read | set(languages or ())) & set(by_language) - found))
     if gaps:
         obligations.append(unresolved("coverage", "; ".join(sorted(set(gaps))),
-                                      omitted_subject_count=len(omitted),
+                                      omitted_subject_count=len(omitted) + left_out,
                                       omitted_subject_ids=[site["subject_id"]
                                                            for site, _ in omitted[:max_subjects]],
-                                      omitted_ids_truncated=len(omitted) > max_subjects))
+                                      omitted_ids_truncated=len(omitted) > max_subjects or bool(left_out)))
     return obligations

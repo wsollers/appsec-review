@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter, deque
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from contextvars import copy_context
 import copy
@@ -31,7 +31,8 @@ from appsec_review.runtime.oom_guard import is_fail_closed_exception
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.atomic import timed_fsync
 from appsec_review.owasp_workbench import (
-    assess_batch, build_applicability, build_finding_packages, classify_components,
+    assess_batch, build_applicability, build_finding_packages, classification_gaps,
+    classify_components,
     control_records, deterministic_join, fingerprint_inputs, load_catalogs,
     partition_work, publish_manifest, publish_shard, select_profiles,
     standards_manifest, target_class_ledger, verify_results,
@@ -92,6 +93,7 @@ import sqlite3
 from appsec_review.owasp_workbench.assessment import (
     DYNAMIC_POOL_MAX_WORKERS,
     MAX_PART_WORKERS,
+    gaps_before_review,
     prepare_guidance,
     run_batch,
 )
@@ -585,14 +587,90 @@ def _resolver(unit: UnitContext) -> EvidenceResolver:
 def _characterization_gaps(unit: UnitContext) -> list[str]:
     return sorted({
         *(gap["reason"] for gap in unit.output("characterization.load_inputs").get("gaps", ())),
-        *(gap for component in unit.output("characterization.classify_components")["classifications"]
-          for gap in component.get("gaps", ())),
+        *classification_gaps(unit.output("characterization.classify_components")["classifications"]),
     })
 
 
-def _control_gaps(unit: UnitContext, reasons) -> list[dict[str, Any]]:
-    return [producer_gap(GapCode.PRODUCER_REPORTED_GAP, reason, unit_id=unit.unit_id)
-            for reason in sorted(set(reasons))]
+_MAX_SCOPE_NAMES = 8
+
+
+def _bounded_names(names: Iterable[str], separator: str = ", ") -> str:
+    values = sorted(names)
+    more = len(values) - _MAX_SCOPE_NAMES
+    return separator.join([*values[:_MAX_SCOPE_NAMES], *([f"{more} more"] if more > 0 else [])])
+
+
+def _scope_id(places: Iterable[tuple[str, str]]) -> str | None:
+    """Name the components, and where one is known the controls, that a gap concerns."""
+    by_component: dict[str, set[str]] = {}
+    for component, control in places:
+        by_component.setdefault(component, set()).add(control)
+    return _bounded_names((
+        f"component {component}" + (
+            f", control{'s' if len(controls) > 1 else ''} {_bounded_names(controls)}" if "" not in controls else "")
+        for component, controls in by_component.items()), "; ") or None
+
+
+def _control_name(row: Mapping[str, Any]) -> str:
+    return str(row["control_identity"]).rsplit(":", 1)[-1]
+
+
+def _package_places(packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]]) -> dict[str, tuple[str, str]]:
+    return {package["row_id"]: (str(package["component"]["component_id"]),
+                                str(package["control"].get("id") or package["control"].get("identity") or ""
+                                    ).rsplit(":", 1)[-1])
+            for packages in packages_by_batch.values() for package in packages
+            if package.get("component") and package.get("control")}
+
+
+def _row_places(rows: Iterable[Mapping[str, Any]]) -> dict[str, tuple[str, str]]:
+    return {row["row_id"]: (str(row["component_id"]), _control_name(row)) for row in rows}
+
+
+def _gap_records(unit: UnitContext, rows_by_reason: Mapping[str, set[tuple[str, str]]]) -> list[dict[str, Any]]:
+    return [producer_gap(GapCode.PRODUCER_REPORTED_GAP, reason, unit_id=unit.unit_id, scope_id=_scope_id(places))
+            for reason, places in sorted(rows_by_reason.items())]
+
+
+def _component_gaps(unit: UnitContext, reasons: Iterable[str], component_ids: Iterable[str],
+                    ) -> list[dict[str, Any]]:
+    """Gaps found before any control was assessed; most start with the component they concern."""
+    known = set(component_ids)
+    return _gap_records(unit, {
+        reason: {(component, "")} if (component := reason.split(":", 1)[0]) in known else set()
+        for reason in set(reasons)})
+
+
+def _row_gaps(unit: UnitContext, rows: Iterable[Mapping[str, Any]], places: Mapping[str, tuple[str, str]],
+              earlier: Iterable[tuple[Iterable[Mapping[str, Any]], Iterable[Mapping[str, Any]]]] = (),
+              ) -> list[dict[str, Any]]:
+    """One record per reason, naming the components and controls of its rows.
+
+    ``earlier`` holds the rows and gap records of the units before this one. A gap that still holds keeps
+    its record, so the gap list states it once however many units pass it on; only new gaps get a record.
+    """
+    def pairs(items: Iterable[Mapping[str, Any]]) -> set[tuple[str, str]]:
+        return {(gap, row["row_id"]) for row in items for gap in row.get("gaps", ())}
+
+    now = pairs(rows)
+    holding = {reason for reason, _ in now}
+    carried: list[Mapping[str, Any]] = []
+    stated: set[tuple[str, str]] = set()
+    for earlier_rows, records in earlier:
+        before = pairs(earlier_rows)
+        reasons = {reason for reason, _ in before}
+        recorded = {record["reason"] for record in records}
+        carried.extend(record for record in records
+                       if record["reason"] in holding or record["reason"] not in reasons)
+        stated |= {pair for pair in before if pair[0] in recorded}
+    new: dict[str, set[tuple[str, str]]] = {}
+    for reason, row_id in now - stated:
+        new.setdefault(reason, set()).update([places[row_id]] if row_id in places else ())
+    return _distinct_gaps([*carried, *_gap_records(unit, new)])
+
+
+def _distinct_gaps(records: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    return [dict(record) for record in {record["gap_id"]: record for record in records}.values()]
 
 
 def _status(gapped: bool) -> ProducerStatus:
@@ -1410,7 +1488,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
     def ingest(unit: UnitContext) -> Mapping[str, Any]:
         manifest = standards_manifest(_catalogs(unit))
         return {"manifest": manifest, "artifact": _artifact(unit, "standards-manifest.json", manifest),
-                "gaps": _control_gaps(unit, manifest["gaps"]),
+                "gaps": _component_gaps(unit, manifest["gaps"], ()),
                 "terminal_status": _status(bool(manifest["gaps"]))}
 
     def select(unit: UnitContext) -> Mapping[str, Any]:
@@ -1423,7 +1501,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         value = _fixture_or_accepted_inputs(unit)
         gaps = list(value.get("gaps", ()))
         return {**value, "component_count": len(value["components"]),
-                "evidence_count": len(value["evidence"]), "gaps": _control_gaps(unit, gaps),
+                "evidence_count": len(value["evidence"]),
+                "gaps": _component_gaps(unit, gaps, (item["component_id"] for item in value["components"])),
                 "terminal_status": _status(bool(gaps))}
 
     def classify(unit: UnitContext) -> Mapping[str, Any]:
@@ -1436,7 +1515,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "schema": "appsec-review/component-classification-set/2", "components": values})
         return {"classifications": values, "artifact": artifact,
                 "target_classes": {value["component_id"]: value["target_classes"] for value in values},
-                "gaps": _control_gaps(unit, (gap for value in values for gap in value["gaps"])),
+                "gaps": _component_gaps(unit, classification_gaps(values), (item["component_id"] for item in values)),
                 "gap_count": sum(len(value["gaps"]) for value in values)}
 
     def applicability(unit: UnitContext) -> Mapping[str, Any]:
@@ -1872,10 +1951,12 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     details=_worker_completed_details(batch["batch_id"], result),
                 )
             failed = sum(result["terminal_state"] == "failed" for result in results)
-            gapped = failed or any(row.get("gaps") for result in results for row in result["results"])
+            # The review runs next; what it will answer is not a gap yet.
+            rows = [{**row, "gaps": gaps_before_review(row)} for result in results for row in result["results"]]
+            gapped = failed or any(row["gaps"] for row in rows)
             return {"cell": cell_id, "batch_results": results, "assigned_batch_count": len(assigned),
-                    "gaps": _control_gaps(unit, (gap for result in results for row in result["results"]
-                                                for gap in row.get("gaps", ()))),
+                    "gaps": _row_gaps(unit, rows, _package_places(
+                        unit.output("batching.build_packages")["packages"])),
                     "failed_batch_count": failed, "terminal_status":
                     _status(bool(gapped))}
         return cell
@@ -2313,16 +2394,17 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     own_val_batches,
                     worker_cap=cell_verify_cap,
                 )
-            cell_gap_reasons = [
-                gap for result in cell_verified for gap in result.get("gaps", ())
-            ]
+            cell_gaps = _row_gaps(
+                unit, cell_verified, _package_places(unit.output("batching.build_packages")["packages"]),
+                [([{**row, "gaps": gaps_before_review(row)} for batch in own_val_batches for row in batch["results"]],
+                  unit.output(f"validation.{cell_id}").get("gaps", ()))])
             return {
                 "cell": cell_id,
                 "verified_results": cell_verified,
                 "batch_results": reviewed_batches,
                 "assigned_batch_count": len(own_val_batches),
-                "gaps": _control_gaps(unit, cell_gap_reasons),
-                "terminal_status": _status(bool(cell_gap_reasons)),
+                "gaps": cell_gaps,
+                "terminal_status": _status(bool(cell_gaps)),
             }
         return verify_cell
 
@@ -2334,7 +2416,6 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             except KeyError:
                 cell_outputs = []
                 break
-        extra_gap_reasons: list[str] = []
         if cell_outputs:
             reviewed_batches = sorted(
                 (batch for cell_out in cell_outputs for batch in cell_out.get("batch_results", ())),
@@ -2350,11 +2431,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     key=lambda item: item["row_id"],
                 )
             )
-            for cell_out in cell_outputs:
-                for gap in cell_out.get("gaps", ()):
-                    reason = gap.get("reason") if isinstance(gap, Mapping) else str(gap)
-                    if isinstance(reason, str) and reason:
-                        extra_gap_reasons.append(reason)
+            gaps = _row_gaps(unit, verified, {}, [
+                (cell_out.get("verified_results", ()), cell_out.get("gaps", ())) for cell_out in cell_outputs])
         else:
             batches = [batch for cell in CELLS for batch in unit.output(f"validation.{cell}")["batch_results"]]
             verify_cap = REDUCED_VERIFY_MAX_WORKERS if _reduced_concurrency() else None
@@ -2367,10 +2445,10 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 reviewed_batches,
                 key=lambda item: str(item.get("batch_id") or ""),
             )
+            gaps = _row_gaps(unit, verified, _package_places(
+                unit.output("batching.build_packages").get("packages", {})))
         row_gap_reasons = [gap for result in verified for gap in result.get("gaps", ())]
-        cell_only_gaps = set(extra_gap_reasons) - set(row_gap_reasons)
-        gap_count = sum(len(value.get("gaps", ())) for value in verified) + len(cell_only_gaps)
-        all_gap_reasons = [*row_gap_reasons, *sorted(cell_only_gaps)]
+        gap_count = len(row_gap_reasons) + len({gap["reason"] for gap in gaps} - set(row_gap_reasons))
         states = [observation.get("state") for value in verified
                   for observation in value.get("observations", ())]
         PipelineLog(unit.job.run_root).write("OWASP_VERIFICATION_COMPLETED",
@@ -2384,20 +2462,25 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         value = {"schema": "appsec-review/verified-control-results/1", "results": verified}
         return {"verified_results": verified, "artifact": _artifact(unit, "verified-results.json", value),
                 "batch_results": reviewed_batches,
-                "gaps": _control_gaps(unit, all_gap_reasons),
+                "gaps": gaps,
                 "gap_count": gap_count, "terminal_status": _status(bool(gap_count))}
 
     def join(unit: UnitContext) -> Mapping[str, Any]:
+        review = unit.output("verification.independent_review")
         joined = deterministic_join(
             unit.output("applicability.build_matrix")["rows"],
-            name_uncompiled_citations(unit.output("verification.independent_review")["verified_results"],
+            name_uncompiled_citations(review["verified_results"],
                                       unit.output("characterization.load_inputs").get("evidence", ())))
         gaps = _characterization_gaps(unit)
         gapped = bool(gaps) or any(item["gaps"] for item in joined["results"])
         disposition = coverage_disposition(joined["results"], gaps=gapped)
         return {"joined": joined, "artifact": _artifact(unit, "control-results.json", joined),
                 "result_count": len(joined["results"]),
-                "gaps": _control_gaps(unit, [*gaps, *(gap for row in joined["results"] for gap in row["gaps"])]),
+                "gaps": _distinct_gaps([
+                    *unit.output("characterization.load_inputs").get("gaps", ()),
+                    *unit.output("characterization.classify_components").get("gaps", ()),
+                    *_row_gaps(unit, joined["results"], _row_places(joined["results"]), [
+                        (review["verified_results"], review.get("gaps", ()))])]),
                 "coverage_disposition": disposition,
                 "terminal_status": _status(disposition == "partial")}
 
@@ -2543,8 +2626,16 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             application_asset("docs/schemas/owasp-workbench/owasp-control-gap.schema.json").read_text(encoding="utf-8")
         )
         Draft202012Validator(gap_schema).validate(gap_summary)
-        value["gaps"] = sorted(set([*value["gaps"], *(
-            f"{gap['row_id']}: {gap['code']}: {gap['summary']}" for gap in gap_summary["coverage_gaps"])]))
+        places = _row_places(results)
+        unindexed: dict[str, set[tuple[str, str]]] = {}
+        for gap in gap_summary["coverage_gaps"]:
+            place = places[gap["row_id"]]
+            unindexed.setdefault(f"{_scope_id([place])}: {gap['code']}: {gap['summary']}", set()).add(place)
+        value["gaps"] = sorted({*value["gaps"], *unindexed})
+        gaps = _distinct_gaps([
+            *(gap for name in ("standards_selection.ingest_catalogs", "join.deterministic_join")
+              for gap in unit.output(name).get("gaps", ()) if gap["reason"] in value["gaps"]),
+            *_gap_records(unit, unindexed)])
         disposition = coverage_disposition(results, gaps=bool(value["gaps"]), failed=any(validation.values()))
         value["coverage_disposition"] = disposition
         gap_path = unit.job.output_file(OWASP_CONTROL_GAPS, "owasp-control-gaps.json")
@@ -2573,8 +2664,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         return {"artifact": artifact, "gap_summary_artifact": gap_artifact,
                 "telemetry": gap_summary["telemetry"],
                 "index_manifest": value["index_manifest"], "accounting": value["accounting"],
-                "gaps": _control_gaps(unit, value["gaps"]),
-                "gap_count": len(value["gaps"]), "coverage_disposition": disposition, "terminal_status":
+                "gaps": gaps, "gap_count": len(gaps), "coverage_disposition": disposition, "terminal_status":
                 _status(disposition == "partial")}
 
     u = Unit
