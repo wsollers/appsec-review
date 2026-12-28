@@ -44,7 +44,7 @@ keeps the step it came from. A finding is then a lookup.
 | 1 `data` | `untrusted_input` roots with basis `data_flow`, and what gets input from any `untrusted_input` root over `input_returned` | `input_returned` | `reachable`, basis `data_flow` |
 | 2 `certain` | every `untrusted_input` root, and 1 | certain edges | `reachable`, basis `call_path` |
 | 3 `possible` | 2 | certain and possible edges | `unknown` |
-| 4 `handed_back` | callers of functions that hold input, over any number of levels | certain and possible edges | `unknown` |
+| 4 `handed_back` | callers that may run of functions that hold input, over any number of levels | certain and possible edges | `unknown` |
 | 5 `program` | every other root | certain and possible edges | `unknown` |
 | 6 `uncovered` | functions whose callers may be missing | certain and possible edges | `unknown` |
 | - | everything left | | `not_reachable`, or `unknown` if a gap applies to all functions or the build doesn't have the code |
@@ -68,6 +68,11 @@ any number of levels:
 - **Suggested** by a producer (`input_returned_possible`): possible. A field belongs here unless the flow was proved.
 - **Assumed** by the core (`input_returned_assumed`): possible. In order 4 the core assumes that each function that holds
   input hands it to every caller, and those to theirs. It can't guess field readers.
+
+Input that comes back starts nothing. A caller that no root, no gap and no code outside the program leads to never runs,
+so it never gets the input, and order 4 leaves it out. That depends only on calls: whether the input really comes back
+doesn't matter for it. Without a known start (`no_program_roots`), or with a gap that applies to all functions, every
+caller counts.
 
 Order 4 covers most of a program that reads input anywhere, so it only ever gives `unknown`. `assumed_returns` in the
 answer counts the assumptions: a path with one is a better candidate than a path with twelve.
@@ -337,6 +342,12 @@ no list has, the lists aren't the whole build and count as "no compile list" in 
 | compiled with an error, also in a library | its own row, and `callers_not_recorded` for every function that its code names. The text comes from the source, or from the archive in the database (`--source-archive`) if the file is outside it. |
 | with a type whose size the program computes, in `sizeof`, a cast or `va_arg`, such as `sizeof(int[count()])` | as after a compile error, because the database has no row for the call of `count` |
 | one of the last two, but its text is in neither | `caller_files_missing`: nothing can be ruled out |
+
+An error that is only a failed `static_assert` keeps these gaps, although the assertion itself loses no code. If the compiler
+accepted the assertion, CodeQL decided its condition differently, for example because it spells a type differently in
+`__PRETTY_FUNCTION__`. The same condition can choose a branch or a specialisation, and then the calls of the wrong one are
+recorded. Without an assertion nothing shows such a difference. CodeQL also keeps at most 1,000 errors per compiled file, so
+even a list of harmless errors doesn't show that there are no others.
 
 Code that isn't in the database can also call these, whether or not a file names them: every function with C linkage, also one
 that has a caller in the database, because that caller may be unused; and an override whose base method a library calls and

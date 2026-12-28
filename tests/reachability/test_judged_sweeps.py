@@ -32,6 +32,13 @@ def test_a_confirmed_hand_back_and_a_confirmed_call_lead_on_with_their_own_basis
     assert result(copy) == ("reachable", "model_judged", [])
 
 
+def test_a_confirmed_hand_back_doesnt_start_a_caller_that_never_runs(tmp_path):
+    store = build(tmp_path / "s", [*READ_LOOP, ("unused", "reader"), ("unused", "below")])
+    parse, unused, below = judged(store, "parse", "unused", "below", returns={"reader": True}, calls={("unused", "reader"): True})
+    assert result(parse) == ("reachable", "model_judged", [])
+    assert result(unused) == result(below) == ("not_reachable", None, [])
+
+
 def test_a_no_closes_a_step_but_the_program_still_runs_the_code(tmp_path):
     store = build(tmp_path / "s", [*READ_LOOP, ("reader", "hook", "pointer_call"), ("hook", "inner")])
     loop, inner = judged(store, "loop", "inner", returns={"reader": False}, calls={("reader", "hook"): False})

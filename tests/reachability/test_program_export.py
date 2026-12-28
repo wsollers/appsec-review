@@ -246,6 +246,18 @@ def test_a_file_that_the_database_has_only_in_part_is_a_gap_with_what_its_text_n
     assert len(tables["gaps"]) == 2
 
 
+@pytest.mark.parametrize("errors", [
+    [[0, "There was an error during this compilation"]],
+    [[0, "There was an error during this compilation"], [1, "static assertion failed"]],
+    [[0, "There was an error during this compilation"], [1, "static assertion failed"], [2, "unknown type"]],
+], ids=["only the marker", "a failed assertion", "a failed assertion and lost code"])
+def test_every_compile_error_keeps_what_the_file_names(tmp_path, errors):
+    source = {"src/main.cpp": "static_assert(ok());\nint main() { parse(0); }\n"}
+    case = Case(tmp_path, source, gaps__gaps=[["compile_error", "src/main.cpp", *error] for error in errors])
+    assert case.states("src/parse.cpp:3", "src/parse.cpp:20") == {
+        "src/parse.cpp:3": ("unknown", "callers_not_recorded"), "src/parse.cpp:20": ("not_reachable",)}
+
+
 @pytest.mark.parametrize("in_source", ["true", "false"])
 @pytest.mark.parametrize("archive", ["with the text", "without the file", ""])
 def test_a_file_with_errors_outside_the_reviewed_source_is_a_gap(tmp_path, archive, in_source):
@@ -481,7 +493,7 @@ def test_the_command_line_takes_the_operators_list(tmp_path, capsys):
 def test_the_summary_counts_the_reasons_of_every_function(tmp_path, capsys):
     keys = [f"k2|src/main.cpp:{line}:1:f{line}()" for line in range(100, 180, 10)]
     recv, handler, back, unused, program, named, below, twice = keys
-    case = Case(tmp_path, functions__functions=[*map(function, (MAIN, PARSE, PLUGIN, *keys[:-1])), function(twice, virtual=True)],
+    case = Case(tmp_path, functions__functions=[*(function(key, virtual=key in (back, twice)) for key in (MAIN, PARSE, PLUGIN, *keys))],
                 calls__calls=[call(MAIN, program), call(recv, handler, "address_taken"), call(handler, PARSE), call(back, recv),
                               call(back, "", "unresolved_virtual", text="f170"), call(named, below)],
                 gaps__gaps=[["code_without_function", "src/main.cpp", 9, named]],

@@ -25,7 +25,7 @@ ORDERS = ("not_reached", "data", "certain", "possible", "handed_back", "program"
 # Marks of a judged sweep: may hold input; and what else may lead here: a recorded gap, code outside the program, or a
 # call through an unknown pointer in code that has input.
 HOLDS, GAP, OUTSIDE, POINTED = 1, 2, 4, 8
-RULES = 3           # raise it when the same store gets another pass, so that kept passes aren't used
+RULES = 4           # raise it when the same store gets another pass, so that kept passes aren't used
 STARTS = ("main", "entry_point", "export")   # without one of these nobody knows where the program starts
 BY_NAME = ("virtual", "template")   # unresolved calls that say what they call, but not of which class
 _ADDRESS_TAKEN = frozenset(CODES[kind] for kind in (
@@ -252,6 +252,18 @@ class Graph:
         return plain.order, plain.parent
 
     @cached_property
+    def runs(self) -> bytearray:
+        """The functions that something may start: a root, a gap or code outside the program.
+
+        Input that is handed back starts nothing: a caller that isn't here never runs, so it never gets the input.
+        """
+        found = Pass(self)
+        roots = (number for number, in self.program.store.execute("SELECT DISTINCT function FROM roots"))
+        found.spread(found.start(roots, PROGRAM), PROGRAM)
+        found.cover(number for number, order in enumerate(bytes(found.order)) if order)
+        return found.order if self.starts_known and not found.anywhere else bytearray(b"\1") * self.count
+
+    @cached_property
     def _outside(self) -> bytearray:
         return self._behind(self.virtual | self.callbacks, OUTSIDE)
 
@@ -371,8 +383,8 @@ class Facts:
         found = list(self.yes_calls.get(source, ()))
         if self.returns.get(source):
             found += graph.returned_to(source)
-            found += (caller for caller in graph.callers_of(source)
-                      if self.calls.get((caller, source)) or graph.calls_surely(caller, source))
+            found += (caller for caller in graph.callers_of(source) if graph.runs[caller]
+                      and (self.calls.get((caller, source)) or graph.calls_surely(caller, source)))
         return found
 
 
@@ -494,8 +506,12 @@ class Pass:
         return visited
 
     def hand_back(self, holders: Iterable[int], reverse: tuple[array[int], array[int]]) -> bytearray:
-        """Assume that each function that holds input gives it to all its callers, level by level. Returns who may hold input."""
+        """Assume that each function that holds input gives it to all its callers that may run, level by level.
+
+        Returns who may hold input.
+        """
         start, sources = reverse
+        runs = self.graph.runs
         order, parent = self.order, self.parent
         names_of, named_callers = self.graph.names_of, self.graph.named_callers
         refused = set().union(*self.no_calls.values())
@@ -513,7 +529,7 @@ class Pass:
                 if holder not in refused:
                     done.update(names)
                 for caller in chain(sources[start[holder]:start[holder + 1]], *(named_callers[name] for name in names)):
-                    if not climbed[caller] and holder not in self.no_calls.get(caller, ()):
+                    if runs[caller] and not climbed[caller] and holder not in self.no_calls.get(caller, ()):
                         climbed[caller] = 1
                         above.append(caller)
                         if not order[caller]:

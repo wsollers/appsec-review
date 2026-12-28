@@ -187,6 +187,27 @@ int measure(void) {
 }
 """,
 }
+# g++ writes `long unsigned int` for this type and accepts the assertion. CodeQL writes `unsigned long`, so it takes the other branch.
+MISJUDGED = {
+    "main.cpp": """\
+#include <string_view>
+#include <sys/socket.h>
+template <class T> constexpr bool is_long() {
+  return std::string_view(__PRETTY_FUNCTION__).find("long unsigned int") != std::string_view::npos;
+}
+static_assert(is_long<unsigned long>());
+int runs();
+int stays_out();
+template <class T> int chosen() {
+  if constexpr (is_long<T>()) return runs();
+  else return stays_out();
+}
+int main() { char text[4]; return recv(3, text, 4, 0) + chosen<unsigned long>(); }
+""",
+    "other.cpp": "int runs() { return 1; }\nint stays_out() { return 2; }\nint unused() { return 3; }\n",
+}
+MISJUDGED_BUILD = "g++ -std=c++17 -c main.cpp -o /tmp/main.o && g++ -c other.cpp -o /tmp/other.o"
+
 OWNERS_BUILD = "g++ -std=c++17 -c main.cpp -o /tmp/main.o && g++ -std=c++17 -c second.cpp -o /tmp/second.o"
 OWNERS_BUILD += " && (g++ -c broken.cpp -o /tmp/broken.o || true)"
 OWNERS_BUILD += " && g++ -std=c++20 -c never.cpp -o /tmp/never.o && gcc -c never.c -o /tmp/never_c.o"
@@ -341,3 +362,27 @@ def test_live_every_call_has_its_function_and_no_other(tmp_path: Path) -> None:
     line = next(row["start_line"] for row in here if row["signature"] == "only_from_lost()")
     query([store], [{"item": "lost", "path": "main.cpp", "line": int(line)}], answers)
     assert json.loads(answers.read_text())["result"] == "unknown"
+
+
+@pytest.mark.time_budget(1500, reason="builds a CodeQL database and compiles eight queries of the pack")
+def test_live_a_failed_assertion_can_hide_a_call_that_runs(tmp_path: Path) -> None:
+    results = Results(tmp_path, MISJUDGED, MISJUDGED_BUILD,
+                      {**QUERIES, "input_parameters": ["input_parameters"],
+                       "shapes": ["shapes", "unresolved", "callbacks", "exports"]}, 1400)
+    called = {row["callee_key"].rpartition(":")[2] for row in results.rows("calls") if row["path"] == "main.cpp"}
+    assert "stays_out()" in called and "runs()" not in called, "CodeQL now decides like the compiler, so this shows nothing"
+    # The assertion is the only error with a place, and no code is damaged. The gap of the file is all that keeps `runs()` in.
+    errors = [row for row in results.rows("gaps") if row["kind"] == "compile_error"]
+    assert {(row["path"], row["line"]) for row in errors if int(row["line"]) > 0} == {("main.cpp", "6")}
+    # System headers have such rows of their own, for example `wchar.h`.
+    assert not [row for row in results.rows("gaps") if row["kind"] == "code_without_function" and row["path"] in MISJUDGED]
+    export, store, answers = tmp_path / "export", tmp_path / "store", tmp_path / "answers"
+    (tmp_path / "files.txt").write_text("".join(f"{path}\n" for path in MISJUDGED))
+    manifest = build_export(results.folder / "results", export, database_sha256="d" * 64, source_root=results.folder / "source",
+                            compile_lists=[tmp_path / "files.txt"])
+    assert manifest["complete"]
+    load_export(export, store, build="live")
+    query([store], [{"item": name, "path": "other.cpp", "line": line} for line, name in enumerate(("runs", "stays_out", "unused"), 1)],
+          answers)
+    states = {row["item"]: (row["result"], *row["reasons"]) for row in map(json.loads, answers.read_text().splitlines())}
+    assert states == {"runs": ("unknown", "callers_not_recorded"), "stays_out": ("reachable",), "unused": ("not_reachable",)}

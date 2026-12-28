@@ -106,7 +106,7 @@ def test_virtual_call_is_certain_only_if_its_line_has_one_target(tmp_path):
 # Input that is handed back. The shapes are those of the public DDNet source.
 UDP = [("CNetServer::Recv", "net_udp_recv", "direct_call", "src/engine/shared/network_server.cpp", 649),
        ("CNetClient::Recv", "net_udp_recv", "direct_call", "src/engine/shared/network_client.cpp", 100),
-       ("CNetServer::Recv", "CPacket::Unpack", "direct_call")]
+       ("CNetServer::Recv", "CPacket::Unpack", "direct_call"), ("main", "CNetServer::Recv")]
 UDP_ROOT = Root("net_udp_recv", "untrusted_input", source="network", detail="recvfrom, argument 1")
 
 
@@ -133,7 +133,7 @@ def test_out_parameter_without_proof_is_assumed_and_never_ruled_out(tmp_path):
 
 def test_input_goes_up_through_several_levels(tmp_path):
     edges = [*UDP, ("CServer::PumpNetwork", "CNetServer::Recv", "direct_call", "server.cpp", 5),
-             ("CServer::PumpNetwork", "CServer::ProcessClientPacket", "direct_call", "server.cpp", 6)]
+             ("CServer::PumpNetwork", "CServer::ProcessClientPacket", "direct_call", "server.cpp", 6), ("main", "CServer::PumpNetwork")]
     [assumed] = ask(build(tmp_path / "assumed", edges, [MAIN, UDP_ROOT]), "CServer::ProcessClientPacket")
     assert result(assumed) == ("unknown", None, ["input_return_not_proved"])
     assert assumed["builds"][0]["assumed_returns"] == 2
@@ -149,12 +149,71 @@ def test_field_leads_from_its_writer_to_its_readers(tmp_path, kind, expected):
     store = build(tmp_path / "s", [
         (writer, "net_tcp_recv", "direct_call", "src/engine/shared/network_console_conn.cpp", 82),
         (writer, reader, kind, "src/engine/shared/network_console_conn.cpp", 82, "field m_aBuffer"),
-        ("CEcon::Update", reader), ("CEcon::Update", "ExecuteLine")],
+        ("main", "CEcon::Update"), ("CEcon::Update", reader), ("CEcon::Update", "ExecuteLine")],
         [MAIN, Root(writer, "untrusted_input", source="network")])
     found, line = ask(store, reader, "ExecuteLine")
     assert result(found) == expected
     assert found["builds"][0]["path"][-1]["via"] == "field m_aBuffer"
     assert result(line) == ("unknown", None, ["input_return_not_proved"])  # its caller got the field from the reader
+
+
+COPY = Root("copy", "untrusted_input", "data_flow")      # input was seen in one of its parameters
+
+
+def test_input_goes_back_only_to_callers_that_may_run(tmp_path):
+    # The shape of a helper that every program has: ``copy`` gets input, and unused functions call it as well.
+    edges = [("reader", "copy"), ("used", "copy"), ("main", "used"), ("used", "after"), ("unused", "copy"), ("unused", "below"), ("above", "unused")]
+    store = build(tmp_path / "s", edges, [MAIN, READER, COPY])
+    after, *dead = ask(store, "after", "unused", "below", "above")
+    assert result(after) == ("unknown", None, ["input_return_not_proved"])
+    assert [result(answer) for answer in dead] == [("not_reachable", None, [])] * 3
+
+
+@pytest.mark.parametrize("options", [
+    {"edges": [("main", "handler", "pointer_call")]}, {"edges": [("main", "handler", "address_taken")]}, {"edges": [("main", "handler", "callback")]},
+    {"roots": [Root("handler", "address_in_global_data")]}, {"roots": [Root("handler", "export")]}, {"roots": [Root("handler", "static_initialiser")]},
+    {"functions": [Function("handler", "Plugin::handler", "handler.cpp", 1, 9, True, True)]}, {"gaps": [Gap("callers_not_recorded", "handler")]},
+    {"gaps": [Gap("caller_files_missing", name="handler")]}, {"gaps": [Gap("callers_not_recorded", path="handler.cpp")]},
+    {"gaps": [Gap("calls_cut_by_limit", "main")]}, {"gaps": [Gap("producer_gap")]}, {"complete": False},
+    {"unresolved": [Unresolved("main", "it->handler", "m.cpp", 4, "template")]}], ids=lambda options: next(iter(options)))
+def test_input_still_goes_back_to_a_caller_that_something_may_start(tmp_path, options):
+    edges = [("reader", "copy"), ("handler", "copy"), ("handler", "below"), *options.pop("edges", ())]
+    roots = [MAIN, READER, COPY, *options.pop("roots", ())]
+    for answer in ask(build(tmp_path / "s", edges, roots, **options), "handler", "below"):
+        assert answer["result"] == "unknown" and "input_return_not_proved" in answer["reasons"]
+
+
+def test_without_a_known_start_input_goes_back_to_every_caller(tmp_path):
+    [below] = ask(build(tmp_path / "s", [("reader", "copy"), ("unused", "copy"), ("unused", "below")], [READER, COPY]), "below")
+    assert below["result"] == "unknown" and "input_return_not_proved" in below["reasons"]
+
+
+def test_only_functions_that_nothing_starts_are_closed_and_what_is_reachable_stays(tmp_path):
+    """Random programs, compared with a plain walk from every start over every edge that runs code."""
+    dice = random.Random(11)
+    names = [f"f{number}" for number in range(14)]
+    closed = 0
+    for case in range(200):
+        edges = [(*dice.sample(names, 2), dice.choice(["direct_call", "direct_call", "virtual_call", "pointer_call", "address_taken", "callback"]))
+                 for _ in range(dice.randrange(6, 20))]
+        inputs, start, hidden = dice.sample(names, 2), dice.choice(names), dice.sample(names, dice.randrange(3))
+        overrides = {name for name in names if dice.random() < .1}
+        store = build(tmp_path / f"g{case}", edges, [*(Root(name, "untrusted_input") for name in inputs), Root(start, "main")],
+                      gaps=[Gap("callers_not_recorded", name) for name in hidden],
+                      functions=[Function(name, name, "x.cpp", 1, 9, True, name in overrides) for name in [*names, "main"]])
+        may_run = {start, *inputs, *hidden, *overrides}
+        while more := {target for source, target, _ in edges if source in may_run} - may_run:
+            may_run |= more
+        surely = set(inputs)
+        while more := {target for source, target, kind in edges if source in surely and kind == "direct_call"} - surely:
+            surely |= more
+        with Program(store) as program:
+            order = sweep(program).order
+            found = {program.function(number)["key"]: at for number, at in enumerate(order)}
+        assert {name for name in names if found[name]} == may_run, case
+        assert {name for name in names if found[name] in (1, 2)} == surely, case
+        closed += len(names) - len(may_run)
+    assert closed
 
 
 def test_hand_back_through_an_uncertain_call_is_only_possible(tmp_path):
@@ -183,7 +242,8 @@ def test_deep_chain_has_no_limit(tmp_path):
 
 
 def test_huge_fan_in_has_no_limit(tmp_path):
-    store = build(tmp_path / "s", [(f"caller{number:05}", "reader") for number in range(20_000)])
+    callers = [f"caller{number:05}" for number in range(20_000)]
+    store = build(tmp_path / "s", [*((caller, "reader") for caller in callers), *(("main", caller) for caller in callers)])
     [caller] = ask(store, "caller19999")
     assert result(caller) == ("unknown", None, ["input_return_not_proved"])
 
@@ -412,6 +472,11 @@ def test_missing_pointer_targets_hide_only_functions_that_can_be_called_indirect
     assert result(linked) == ("unknown", None, ["pointer_targets_missing"])
     assert apart["result"] == "not_reachable"
 
+
+def test_a_taken_address_counts_without_a_call_through_a_pointer(tmp_path):
+    # A library may call it, as after `action.sa_handler = on_signal; sigaction(SIGINT, &action, nullptr);`.
+    signal, unused = ask(build(tmp_path / "s", [("main", "on_signal", "address_taken"), ("dead", "unused")]), "on_signal", "unused")
+    assert result(signal) == ("unknown", None, ["input_path_not_shown"]) and result(unused) == ("not_reachable", None, [])
 
 def test_builds_are_combined(tmp_path):
     server = build(tmp_path / "server", [("reader", "shared"), ("dead", "x"), ("main", "only")])
