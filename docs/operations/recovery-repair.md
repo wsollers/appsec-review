@@ -121,6 +121,8 @@ If the validation code has changed, the repair request differs and is asked live
 - A restarted `job_independent_review_club` reuses its answers for an area even if another team takes it this time.
   Which areas are still free, and which team's question has arrived, depends on timing, so the choice of an area or an
   answer with other questions in it can be asked again, and what follows from it too.
+- `job_project_build` builds again in every attempt, and its repair request holds the end of the build log. A repair
+  is reused only if the log is the same to the byte, so a log with times or parallel output is asked again.
 
 Dagster graph assembly and deployment-only asset verification stay separate from job execution
 contracts (`Job.produces` and `Job.consumes` in `src/appsec_review/jobs/artifacts.py`). Actual

@@ -14,15 +14,17 @@ import zipfile
 import pytest
 
 from appsec_review.config import ProcessingMode, load_config
+from appsec_review.inference import ModelResult
 from appsec_review.jobs.build_discovery import ensure_declared_build_dir
 from appsec_review.jobs.job_language_build.job import _copy_source as _copy_language_source
 from appsec_review.jobs.job_language_build.wasm import _copy_source as _copy_wasm_source
 from appsec_review.jobs.job_project_build.job import (
-    _copy_source, _deterministic_jvm_recipe, _node_recipe_restores_dependencies,
+    _copy_source, _deterministic_jvm_recipe, _infer_repair, _node_recipe_restores_dependencies,
     _probe_cache, _probe_environment,
     _validate_expected_outputs,
 )
 from appsec_review.jobs.job_project_build.repair import REPAIR_SCHEMA, apply_repair, validate_repair_proposal
+from appsec_review.observability.events import EventLog
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -358,6 +360,31 @@ def _repair_unit(recipe: dict, build_system: str) -> dict:
             "root": recipe["source_dir"], "build_system": build_system,
             "required_image_profile": recipe["image_profile"], "markers": documents,
             "descriptor_package": {"documents": documents}}
+
+
+def test_a_later_attempt_sends_the_same_repair_request(tmp_path: Path) -> None:
+    recipe = _repair_recipe("python", "pkg", ["pkg/pyproject.toml"], build_system="python",
+                            commands=[["python", "-m", "build"]])
+    requests = []
+
+    def infer(request, *, timeout_seconds):
+        requests.append(request)
+        return ModelResult(_repair(system_packages=["libssl-dev"]), input_tokens=1, output_tokens=1, cache_tokens=0)
+
+    model = {"provider": "copilot-sdk", "model": "m", "reasoning": "high", "timeout_seconds": 60,
+             "max_input_tokens": 64000, "max_output_tokens": 4000, "retries": 0}
+    for number, attempt in enumerate(("attempt_0001", "attempt_0002")):
+        job = SimpleNamespace(run_root=tmp_path, run_id="run", attempt_id=attempt, repository_root=ROOT,
+                              config=SimpleNamespace(settings={"model": model}),
+                              events=EventLog(tmp_path / "events.jsonl"))
+        _infer_repair(
+            SimpleNamespace(job=job, unit_root=tmp_path / attempt), action=_repair_unit(recipe, "python"),
+            recipe=recipe, dockerfile=b"FROM base\n", diagnostics={"stderr_tail": "missing header"}, repair_number=2,
+            attempts=[{"attempt_number": 2, "gaps": ["build failed"], "attempt_identity": f"{attempt}:unit:repair:1",
+                       "duration_ms": 10 + number, "streams": {"stdout": {"path": f"jobs/x/{attempt}/out"}}}],
+            infer=infer)
+    assert requests[0].summary["prior_attempts"] == [{"attempt_number": 2, "gaps": ["build failed"]}]
+    assert requests[0] == requests[1]
 
 
 def test_image_repair_accepts_only_bounded_apt_package_sets() -> None:
