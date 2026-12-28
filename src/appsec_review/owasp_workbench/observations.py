@@ -1,0 +1,83 @@
+"""The leads that an assessed obligation gives, and who found them.
+
+The OWASP job and the index share these rules, so that a published attempt gives the same leads as a new one.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
+
+from .standards import digest
+
+
+DISPUTED = "disputed"
+REVIEWER_ONLY = "reviewer_only"
+_LABELS = {
+    DISPUTED: "Disputed, the assessor passed this and the independent reviewer failed it: ",
+    REVIEWER_ONLY: "Found by the independent reviewer only, the assessor could not verify it: ",
+}
+
+
+def dispute_of(obligation: Mapping[str, Any]) -> dict[str, str] | None:
+    """Who said what, if the reviewer failed an obligation that the assessor did not fail."""
+    outcomes = (obligation.get("outcome"), (obligation.get("independent_assessment") or {}).get("outcome"))
+    if outcomes == ("satisfied", "not_satisfied") and obligation.get("disposition") == "dissent":
+        return {"assessor": "satisfied", "independent_reviewer": "not_satisfied"}
+    if outcomes == ("cannot_verify", "not_satisfied") and obligation.get("disposition") == "unresolved":
+        return {"assessor": "cannot_verify", "independent_reviewer": "not_satisfied", "reason": REVIEWER_ONLY}
+    return None
+
+
+def dispute_label(dispute: Mapping[str, Any] | None) -> str:
+    return _LABELS[dispute.get("reason", DISPUTED)] if dispute else ""
+
+
+def obligation_observations(row_id: str, obligation: Mapping[str, Any], disposition: str) -> list[dict[str, Any]]:
+    """What a failed obligation says is wrong, and where.
+
+    The hypotheses are optional in the answer. Without one the rationale states the mechanism, so that a
+    failed obligation always becomes a lead. The state says whether the review confirmed it.
+    """
+    hypotheses = obligation["hypotheses"]
+    if obligation["outcome"] == "not_satisfied" and not any(item["mechanism"].strip() for item in hypotheses):
+        hypotheses = [{"mechanism": obligation["rationale"], "severity": "unknown", "ship_blocking": False}]
+    obligation_id = obligation["obligation"]["obligation_id"]
+    return [{
+        **hypothesis, "observation_id": digest({"row": row_id, "hypothesis": hypothesis}
+                                               if hypotheses is obligation["hypotheses"] else
+                                               {"row": row_id, "obligation": obligation_id}),
+        "state": "provisional_independently_assessed" if disposition == "independently_assessed"
+                 else "awaiting_independent_verification",
+        "obligation_id": obligation_id,
+        "evidence": obligation["contradictory"], "verification_outcome": disposition,
+    } for hypothesis in hypotheses]
+
+
+def disputed_observations(row_id: str, obligation: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """What only the reviewer says is wrong with an obligation, on the reviewer's evidence.
+
+    The obligation itself stays unverified; only the lead is added, and it says that the assessor did not agree.
+    """
+    dispute = dispute_of(obligation)
+    if dispute is None:
+        return []
+    return [{**item, "observation_id": digest({"observation": item["observation_id"], "dispute": dispute,
+                                               "obligation": item["obligation_id"]}),
+             "state": dispute.get("reason", DISPUTED), "dispute": dispute}
+            for item in obligation_observations(row_id, obligation["independent_assessment"],
+                                                obligation["disposition"])]
+
+
+def missing_reviewer_only(row_id: str, obligations: Iterable[Mapping[str, Any]],
+                          observations: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The reviewer-only observations that a row does not hold yet, each on cited evidence.
+
+    An attempt published before this rule holds the reviewer's full answer but not the observation.
+    """
+    present = {item.get("obligation_id") for item in observations
+               if (item.get("dispute") or {}).get("reason") == REVIEWER_ONLY}
+    return [item for obligation in obligations
+            if (dispute_of(obligation) or {}).get("reason") == REVIEWER_ONLY
+            and obligation["obligation"]["obligation_id"] not in present
+            and obligation["independent_assessment"].get("contradictory")
+            for item in disputed_observations(row_id, obligation)]

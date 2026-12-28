@@ -76,6 +76,7 @@ from .stages import (
     CONCLUSION_CITATION_RULE, REBINDABLE_FIELDS, STAGE_SCHEMA, Stage, StagedReview, obligation_scope,
     question_view, reference_identity, stage_contract,
 )
+from .observations import disputed_observations, missing_reviewer_only, obligation_observations
 from .standards import digest
 
 
@@ -2325,45 +2326,6 @@ def gaps_before_review(row: Mapping[str, Any]) -> list[str]:
     return [gap for gap in row.get("gaps", ()) if gap not in waiting]
 
 
-DISPUTED = "disputed"
-
-
-def _observations(package: Mapping[str, Any], obligation: Mapping[str, Any], disposition: str) -> list[dict[str, Any]]:
-    """What a failed obligation says is wrong, and where.
-
-    The hypotheses are optional in the answer. Without one the rationale states the mechanism, so that a
-    failed obligation always becomes a lead. The state says whether the review confirmed it.
-    """
-    hypotheses = obligation["hypotheses"]
-    if obligation["outcome"] == "not_satisfied" and not any(item["mechanism"].strip() for item in hypotheses):
-        hypotheses = [{"mechanism": obligation["rationale"], "severity": "unknown", "ship_blocking": False}]
-    obligation_id = obligation["obligation"]["obligation_id"]
-    return [{
-        **hypothesis, "observation_id": digest({"row": package["row_id"], "hypothesis": hypothesis}
-                                               if hypotheses is obligation["hypotheses"] else
-                                               {"row": package["row_id"], "obligation": obligation_id}),
-        "state": "provisional_independently_assessed" if disposition == "independently_assessed"
-                 else "awaiting_independent_verification",
-        "obligation_id": obligation_id,
-        "evidence": obligation["contradictory"], "verification_outcome": disposition,
-    } for hypothesis in hypotheses]
-
-
-def _disputed_observations(package: Mapping[str, Any], obligation: Mapping[str, Any],
-                           review: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """What the reviewer says is wrong with an obligation that the assessor passed, on the reviewer's evidence.
-
-    The obligation itself stays unverified; only the lead is added, and it says that it is disputed.
-    """
-    if (obligation["outcome"], review["outcome"]) != ("satisfied", "not_satisfied"):
-        return []
-    dispute = {"assessor": obligation["outcome"], "independent_reviewer": review["outcome"]}
-    return [{**item, "observation_id": digest({"observation": item["observation_id"], "dispute": dispute,
-                                               "obligation": item["obligation_id"]}),
-             "state": DISPUTED, "dispute": dispute}
-            for item in _observations(package, review, "dissent")]
-
-
 def _named_obligations(items: Sequence[Mapping[str, Any]]) -> str:
     named = ", ".join(_obligation_name(item) for item in items[:MAX_NAMED_OBLIGATIONS])
     more = len(items) - MAX_NAMED_OBLIGATIONS
@@ -2477,9 +2439,10 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             # A reviewer that was never asked did not leave an obligation out.
             if row_reviewer["status"] != "not_dispatched":
                 gaps.extend(second["gaps"])
-            observations.extend(_observations(package, first, disposition))
+            observations.extend(obligation_observations(package["row_id"], first, disposition))
             if disposition == "dissent":
-                observations.extend(_disputed_observations(package, first, second))
+                observations.extend(disputed_observations(package["row_id"], first))
+        observations.extend(missing_reviewer_only(package["row_id"], assessed, observations))
         status = ("not_satisfied" if "not_satisfied" in states else "satisfied"
                   if states and all(item == "satisfied" for item in states) else "cannot_verify")
         supported_items = [item for item in assessed if item["obligation"].get("supported")]

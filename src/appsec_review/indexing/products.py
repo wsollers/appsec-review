@@ -1502,6 +1502,9 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
         CONTROL_CWE_IDS, control_evidence_references, verified_control_gap_candidate,
     )
     from appsec_review.owasp_workbench.evidence import redact
+    from appsec_review.owasp_workbench.observations import (
+        REVIEWER_ONLY, dispute_label, dispute_of, missing_reviewer_only,
+    )
 
     _DIAGNOSTIC_TOKEN_SPAN = re.compile(
         r"(?<![\w$.-])"
@@ -1557,7 +1560,11 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
                          "resolved": resolved, "resolution_gap": reason})
     unresolved = sum(not item["resolved"] for item in evidence)
     obligations = clean(record.get("obligations") or [])
-    observations = clean(record.get("observations") or [])
+    # The saved obligations hold the reviewer's full answer, also when the attempt recorded no observation for it.
+    recorded = list(record.get("observations") or ())
+    reviewer_only = missing_reviewer_only(str(record.get("row_id")), record.get("obligations") or (), recorded)
+    stated = [*recorded, *reviewer_only]
+    observations = clean(stated)
     # Validated custody is copied verbatim, not passed through free-text redaction or depth truncation.
     for original, copied in zip(record.get("obligations") or (), obligations, strict=True):
         for assessment, target in ((original, copied),
@@ -1571,18 +1578,18 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
                 citation = original_check.get("reference")
                 if isinstance(citation, Mapping) and digest(citation) in categories:
                     copied_check["reference"] = dict(citation)
-    for original, copied in zip(record.get("observations") or (), observations, strict=True):
+    for original, copied in zip(stated, observations, strict=True):
         copied["evidence"] = [dict(item) if digest(item) in categories else clean(item)
                               for item in original.get("evidence") or ()]
     adverse = {item["obligation"]["obligation_id"]: item for item in obligations
                if item.get("final_outcome") == "not_satisfied"}
-    # The assessor passed these and the independent reviewer failed them: only the reviewer's evidence counts.
-    disputed = {item["obligation"]["obligation_id"]: item["independent_assessment"] for item in obligations
-                if item.get("disposition") == "dissent" and item.get("outcome") == "satisfied"
-                and (item.get("independent_assessment") or {}).get("outcome") == "not_satisfied"}
+    # Only the independent reviewer failed these: only the reviewer's evidence counts.
+    disputed = {(item["obligation"]["obligation_id"], digest(dispute)): item["independent_assessment"]
+                for item in obligations if (dispute := dispute_of(item))}
     anchored = []
     for observation in observations:
-        obligation = (disputed if observation.get("dispute") else adverse).get(observation.get("obligation_id"))
+        obligation = (disputed.get((observation.get("obligation_id"), digest(observation["dispute"])))
+                      if observation.get("dispute") else adverse.get(observation.get("obligation_id")))
         contradictions = {digest(item) for item in (obligation or {}).get("contradictory", ())}
         if (isinstance(observation.get("mechanism"), str) and observation["mechanism"].strip()
                 and any(digest(item) in contradictions and categories.get(digest(item)) in {
@@ -1591,15 +1598,17 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
             anchored.append(observation)
     mode = (record.get("assessment_mode", "qualification")
             if publication.get("assessment_mode") == "assessment" else "qualification")
-    disputes = [item for item in anchored if item.get("dispute")]
+    # A row that the assessor failed is not marked as a finding of the reviewer only.
+    disputes = [item["dispute"] for item in anchored if item.get("dispute")
+                and (item["dispute"].get("reason") != REVIEWER_ONLY or record.get("control_status") == "cannot_verify")]
     eligible = bool(mode == publication.get("assessment_mode") == "assessment"
-                    and record.get("lead_eligible") is True and evidence and not unresolved and anchored
+                    and (record.get("lead_eligible") is True or reviewer_only) and evidence and not unresolved and anchored
                     and record.get("applicability") in {"applicable", "conditional"}
                     and ((record.get("control_status") == "not_satisfied"
                           and record.get("verification_status") in {
                               "independently_assessed", "dissent", "pending", "unresolved"})
                          or (record.get("control_status") == "cannot_verify"
-                             and record.get("verification_status") == "dissent" and disputes)))
+                             and record.get("verification_status") in {"dissent", "unresolved"} and disputes)))
     gaps = clean(list(record.get("gaps") or ()))
     if not evidence:
         gaps.append("assessment_unavailable: no resolving evidence was supplied for this control")
@@ -1625,9 +1634,8 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
         "evidence": evidence, "obligations": obligations, "observations": observations,
         "disagreements": clean(record.get("disagreements") or []),
         "limitations": clean(record.get("limitations") or []), "gaps": gaps,
-        "message": "; ".join(("Disputed, the assessor passed this and the independent reviewer failed it: "
-                              if item.get("dispute") else "") + item["mechanism"] for item in anchored)[:1024],
-        **({"dispute": dict(disputes[0]["dispute"])} if disputes else {}),
+        "message": "; ".join(dispute_label(item.get("dispute")) + item["mechanism"] for item in anchored)[:1024],
+        **({"dispute": dict(disputes[0])} if disputes else {}),
         "interpretation": "analyst-assessed context, never direct vulnerability or component-safety proof",
         "rule_cwe": list(CONTROL_CWE_IDS.get(str(record.get("control_identity", "")).split(":")[-1], ())),
         "evidence_truncated": 0, "unresolved_evidence": unresolved,
@@ -2761,7 +2769,7 @@ PRODUCT_RULES: tuple[ProductRule, ...] = (
     ProductRule("ci_trust", "ci-trust/1", _select_ci_trust, _build_ci_trust),
     ProductRule("history_context", "history-context/2", _select_history_context, _build_history_context,
                 links=("history_code",)),
-    ProductRule("control_evidence", "control-evidence/5", _select_control_evidence, _build_control_evidence,
+    ProductRule("control_evidence", "control-evidence/6", _select_control_evidence, _build_control_evidence,
                 owasp=True),
     ProductRule("reference_intelligence", "reference-intelligence/3", _select_reference,
                 _build_reference_intelligence, feeds=("mitre",)),

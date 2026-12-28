@@ -466,6 +466,12 @@ validation reason as a row gap rather than throwing away earlier batches in the 
 - When the worker judged an obligation `satisfied` and the independent reviewer judged it `not_satisfied`, the row
   stays `cannot_verify` and also gives a lead in the state `disputed`. Its text says who passed and who failed it,
   and its locations are the reviewer's citations. A disputed lead is not a verified control gap.
+- When the worker answered `cannot_verify` and the independent reviewer judged the obligation `not_satisfied`, the
+  row also stays `cannot_verify` and gives a lead in the state `reviewer_only`, with `dispute.reason`
+  `reviewer_only`. Its text says that only the reviewer found it and the assessor could not verify it. The
+  reviewer's citations pass the same checks, and the row is neither a disagreement nor a verified control gap.
+  The index makes the same lead from the saved obligations of an attempt that did not record the observation, so
+  such an attempt needs a rerun from `job_review_data_indexing`, not a new assessment.
 - A failed row in the control-gap projection takes its spans from its failing obligations, the confirmed ones when
   there are any: contradicting citations first, then what else was cited for them. Code cited only for a satisfied
   obligation is left out. `mechanisms` holds the
