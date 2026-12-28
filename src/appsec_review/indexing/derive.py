@@ -26,6 +26,7 @@ from appsec_review.storage.shared import safe_path
 
 DERIVED_SCHEMA = "appsec-review/derived-shard/1"
 AUTHORITY = "computed from accepted run-owned evidence; a fact or link is not a tool finding"
+PUBLISHED_GAP_LIMIT = 2_000
 
 
 def bounded_gaps(gaps: Sequence[str], *, limit: int = 20, characters: int = 300) -> list[str]:
@@ -160,11 +161,12 @@ def publish_derived(
                 "PARTIAL" if derived.gaps or any(value != "complete" for value in states) else "SUCCEEDED")
     identity = IndexIdentity(index, INDEX_SCHEMA, sha, fingerprint, path.relative_to(run_root).as_posix(),
                              {"job": job_id, "unit": unit_id, "rule": rule, "rule_version": rule_version,
-                              **dict(producer or {})}, tuple(gap[:300] for gap in derived.gaps[:50]), shard_id)
+                              **dict(producer or {})}, tuple(bounded_gaps(derived.gaps, limit=50)), shard_id)
     document = {"schema": DERIVED_SCHEMA, "fingerprint": fingerprint, "rule": rule, "rule_version": rule_version,
                 "index_identity": asdict(identity), "inputs_sha256": digest(inputs),
                 "counts": {**dict(sorted(derived.counts.items())), "entities": len(seen),
                            "relations": len(relation_ids)},
-                "gaps": derived.gaps[:200], "terminal_status": terminal}
+                "gaps": bounded_gaps(derived.gaps, limit=PUBLISHED_GAP_LIMIT, characters=4096),
+                "gap_count": len(derived.gaps), "terminal_status": terminal}
     _write_checkpoint(checkpoint, canonical_json(document))
     return {**document, "reused": False, "shared_receipt": None}
