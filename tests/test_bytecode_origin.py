@@ -6,11 +6,12 @@ from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
 import zipfile
+import zlib
 
 import pytest
 
 from appsec_review.indexing import products
-from appsec_review.indexing.bytecode_origin import NativeOrigins, project_sources
+from appsec_review.indexing.bytecode_origin import EntrySizeError, NativeOrigins, project_sources, read_archive
 from appsec_review.indexing.products_base import Row
 from appsec_review.indexing.sast import build_scanner_correlation
 from appsec_review.jobs.job_evidence_collection.adapters import adapter_registry
@@ -156,6 +157,25 @@ def test_missing_archives_leave_a_finding_undecided_and_named(tmp_path, monkeypa
     kinds = {lead["origin"]["class_name"]: lead["source_disposition"] for lead in leads if "origin" in lead}
     assert kinds["io.quince.sql.Row"] == "undecided" and kinds["org.orchard.picker.Basket$Row"] == "first_party"
     assert gaps == ("bytecode origin: the catalog's list of target archives is unavailable",)
+
+
+@pytest.mark.parametrize("stated,problem", [(60, "holds more"), (500, "holds 1")])
+def test_an_archive_that_misstates_the_size_of_its_identity_is_unreadable(tmp_path, stated, problem) -> None:
+    """The visible part has a matching checksum and names another library than the whole."""
+    name = "META-INF/maven/g/a/pom.properties"
+    text = b"groupId=io.quince\nartifactId=quince-driver" + b" " * 18 + b"-fork" * 8
+    file = tmp_path / "a.jar"
+    with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED) as jar:
+        jar.writestr(name, text)
+    data = bytearray(file.read_bytes())
+    entry = data.index(b"PK\x01\x02")
+    checksum, size = zlib.crc32(text[:stated]).to_bytes(4, "little"), stated.to_bytes(4, "little")
+    data[14:26] = data[entry + 16:entry + 28] = checksum + data[entry + 20:entry + 24] + size
+    file.write_bytes(data)
+    with zipfile.ZipFile(file) as jar:
+        assert jar.read(name) == text[:stated]                  # what the standard reader makes of it
+    with pytest.raises(EntrySizeError, match=problem):
+        read_archive(file, "lib/a.jar")
 
 
 def _kinds(leads) -> dict[str, tuple[str, str]]:

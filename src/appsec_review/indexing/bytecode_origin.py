@@ -21,11 +21,13 @@ Archives inside archives are not opened. No library is known by name here.
 from __future__ import annotations
 
 from collections import defaultdict
+import copy
 from dataclasses import dataclass, field
 import lzma
 from pathlib import Path, PurePosixPath
 import re
 import struct
+import sys
 from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Mapping, Sequence
 import zipfile
 import zlib
@@ -48,6 +50,7 @@ _POM = re.compile(r"^META-INF/maven/[^/]+/[^/]+/pom\.properties$")
 _MAX_ENTRIES = 500_000
 _MAX_METADATA_FILES = 2_000
 _MAX_METADATA_BYTES = 256 * 1024
+_READ_CHUNK = 64 * 1024
 _SHOWN_ARCHIVES = 8
 # Evidence, in words, that a ``group:artifact`` is a published package; ``None`` if there is none.
 Published = Callable[[str], "str | None"]
@@ -93,16 +96,42 @@ def _properties(text: str) -> dict[str, str]:
     return {key.strip(): value.strip() for key, value in pairs}
 
 
-def read_entry(source: zipfile.ZipFile, item: zipfile.ZipInfo, limit: int) -> bytes:
-    """At most ``limit`` bytes of one entry.
+class EntrySizeError(ValueError):
+    """An entry is larger than its reader accepts, or does not have the size its archive states."""
+
+
+def read_entry(source: zipfile.ZipFile, item: zipfile.ZipInfo, limit: int,
+               spend: Callable[[int], None] = lambda count: None) -> bytes:
+    """One whole entry of at most ``limit`` bytes; ``spend`` is told of every byte as it is expanded.
+
+    The size an archive states for an entry is a claim. ``zipfile`` cuts the content to it without a word, after it
+    has expanded as much as was asked for. Here the content is expanded in small steps, and an entry that holds more
+    or less than stated is an error. The stated size bounds the compressed bytes read for it as well.
 
     JAR entries are stored or deflated. ``zipfile`` expands the other ZIP methods in whole blocks before it looks at
     any size, and a few bytes of bzip2 can hold gigabytes, so those are refused.
     """
+    stated = item.file_size
+    if stated > limit:
+        raise EntrySizeError(f"entry states {stated} bytes; the limit is {limit}")
+    if item.compress_size > 2 * stated + 1024:
+        raise EntrySizeError(f"entry states {stated} bytes but takes {item.compress_size} bytes compressed")
     if item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
         raise NotImplementedError(f"compression method {item.compress_type} is not part of the JAR format")
-    with source.open(item) as stream:
-        return stream.read(limit)
+    unbounded = copy.copy(item)
+    unbounded.file_size = sys.maxsize       # so that ``zipfile`` returns what is there, not what is stated
+    unbounded.CRC = None                    # checked below, once the size is known to be right
+    content = bytearray()
+    with source.open(unbounded) as stream:
+        while len(content) <= stated and (chunk := stream.read1(_READ_CHUNK)):
+            spend(len(chunk))
+            content += chunk
+    if len(content) != stated:
+        held = "more" if len(content) > stated else str(len(content))
+        raise EntrySizeError(f"entry states {stated} bytes but holds {held}")
+    if zlib.crc32(content) != item.CRC:
+        raise zipfile.BadZipFile("entry does not match its checksum")
+    return bytes(content)
 
 
 def read_archive(file: Path, path: str) -> Archive:
@@ -118,8 +147,6 @@ def read_archive(file: Path, path: str) -> Archive:
                             and not item.filename.endswith(("module-info.class", "package-info.class")))
 
         def text(item: zipfile.ZipInfo) -> str:
-            if item.file_size > _MAX_METADATA_BYTES:
-                return ""
             return read_entry(source, item, _MAX_METADATA_BYTES).decode("utf-8", "replace")
 
         poms = [item for item in entries if _POM.match(item.filename)][:_MAX_METADATA_FILES]

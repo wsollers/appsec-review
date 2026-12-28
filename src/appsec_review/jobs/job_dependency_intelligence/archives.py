@@ -165,13 +165,15 @@ class _Reader:
                                        "were not checked for advisories")
 
     def over_budget(self, kind: str, path: str, entry: zipfile.ZipInfo) -> bool:
-        """Charge the entry's stated size, which bounds what is read of it, or note that it stays unread."""
+        """Whether what is left cannot pay for the entry, which then stays unread. ``spend`` charges real bytes."""
         if entry.file_size > self.bytes_left or kind == "metadata file" and self.reads_left <= 0:
             self.skipped[kind].append(f"{path}!/{entry.filename}")
             return True
-        self.bytes_left -= entry.file_size
         self.reads_left -= kind == "metadata file"
         return False
+
+    def spend(self, count: int) -> None:
+        self.bytes_left -= count
 
     def finish(self) -> None:
         for kind, names in self.skipped.items():
@@ -201,7 +203,7 @@ class _Reader:
         if self.over_budget("metadata file", path, entry):
             return ""
         try:
-            return read_entry(source, entry, _MAX_METADATA_BYTES).decode("utf-8", "replace")
+            return read_entry(source, entry, _MAX_METADATA_BYTES, self.spend).decode("utf-8", "replace")
         except _READ_ERRORS as error:
             self.gap("archive_metadata_unread",
                      f"archive {path}: {entry.filename} is unreadable: {_reason(error)}")
@@ -225,7 +227,7 @@ class _Reader:
                     self.record(inner, "", "unreadable", reason="beyond the budget of its catalogued archive")
                     continue
                 try:
-                    data = read_entry(source, entry, MAX_NESTED_BYTES)
+                    data = read_entry(source, entry, MAX_NESTED_BYTES, self.spend)
                 except _READ_ERRORS as error:
                     reason = _reason(error)
                 else:

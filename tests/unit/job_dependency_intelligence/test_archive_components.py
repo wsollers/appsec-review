@@ -6,7 +6,9 @@ import io
 import json
 from pathlib import Path
 import sqlite3
+import tracemalloc
 import zipfile
+import zlib
 
 import pytest
 
@@ -174,6 +176,61 @@ def test_methods_a_jar_cannot_have_are_not_decompressed(tmp_path, method):
     assert f"compression method {method} is not part of the JAR format" in _kinds(inventory)["archive_metadata_unread"][0]
 
 
+def _stating(data: bytes, stated: int, visible: bytes) -> bytes:
+    """The archive with another size stated for every entry, and the checksum of what a reader then sees."""
+    changed = bytearray(data)
+    for signature, offset in ((b"PK\x03\x04", 14), (b"PK\x01\x02", 16)):
+        start = changed.find(signature)
+        while start >= 0:
+            changed[start + offset:start + offset + 4] = zlib.crc32(visible).to_bytes(4, "little")
+            changed[start + offset + 8:start + offset + 12] = stated.to_bytes(4, "little")
+            start = changed.find(signature, start + 4)
+    return bytes(changed)
+
+
+def test_understated_entries_are_neither_expanded_nor_taken_for_their_first_bytes(tmp_path):
+    """The archive states one byte for each entry; every nested archive really expands to 32 MB."""
+    expanded = 32 * 1024 * 1024
+    bomb = _stating(_jar({f"lib/n{index}.jar": b"\0" * expanded for index in range(4)}), 1, b"\0")
+    pom = next(iter(_pom("org.example", "codec", "1.6").values())).encode()
+    [name] = _pom("org.example", "codec", "1.6")
+    cut = _stating(_jar({name: pom + b"#" * 200_000}), len(pom), pom)
+    tracemalloc.start()
+    try:
+        inventory, _ = _read(tmp_path, {"lib/app.jar": _jar({"lib/bomb.jar": bomb, "lib/cut.jar": cut})})
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < expanded / 4
+    gaps = _kinds(inventory)
+    for index in range(4):
+        assert any(f"lib/n{index}.jar was not read" in gap and "states 1 bytes but" in gap
+                   for gap in gaps["archive_unreadable"])
+    # The coordinate is complete in the visible part, but the entry is not what the archive says it is.
+    assert inventory.packages == []
+    assert any(name in gap and f"states {len(pom)} bytes but holds more" in gap
+               for gap in gaps["archive_metadata_unread"])
+
+
+def test_overstated_entry_is_a_named_gap(tmp_path):
+    [(name, text)] = _pom("org.example", "codec", "1.6").items()
+    data = _stating(_jar({name: text}), len(text) + 5, text.encode())
+    inventory, _ = _read(tmp_path, {"lib/a.jar": data})
+    assert inventory.packages == []
+    assert f"states {len(text) + 5} bytes but holds {len(text)}" in _kinds(inventory)["archive_metadata_unread"][0]
+
+
+def test_budget_is_charged_with_what_is_expanded_not_with_what_is_stated(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, "MAX_DECOMPRESSED_BYTES", 1_000_000)
+    # Few enough compressed bytes to pass for an entry of one byte.
+    bomb = _stating(_jar({f"lib/n{index:02}.jar": b"\0" * 900_000 for index in range(40)}), 1, b"\0")
+    inventory, _ = _read(tmp_path, {"lib/bomb.jar": bomb})
+    outcomes = [str(item.get("reason")) for item in inventory.archives if "!/" in item["path"]]
+    refused = [reason for reason in outcomes if "but holds more" in reason]
+    assert 10 <= len(refused) <= 20
+    assert len(refused) + sum("budget" in reason for reason in outcomes) == len(outcomes) == 40
+
+
 def test_encrypted_entry_is_a_named_gap(tmp_path):
     data = bytearray(_jar(_pom("org.example", "codec", "1.6")))
     for signature, offset in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
@@ -190,8 +247,8 @@ def test_decompression_has_one_budget_per_catalogued_archive(tmp_path, monkeypat
                  "lib/small.jar": filler, **_pom("org.example", "bomb", "1")})
     reads = []
     original = module.read_entry
-    monkeypatch.setattr(module, "read_entry", lambda source, item, limit: reads.append(item.file_size)
-                        or original(source, item, limit))
+    monkeypatch.setattr(module, "read_entry", lambda source, item, limit, spend: original(
+        source, item, limit, lambda count: (reads.append(count), spend(count))))
     inventory, _ = _read(tmp_path, {"lib/bomb.jar": bomb, "lib/next.jar": _jar(_pom("org.example", "next", "1"))})
     assert sum(reads) < 1_100_000
     [detail] = [item for item in _kinds(inventory)["archive_unreadable"] if "decompressed" in item]

@@ -2033,13 +2033,17 @@ def evaluate_sca_reachability(
     osv_owners: dict[tuple[str, str], set[str]] = {}
     for record in merged.values():
         for name in (record["advisory_id"], *record["cve_ids"], *record["aliases"]):
-            osv_owners.setdefault((_normalize_pkg_token(record["package_name"]), name.upper()), set()).update(
-                record["dependency_ids"])
+            for package in {record["package_name"], _normalize_pkg_token(record["package_name"])}:
+                osv_owners.setdefault((package, name.upper()), set()).update(record["dependency_ids"])
 
     def _reported_for(name: str, advisory_names: set[str]) -> list[Mapping[str, Any]]:
-        """The dependencies of this name for which the pinned index has one of these advisories."""
-        token = _normalize_pkg_token(name)
-        found = set().union(*(osv_owners.get((token, item.upper()), ()) for item in advisory_names))
+        """The dependencies of this name for which the pinned index has one of these advisories.
+
+        A name with a Maven group, npm scope, vendor or module path must match in full. One advisory often covers a
+        library and its forks, which differ in nothing else.
+        """
+        package = name if re.search(r"[/:]", name) else _normalize_pkg_token(name)
+        found = set().union(*(osv_owners.get((package, item.upper()), ()) for item in advisory_names))
         return [deps_by_id[dep_id] for dep_id in sorted(found) if dep_id in deps_by_id]
 
     for obs in scanner_advisories:

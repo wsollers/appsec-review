@@ -126,7 +126,8 @@ CVEs share a row only when every record that names one also names the other: a r
 others report separately supports both rows and joins neither, and its severity is used only for a CVE that has no
 other. A record that is related to several CVEs without saying which it is stays its own row.
 A scanner row that states only a package name joins the dependency of that name for which the pinned index has the
-same advisory; any other such row stays unresolved with `sca_dependency_binding_unresolved`.
+same advisory. A name with a Maven group, npm scope, vendor or module path must match in full, because one advisory
+often covers a library and its forks. Any other such row stays unresolved with `sca_dependency_binding_unresolved`.
 `max_advisories` counts these rows; what it leaves out is the gap `sca_advisories_truncated:omitted=<n>`.
 
 Reachability reads only target-domain files named by the accepted catalog partition and verifies
@@ -220,7 +221,9 @@ searched; one catalog gap counts and names them.
 Reading has a budget per catalogued archive, with everything nested in it: 512 MB decompressed, 5,000 metadata
 files and 1,000,000 nested entries. What the budget leaves unread is one `archive_unreadable` gap with a count.
 Only stored and deflated entries are read, the two methods of the JAR format; any other method, an encrypted entry
-and damaged data are the gap of that entry.
+and damaged data are the gap of that entry. The size an archive states for an entry is not trusted: the budget is
+charged with the bytes really expanded, and an entry that holds more or less than stated is not used and is the gap
+of that entry.
 
 An NVD match of a library without a coordinate keeps the ids of the dependencies it was found for, has no
 ecosystem and no Package URL, and is not labelled a native component. Archives that name the same library and

@@ -1244,6 +1244,37 @@ def test_scanner_row_with_only_a_package_name_joins_the_package_the_index_matche
         "sca_dependency_binding_unresolved:GHSA-dddd-dddd-dddd:danger"]
 
 
+@pytest.mark.parametrize("ecosystem,kind,owned,fork,short", [
+    ("Maven", "maven", "org.example:codec", "io.fork:codec", "codec"),
+    ("npm", "npm", "@example/codec", "@fork/codec", "codec"),
+    ("Packagist", "composer", "example/codec", "fork/codec", "codec"),
+    ("Go", "golang", "example.org/team/codec", "example.org/fork/codec", "codec"),
+])
+def test_scanner_row_that_states_a_group_joins_only_the_package_of_that_group(tmp_path, ecosystem, kind, owned,
+                                                                             fork, short):
+    """One advisory lists a library and its fork; only the library is a dependency."""
+    database = tmp_path / "build.sqlite"
+    _build_osv_sqlite(database, [{"id": "GHSA-aaaa-aaaa-aaaa", "affected": [
+        {"package": {"ecosystem": ecosystem, "name": name}, "versions": ["1.0"]} for name in (owned, fork)]}])
+
+    def evaluate(stated: str, root: str) -> dict:
+        return evaluate_sca_reachability(
+            source_fingerprint=SNAPSHOT, repository_root=ROOT, run_root=tmp_path / root / "run", target_root=None,
+            dependencies=[{"dependency_id": "dep-1", "name": owned, "version": "1.0", "ecosystem": ecosystem,
+                           "purl": f"pkg:{kind}/{owned.replace(':', '/').replace('@', '%40')}@1.0"}],
+            scanner_advisories=[{"package": stated, "version": None, "ecosystem": None, "scanner": "scan",
+                                 "advisory": "GHSA-aaaa-aaaa-aaaa"}],
+            osv_snapshot=_pin(tmp_path / root / "feed", database))
+
+    for index, stated in enumerate((owned, short)):
+        [row] = evaluate(stated, f"joined{index}")["advisories"]
+        assert row["package_name"] == owned and row["match_sources"] == ["osv-index", "scan"]
+    document = evaluate(fork, "apart")
+    assert {(row["package_name"], tuple(row["dependency_ids"])) for row in document["advisories"]} == {
+        (owned, ("dep-1",)), (fork, ())}
+    assert f"sca_dependency_binding_unresolved:GHSA-aaaa-aaaa-aaaa:{fork}" in document["gaps"]
+
+
 def test_record_listing_two_cves_supports_both_and_joins_neither(tmp_path):
     both = {"id": "GHSA-aaaa-aaaa-aaaa", "aliases": ["CVE-2020-0001", "CVE-2020-0002"], **_severity("CRITICAL")}
     [alone] = _known(tmp_path / "a", [both])["advisories"]
