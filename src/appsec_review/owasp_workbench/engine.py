@@ -125,6 +125,10 @@ FACET_COMPONENT_ROLES: Mapping[str, tuple[str, ...]] = {
     "role:test": ("test_development_only",), "target:test-only": ("test_development_only",),
 }
 _TAG = re.compile(r"^[a-z][a-z0-9-]*(?::[a-z0-9][a-z0-9.-]*){1,3}$")
+_NO_CLASS = "collation assigned no target class to this component; applicability cannot be determined"
+_CLASS_NOT_READ = "target class not read: routing cap omitted tag records; applicability cannot be determined"
+_CLASS_GAPS = (_NO_CLASS, _CLASS_NOT_READ)
+_MAX_NAMED_COMPONENTS = 40
 _ROUTING_BASES = frozenset({"declared", "invoked", "derived", "reported"})
 _FACET_NAMESPACES = frozenset({"role", "exposure", "trust", "mechanism", "asset", "state"})
 
@@ -214,9 +218,7 @@ def classify_components(
         unread = bool(raw.get("tag_records_omitted")) or raw.get("tag_scan_complete") is False
         gaps = list(raw.get("gaps", ()))
         if not target_classes:
-            gaps.append("target class not read: routing cap omitted tag records; applicability cannot be determined"
-                        if unread else
-                        "collation assigned no target class to this component; applicability cannot be determined")
+            gaps.append(_CLASS_NOT_READ if unread else _NO_CLASS)
         result = {
             "schema": CLASSIFICATION_SCHEMA,
             "target_id": str(raw.get("target_id", "target")),
@@ -251,6 +253,26 @@ def classify_components(
             result["classification_fingerprint"] = _hash(result)
         results.append(result)
     return tuple(sorted(results, key=lambda item: (item["project_id"], item["component_id"])))
+
+
+def classification_gaps(classifications: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The gaps of all components, each stated once.
+
+    A missing target class is worded the same for every component, so it becomes one line that names the
+    components, with the number of supported source files that were therefore not assessed.
+    """
+    result = {gap for item in classifications for gap in item.get("gaps", ()) if gap not in _CLASS_GAPS}
+    for text in _CLASS_GAPS:
+        found = sorted(((int((item.get("source_support") or {}).get("supported_files") or 0),
+                         str(item["component_id"])) for item in classifications if text in item.get("gaps", ())),
+                       key=lambda pair: (-pair[0], pair[1]))
+        if found:
+            named = ", ".join(f"{component} ({count})" for count, component in found[:_MAX_NAMED_COMPONENTS])
+            more = len(found) - _MAX_NAMED_COMPONENTS
+            result.add(f"{text}; {len(found)} of {len(classifications)} components are not assessed for this reason, "
+                       f"with {sum(count for count, _ in found)} supported source files (files per component): {named}"
+                       + (f"; {more} more" if more > 0 else ""))
+    return sorted(result)
 
 
 def target_class_ledger(classifications: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]]
@@ -597,7 +619,9 @@ def build_finding_packages(batch: Mapping[str, Any], rows: Sequence[Mapping[str,
             from .evidence import prerequisite_binding
             from .obligations import instantiate
             package["proof_obligations"] = instantiate(control, row, observations, max_subjects=max_subjects,
-                                                       languages=_procedure_languages(component))
+                                                       languages=_procedure_languages(component),
+                                                       omitted_by_kind=(component.get("source_support") or {}).get(
+                                                           "omitted_subjects"))
             cited = {identity for item in package["proof_obligations"] for identity in item["evidence_ids"]}
             primary_records = sorted((record for record in observations if record.get("evidence_id") in cited),
                                      key=lambda record: str(record["evidence_id"]))

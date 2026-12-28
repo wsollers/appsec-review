@@ -22,6 +22,7 @@ from tests.unit.job_owasp_control_assessment.support import _base_app_config
 ROOT = Path(__file__).resolve().parents[3]
 PROFILE = {"provider": "offline-test", "model": "inert", "reasoning": "low", "retries": 1,
            "timeout_seconds": 5, "max_input_tokens": 20000, "max_output_tokens": 5000}
+REVIEWER = {**PROFILE, "model": "inert-reviewer"}
 BATCH = {"batch_id": "audit", "fingerprint": "audit", "assignment": {"persona": "api_web"}}
 
 
@@ -134,7 +135,7 @@ def test_exhausted_malformed_output_keeps_reason_and_successful_sibling(accepted
 
     result = assessment.run_batch(
         repository_root=ROOT, run_root=tmp_path, batch=BATCH, packages=[package], settings=settings,
-        worker_profile=PROFILE, reviewer_profile=PROFILE, resolver=boundary.resolver, infer=infer,
+        worker_profile=PROFILE, reviewer_profile=REVIEWER, fallback_profile=PROFILE, resolver=boundary.resolver, infer=infer,
         independent=False)
     [row] = result["results"]
     assert len(calls) == 2 and row["status"] == "cannot_verify"
@@ -197,7 +198,7 @@ def test_split_rows_count_only_actual_dispatch_and_reuse(accepted, settings, tmp
         return ModelResult(unknown_turn(request))
 
     arguments = dict(repository_root=ROOT, run_root=tmp_path, batch=BATCH, packages=[huge, small],
-                     settings=settings, worker_profile=PROFILE, reviewer_profile=PROFILE,
+                     settings=settings, worker_profile=PROFILE, reviewer_profile=REVIEWER,
                      resolver=boundary.resolver, infer=infer)
     result = assessment.run_batch(**arguments)
     assert [(request.role, [row["row_id"] for row in request.task_input["packages"]]) for request in calls] == [
@@ -225,7 +226,7 @@ def test_deadline_before_transport_does_not_count_as_dispatch(accepted, settings
 
     result = assessment.run_batch(
         repository_root=ROOT, run_root=tmp_path, batch=BATCH, packages=[assessment_package(evidence)],
-        settings=settings, worker_profile=PROFILE, reviewer_profile=PROFILE, resolver=boundary.resolver,
+        settings=settings, worker_profile=PROFILE, reviewer_profile=REVIEWER, resolver=boundary.resolver,
         infer=infer, independent=False)
     [row] = result["results"]
     assert not calls and not result["worker"]["attempts"][0]["dispatched"]
@@ -299,7 +300,7 @@ def project_prerequisites(boundary, primary, context, package, settings, tmp_pat
 
     assessed = assessment.run_batch(
         repository_root=ROOT, run_root=tmp_path, batch=BATCH, packages=[package], settings=settings,
-        worker_profile=PROFILE, reviewer_profile=PROFILE, resolver=boundary.resolver, infer=infer)
+        worker_profile=PROFILE, reviewer_profile=REVIEWER, resolver=boundary.resolver, infer=infer)
     applicability = {"row_id": package["row_id"], "outcome": "applicable", "assessment_mode": "assessment",
                      "control_identity": "ASVS:5.0.0:V1.4.1", "component_id": "api", "project_id": "project",
                      "target_id": boundary.scope.target_snapshot, "standard": "ASVS", "version": "5.0.0",
@@ -465,7 +466,7 @@ def test_verified_violation_obligation_indexes_control_gap_despite_unresolved_si
 
     assessed = assessment.run_batch(
         repository_root=ROOT, run_root=tmp_path / "confirmed", batch=BATCH, packages=[package],
-        settings=settings, worker_profile=PROFILE, reviewer_profile=PROFILE, resolver=boundary.resolver,
+        settings=settings, worker_profile=PROFILE, reviewer_profile=REVIEWER, resolver=boundary.resolver,
         infer=lambda request, **_: ModelResult(make_turn("not_satisfied")))
     applicability = {
         "row_id": package["row_id"], "outcome": "applicable", "assessment_mode": "assessment",
@@ -483,7 +484,7 @@ def test_verified_violation_obligation_indexes_control_gap_despite_unresolved_si
 
     dissent_assessed = assessment.run_batch(
         repository_root=ROOT, run_root=tmp_path / "dissent", batch=BATCH, packages=[package],
-        settings=settings, worker_profile=PROFILE, reviewer_profile=PROFILE, resolver=boundary.resolver,
+        settings=settings, worker_profile=PROFILE, reviewer_profile=REVIEWER, resolver=boundary.resolver,
         infer=lambda request, **_: ModelResult(
             make_turn("not_satisfied" if request.role == "control_assessor" else "cannot_verify")))
     [dissent_row] = deterministic_join([applicability], dissent_assessed["results"])["results"]
@@ -542,7 +543,7 @@ def test_accepted_inputs_aggregates_repeated_ownership_limitations_and_resolves_
     comp, = inputs["components"]
     assert comp["project_id"] == "asr:project:deadbeef"
     assert "accepted routing record has ambiguous or conflicting ownership (25 records)" in inputs["limitations"]
-    assert "api: accepted index record has ambiguous or conflicting ownership; 40 records omitted" in comp["limitations"]
+    assert "api: accepted index record has ambiguous or conflicting ownership; 15 records omitted" in comp["limitations"]
 
 
 def test_investigate_timeout_retry_and_multiturn_avoid_false_execution_deadline(accepted, settings, tmp_path, monkeypatch):
@@ -627,7 +628,7 @@ def test_run_batch_skips_independent_reviewer_when_worker_proposal_is_none(accep
 
     direct = assessment.run_batch(
         repository_root=ROOT, run_root=tmp_path / "direct", batch=BATCH, packages=[package],
-        settings=settings, worker_profile=PROFILE, reviewer_profile=PROFILE,
+        settings=settings, worker_profile=PROFILE, reviewer_profile=REVIEWER, fallback_profile=PROFILE,
         resolver=boundary.resolver, infer=failing_worker_infer, independent=True,
     )
     assert roles_seen == ["control_assessor", "control_assessor"]
@@ -648,7 +649,7 @@ def test_run_batch_skips_independent_reviewer_when_worker_proposal_is_none(accep
     reverified_calls: list[str] = []
     reverified = assessment.run_batch(
         repository_root=ROOT, run_root=tmp_path / "reverify", batch=BATCH, packages=[package],
-        settings=settings, worker_profile=PROFILE, reviewer_profile=PROFILE,
+        settings=settings, worker_profile=PROFILE, reviewer_profile=REVIEWER,
         resolver=boundary.resolver,
         infer=lambda request, **_: (reverified_calls.append(request.role), ModelResult(unknown_turn(request)))[1],
         independent=True, worker_result=deadline_worker,
@@ -674,13 +675,13 @@ def test_run_batch_skips_independent_reviewer_when_worker_proposal_is_none(accep
 
     worker_ok = assessment.run_batch(
         repository_root=ROOT, run_root=tmp_path / "ok", batch=BATCH, packages=[package],
-        settings=settings, worker_profile=PROFILE, reviewer_profile=PROFILE,
+        settings=settings, worker_profile=PROFILE, reviewer_profile=REVIEWER,
         resolver=boundary.resolver, infer=succeeding_infer, independent=False,
     )
     assert present_roles == ["control_assessor"]
     verified_ok = assessment.run_batch(
         repository_root=ROOT, run_root=tmp_path / "ok", batch=BATCH, packages=[package],
-        settings=settings, worker_profile=PROFILE, reviewer_profile=PROFILE,
+        settings=settings, worker_profile=PROFILE, reviewer_profile=REVIEWER,
         resolver=boundary.resolver, infer=succeeding_infer, independent=True,
         worker_result=worker_ok["worker"],
     )
@@ -715,7 +716,7 @@ def test_incomplete_auxiliary_citation_does_not_poison_complete_primary_obligati
 
     batch = assessment.run_batch(
         repository_root=ROOT, run_root=tmp_path / "adverse", batch=BATCH, packages=[package],
-        settings=settings, worker_profile=PROFILE, reviewer_profile=PROFILE,
+        settings=settings, worker_profile=PROFILE, reviewer_profile=REVIEWER,
         resolver=boundary.resolver, infer=infer,
     )
     [verified_row] = batch["results"]

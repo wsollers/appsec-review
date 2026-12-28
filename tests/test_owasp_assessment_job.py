@@ -61,6 +61,7 @@ def context_for(fixture, *, attempt: int = 1, manifest_path=None, retries=0, **o
     settings.update({"enabled": True, **overrides})
     settings["model"]["retries"] = retries
     settings["models"][settings["reviewer_profile"]]["retries"] = retries
+    settings["models"][settings["reviewer_profile"]]["model"] = "claude-sonnet-5-5"  # not the assessor's model
     if settings["mode"] == "qualification":
         settings["model"]["enabled"] = False
         settings["models"][settings["reviewer_profile"]]["enabled"] = False
@@ -162,7 +163,7 @@ class ScriptedAssessment:
         return ModelResult({"schema": TURN_SCHEMA, "action": "final", "results": rows},
                            input_tokens=100 if self.usage else None,
                            output_tokens=50 if self.usage else None,
-                           served_model="scripted-fixture", served_provider="offline-test")
+                           served_model=request.model, served_provider="offline-test")
 
 
 def _publish_accepted_handoff(fixture, context: JobContext, outputs: dict) -> None:
@@ -781,11 +782,12 @@ def test_verification_reviews_only_batches_with_worker_proposal(tmp_path):
     class MixedWorker(ScriptedAssessment):
         def __init__(self):
             super().__init__(outcome="not_satisfied")
-            self.failed_first_worker = False
+            self.failed_rows = None
 
         def __call__(self, request, *, timeout_seconds):
-            if request.role == "control_assessor" and not self.failed_first_worker:
-                self.failed_first_worker = True
+            rows = [package["row_id"] for package in request.task_input["packages"]]
+            if request.role == "control_assessor" and self.failed_rows in (None, rows):
+                self.failed_rows = rows
                 self.calls.append(request)
                 raise TimeoutError("first batch worker timed out")
             return super().__call__(request, timeout_seconds=timeout_seconds)

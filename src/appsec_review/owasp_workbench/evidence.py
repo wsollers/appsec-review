@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from bisect import insort
+from collections import OrderedDict
 from contextlib import closing
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -9,7 +10,8 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Any, Iterator, Mapping, Sequence
+import threading
+from typing import Any, Collection, Iterator, Mapping, Sequence
 
 from appsec_review.config.owasp import OwaspSettings
 from appsec_review.jobs.project_sources import ProjectListing, project_listing
@@ -23,6 +25,7 @@ from appsec_review.review.secret_redaction import REDACTION_RULE, placeholder
 from appsec_review.storage.validation import validation_scope
 from .standards import digest
 from . import c_subjects
+from .obligations import PROCEDURES
 from .build_files import COMPILED, NOT_COMPILED, UNKNOWN, BuildFiles, is_header
 from .subject_selection import (
     LANGUAGE_LABELS, SELECTION_RULE, SourceSubject, max_excerpt_chars, parse_gaps, parse_subjects, select_subjects,
@@ -123,6 +126,13 @@ _CONCLUSION_KINDS = frozenset({
     "review_context_file", "coverage_cell",
 })
 _SOURCE_KINDS = frozenset({"source_file", "source_span", "symbol", "ast_node", "ir_entity"})
+# Records that say where a risk is: sinks, input entries, flows and scanner findings. A symbol covers its whole
+# function, so taking symbols (or syntax nodes) as hints would mark nearly every function.
+_HINT_KINDS = ("sink_site", "entry_point", "dataflow_path", "tool_observation")
+# These kinds never become a subject, a hint or an extra record, and there can be millions of them.
+_UNINDEXED_KINDS = _SOURCE_KINDS | _CONCLUSION_KINDS | {"component", "project", "tag_assignment", "priority_item"}
+_MAX_NAMED_PATHS = 20
+_MAX_EXTRA_RECORDS = 60
 _AUTHORITATIVE_INDEX = {
     "source_file": "source", "component": "components", "project": "components",
     "build_action": "build", "tool_observation": "observations", "tag_assignment": "tags",
@@ -299,7 +309,8 @@ def _evidence_content(record: Mapping[str, Any]) -> dict[str, Any]:
 @dataclass(slots=True)
 class _ComponentRecords:
     """What the accepted subject indexes say about one component; hints keep only the compared fields."""
-    hints: dict[str, list[tuple[str, int, int, Any]]] = field(default_factory=dict)
+    # path -> (file sha256, first line, last line, end column, whether other source bytes are an error)
+    hints: dict[str, list[tuple[Any, int, int, Any, bool]]] = field(default_factory=dict)
     extras: list[str] = field(default_factory=list)
     unresolved_locations: int = 0
     non_subject_by_path: dict[str, int] = field(default_factory=dict)
@@ -309,7 +320,8 @@ class _ComponentRecords:
 class _SubjectIndex:
     by_component: dict[str, _ComponentRecords] = field(default_factory=dict)
     ambiguous_records: int = 0
-    cap_reached: bool = False
+    # Kinds of records the scan bound cut, with the number of index parts that hold more of them.
+    unread: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -346,6 +358,44 @@ class _OpenSource:
                 break
             private = begins
         return private
+
+
+class _ReadAnswers:
+    """Materialised answers of this process, oldest use dropped first, within a byte bound.
+
+    The key holds everything the answer depends on. Each caller gets its own copy.
+    """
+
+    def __init__(self, max_bytes: int):
+        self.max_bytes, self.size = max_bytes, 0
+        self._lock = threading.Lock()
+        self._items: OrderedDict[str, str] = OrderedDict()
+
+    def get(self, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            text = self._items.get(key)
+            if text is None:
+                return None
+            self._items.move_to_end(key)
+        return json.loads(text)
+
+    def put(self, key: str, value: Mapping[str, Any]) -> None:
+        text = json.dumps(value)
+        if json.loads(text) != value:
+            return  # Not plain JSON data, so a stored copy would differ.
+        with self._lock:
+            old = self._items.pop(key, None)
+            self.size -= len(old) if old is not None else 0
+            if len(text) > self.max_bytes:
+                return
+            self._items[key] = text
+            self.size += len(text)
+            while self.size > self.max_bytes:
+                self.size -= len(self._items.popitem(last=False)[1])
+
+
+# Parts and cells of one process ask for the same few records again and again.
+_READ_ANSWERS = _ReadAnswers(64 * 1024 * 1024)
 
 
 class EvidenceResolver:
@@ -619,20 +669,19 @@ class EvidenceResolver:
         return (declared[0],) if declared else owners
 
     def subject_index(self, bound: int) -> _SubjectIndex:
-        """Read the first ``bound`` accepted index records once and group them by owning component.
+        """Read at most ``bound`` useful index records once and group them by owning component.
 
-        Every component reads the same bounded records, so one pass serves them all.
+        Every component reads the same bounded records, so one pass serves them all. Only kinds that can be used
+        are read. The bound is divided between the kinds and then between the index parts one record at a time, so
+        neither a large part nor a frequent kind hides the others; what a kind leaves goes to the next.
         """
         key = (bound, tuple(self.scope.components))
         cached = self._subject_indexes.get(key)
         if cached is not None:
             return cached
         index = _SubjectIndex()
-        for number, row in enumerate(self.scope.store.entities(tuple(self.shards.values()), limit=bound + 1)):
-            if number == bound:
-                index.cap_reached = True
-                break
-            if not self._original(row) or row["kind"] in {"source_file", "component", "project"}:
+        for row in self._subject_rows(bound, index.unread):
+            if not self._original(row):
                 continue
             try:
                 owners = self._component_ids(row)
@@ -643,18 +692,20 @@ class EvidenceResolver:
                 continue
             owned = [index.by_component.setdefault(owner, _ComponentRecords()) for owner in owners]
             location = _clamp_treesitter_location(row.get("location"))
-            if location and (row["kind"] in _SOURCE_KINDS or row["index"] == "graph"):
+            scanner = row["kind"] == "tool_observation" and row["index"] not in _ROUTING_INDEXES
+            if location and row["kind"] in _HINT_KINDS:
                 if (not location.get("ambiguous")
                         and all(type(location.get(name)) is int for name in ("start_line", "end_line"))
                         and 1 <= location["start_line"] <= location["end_line"]):
-                    hint = (sys.intern(location["file_sha256"]), location["start_line"], location["end_line"],
-                            location.get("end_column"))
+                    sha256 = location.get("file_sha256")
+                    hint = (sys.intern(sha256) if isinstance(sha256, str) else None, location["start_line"],
+                            location["end_line"], location.get("end_column"), not scanner)
                     for records in owned:
                         records.hints.setdefault(location["path"], []).append(hint)
-                else:
+                elif not scanner:
                     for records in owned:
                         records.unresolved_locations += 1
-            elif row["index"] not in _ROUTING_INDEXES and row["kind"] not in _SOURCE_KINDS:
+            if row["index"] not in _ROUTING_INDEXES and (scanner or row["kind"] not in _HINT_KINDS):
                 for records in owned:
                     if location is not None:
                         path = location["path"]
@@ -663,6 +714,18 @@ class EvidenceResolver:
                         records.extras.append(row["identity"])
         self._subject_indexes[key] = index
         return index
+
+    def _subject_rows(self, bound: int, unread: dict[str, int]) -> Iterator[Mapping[str, Any]]:
+        shards = [shard for (name, _), shard in sorted(self.shards.items()) if name not in {"tags", "priority"}]
+        plain = [shard for shard in shards if shard["name"] not in _ROUTING_INDEXES]
+        other = tuple(sorted(kind.value for kind in EntityKind
+                             if kind.value not in _UNINDEXED_KINDS and kind.value not in _HINT_KINDS))
+        groups = [*(((kind,), shards) for kind in _HINT_KINDS), (other, plain)]
+        remaining = bound
+        for number, (kinds, parts) in enumerate(groups):
+            for row in _shared_rows(self.scope, parts, kinds, remaining // (len(groups) - number), unread):
+                remaining -= 1
+                yield row
 
     def _source(self, entity: Mapping[str, Any], *, limit: int = 16_777_216) -> bytes:
         location = entity["location"]
@@ -717,10 +780,25 @@ class EvidenceResolver:
         entity = self._entity(identity)
         if self._component(entity, component_id) != component_id:
             raise ValueError("citation concerns a different or unresolved component")
-        opened = (_OpenSource.of(self._source(entity), source_file=entity.get("kind") == "source_file")
-                  if entity.get("location") is not None else None)
-        return [self._excerpt(entity, opened, component_id=component_id, locator=locator, max_lines=max_lines)
-                for locator in locators]
+        # The bytes are read and checked on every call; only the work on them is shared.
+        data = self._source(entity) if entity.get("location") is not None else None
+        shard = self.shards[(entity["index"], entity["shard_id"])]
+        scope = digest([str(self.core.run_root), self.scope.run_id, self.scope.target_snapshot,
+                        self.scope.manifest_sha256, getattr(self.scope, "view_identity", None), component_id,
+                        max_lines, shard["sha256"], shard.get("gaps"), self._build(entity), {**entity}])
+        opened, answers = None, []
+        for locator in locators:
+            key = digest([scope, locator])
+            answer = _READ_ANSWERS.get(key)
+            if answer is None:
+                if opened is None and data is not None:
+                    opened = _OpenSource.of(data, source_file=entity.get("kind") == "source_file")
+                answer = self._excerpt(entity, opened, component_id=component_id, locator=locator,
+                                       max_lines=max_lines)
+                _READ_ANSWERS.put(key, answer)
+            self.metrics["truncations"] += int(answer["truncated"])
+            answers.append(answer)
+        return answers
 
     def _excerpt(self, entity: Mapping[str, Any], opened: _OpenSource | None, *, component_id: str,
                  locator: Mapping[str, Any] | None, max_lines: int) -> dict[str, Any]:
@@ -822,7 +900,6 @@ class EvidenceResolver:
         if len(excerpt) > excerpt_cap:
             gaps.append(f"excerpt character cap reached; {len(excerpt) - excerpt_cap} redacted characters omitted")
             truncated = True
-        self.metrics["truncations"] += int(truncated)
         return {
             "evidence_id": digest(reference), "reference": reference, "category": category,
             "excerpt": excerpt[:excerpt_cap], "redaction": {"rule": REDACTION_RULE, "applied": was_redacted},
@@ -904,14 +981,67 @@ def supported_source(source: Any) -> bool:
     return subject_language(source.path, source.language) is not None
 
 
-def _shares(sizes: Sequence[int], cap: int) -> list[int]:
-    """Give each file one place per round, in file order, until ``cap`` places are used."""
-    shares, waiting = [0] * len(sizes), range(len(sizes))
-    while cap and (waiting := [file for file in waiting if shares[file] < sizes[file]][:cap]):
-        for file in waiting:
-            shares[file] += 1
-        cap -= len(waiting)
-    return shares
+def _file_rounds(files: Mapping[int, Sequence[int]]) -> list[tuple[int, int]]:
+    """(file, subject) pairs: the first subject of each file in file order, then the second of each, and so on."""
+    return [(file, subject) for _, file, subject in sorted(
+        (turn, file, subject) for file, items in files.items() for turn, subject in enumerate(items))]
+
+
+def _choose_subjects(files: Sequence[Sequence[SourceSubject]], late: Collection[int], cap: int
+                     ) -> list[list[int]]:
+    """Which subjects of each file get one of ``cap`` places, as ascending positions.
+
+    Controls are served through the kinds of function they look for. Each round gives every kind one place, the
+    rarest kind first, and a function counts for all its kinds, so a common kind gets more only after every kind
+    has had its turn. Inside a kind the files take turns. Files in ``late`` share what the others leave, except for
+    a kind found nowhere else. Call-linked context functions come after every recognised one.
+    """
+    reviewed = {rule.recognizer for rule in PROCEDURES}
+
+    def kinds_of(item: SourceSubject) -> list[str]:
+        return [kind for kind in item.families if kind in reviewed] or ["other"]
+
+    early: dict[str, dict[int, list[int]]] = {}
+    delayed: dict[str, dict[int, list[int]]] = {}
+    context: list[dict[int, list[int]]] = [{}, {}]
+    for file, items in enumerate(files):
+        for position, item in enumerate(items):
+            if not item.recognized:
+                context[file in late].setdefault(file, []).append(position)
+                continue
+            for kind in kinds_of(item):
+                (delayed if file in late else early).setdefault(kind, {}).setdefault(file, []).append(position)
+    chosen: set[tuple[int, int]] = set()
+
+    def share(waiting: Mapping[str, Mapping[int, Sequence[int]]]) -> None:
+        rounds = {kind: _file_rounds(places) for kind, places in waiting.items()}
+        order = sorted(rounds, key=lambda kind: (len(rounds[kind]), rounds[kind][0], kind))
+        queues = {kind: iter(rounds[kind]) for kind in order}
+        taken = dict.fromkeys(order, 0)
+        turn = 0
+        while queues and len(chosen) < cap:
+            turn += 1
+            for kind in order:
+                if kind not in queues or taken[kind] >= turn or len(chosen) >= cap:
+                    continue
+                place = next((item for item in queues[kind] if item not in chosen), None)
+                if place is None:
+                    del queues[kind]
+                    continue
+                chosen.add(place)
+                for served in kinds_of(files[place[0]][place[1]]):
+                    if served in taken:
+                        taken[served] += 1
+
+    share({**{kind: value for kind, value in delayed.items() if kind not in early}, **early})
+    share(delayed)
+    for group in context:
+        for place in _file_rounds(group)[:max(0, cap - len(chosen))]:
+            chosen.add(place)
+    result: list[list[int]] = [[] for _ in files]
+    for file, position in sorted(chosen):
+        result[file].append(position)
+    return result
 
 
 def _build_order(source: Any, membership: str, component_is_built: bool) -> int:
@@ -931,11 +1061,13 @@ def _build_order(source: Any, membership: str, component_is_built: bool) -> int:
 
 
 def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any, settings: OwaspSettings,
-                       *, builds: BuildFiles | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+                       *, builds: BuildFiles | None = None, omitted_by_kind: dict[str, int] | None = None
+                       ) -> tuple[list[dict[str, Any]], list[str]]:
     """Bound discovery reads per component; delivery independently re-verifies selected sources.
 
     With ``builds``, files a recorded build compiled come first, files known to be in no build only get what the
-    others leave, and every source sample carries its ``build_membership``.
+    others leave, and every source sample carries its ``build_membership``. ``omitted_by_kind`` receives, for each
+    recogniser, how many matching functions were found but are not in the evidence.
     """
     supported = supported_source
     gaps = []
@@ -943,18 +1075,26 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
     records = index.by_component.get(component_id) or _ComponentRecords()
     hints, ambiguous_records = records.hints, index.ambiguous_records
     unresolved_locations = records.unresolved_locations
-    if index.cap_reached:
-        gaps.append("accepted subject index scan cap reached; further locations omitted (count unknown)")
+    if index.unread:
+        cut = ", ".join(f"{kind} in {count} index {'part' if count == 1 else 'parts'}"
+                        for kind, count in sorted(index.unread.items()))
+        gaps.append("accepted subject index scan cap reached; further locations omitted (count unknown): "
+                    f"unread {cut}")
     if ambiguous_records:
         noun = "record" if ambiguous_records == 1 else "records"
         gaps.append(f"accepted index record has ambiguous or conflicting ownership; {ambiguous_records} {noun} omitted")
     if unresolved_locations:
         noun = "location" if unresolved_locations == 1 else "locations"
         gaps.append(f"accepted subject location is unresolved; {unresolved_locations} {noun} omitted")
-    for path, count in sorted(records.non_subject_by_path.items()):
+    located = sorted(records.non_subject_by_path.items())
+    for path, count in located[:_MAX_NAMED_PATHS]:
         noun = "record" if count == 1 else "records"
         gaps.append(f"{path}: {count} located non-subject {noun} omitted; "
                     "source evidence is selected through the bounded source inventory")
+    if len(located) > _MAX_NAMED_PATHS:
+        rest = located[_MAX_NAMED_PATHS:]
+        gaps.append(f"{sum(count for _, count in rest)} more located non-subject records in {len(rest)} more files "
+                    "omitted; source evidence is selected through the bounded source inventory")
     # First-party review (T-165 dispositions; run 2026-11-17-0003 D-owasp_control_assessment-1): sources the
     # configured dispositions place outside first_party (vendored, sdk, generated, test) are not subjects.
     # The exclusion is a named gap with its count; scanners and indexes still cover those trees.
@@ -984,6 +1124,7 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
     remaining = settings.max_discovery_bytes
     # Subjects are chosen before any excerpt is built, so one large file cannot use the whole evidence cap.
     chosen: list[tuple[Any, Mapping[str, Any], list[SourceSubject]]] = []
+    left_out: list[Collection[str]] = []
     unread_files, displaced_hints = 0, 0
     for source in ordered[:settings.max_discovery_files]:
         entity = resolver._entity(source.identity)
@@ -1023,10 +1164,12 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
                     for gap in resolver._parse_gaps(text, location["file_sha256"], language))
         line_count = len(text.splitlines())
         verified_hints = []
-        for sha256, start_line, end_line, end_column in hints.get(source.path, ()):
+        for sha256, start_line, end_line, end_column, pinned in hints.get(source.path, ()):
             hint = {"file_sha256": sha256, "start_line": start_line, "end_line": end_line,
                     "end_column": end_column}
             if hint["file_sha256"] != location["file_sha256"]:
+                if not pinned:
+                    continue  # A scanner may have read other bytes; its record is no hint for this source.
                 # The index and the inventory describe different bytes: mixed or altered publications.
                 raise ValueError("accepted subject index location disagrees with original source")
             if (
@@ -1043,27 +1186,36 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
         selected, omitted = select_subjects(parsed, text, max_lines=settings.max_source_lines,
                                            hints=verified_hints, language=language)
         gaps.extend(f"{source.path}: {gap}" for gap in omitted)
+        if not any(item.kind == "module" for item in selected):
+            kept = {(item.first, item.last, item.name) for item in selected}
+            in_functions = {kind for item in parsed if item.kind != "module" for kind in item.families}
+            for item in parsed:
+                if item.recognized and (item.first, item.last, item.name) not in kept:
+                    left_out.append([kind for kind in item.families
+                                     if item.kind != "module" or kind not in in_functions])
         if selected:
             chosen.append((source, location, selected))
     evidence, omitted_subjects, omitted_context, omitted_uncompiled = [], 0, 0, 0
     # The files left out by every build are last in the order, so they share only what the others leave.
     first_uncompiled = next((number for number, (source, _, _) in enumerate(chosen)
                              if membership[source.path] == NOT_COMPILED), len(chosen))
-    sizes = [len(selected) for _, _, selected in chosen]
-    shares = _shares(sizes[:first_uncompiled], settings.max_evidence_per_component)
-    shares += _shares(sizes[first_uncompiled:], settings.max_evidence_per_component - sum(shares))
+    places = _choose_subjects([selected for _, _, selected in chosen], range(first_uncompiled, len(chosen)),
+                              settings.max_evidence_per_component)
     samples: dict[str, int] = {}
-    for (source, location, selected), share in zip(chosen, shares):
+    for (source, location, selected), positions in zip(chosen, places):
         label = membership[source.path]
-        samples[label] = samples.get(label, 0) + share
-        omitted_uncompiled += (len(selected) - share) * (label == NOT_COMPILED)
-        for subject in selected[share:]:
+        samples[label] = samples.get(label, 0) + len(positions)
+        taken = set(positions)
+        omitted_uncompiled += (len(selected) - len(positions)) * (label == NOT_COMPILED)
+        for subject in (item for number, item in enumerate(selected) if number not in taken):
             omitted_subjects += subject.recognized
             omitted_context += not subject.recognized
-        if share:
+            left_out.append(subject.families)
+        if positions:
             locators = [{"kind": "source", "path": source.path, "file_sha256": location["file_sha256"],
                          "lines": [subject.first, subject.last],
-                         "source_custody": location.get("producer_location")} for subject in selected[:share]]
+                         "source_custody": location.get("producer_location")}
+                        for subject in (selected[number] for number in positions)]
             labels = {"build_membership": label} if builds is not None else {}
             evidence.extend({"component_id": component_id, **value, **labels} for value in resolver.materialize_each(
                 source.identity, component_id=component_id, locators=locators))
@@ -1087,8 +1239,12 @@ def component_evidence(resolver: EvidenceResolver, component_id: str, files: Any
                     f"included, {samples.get(NOT_COMPILED, 0)} from files no recorded build compiled, "
                     f"{samples.get(UNKNOWN, 0)} from files whose build membership is unknown; a file that no recorded "
                     "build compiled may still be used elsewhere")
+    if omitted_by_kind is not None:
+        for families in left_out:
+            for kind in families:
+                omitted_by_kind[kind] = omitted_by_kind.get(kind, 0) + 1
     extra_ids = sorted(set(records.extras))
-    available = max(0, settings.max_evidence_per_component - len(evidence))
+    available = min(_MAX_EXTRA_RECORDS, max(0, settings.max_evidence_per_component - len(evidence)))
     if len(extra_ids) > available:
         gaps.append(f"evidence cap reached; {len(extra_ids) - available} accepted non-subject records omitted")
     for identity in extra_ids[:available]:
@@ -1426,7 +1582,9 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         if omitted_context.get(cid):
             limitations.append(f"{cid}: routing cap reached; {'at least ' if unread else ''}{omitted_context[cid]} "
                                "priority/graph context records omitted")
-        selected, component_gaps = component_evidence(resolver, cid, files, settings, builds=builds)
+        omitted_by_kind: dict[str, int] = {}
+        selected, component_gaps = component_evidence(resolver, cid, files, settings, builds=builds,
+                                                      omitted_by_kind=omitted_by_kind)
         evidence.extend(selected)
         # Sources outside the first-party disposition are excluded coverage (a gap), not a method limitation.
         gaps.extend(item for item in component_gaps if FIRST_PARTY_EXCLUSION in item)
@@ -1437,7 +1595,8 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         languages = sorted({subject_language(source.path, source.language) for source in files} - {None})
         source_support = {"supported_files": supported_files, "unsupported_files": len(files) - supported_files,
                           "evidence_count": len(selected), "languages": languages,
-                          "recognisers": "python, c-cpp (T-5013)"}
+                          "recognisers": "python, c-cpp (T-5013)",
+                          **({"omitted_subjects": dict(sorted(omitted_by_kind.items()))} if omitted_by_kind else {})}
         tag_subjects: dict[str, set[str]] = {}
         for item in routing:
             tag_key = _canonical_tag_name(item.get("name"), item.get("tag"))

@@ -1,7 +1,8 @@
 """Evidence-backed OWASP control-assessment workbench."""
 
 from .engine import (
-    assess_batch, build_applicability, build_finding_packages, classify_components,
+    assess_batch, build_applicability, build_finding_packages, classification_gaps,
+    classify_components,
     deterministic_join, fingerprint_inputs, partition_work, select_profiles, target_class_ledger,
     verify_results,
 )
@@ -13,7 +14,7 @@ from .standards import (
 
 __all__ = [
     "StandardCatalog", "assess_batch", "assign", "build_applicability",
-    "build_finding_packages", "classify_components", "compose", "control_records",
+    "build_finding_packages", "classification_gaps", "classify_components", "compose", "control_records",
     "deterministic_join", "fingerprint_inputs", "load_catalog", "load_catalogs",
     "load_registry", "partition_work", "pin_bundle", "select_profiles",
     "standards_manifest", "target_class_ledger", "verify_results", "WorkbenchIndex", "publish_manifest",

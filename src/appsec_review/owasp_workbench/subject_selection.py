@@ -55,7 +55,7 @@ class SourceSubject:
     ast_sha256: str
     recognized: bool
     language: str = PYTHON
-    # C/C++ only: recogniser family -> lines of the recognised calls, and the input-entry lines.
+    # Recogniser family -> lines of the recognised code; ``entries`` (C/C++ only) are the input-entry lines.
     families: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
     entries: tuple[int, ...] = ()
 
@@ -96,15 +96,21 @@ def _parse_c(text: str) -> tuple[SourceSubject, ...]:
 def _parse_python(text: str) -> tuple[SourceSubject, ...]:
     tree = ast.parse(text)
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-    recognized: set[ast.AST] = set()
+    recognized: dict[ast.AST, dict[str, list[int]]] = {}
+    in_file: dict[str, list[int]] = {}
     for node in ast.walk(tree):
         if isinstance(node, _FUNCTIONS) and any(_route(item) for item in node.decorator_list):
-            recognized.update((node, tree))
-        if _sql_call(node, parents) or _password_comparison(node, parents):
+            for owner in (node, tree):
+                recognized.setdefault(owner, {}).setdefault("python_http_operation/1", []).append(node.lineno)
+        for family, found in (("python_sql_call/1", _sql_call(node, parents)),
+                              ("python_password_comparison/1", _password_comparison(node, parents))):
+            if not found:
+                continue
             owner = node
             while owner is not tree and not isinstance(owner, _FUNCTIONS):
                 owner = parents[owner]
-            recognized.add(owner)
+            recognized.setdefault(owner, {}).setdefault(family, []).append(node.lineno)
+            in_file.setdefault(family, []).append(node.lineno)
 
     result = []
     for node in ast.walk(tree):
@@ -125,7 +131,10 @@ def _parse_python(text: str) -> tuple[SourceSubject, ...]:
             last = node.end_lineno
         result.append(SourceSubject(kind, name, first, last,
                                     digest({"ast": ast.dump(node, include_attributes=False)}),
-                                    node in recognized))
+                                    node in recognized,
+                                    families={family: tuple(sorted(lines)) for family, lines in (
+                                        {**recognized[node], **in_file} if node is tree else recognized[node]
+                                    ).items()} if node in recognized else {}))
     return tuple(sorted(result, key=lambda item: (item.first, item.last, item.kind, item.name)))
 
 

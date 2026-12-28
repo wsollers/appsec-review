@@ -36,7 +36,9 @@ from appsec_review.inference.execution import (
     step_down_gemini_reasoning_on_timeout,
 )
 from appsec_review.inference.recording import recorded
-from appsec_review.inference.refusal_fallback import FALLBACK_PROVIDER
+from appsec_review.inference.refusal_fallback import (
+    FALLBACK_PROVIDER, RefusalFallback, resolve_refusal_fallback_models,
+)
 from appsec_review.inference.response_remediation import (
     emit_remediation_exhausted,
     emit_remediation_started,
@@ -64,6 +66,9 @@ from .batching import (
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .guidance import compose, pin_bundle
 from .obligations import VERSION, procedure_for, subjects
+from .read_budget import (
+    NOT_RETURNED, SHORTENED, TurnReads, UnreadSource, add_limitations, fit_turn, tokens_of,
+)
 from .stages import (
     CONCLUSION_CITATION_RULE, REBINDABLE_FIELDS, STAGE_SCHEMA, Stage, StagedReview, obligation_scope,
     question_view, reference_identity, stage_contract,
@@ -92,6 +97,7 @@ REVIEWER_DENSE_OUTPUT_TOKENS_PER_OBLIGATION = 6_144
 REVIEWER_SMALL_OUTPUT_TOKENS_PER_OBLIGATION = 1_500
 GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 10_000
 COPILOT_GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 8_000
+MAX_NAMED_OBLIGATIONS = 8
 MAX_PART_WORKERS = 4
 DYNAMIC_POOL_MAX_WORKERS = 10
 COPILOT_MAX_PART_WORKERS = DYNAMIC_POOL_MAX_WORKERS
@@ -646,6 +652,51 @@ def _calibration(attempts: Sequence[Mapping[str, Any]]) -> dict[str, int | None]
             ("estimated_input_tokens", "input_tokens", "output_tokens", "cache_tokens", "input_estimate_delta")}
 
 
+def _model_name(value: object) -> str:
+    return str(value or "").strip().lower()
+
+
+def _answer_models(attempts: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """The models that decided an accepted answer: the final turn, and in the staged flow the assessment too.
+
+    ``asked`` holds the names the calls used and ``served`` the names the provider reported.
+    """
+    accepted = [item for item in attempts if item.get("outcome") == "succeeded"]
+    accepted = [item for item in accepted if item.get("rescue")] or accepted
+    deciding = [item for item in accepted if item.get("stage") in {Stage.ASSESS.value, Stage.CONCLUDE.value}]
+    deciding = deciding or accepted[-1:]
+    asked = {_model_name((item.get("refusal_fallback") or {}).get("answered_model") or item.get("requested_model"))
+             for item in deciding}
+    served = {_model_name(item.get("served_model")) for item in deciding}
+    return {"asked": sorted(asked - {""}), "served": sorted(served) if "" not in served else []}
+
+
+def _shared_models(first: Mapping[str, Sequence[str]] | None,
+                   second: Mapping[str, Sequence[str]] | None) -> list[str]:
+    """Models that decided both answers, by reported name when both sides have one."""
+    if not first or not second:
+        return []
+    key = "served" if first["served"] and second["served"] else "asked"
+    return sorted(set(first[key]) & set(second[key]))
+
+
+def _answered_by(proposal: Mapping[str, Any],
+                 attempts: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    models = _answer_models(attempts)
+    return {str(row["row_id"]): {item["obligation_id"]: models for item in row["obligations"]}
+            for row in proposal["results"]}
+
+
+def _merge_answered_by(outcomes: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for outcome in outcomes:
+        for row_id, items in outcome.get("answered_by", {}).items():
+            row = merged.setdefault(row_id, {})
+            for obligation_id, models in items.items():
+                row.setdefault(obligation_id, models)
+    return merged
+
+
 def _merge_status(parts: Sequence[Mapping[str, Any]]) -> str:
     statuses = [item["status"] for item in parts]
     if statuses and all(status == "reused" for status in statuses):
@@ -860,12 +911,14 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 part_pool: PublicationThreadPoolExecutor | None = None,
                 max_part_workers: int | None = None,
                 attempt_id: str = "-", unit_id: str = "validation.assessment",
-                response_remediation_attempts: int | None = None) -> dict[str, Any]:
+                response_remediation_attempts: int | None = None,
+                avoid_models: Sequence[str] = ()) -> dict[str, Any]:
     """Assess a batch in as many request-sized parts as its input budget needs (D-owasp_control_assessment-1).
 
     Each part is assembled once (shared evidence, component context and procedures by id), estimated
     with the real request, and split or trimmed by ``batching.plan_parts`` before any model call. Row
     statuses and gaps are reported per row so a trimmed or undispatched row names its own cause.
+    After a refusal the fallback asks ``avoid_models`` last: they wrote the answers under review.
     """
     step_id, task_id = unit_id.split(".")
     log = PipelineLog(run_root)
@@ -932,6 +985,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 correlation=correlation,
                 rescue_profile=rescue_profile,
                 response_remediation_attempts=response_remediation_attempts,
+                avoid_models=avoid_models,
             )
             metrics_snap = (
                 dict(part_resolver.metrics)
@@ -1000,6 +1054,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                     correlation=correlation,
                     rescue_profile=rescue_profile,
                     response_remediation_attempts=response_remediation_attempts,
+                    avoid_models=avoid_models,
                 )
         else:
             part_worker_count = min(len(parts), len(dispatchable_indices), effective_part_workers)
@@ -1080,7 +1135,9 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 row_gaps.setdefault(row_id, []).extend(
                     f"{attempt['error_class']}: {attempt['error']}"
                     for attempt in outcome["attempts"] if attempt.get("error"))
-    row_status = {row_id: _merge_status(items) for row_id, items in outcomes_by_row.items()}
+    row_status = {row_id: _merge_status([
+        {"status": item.get("row_status", {}).get(row_id, item["status"])} for item in items])
+        for row_id, items in outcomes_by_row.items()}
     merged_rows: dict[str, dict[str, Any]] = {}
     for outcome in outcomes:
         if outcome["proposal"] is None:
@@ -1113,9 +1170,11 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                    **({"stage_receipt": outcome["receipt"]} if
                       settings.review_flow is ReviewFlow.STAGED and outcome.get("receipt") else {}),
                    **_calibration(outcome["attempts"]),
+                   **({"unread_sources": outcome["unread_sources"]} if outcome.get("unread_sources") else {}),
                    "dispatch": part.dispatch, "trimmed": part.view.get("trimmed"), "status": outcome["status"]}
                   for part, outcome in zip(parts, outcomes, strict=True)],
         "row_status": row_status, "row_gaps": {key: sorted(set(item)) for key, item in row_gaps.items()},
+        "answered_by": _merge_answered_by(outcomes),
     }
     if value["status"] == "reused":
         value["reuse_basis"] = [item for outcome in outcomes for item in outcome.get("reuse_basis", [])]
@@ -1131,7 +1190,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                       prior_attempts: Sequence[Mapping[str, Any]] = (),
                       is_rescue: bool = False,
                       part_label: int | str | None = None,
-                      response_remediation_attempts: int | None = None) -> dict[str, Any]:
+                      response_remediation_attempts: int | None = None,
+                      avoid_models: Sequence[str] = ()) -> dict[str, Any]:
     packages = part.packages
     key = _receipt_key(
         packages, part, guidance=guidance, profile=profile, settings=settings,
@@ -1203,7 +1263,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 "guidance_bundle_sha256": guidance["bundle_sha256"], "new_model_calls": 0})
             return {"status": "reused", "proposal": proposal, "attempts": [],
                     "receipt": _candidate.relative_to(run_root).as_posix(),
-                    "retrieval_requests": 0, "reuse_basis": cached["attempts"]}
+                    "retrieval_requests": 0, "reuse_basis": cached["attempts"],
+                    "answered_by": _answered_by(proposal, cached["attempts"])}
     staged = StagedReview(obligation_scope(part.view)) if settings.review_flow is ReviewFlow.STAGED else None
     transcript: list[Mapping[str, Any]] = []
     attempts: list[dict[str, Any]] = []
@@ -1214,6 +1275,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         for identity in package.get("expansion_identities", ()):
             allowed.setdefault(identity, package["component"]["component_id"])
     queries = 0
+    refunded = 0  # Reads that were not returned for lack of room; they may be asked again.
+    unread = UnreadSource()
     terminal = "turn_limit"
     policy = RetryPolicy(int(profile["retries"]) + 1, True, True, True)
     from appsec_review.inference import PROVIDERS as _INF_PROVIDERS
@@ -1253,11 +1316,17 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         max_calls=settings.max_turns * policy.attempts + 1 + bonus_stepdown_calls,
         context=CallContext(run_root, **correlation, batch_id=str(batch["batch_id"])),
     )
+    if avoid_models:
+        listed = resolve_refusal_fallback_models(run_root=run_root)
+        ordered = sorted(listed, key=lambda model: _model_name(model) in avoid_models)
+        if ordered != list(listed):
+            engine.refusals = RefusalFallback(ordered, context=engine.context)
     current_view = part.view
     cleaned_current_view = _clean(current_view)
     cleaned_consider_view = _clean(question_view(current_view)) if staged else None
     is_copilot_sdk = str(profile.get("provider") or "").strip() == FALLBACK_PROVIDER
     max_tokens = int(profile["max_input_tokens"])
+    turn_trim_budget = (max_tokens * 4) // 5 if (is_copilot_sdk and max_tokens >= 16_000) else max_tokens
     part_tag: int | str | None = part_label if part_label is not None else (number if parts > 1 else None)
     min_requests = _min_requests_per_turn(settings)
     max_requests = _max_requests_per_turn(settings)
@@ -1265,6 +1334,215 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     output_cap_stepdowns_used = 0
     output_cap_reasoning_override: str | None = None
     refused = False
+
+    def _measure_request(candidate_request: ReviewModelRequest) -> int:
+        if is_copilot_sdk:
+            from appsec_review.inference.wire_codec import encode_request_for_wire as _enc_wire
+            return estimate_tokens(_enc_wire(candidate_request)[0])
+        return estimate_tokens(candidate_request)
+
+    def _fit_reads(asked: Mapping[str, Any], answers: Sequence[Mapping[str, Any]], *, cell_id: str,
+                   can_read_again: bool) -> TurnReads:
+        """Keep this turn's answers within the budget the next request is checked against."""
+        reserve = 0
+        if staged:
+            # The conclusion also carries the assessment that is still to be written.
+            statements = count_supported_obligations(packages) * (min(settings.max_text_chars, 1_200) + 300)
+            reserve = min(tokens_of(statements), turn_trim_budget // 10)
+
+        def measure(view: Mapping[str, Any], given: Sequence[Mapping[str, Any]],
+                    evidence: Sequence[Mapping[str, Any]]) -> int:
+            if staged:
+                probe = replace(staged, products=list(staged.products), references=dict(staged.references))
+                probe.gather(view, asked["requests"], given)
+                added = (probe.products[-1], {"evidence": list(evidence)})
+            else:
+                added = ({"request": asked}, {"evidence": list(evidence)})
+            cleaned = cleaned_current_view if view is current_view else _clean(view)
+            return reserve + _measure_request(_request(
+                view, batch=batch, role=role, guidance=guidance, text=text, profile=profile, settings=settings,
+                transcript=[*transcript, *added], queries=queries, turn=min(turn + 1, settings.max_turns - 1),
+                retry=0, part=part_tag, stage=Stage.CONCLUDE if staged else None, cleaned_body=cleaned,
+                rescue=is_rescue))
+
+        def narrow(answer: Mapping[str, Any], last: int) -> dict[str, Any]:
+            reference = answer["reference"]
+            locator = {**reference["locator"], "lines": [reference["locator"]["lines"][0], last]}
+            with retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_assessment",
+                                  cell_id=cell_id, role=role, turn=turn):
+                return _clean(resolver.materialize(reference["source_identity"], component_id=reference["component_id"],
+                                                   locator=locator, max_lines=settings.max_source_lines))
+
+        return fit_turn(answers, view=current_view, limit=turn_trim_budget, can_read_again=can_read_again,
+                        wire=is_copilot_sdk, measure=measure, narrow=narrow)
+
+    def _halves() -> list[Part] | None:
+        split_budget = (
+            max(1, (max_tokens * 3) // 4)
+            if (is_copilot_sdk and max_tokens >= 16_000)
+            else max_tokens
+        )
+
+        def _estimate_split_view(candidate_view: Mapping[str, Any]) -> int:
+            from appsec_review.inference.wire_codec import encode_request_for_wire as _enc_split
+
+            split_stages = (
+                (Stage.ELABORATE, Stage.CONCLUDE)
+                if settings.review_flow is ReviewFlow.STAGED
+                else (None,)
+            )
+            cleaned_split = _clean(candidate_view)
+            vals = []
+            for split_stage in split_stages:
+                split_req = _request(
+                    candidate_view,
+                    batch=batch,
+                    role=role,
+                    guidance=guidance,
+                    text=text,
+                    profile=profile,
+                    settings=settings,
+                    transcript=(),
+                    queries=0,
+                    turn=0,
+                    retry=0,
+                    part=None,
+                    stage=split_stage,
+                    cleaned_body=cleaned_split,
+                    rescue=is_rescue,
+                )
+                vals.append(
+                    estimate_tokens(_enc_split(split_req)[0])
+                    if is_copilot_sdk
+                    else estimate_tokens(split_req)
+                )
+            return max(vals)
+
+        return halve_part(part, estimate=_estimate_split_view, budget=split_budget)
+
+    def _run_halves(sub_parts: Sequence[Part]) -> dict[str, Any]:
+        sub_outcomes: list[dict[str, Any]] = []
+        for sub_idx, sub_part in enumerate(sub_parts):
+            sub_label = f"{part_tag}.{sub_idx}" if part_tag is not None else f"{number}.{sub_idx}"
+            if not sub_part.dispatch:
+                log.write(
+                    "OWASP_MODEL_ATTEMPT",
+                    **correlation,
+                    details={
+                        "batch_id": batch["batch_id"],
+                        "role": role,
+                        "outcome": "input_budget",
+                        "dispatched": False,
+                        "input_tokens_estimated": sub_part.estimate,
+                        "estimated_input_tokens": sub_part.estimate,
+                        "input_tokens": None,
+                        "output_tokens": None,
+                        "cache_tokens": None,
+                        "input_estimate_delta": None,
+                        "max_input_tokens": max_tokens,
+                        "part": number,
+                        "row_ids": list(sub_part.row_ids),
+                    },
+                )
+                sub_outcomes.append(
+                    {
+                        "status": "input_budget",
+                        "proposal": None,
+                        "attempts": [],
+                        "retrieval_requests": 0,
+                        "estimate": sub_part.estimate,
+                    }
+                )
+            else:
+                sub_outcomes.append(
+                    _investigate_part(
+                        sub_part,
+                        number=number,
+                        parts=max(parts, len(sub_parts)),
+                        run_root=run_root,
+                        batch=batch,
+                        role=role,
+                        profile=profile,
+                        settings=settings,
+                        resolver=resolver,
+                        infer=infer,
+                        guidance=guidance,
+                        text=text,
+                        log=log,
+                        correlation=correlation,
+                        rescue_profile=rescue_profile,
+                        primary_profile=primary_profile,
+                        is_rescue=is_rescue,
+                        part_label=sub_label,
+                        response_remediation_attempts=response_remediation_attempts,
+                        avoid_models=avoid_models,
+                    )
+                )
+        merged_sub_rows: dict[str, dict[str, Any]] = {}
+        for sub_out in sub_outcomes:
+            if sub_out["proposal"] is None:
+                continue
+            for row in sub_out["proposal"]["results"]:
+                rid = str(row["row_id"])
+                if rid not in merged_sub_rows:
+                    merged_sub_rows[rid] = {**row, "obligations": list(row.get("obligations", ()))}
+                else:
+                    seen_ids = {item.get("obligation_id") for item in merged_sub_rows[rid]["obligations"]}
+                    merged_sub_rows[rid]["obligations"].extend(
+                        item for item in row.get("obligations", ()) if item.get("obligation_id") not in seen_ids
+                    )
+        merged_sub_proposal = (
+            {"schema": TURN_SCHEMA, "action": "final", "results": list(merged_sub_rows.values())}
+            if any(sub_out["proposal"] is not None for sub_out in sub_outcomes)
+            else None
+        )
+        sub_status = _merge_status(sub_outcomes)
+        statuses_by_row: dict[str, list[dict[str, Any]]] = {}
+        for sub_part, sub_out in zip(sub_parts, sub_outcomes, strict=True):
+            for rid in sub_part.row_ids:
+                statuses_by_row.setdefault(rid, []).append(
+                    {"status": sub_out.get("row_status", {}).get(rid, sub_out["status"])})
+        effective_status = "succeeded" if (sub_status == "reused" and attempts) else sub_status
+        sub_receipts = [
+            r
+            for sub_out in sub_outcomes
+            for r in (
+                sub_out.get("receipts")
+                or ([sub_out["receipt"]] if sub_out.get("receipt") else ())
+            )
+        ]
+        split_gaps: dict[str, list[str]] = {}
+        for sub_part, sub_out in zip(sub_parts, sub_outcomes, strict=True):
+            for rid, g_items in sub_part.gaps.items():
+                split_gaps.setdefault(rid, []).extend(g_items)
+            for rid, g_items in (sub_out.get("split_gaps") or {}).items():
+                split_gaps.setdefault(rid, []).extend(g_items)
+            if sub_out["proposal"] is None and not sub_out.get("split_gaps"):
+                errs = [
+                    f"{att['error_class']}: {att['error']}"
+                    for att in sub_out["attempts"]
+                    if att.get("error")
+                ]
+                for rid in sub_part.row_ids:
+                    split_gaps.setdefault(rid, []).extend(errs)
+        return {
+            "status": effective_status,
+            "proposal": merged_sub_proposal,
+            "attempts": [*attempts, *(item for sub_out in sub_outcomes for item in sub_out["attempts"])],
+            "receipt": sub_receipts[0] if len(sub_receipts) == 1 else None,
+            "receipts": sub_receipts,
+            "retrieval_requests": queries + sum(sub_out["retrieval_requests"] for sub_out in sub_outcomes),
+            "row_status": {rid: _merge_status(items) for rid, items in statuses_by_row.items()},
+            "answered_by": _merge_answered_by(sub_outcomes),
+            "unread_sources": sum(sub_out.get("unread_sources", 0) for sub_out in sub_outcomes),
+            **({"split_gaps": split_gaps} if split_gaps else {}),
+            **(
+                {"reuse_basis": [item for sub_out in sub_outcomes for item in sub_out.get("reuse_basis", [])]}
+                if effective_status == "reused"
+                else {}
+            ),
+        }
+
     for turn in range(settings.max_turns):
         retry_reason = None
         repair_errors: tuple[str, ...] = ()
@@ -1279,7 +1557,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
 
             def build_request(view: Mapping[str, Any], *, precleaned: Mapping[str, Any] | None = None) -> ReviewModelRequest:
                 req = _request(view, batch=batch, role=role, guidance=guidance, text=text, profile=profile,
-                               settings=settings, transcript=transcript, queries=queries, turn=turn, retry=retry,
+                               settings=settings, transcript=transcript, queries=queries - refunded, turn=turn, retry=retry,
                                part=part_tag, repair_errors=repair_errors, stage=active_stage,
                                cleaned_body=precleaned, rescue=is_rescue,
                                rejected_output=rejected_output, remediation_attempt=schema_remediations_used)
@@ -1287,23 +1565,17 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     req = replace(req, reasoning=output_cap_reasoning_override)
                 return step_down_gemini_reasoning_on_timeout(req, retry + 1, prior_retry_error)
 
-            def _measure_request(candidate_request: ReviewModelRequest) -> tuple[int, str]:
-                req_map = {f.name: getattr(candidate_request, f.name) for f in fields(candidate_request)}
-                req_sha = digest(req_map)
-                if is_copilot_sdk:
-                    from appsec_review.inference.wire_codec import encode_request_for_wire as _enc_wire
-                    return estimate_tokens(_enc_wire(candidate_request)[0]), req_sha
-                return estimate_tokens(candidate_request), req_sha
+            def _request_sha256(sent: ReviewModelRequest) -> str:
+                return digest({f.name: getattr(sent, f.name) for f in fields(sent)})
 
             cached_body = cleaned_consider_view if active_stage is Stage.CONSIDER else cleaned_current_view
             request = build_request(current_view, precleaned=cached_body)
-            estimate, request_sha256 = _measure_request(request)
-            turn_trim_budget = (max_tokens * 4) // 5 if (is_copilot_sdk and max_tokens >= 16_000) else max_tokens
+            estimate, request_sha256 = _measure_request(request), _request_sha256(request)
             if estimate > turn_trim_budget and (transcript or repair_errors or rejected_output is not None or is_rescue):
                 from .batching import trim as _trim_turn
                 trimmed_view, _, trimmed_after = _trim_turn(
                     current_view,
-                    estimate=lambda candidate: _measure_request(build_request(candidate))[0],
+                    estimate=lambda candidate: _measure_request(build_request(candidate)),
                     budget=turn_trim_budget, before=estimate)
                 if trimmed_after > max_tokens and (repair_errors or rejected_output is not None):
                     slim_pkgs = []
@@ -1320,7 +1592,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                     slim_view = {**trimmed_view, "packages": slim_pkgs, "trimmed": slim_meta}
                     if rejected_output is not None and len(rejected_output) > 256:
                         rejected_output = rejected_output[:256]
-                    slim_after = _measure_request(build_request(slim_view))[0]
+                    slim_after = _measure_request(build_request(slim_view))
                     if slim_after < trimmed_after:
                         trimmed_view, trimmed_after = slim_view, slim_after
                 if trimmed_after <= max_tokens and trimmed_after < estimate:
@@ -1330,7 +1602,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         cleaned_consider_view = _clean(question_view(current_view))
                     cached_body = cleaned_consider_view if active_stage is Stage.CONSIDER else cleaned_current_view
                     request = build_request(current_view, precleaned=cached_body)
-                    estimate, request_sha256 = _measure_request(request)
+                    estimate, request_sha256 = _measure_request(request), _request_sha256(request)
             if estimate > max_tokens:
                 terminal = "input_budget"
                 attempt = {
@@ -1379,7 +1651,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 if staged and staged.stage is not Stage.CONCLUDE:
                     staged.validate(candidate, settings)
                     if staged.stage is Stage.ELABORATE and candidate["requests"] != []:
-                        remaining = min(max_requests, settings.max_queries - queries)
+                        remaining = min(max_requests, settings.max_queries - queries + refunded)
                         _validate_retrieval(
                             {"schema": TURN_SCHEMA, "action": "retrieve", "requests": candidate["requests"]},
                             min_requests=min(min_requests, remaining),
@@ -1394,7 +1666,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         stripped = staged.check_conclusion(stripped)
                     return stripped
                 if not staged and candidate.get("action") == "retrieve":
-                    remaining_for_turn = max(0, settings.max_queries - queries)
+                    remaining_for_turn = max(0, settings.max_queries - queries + refunded)
                     effective_min = min(min_requests, max(1, remaining_for_turn))
                     _validate_retrieval(
                         candidate,
@@ -1558,7 +1830,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 )
                 trimmed_view, _, trimmed_after = _trim_cap(
                     current_view,
-                    estimate=lambda candidate: _measure_request(build_request(candidate))[0],
+                    estimate=lambda candidate: _measure_request(build_request(candidate)),
                     budget=calibrated_budget,
                     before=estimate,
                 )
@@ -1592,48 +1864,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 except ExecutionLimit:
                     terminal = "execution_deadline"
                     break
-                split_budget = (
-                    max(1, (max_tokens * 3) // 4)
-                    if (is_copilot_sdk and max_tokens >= 16_000)
-                    else max_tokens
-                )
 
-                def _estimate_split_view(candidate_view: Mapping[str, Any]) -> int:
-                    from appsec_review.inference.wire_codec import encode_request_for_wire as _enc_split
-
-                    split_stages = (
-                        (Stage.ELABORATE, Stage.CONCLUDE)
-                        if settings.review_flow is ReviewFlow.STAGED
-                        else (None,)
-                    )
-                    cleaned_split = _clean(candidate_view)
-                    vals = []
-                    for split_stage in split_stages:
-                        split_req = _request(
-                            candidate_view,
-                            batch=batch,
-                            role=role,
-                            guidance=guidance,
-                            text=text,
-                            profile=profile,
-                            settings=settings,
-                            transcript=(),
-                            queries=0,
-                            turn=0,
-                            retry=0,
-                            part=None,
-                            stage=split_stage,
-                            cleaned_body=cleaned_split,
-                            rescue=is_rescue,
-                        )
-                        vals.append(
-                            estimate_tokens(_enc_split(split_req)[0])
-                            if is_copilot_sdk
-                            else estimate_tokens(split_req)
-                        )
-                    return max(vals)
-
-                sub_parts = halve_part(part, estimate=_estimate_split_view, budget=split_budget)
+                sub_parts = _halves()
                 if sub_parts is None:
                     next_reasoning = _step_down_reasoning_on_output_cap(request.reasoning)
                     if next_reasoning is not None and output_cap_stepdowns_used < 2:
@@ -1646,118 +1878,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         retry += 1
                         continue
                     break
-                sub_outcomes: list[dict[str, Any]] = []
-                for sub_idx, sub_part in enumerate(sub_parts):
-                    sub_label = f"{part_tag}.{sub_idx}" if part_tag is not None else f"{number}.{sub_idx}"
-                    if not sub_part.dispatch:
-                        log.write(
-                            "OWASP_MODEL_ATTEMPT",
-                            **correlation,
-                            details={
-                                "batch_id": batch["batch_id"],
-                                "role": role,
-                                "outcome": "input_budget",
-                                "dispatched": False,
-                                "input_tokens_estimated": sub_part.estimate,
-                                "estimated_input_tokens": sub_part.estimate,
-                                "input_tokens": None,
-                                "output_tokens": None,
-                                "cache_tokens": None,
-                                "input_estimate_delta": None,
-                                "max_input_tokens": max_tokens,
-                                "part": number,
-                                "row_ids": list(sub_part.row_ids),
-                            },
-                        )
-                        sub_outcomes.append(
-                            {
-                                "status": "input_budget",
-                                "proposal": None,
-                                "attempts": [],
-                                "retrieval_requests": 0,
-                                "estimate": sub_part.estimate,
-                            }
-                        )
-                    else:
-                        sub_outcomes.append(
-                            _investigate_part(
-                                sub_part,
-                                number=number,
-                                parts=max(parts, len(sub_parts)),
-                                run_root=run_root,
-                                batch=batch,
-                                role=role,
-                                profile=profile,
-                                settings=settings,
-                                resolver=resolver,
-                                infer=infer,
-                                guidance=guidance,
-                                text=text,
-                                log=log,
-                                correlation=correlation,
-                                rescue_profile=rescue_profile,
-                                primary_profile=primary_profile,
-                                is_rescue=is_rescue,
-                                part_label=sub_label,
-                                response_remediation_attempts=response_remediation_attempts,
-                            )
-                        )
-                merged_sub_rows: dict[str, dict[str, Any]] = {}
-                for sub_out in sub_outcomes:
-                    if sub_out["proposal"] is None:
-                        continue
-                    for row in sub_out["proposal"]["results"]:
-                        rid = str(row["row_id"])
-                        if rid not in merged_sub_rows:
-                            merged_sub_rows[rid] = {**row, "obligations": list(row.get("obligations", ()))}
-                        else:
-                            seen_ids = {item.get("obligation_id") for item in merged_sub_rows[rid]["obligations"]}
-                            merged_sub_rows[rid]["obligations"].extend(
-                                item for item in row.get("obligations", ()) if item.get("obligation_id") not in seen_ids
-                            )
-                merged_sub_proposal = (
-                    {"schema": TURN_SCHEMA, "action": "final", "results": list(merged_sub_rows.values())}
-                    if any(sub_out["proposal"] is not None for sub_out in sub_outcomes)
-                    else None
-                )
-                sub_status = _merge_status(sub_outcomes)
-                effective_status = "succeeded" if (sub_status == "reused" and attempts) else sub_status
-                sub_receipts = [
-                    r
-                    for sub_out in sub_outcomes
-                    for r in (
-                        sub_out.get("receipts")
-                        or ([sub_out["receipt"]] if sub_out.get("receipt") else ())
-                    )
-                ]
-                split_gaps: dict[str, list[str]] = {}
-                for sub_part, sub_out in zip(sub_parts, sub_outcomes, strict=True):
-                    for rid, g_items in sub_part.gaps.items():
-                        split_gaps.setdefault(rid, []).extend(g_items)
-                    for rid, g_items in (sub_out.get("split_gaps") or {}).items():
-                        split_gaps.setdefault(rid, []).extend(g_items)
-                    if sub_out["proposal"] is None and not sub_out.get("split_gaps"):
-                        errs = [
-                            f"{att['error_class']}: {att['error']}"
-                            for att in sub_out["attempts"]
-                            if att.get("error")
-                        ]
-                        for rid in sub_part.row_ids:
-                            split_gaps.setdefault(rid, []).extend(errs)
-                return {
-                    "status": effective_status,
-                    "proposal": merged_sub_proposal,
-                    "attempts": [*attempts, *(item for sub_out in sub_outcomes for item in sub_out["attempts"])],
-                    "receipt": sub_receipts[0] if len(sub_receipts) == 1 else None,
-                    "receipts": sub_receipts,
-                    "retrieval_requests": queries + sum(sub_out["retrieval_requests"] for sub_out in sub_outcomes),
-                    **({"split_gaps": split_gaps} if split_gaps else {}),
-                    **(
-                        {"reuse_basis": [item for sub_out in sub_outcomes for item in sub_out.get("reuse_basis", [])]}
-                        if effective_status == "reused"
-                        else {}
-                    ),
-                }
+                return _run_halves(sub_parts)
             if retry_error is not None and is_remediable_output_failure(retry_error):
                 diag = extract_output_fault_diagnostics(
                     retry_error,
@@ -1834,6 +1955,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             break
         if proposal["action"] == "final":
             safe = _clean(proposal)
+            if unread:
+                safe = add_limitations(safe, packages, unread, max_items=settings.max_list_items,
+                                       max_chars=settings.max_text_chars)
             trace = {}
             if staged:
                 staged.products.append({"schema": STAGE_SCHEMA, "action": Stage.CONCLUDE.value,
@@ -1846,7 +1970,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 "retrieval_requests": queries,
             }), namespace="owasp-shard", computation={"key": key})
             return {"status": "succeeded", "proposal": safe, "attempts": attempts,
-                    "receipt": receipt.relative_to(run_root).as_posix(), "retrieval_requests": queries}
+                    "receipt": receipt.relative_to(run_root).as_posix(), "retrieval_requests": queries,
+                    "unread_sources": len(unread),
+                    "answered_by": _answered_by(safe, [*prior_attempts, *attempts])}
         if staged:
             staged.advance(_clean(proposal))
             transcript.append(staged.products[-1])
@@ -1854,7 +1980,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 terminal = "turn_limit"
                 continue
         requests = proposal["requests"]
-        responses = []
+        responses: list[Mapping[str, Any]] = []
+        reads_done: list[dict[str, Any]] = []
+        skipped: dict[str, Any] | None = None
         for query in requests:
             try:
                 engine.deadline.remaining()
@@ -1865,17 +1993,15 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             query_started = time.monotonic()
             retrieval = {"batch_id": batch["batch_id"], "role": role, "cell_id": request.cell_id,
                          "query_number": queries, "terminal_status": "SUCCEEDED"}
-            if queries > settings.max_queries:
+            if queries - refunded > settings.max_queries:
                 terminal = "retrieval_budget"
-                log.write("OWASP_RETRIEVAL_COMPLETED", **correlation, details={
-                    **retrieval, "terminal_status": "SKIPPED", "reason": "retrieval_budget"})
+                skipped = {**retrieval, "terminal_status": "SKIPPED", "reason": "retrieval_budget"}
                 break
             if (not isinstance(query, Mapping) or set(query) != {"source_identity", "locator"}
                     or query["source_identity"] not in allowed):
                 resolver.metrics["denials"] += 1
                 responses.append({"denied": "identity is outside this batch's accepted component evidence"})
-                log.write("OWASP_RETRIEVAL_COMPLETED", **correlation, details={
-                    **retrieval, "terminal_status": "DENIED", "reason": "outside_batch_scope"})
+                reads_done.append({**retrieval, "terminal_status": "DENIED", "reason": "outside_batch_scope"})
                 continue
             try:
                 with retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_assessment",
@@ -1887,23 +2013,42 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 resolver.metrics["denials"] += 1
                 responses.append({"gap": f"{type(exc).__name__}: {exc}"})
                 retrieval.update(terminal_status="FAILED", error_class=type(exc).__name__)
-            log.write("OWASP_RETRIEVAL_COMPLETED", **correlation, details={
+            reads_done.append({
                 **retrieval, "duration_ms": max(0, int((time.monotonic() - query_started) * 1000)),
                 "truncated": bool(responses[-1].get("truncated"))})
-        if not staged:
-            transcript.extend(({"request": _clean(proposal)}, {"evidence": _clean(responses)}))
-        if terminal in {"retrieval_budget", "execution_deadline"}:
+        stopped = terminal in {"retrieval_budget", "execution_deadline"}
+        safe_responses = _clean(responses)
+        evidence = safe_responses
+        if not stopped and any("reference" in answer for answer in safe_responses):
+            can_read_again = (not staged and turn + 2 < settings.max_turns
+                              and queries - refunded < settings.max_queries + len(safe_responses))
+            reads = _fit_reads(_clean(proposal), safe_responses, cell_id=request.cell_id,
+                               can_read_again=can_read_again)
+            unread.note(safe_responses, reads)
+            for record, given, state in zip(reads_done, reads.answers, reads.states, strict=True):
+                if state == SHORTENED:
+                    record.update(truncated=True, returned=state, returned_lines=given["reference"]["locator"]["lines"])
+                elif state == NOT_RETURNED:
+                    record["returned"] = state
+            if can_read_again:
+                refunded += reads.states.count(NOT_RETURNED)
+            safe_responses, evidence = reads.answers, reads.evidence
+        for record in (*reads_done, *([skipped] if skipped else ())):
+            log.write("OWASP_RETRIEVAL_COMPLETED", **correlation, details=record)
+        if stopped:
             break
         if staged:
-            safe_responses = _clean(responses)
             staged.gather(request.task_input, _clean(requests), safe_responses)
-            transcript.extend((staged.products[-1], {"evidence": safe_responses}))
+            transcript.extend((staged.products[-1], {"evidence": evidence}))
+        else:
+            transcript.extend(({"request": _clean(proposal)}, {"evidence": evidence}))
         terminal = "turn_limit"
     outcome: dict[str, Any] = {
         "status": terminal,
         "proposal": None,
         "attempts": attempts,
         "retrieval_requests": queries,
+        "unread_sources": len(unread),
         **({"stage_products": staged.products} if staged else {}),
     }
     if (
@@ -1937,6 +2082,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             prior_attempts=attempts,
             is_rescue=True,
             response_remediation_attempts=response_remediation_attempts,
+            avoid_models=avoid_models,
         )
         return {
             **rescue_outcome,
@@ -1944,6 +2090,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             "retrieval_requests": queries + rescue_outcome["retrieval_requests"],
             "rescued": rescue_outcome["proposal"] is not None,
         }
+    if terminal == "input_budget" and (smaller := _halves()) is not None:
+        # Fewer obligations carry less evidence, so each half can fit where the whole did not.
+        return _run_halves(smaller)
     return outcome
 
 
@@ -2076,6 +2225,102 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
     return accepted
 
 
+def _review_plan(packages: Sequence[Mapping[str, Any]], worker: Mapping[str, Any],
+                 worker_profile: Mapping[str, Any], reviewer_profile: Mapping[str, Any],
+                 ) -> list[tuple[Mapping[str, Any], list[Mapping[str, Any]]]]:
+    """Which profile reviews which obligations, so that no model reviews its own answer when it can be avoided.
+
+    An answer written by the reviewer's model, as the assessor's rescue or after a refusal, goes to the assessor's
+    model. Everything else goes to the reviewer, with unchanged packages.
+    """
+    reviewer_model, worker_model = _model_name(reviewer_profile["model"]), _model_name(worker_profile["model"])
+    if reviewer_model == worker_model:
+        return [(reviewer_profile, list(packages))]
+    main: list[Mapping[str, Any]] = []
+    swapped: list[Mapping[str, Any]] = []
+    for package in packages:
+        written = worker.get("answered_by", {}).get(package["row_id"], {})
+        others, own = [], []
+        for item in package["proof_obligations"]:
+            asked = (written.get(item["obligation_id"]) or {}).get("asked", ())
+            (own if reviewer_model in asked and worker_model not in asked else others).append(item)
+        if not own:
+            main.append(package)
+        elif not any(item.get("supported") for item in others):
+            swapped.append(package)
+        else:
+            main.append(_slice_package_obligations(package, others))
+            swapped.append(_slice_package_obligations(package, own))
+    return [(profile, items) for profile, items in ((reviewer_profile, main), (worker_profile, swapped)) if items]
+
+
+def _merge_reviews(reviews: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    if len(reviews) == 1:
+        return dict(reviews[0])
+    rows: dict[str, dict[str, Any]] = {}
+    statuses: dict[str, list[dict[str, Any]]] = {}
+    row_gaps: dict[str, set[str]] = {}
+    for review in reviews:
+        for row in (review["proposal"] or {"results": ()})["results"]:
+            held = rows.setdefault(row["row_id"], {**row, "obligations": []})
+            held["obligations"].extend(row["obligations"])
+        for row_id, status in review["row_status"].items():
+            statuses.setdefault(row_id, []).append({"status": status})
+        for row_id, items in review["row_gaps"].items():
+            row_gaps.setdefault(row_id, set()).update(items)
+    status = _merge_status(reviews)
+    receipts = [item for review in reviews for item in review["receipts"]]
+    return {
+        "status": status,
+        "proposal": {"schema": TURN_SCHEMA, "action": "final", "results": list(rows.values())} if rows else None,
+        "review_flow": reviews[0]["review_flow"],
+        "attempts": [item for review in reviews for item in review["attempts"]],
+        "guidance": reviews[0]["guidance"],
+        "retrieval_requests": sum(review["retrieval_requests"] for review in reviews),
+        "receipt": receipts[0] if len(receipts) == 1 else None, "receipts": receipts,
+        "parts": [item for review in reviews for item in review["parts"]],
+        "row_status": {row_id: _merge_status(items) for row_id, items in statuses.items()},
+        "row_gaps": {row_id: sorted(items) for row_id, items in row_gaps.items()},
+        "answered_by": _merge_answered_by(reviews),
+        **({"reuse_basis": [item for review in reviews for item in review.get("reuse_basis", ())]}
+           if status == "reused" else {}),
+    }
+
+
+def _scope_name(package: Mapping[str, Any]) -> str:
+    control = package["control"]
+    return (f"component {package['component']['component_id']}, "
+            f"control {control.get('id') or control.get('identity')}")
+
+
+def _named_obligations(items: Sequence[Mapping[str, Any]]) -> str:
+    def name(item: Mapping[str, Any]) -> str:
+        subject = item.get("subject") or {}
+        locator = subject.get("locator") or {}
+        if not locator.get("path"):
+            return str(item["obligation_id"])
+        return f"{subject.get('name')} {locator['path']}:{locator['lines'][0]}"
+
+    named = ", ".join(name(item) for item in items[:MAX_NAMED_OBLIGATIONS])
+    more = len(items) - MAX_NAMED_OBLIGATIONS
+    return f"{named} and {more} more" if more > 0 else named
+
+
+def _lost_to_budget(package: Mapping[str, Any], role: str, status: str,
+                    answered: set[str], reviewed: set[str]) -> str:
+    """Name what an oversized request cost this row."""
+    if status != "input_budget":
+        return ""
+    wanted = [item for item in package["proof_obligations"]
+              if item.get("supported") and (role == "worker" or item["obligation_id"] in answered)]
+    lost = [item for item in wanted if item["obligation_id"] not in (answered if role == "worker" else reviewed)]
+    if not lost:
+        return ""
+    what = ("supported obligation(s) have no answer" if role == "worker"
+            else "answered obligation(s) have no independent review")
+    return f" ({_scope_name(package)}): {len(lost)} of {len(wanted)} {what}: {_named_obligations(lost)}"
+
+
 def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any],
               packages: Sequence[Mapping[str, Any]], settings: OwaspSettings,
               worker_profile: Mapping[str, Any], reviewer_profile: Mapping[str, Any],
@@ -2107,13 +2352,19 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         attempt_id=attempt_id, unit_id=unit_id,
         response_remediation_attempts=response_remediation_attempts) if ready else empty
     # A new request context with the original evidence, no worker answer or transcript.
-    reviewer = (
-        investigate(repository_root=repository_root, run_root=run_root, batch=batch, packages=ready,
-            role="independent_reviewer", profile=reviewer_profile, settings=settings, resolver=resolver, infer=infer,
-            part_pool=part_pool, max_part_workers=max_part_workers, attempt_id=attempt_id, unit_id=unit_id,
-            response_remediation_attempts=response_remediation_attempts)
-        if ready and independent and worker.get("proposal") is not None else empty
-    )
+    reviewer = empty
+    if ready and independent and worker.get("proposal") is not None:
+        reviews = []
+        for profile, items in _review_plan(ready, worker, worker_profile, reviewer_profile):
+            written = worker.get("answered_by", {})
+            avoid = {name for package in items for item in package["proof_obligations"]
+                     for name in (written.get(package["row_id"], {}).get(item["obligation_id"]) or {}).get("asked", ())}
+            reviews.append(investigate(
+                repository_root=repository_root, run_root=run_root, batch=batch, packages=items,
+                role="independent_reviewer", profile=profile, settings=settings, resolver=resolver, infer=infer,
+                part_pool=part_pool, max_part_workers=max_part_workers, attempt_id=attempt_id, unit_id=unit_id,
+                response_remediation_attempts=response_remediation_attempts, avoid_models=sorted(avoid)))
+        reviewer = _merge_reviews(reviews)
     worker_rows = {row["row_id"]: row for row in worker["proposal"]["results"]} if worker["proposal"] else {}
     review_rows = {row["row_id"]: row for row in reviewer["proposal"]["results"]} if reviewer["proposal"] else {}
     results = []
@@ -2122,16 +2373,25 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         row_reviewer = reviewer if package["row_id"] in ready_ids else empty
         assessed = accept_obligations(package, worker_rows.get(package["row_id"]), resolver)
         reviewed_obligations = accept_obligations(package, review_rows.get(package["row_id"]), resolver)
+        answered_ids = {item["obligation_id"]
+                        for item in (worker_rows.get(package["row_id"]) or {}).get("obligations", ())}
         reviewed_ids = {item["obligation_id"]
                         for item in (review_rows.get(package["row_id"]) or {}).get("obligations", ())}
         states, disagreements, gaps, refs, observations = [], [], [], [], []
+        written, checked = (result.get("answered_by", {}).get(package["row_id"], {})
+                            for result in (row_worker, row_reviewer))
+        same_model: dict[str, int] = {}
         for first, second in zip(assessed, reviewed_obligations, strict=True):
             status = first["outcome"]
             review_status = second["outcome"]
-            reviewed = first["obligation"]["obligation_id"] in reviewed_ids and bool(first["obligation"].get("supported"))
+            obligation_id = first["obligation"]["obligation_id"]
+            reviewed = obligation_id in reviewed_ids and bool(first["obligation"].get("supported"))
+            shared = _shared_models(written.get(obligation_id), checked.get(obligation_id)) if reviewed else []
+            for model in shared[:1]:
+                same_model[model] = same_model.get(model, 0) + 1
             disposition = (
                 "independently_assessed"
-                if reviewed and status == review_status and status != "cannot_verify"
+                if reviewed and not shared and status == review_status and status != "cannot_verify"
                 else "dissent"
                 if reviewed and {status, review_status} == {"satisfied", "not_satisfied"}
                 else "unresolved"
@@ -2174,6 +2434,9 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             ) else
             "pending" if not reviewed_ids else "unresolved"
         )
+        gaps.extend(
+            f"review not independent ({_scope_name(package)}): {model} both answered and reviewed {count} obligation(s)"
+            for model, count in sorted(same_model.items()))
         if status == "cannot_verify":
             gaps.append("material obligations remain unresolved; no safe/unsafe conclusion")
         # A batch dispatched in parts (batching.plan_parts) reports each row's own status and budget gaps.
@@ -2181,7 +2444,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         for role, result in (("worker", row_worker), ("reviewer", row_reviewer)):
             role_status = result.get("row_status", {}).get(package["row_id"], result["status"])
             if role_status not in {"succeeded", "reused"}:
-                gaps.append(f"{role}: {role_status}")
+                gaps.append(f"{role}: {role_status}{_lost_to_budget(package, role, role_status, answered_ids, reviewed_ids)}")
             gaps.extend(f"{role}: {gap}" for gap in result.get("row_gaps", {}).get(package["row_id"], ()))
         results.append({
             "row_id": package["row_id"], "package_id": package["package_id"],

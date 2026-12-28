@@ -30,6 +30,8 @@ def collect(accepted, settings, monkeypatch, graph, *, cap, builds=None):
                         extra_shards=shards)
     monkeypatch.setattr(evidence, "accept_manifest", lambda *args, **kwargs: boundary.scope)
     monkeypatch.setattr(evidence, "EvidenceResolver", lambda *args, **kwargs: boundary.resolver)
+    # Only the reads of the context facts are counted.
+    boundary.resolver.subject_index = lambda bound: evidence._SubjectIndex()
     reads = Counter()
     entities = boundary.scope.store.entities
 

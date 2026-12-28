@@ -38,7 +38,7 @@ def accepted(monkeypatch, tmp_path):
             files.append(SourceFile(path, identity, (languages or {}).get(path, "Python")))
         for number, (path, first, last) in enumerate(hints):
             original = next(row for row in rows if row["location"]["path"] == path)
-            rows.append({**deepcopy(original), "identity": f"hint-{number}", "kind": "symbol",
+            rows.append({**deepcopy(original), "identity": f"hint-{number}", "kind": "sink_site",
                          "index": "analysis", "location": {
                              **original["location"], "start_line": first, "end_line": last}})
         entities["component"] = {"identity": "component", "kind": "component",

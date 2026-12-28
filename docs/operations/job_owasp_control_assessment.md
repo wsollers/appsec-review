@@ -478,9 +478,10 @@ The [handler](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py) 
      unknown files, then files no recorded build compiled. A header that a build read is labelled `compiled` too.
    - A file is `not_compiled` only when every recorded build of its language has a complete compiler list. Without
      one the label is `unknown` and the order stays as if there were no lists; unusable lists are a limitation.
-   - `max_evidence_per_component` is shared between the files that were read: one subject per file in that
+   - `max_evidence_per_component` is shared between the kinds of place the recognisers look for, rarest kind
+     first, and within a kind between the files that were read: one subject per file in that
      order, then a second per file, until the cap is used. Files that no recorded build compiled share only what
-     the others leave. Omitted subjects are counted exactly, with the part from uncompiled files named.
+     the others leave. A control whose matching functions were left out says how many. Omitted subjects are counted exactly, with the part from uncompiled files named.
    - A result that cites such a file says so in its limitations. It is never worded as safe or not applicable:
      the file may belong to a build that was not recorded.
    - `instantiate` keeps at most `max_subjects_per_control` of the subjects its recognizer finds for a control,
@@ -521,6 +522,8 @@ The [handler](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py) 
    evidence, excerpts) with a row gap that names the estimate and the limit. Trimmed material stays
    reachable only through the existing bounded expansion by identity; a row that cannot fit after every
    tier is not dispatched and says so (`input_budget`, estimate, limit).
+   The answers to a turn's reads are fitted to the next request; see
+   [reads must fit the next request](../architecture/owasp-control-workbench.md#reads-must-fit-the-next-request).
 
 ### `validation`
 
@@ -553,6 +556,8 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
    transcript. Each verification cell takes the batches of the validation cell with the same number,
    and only those that need an independent review. Under Dagster the leading validation cell has
    usually done these reviews already, each one as soon as its own first pass was finished.
+   An answer written by the reviewer's own model (as rescue or refusal fallback) is reviewed by the assessor's
+   model. When one model served both sides, the obligation stays `unresolved` with a named gap.
 2. Resolve and validate both sets of proof obligations. A satisfied proposal requires agreeing
    independent assessment; otherwise downgrade it to `cannot_verify`.
 3. Preserve disagreements and adverse hypotheses separately. Observation state is provisional/
@@ -632,6 +637,10 @@ and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_
 | Discovery scan/file/byte caps; ambiguous/conflicting/unresolved ownership or location (a source belongs to every accepted Visual Studio project that lists it, otherwise to every component with the closest root, and is assessed under each); unsupported language; Python parse failure; subject/evidence bounds | Named component/file/subject population omitted, with known or explicitly unknown counts. |
 | Source lines outside the subject, excerpt/character caps, structured metadata and routing-only evidence notices | The evidence establishes only its stated scope; tags/priority/graph context are not control proof. |
 | Worker failed; `batch not launched: max_batches cap; row remains accounted and unresolved` | Failed/capped batch still needs terminal rows. |
+| Components without a target class | One line names up to 40 components with their number of supported source files, plus the totals. Nothing in them was assessed. |
+| `accepted subject index scan cap reached` | Names the record kinds and the number of index parts with unread records. File and subject order had fewer hints. |
+| `worker: input_budget (component …, control …)`, `reviewer: input_budget (…)` | The named obligations have no answer, or no independent review, because the request was too large even after splitting. |
+| `review not independent (component …, control …)` | The named model both answered and reviewed; the obligations stay unresolved. |
 | `worker: <status>`, `reviewer: <status>` | Missing evidence, transport, timeout, invalid answer or bounded protocol failure; inspect the retained model receipt. |
 | `model did not return this obligation` or the unsupported obligation's own reason | Exact obligation remains unassessed. |
 | Authentic evidence does not concern the named subject; incomplete/redacted/ambiguous evidence; complete function does not resolve external authorization policy/middleware/identity/guard prerequisites | Citation-check reasons are retained with their exception type. A genuine location does not establish a different subject or a missing control prerequisite. |

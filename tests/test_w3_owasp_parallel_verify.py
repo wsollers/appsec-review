@@ -269,6 +269,7 @@ def _prepare_fixture(
         reviewer_key: {
             **dict(settings["models"][reviewer_key]),
             "provider": "openai-compatible",
+            "model": "claude-sonnet-5-5",
             "enabled": True,
             "retries": 0,
             "timeout_seconds": 10,

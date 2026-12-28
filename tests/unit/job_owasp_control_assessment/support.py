@@ -174,6 +174,11 @@ def context_for(
     if mode == "assessment":
         settings["asvs_level"] = asvs_level if asvs_level is not None else 1
         settings["model"] = {**dict(settings["model"]), "enabled": True}
+        reviewer_name = settings["reviewer_profile"]
+        settings["models"] = {
+            **dict(settings["models"]),
+            reviewer_name: {**dict(settings["models"][reviewer_name]), "model": "claude-sonnet-5-5"},
+        }
     else:
         settings["model"] = {**dict(settings["model"]), "enabled": False}
         reviewer_name = settings["reviewer_profile"]

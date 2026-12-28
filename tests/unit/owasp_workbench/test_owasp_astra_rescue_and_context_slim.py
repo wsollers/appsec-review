@@ -279,9 +279,9 @@ def test_control_assessor_dual_timeout_rescues_onto_astra_and_verifies_not_satis
 
     def timeout_carbon_succeed_astra(request: Any, *, timeout_seconds: int) -> ModelResult:
         observed_requests.append(request)
-        if str(request.model).startswith("gemini-"):
+        if request.role == "control_assessor" and str(request.model).startswith("gemini-"):
             raise ModelTimeout("Copilot call timed out")
-        assert request.model == "gpt-6.3-astra"
+        assert request.model == ("gpt-6.3-astra" if request.role == "control_assessor" else "gemini-4-neon")
         assert request.transcript == ()
         assert "worker" not in request.task_input
         return _wire_adverse_result(request)
@@ -315,7 +315,7 @@ def test_control_assessor_dual_timeout_rescues_onto_astra_and_verifies_not_satis
     assert val_result["worker"]["attempts"][3].get("rescue") is True
     assert batch_requires_independent_review(val_result) is True
 
-    # 2. Independent verification step: fresh blinded Astra session verifies not_satisfied cleanly!
+    # 2. The rescue wrote the answer on the reviewer's model, so the assessor's model reviews it, blinded.
     verified_batch = run_batch(
         repository_root=ROOT,
         run_root=tmp_path,
@@ -828,4 +828,5 @@ def test_an_explicit_worker_count_fixes_the_call_threads_of_a_dagster_cell(
     handlers = {u.unit_id: u.handler for u in built.units}
     res = handlers["validation.cell_01"](_make_unit(ctx, "validation.cell_01", outputs))
     assert res["failed_batch_count"] == 0
-    assert observed_limits == [owasp_job.DEFAULT_DYNAMIC_POOL_WORKERS]
+    # One pool for the assessor's model, one for the early reviews on the reviewer's model.
+    assert observed_limits == [owasp_job.DEFAULT_DYNAMIC_POOL_WORKERS] * 2

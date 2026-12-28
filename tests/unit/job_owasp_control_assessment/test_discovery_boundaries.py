@@ -50,7 +50,7 @@ def test_changed_unsupported_source_identity_invalidates_component_coverage(acce
 
 def test_index_record_of_other_source_bytes_is_integrity_failure(accepted, settings):
     boundary = accepted({"app.py": SQL}, hints=(("app.py", 1, 2),))
-    hint = next(row for row in boundary.rows if row["kind"] == "symbol")
+    hint = next(row for row in boundary.rows if row["kind"] == "sink_site")
     hint["location"]["file_sha256"] = "f" * 64
     with pytest.raises(ValueError, match="index location disagrees"):
         select(boundary, settings)
@@ -59,7 +59,7 @@ def test_index_record_of_other_source_bytes_is_integrity_failure(accepted, setti
 @pytest.mark.parametrize("damage", ["ambiguous", "invalid_line", "conflicting_owner"])
 def test_unresolved_index_location_is_named_gap_with_original_source_fallback(accepted, settings, damage):
     boundary = accepted({"app.py": SQL}, hints=(("app.py", 1, 2),))
-    hint = next(row for row in boundary.rows if row["kind"] == "symbol")
+    hint = next(row for row in boundary.rows if row["kind"] == "sink_site")
     if damage == "ambiguous":
         hint["location"]["ambiguous"] = True
     elif damage == "invalid_line":
@@ -135,7 +135,7 @@ def test_extra_accepted_facts_preserve_caps_and_unusable_fact_gaps(accepted, set
 
 def test_model_conclusion_index_locations_never_prioritize_source(accepted, settings):
     boundary = accepted({"a.py": SQL, "z.py": SQL}, hints=(("z.py", 1, 2),))
-    hint = next(row for row in boundary.rows if row["kind"] == "symbol")
+    hint = next(row for row in boundary.rows if row["kind"] == "sink_site")
     hint["payload"]["producer"] = "model"
     [item], gaps = select(boundary, replace(settings, max_evidence_per_component=1))
     assert item["reference"]["locator"]["path"] == "a.py"
@@ -151,7 +151,7 @@ def test_duplicate_inventory_identity_does_not_consume_budget_twice(accepted, se
 
 def test_original_source_identity_is_retained_when_index_hints_are_graph_context(accepted, settings):
     boundary = accepted({"app.py": SQL}, hints=(("app.py", 1, 2),))
-    hint = next(row for row in boundary.rows if row["kind"] == "symbol")
+    hint = next(row for row in boundary.rows if row["kind"] == "sink_site")
     hint["index"], hint["kind"] = "graph", "tool_observation"
     shard = {"name": "graph", "shard_id": "default", "sha256": "4" * 64,
              "producer": {"job": "job_code_graph_index"}}
@@ -201,7 +201,7 @@ def test_subject_index_is_read_once_and_each_component_keeps_only_its_own_record
     sources = {f"{name}/app.py": SQL for name in names}
     boundary = accepted(sources, hints=[(f"{name}/app.py", 1, 2) for name in names])
     boundary.scope.components = tuple(Component(name, name, f"{name}-component") for name in names)
-    template = next(row for row in boundary.rows if row["kind"] == "symbol")
+    template = next(row for row in boundary.rows if row["kind"] == "sink_site")
     for name in names:
         boundary.entities[f"{name}-component"] = {
             "identity": f"{name}-component", "kind": "component", "index": "components",
@@ -220,18 +220,18 @@ def test_subject_index_is_read_once_and_each_component_keeps_only_its_own_record
     boundary.entities["alpha-fact"] = fact
 
     scans = []
-    entities = boundary.scope.store.entities
+    subject_rows = boundary.resolver._subject_rows
 
-    def counted(shards, *, kinds=(), limit):
-        scans.append((kinds, limit))
-        return entities(shards, kinds=kinds, limit=limit)
+    def counted(bound, unread):
+        scans.append(bound)
+        return subject_rows(bound, unread)
 
-    boundary.scope.store.entities = counted
+    boundary.resolver._subject_rows = counted
     monkeypatch.setattr(evidence, "accept_manifest", lambda *args, **kwargs: boundary.scope)
     monkeypatch.setattr(evidence, "EvidenceResolver", lambda *args, **kwargs: boundary.resolver)
     result = evidence.accepted_inputs(boundary.resolver.core, settings, manifest_path=boundary.scope.manifest_path)
 
-    assert scans.count(((), settings.max_discovery_files * 8 + 1)) == 1
+    assert scans == [settings.max_discovery_files * 8]
     assert {item["component_id"]: item["paths"] for item in result["components"]} == {
         name: [f"{name}/app.py"] for name in names}
     categories = {name: [item["category"] for item in result["evidence"] if item["component_id"] == name]

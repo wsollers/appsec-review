@@ -31,7 +31,8 @@ from appsec_review.runtime.oom_guard import is_fail_closed_exception
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.atomic import timed_fsync
 from appsec_review.owasp_workbench import (
-    assess_batch, build_applicability, build_finding_packages, classify_components,
+    assess_batch, build_applicability, build_finding_packages, classification_gaps,
+    classify_components,
     control_records, deterministic_join, fingerprint_inputs, load_catalogs,
     partition_work, publish_manifest, publish_shard, select_profiles,
     standards_manifest, target_class_ledger, verify_results,
@@ -585,8 +586,7 @@ def _resolver(unit: UnitContext) -> EvidenceResolver:
 def _characterization_gaps(unit: UnitContext) -> list[str]:
     return sorted({
         *(gap["reason"] for gap in unit.output("characterization.load_inputs").get("gaps", ())),
-        *(gap for component in unit.output("characterization.classify_components")["classifications"]
-          for gap in component.get("gaps", ())),
+        *classification_gaps(unit.output("characterization.classify_components")["classifications"]),
     })
 
 
@@ -1436,7 +1436,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "schema": "appsec-review/component-classification-set/2", "components": values})
         return {"classifications": values, "artifact": artifact,
                 "target_classes": {value["component_id"]: value["target_classes"] for value in values},
-                "gaps": _control_gaps(unit, (gap for value in values for gap in value["gaps"])),
+                "gaps": _control_gaps(unit, classification_gaps(values)),
                 "gap_count": sum(len(value["gaps"]) for value in values)}
 
     def applicability(unit: UnitContext) -> Mapping[str, Any]:

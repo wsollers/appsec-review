@@ -218,13 +218,15 @@ assessor/reviewer dissent only when the two roles hold opposing polarities. A Co
 model refuses goes to the [refusal fallback models](review-inference-and-guidance.md), not to the rescue model.
 The existing source-line, evidence and subject limits still bound dispatched work.
 
-`max_evidence_per_component` is shared between the files that were read, built code first and then in
-review-priority order: one subject per file, then a second per file, until the cap is used. Files that no
-recorded build compiled get only what the others leave. Each source record carries `build_membership`
+`max_evidence_per_component` is shared between the kinds of place the recognisers look for, rarest kind first, and
+within a kind between the files that were read, built code first and then in review-priority order: one subject per
+file, then a second per file, until the cap is used. A control with at least one matching function in the component
+therefore gets code before a common kind (error or logging calls, for example) gets more. Files that no
+recorded build compiled get only what the others leave. The omitted count is reported per control. Each source record carries `build_membership`
 (`compiled`, `not_compiled` or `unknown`), read from the build plan and trace summary that
 `job_codeql_analysis` published. `not_compiled` needs a complete compiler list from every build; anything
 else is `unknown` and keeps the earlier order. The label states what was built, never that code is safe or
-that a control does not apply. `max_subjects_per_control` is filled the
+that a control does not apply. `max_subjects_per_control` is filled file by file in the
 same way, so one large file cannot take the whole quota of a component. A source file belongs to every
 Visual Studio project that lists it (`jobs/project_sources.py`); other files belong to the
 components with the closest folder. A file that several components share is assessed under each of them, and
@@ -233,6 +235,11 @@ a file with neither is counted in a limitation. The
 host can raise in its local exclusions file.
 Omitted files, subjects and outside lines remain explicit coverage limits, separate from a
 clipped or redacted subject that cannot establish an obligation.
+
+Within a file, functions that hold a sink, an entry point, a data-flow step or a scanner finding come first. Only
+those records count as hints: a symbol covers its whole function, so symbols and syntax nodes would mark nearly
+every function. The scan limit for these records is shared between all index parts, and a gap names the kinds and
+the number of parts with unread records when the limit cuts something.
 
 Complete short HTTP modules retain their policy context; a route function extracted from an
 oversized module cannot establish external middleware/authorization prerequisites. Evidence
@@ -254,6 +261,38 @@ receipts from the previous validator do not satisfy the new contract.
 The `MASVS-NETWORK-1` obligation records what runtime evidence would require, but **has no accepted
 runtime adapter**. It remains unsupported even with `dynamic_authorized = true`. Static TLS/HTTPS
 strings and MASTG mappings are not runtime transport proof.
+
+### Reads must fit the next request
+
+One turn may ask for many long excerpts. `owasp_workbench/read_budget.py` measures each turn's answers with the
+same estimator and limit as the request check, for the assessor, the rescue model and the reviewer, in both flows:
+
+- Answers that fit are added unchanged. When the model may still read again, a quarter of the free room is kept
+  for later turns.
+- Otherwise the smaller answers stay whole and the others share the room that is left as shorter excerpts: whole
+  lines, correct line numbers, marked truncated. An answer without room for a useful excerpt is not added.
+- A notice in the same evidence list names every shortened and every missing read, and says whether the model can
+  ask again (next turn, or for a narrower range) or whether no further read is possible. Reads that were not
+  returned do not count against the model's remaining queries.
+- Older evidence stays in the request, because later citations are checked against it.
+- What the model asked for and never saw is a limitation on each obligation of that request part, and the part
+  records the number as `unread_sources`.
+
+A request part that is still too large is run again on the rescue model or, when there is none, in halves. If obligations
+stay unanswered, the `input_budget` gap names the component, the control and those obligations, for the reviewer too.
+
+Records are read once per process: `materialize_each` shares its answers between request parts and cells under a
+64 MiB bound. The key holds everything that changes an answer. Custody checks, query counts and read receipts
+still happen for every read.
+
+### The reviewer is another model than the author
+
+The assessor's rescue model is normally the reviewer's model. The review therefore looks at which model answered
+each obligation: an answer from the reviewer's model is reviewed by the assessor's model, all others by the
+reviewer's. The refusal fallback tries models that did not write the answer first. If the same model served both
+sides anyway, the obligation is never `independently_assessed`: it stays `unresolved`, and a gap names the
+component, the control and the model. A profile that configures one model for both roles can therefore not confirm
+anything independently.
 
 ## Evidence custody, routing and worker trust
 
