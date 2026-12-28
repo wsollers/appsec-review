@@ -96,7 +96,6 @@ from appsec_review.jobs.artifacts import (
 from appsec_review.jobs.job_owasp_control_assessment.build_files import accepted_build_files
 import sqlite3
 from appsec_review.owasp_workbench.assessment import (
-    DISPUTED,
     DYNAMIC_POOL_MAX_WORKERS,
     MAX_PART_WORKERS,
     gaps_before_review,
@@ -116,6 +115,7 @@ from appsec_review.owasp_workbench.engine import (
     review_batches,
 )
 from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_inputs
+from appsec_review.owasp_workbench.observations import DISPUTED, REVIEWER_ONLY
 from appsec_review.owasp_workbench.versions import implemented_parser_versions
 from appsec_review.review.scope import accept_manifest
 
@@ -498,6 +498,11 @@ def _mirror_owasp_outputs(
         conn.commit()
     finally:
         conn.close()
+
+
+def _unreviewed_cannot_verify(batches: Iterable[Mapping[str, Any]]) -> int:
+    """Obligations without a verdict that ``cannot_verify_review_share`` kept from the independent reviewer."""
+    return sum((batch.get("metrics") or {}).get("unreviewed_cannot_verify", 0) for batch in batches)
 
 
 def coverage_disposition(results, *, gaps: bool = False, failed: bool = False) -> str:
@@ -2528,6 +2533,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "refuted_observation_count": states.count("refuted"),
             "pending_independent_verification_count": states.count("awaiting_independent_verification"),
             "disputed_observation_count": states.count(DISPUTED),
+            "reviewer_only_observation_count": states.count(REVIEWER_ONLY),
+            "unreviewed_cannot_verify_count": _unreviewed_cannot_verify(reviewed_batches),
             "gap_count": gap_count})
         value = {"schema": "appsec-review/verified-control-results/1", "results": verified}
         return {"verified_results": verified, "artifact": _artifact(unit, "verified-results.json", value),
@@ -2655,6 +2662,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                     or row["applicability"] in UNRESOLVED_OUTCOMES
                                     or row["control_status"] == "cannot_verify" for row in results),
             "lead_producing_rows": sum(row["lead_eligible"] for row in results),
+            "unreviewed_cannot_verify_obligations": _unreviewed_cannot_verify(
+                unit.output("verification.independent_review").get("batch_results", [])),
         }
         value["limitations"] = [
             *unit.output("standards_selection.ingest_catalogs")["manifest"]["gaps"],

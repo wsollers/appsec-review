@@ -1,0 +1,178 @@
+"""Which answers the independent reviewer sees, and how many rounds the assessor of the direct flow gets."""
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import fields, replace
+import json
+from pathlib import Path
+
+import pytest
+
+from appsec_review.config.loader import load_config
+from appsec_review.config.operational import MaterialConfigurationChange, operational_changes
+from appsec_review.config.owasp import parse_resolved_settings, parse_settings
+from appsec_review.inference import ModelResult
+from appsec_review.owasp_workbench import assessment
+from appsec_review.owasp_workbench.standards import digest
+from tests.unit.job_owasp_control_assessment.test_audit_assessment import PROFILE, unknown_turn
+from tests.unit.job_owasp_control_assessment.test_disputed_leads import judged
+from tests.unit.job_owasp_control_assessment.test_reviewer_independence import answer, case, run
+
+JOB = "job_owasp_control_assessment"
+MIXED = ["cannot_verify", "satisfied", "not_satisfied", "cannot_verify"]
+
+
+def body(request):
+    return digest({item.name: getattr(request, item.name) for item in fields(request)})
+
+
+def recorded(infer, calls):
+    def call(request, **options):
+        calls.append(request)
+        return infer(request, **options)
+    return call
+
+
+def reviewed(calls):
+    """Large reviews run in parallel parts, so the order of the calls says nothing."""
+    return {item["obligation_id"] for request in calls if request.role == "independent_reviewer"
+            for package in request.task_input["packages"] for item in package["proof_obligations"]
+            if item.get("supported")}
+
+
+def assess(case, tmp_path, verdicts, share):  # noqa: F811
+    calls = []
+    result = run(case, tmp_path, recorded(judged(
+        case, {"control_assessor": verdicts, "independent_reviewer": ["not_satisfied"] * 4}), calls),
+        settings=replace(case[2], cannot_verify_review_share=share))
+    return result, calls
+
+
+def test_verdicts_are_reviewed_and_the_answers_left_out_are_counted_and_stay_unverified(case, tmp_path):  # noqa: F811
+    result, calls = assess(case, tmp_path, MIXED, 0.0)
+    ids = [item["obligation_id"] for item in case[1]["proof_obligations"] if item["supported"]]
+    assert reviewed(calls) == set(ids[1:3])
+    assert result["metrics"]["unreviewed_cannot_verify"] == 2
+    row, = result["results"]
+    first = row["obligations"][0]
+    assert (first["final_outcome"], first["disposition"]) == ("cannot_verify", "pending")
+    assert first["independent_assessment"]["gaps"] == [assessment.NOT_SELECTED_FOR_REVIEW]
+    assert [item["disposition"] for item in row["obligations"][1:3]] == ["dissent", "independently_assessed"]
+    assert [gap for gap in row["gaps"] if "reviewer" in gap or "review" in gap.split()] == [
+        f"reviewer: 2 obligation(s) that the assessor could not verify were {assessment.NOT_SELECTED_FOR_REVIEW}"]
+    assert not any("did not return" in gap for gap in row["gaps"])
+
+
+def test_a_batch_without_a_verdict_asks_no_reviewer(case, tmp_path):  # noqa: F811
+    result, calls = assess(case, tmp_path, ["cannot_verify"] * 4, 0.0)
+    assert {request.role for request in calls} == {"control_assessor"}
+    row, = result["results"]
+    assert (row["status"], row["verification_status"], row["reviewer_attempt_count"]) == ("cannot_verify", "pending", 0)
+    assert result["terminal_state"] == "succeeded" and result["metrics"]["unreviewed_cannot_verify"] == 4
+    assert not any(gap.startswith("reviewer: not_dispatched") for gap in row["gaps"])
+
+
+def test_the_whole_share_reviews_all_with_the_package_unchanged(case, tmp_path):  # noqa: F811
+    result, calls = assess(case, tmp_path, ["cannot_verify"] * 4, 1.0)
+    verdicts = assess(case, tmp_path / "verdicts", ["satisfied"] * 4, 0.0)[1]
+    sent = [sorted(body(request) for request in given if request.role == "independent_reviewer")
+            for given in (calls, verdicts)]
+    assert sent[0] == sent[1] != []
+    assert result["metrics"]["unreviewed_cannot_verify"] == 0
+
+
+def test_the_sample_is_the_same_in_every_order_and_grows_with_the_share():
+    packages = [{"row_id": f"row-{row}", "proof_obligations": [
+        {"obligation_id": f"ob-{row}-{number}", "supported": True} for number in range(20)]} for row in range(20)]
+    worker = {"proposal": {"results": []}}
+
+    def left_out(share, given=packages):
+        return {(row, item) for row, items in assessment._selected_for_review(given, worker, share)[1].items()
+                for item in items}
+
+    sizes = [len(left_out(share)) for share in (0.0, 0.1, 0.5, 1.0)]
+    assert sizes[0] == 400 and sizes[3] == 0
+    assert 330 < sizes[1] < 390 and 160 < sizes[2] < 240
+    assert left_out(0.5) < left_out(0.1)
+    turned = [{**package, "proof_obligations": package["proof_obligations"][::-1]} for package in packages[::-1]]
+    assert left_out(0.5, turned) == left_out(0.5)
+    # Fixed values: another platform or run must draw the same sample.
+    assert ("row-0", "ob-0-0") in left_out(0.5) and ("row-0", "ob-0-3") not in left_out(0.5)
+
+
+def always_reading(calls, final_at=None):
+    def infer(request, **_):
+        calls.append(request)
+        if final_at and len(calls) >= final_at:
+            return ModelResult(unknown_turn(request))
+        reference = next(iter(request.task_input["evidence"].values()))["reference"]
+        return ModelResult({"schema": assessment.TURN_SCHEMA, "action": "retrieve", "requests": [
+            {key: reference[key] for key in ("source_identity", "locator")}]})
+    return infer
+
+
+def test_the_assessor_stops_after_its_rounds_with_the_same_requests_as_before(case, tmp_path):  # noqa: F811
+    bodies = {}
+    for rounds in (2, 4):
+        calls = []
+        result = run(case, tmp_path / str(rounds), always_reading(calls),
+                     settings=replace(case[2], max_turns=4, max_assessor_rounds=rounds),
+                     reviewer_profile={**PROFILE, "model": "another"})
+        bodies[rounds] = [body(request) for request in calls if request.model == PROFILE["model"]]
+        if rounds == 2:
+            assert len(calls) == 2  # No rescue model, no reviewer.
+            stopped = result
+    assert bodies[2] == bodies[4][:2] and len(bodies[4]) == 4
+    row, = stopped["results"]
+    assert stopped["worker"]["status"] == "round_limit" and stopped["terminal_state"] == "succeeded"
+    # Only the first round's read was done: nothing could have used the second one.
+    assert stopped["worker"]["retrieval_requests"] == 1
+    assert (row["status"], row["execution_completion"]) == ("cannot_verify", "round_limit")
+    assert "worker: round_limit, it still asked for source after 2 round(s) and gave no verdict" in row["gaps"]
+
+
+def test_a_verdict_in_the_last_round_counts_and_the_reviewer_keeps_its_turns(case, tmp_path):  # noqa: F811
+    left = {"control_assessor": set(), "independent_reviewer": set()}
+
+    def infer(request, **options):
+        remaining = request.task_input["remaining_budget"]["remaining_turns"]
+        left[request.role].add(remaining)
+        last = 3 if request.role == "control_assessor" else 1
+        return answer(request, served=request.model) if remaining == last else (
+            always_reading([])(request, **options))
+
+    result = run(case, tmp_path, infer, settings=replace(case[2], max_turns=4))
+    assert left == {"control_assessor": {4, 3}, "independent_reviewer": {4, 3, 2, 1}}
+    assert result["results"][0]["verification_status"] == "independently_assessed"
+
+
+@pytest.fixture(scope="module")
+def resolved():
+    return json.loads(load_config(Path(__file__).resolve().parents[3] / "appsec-review.toml").resolved_json)
+
+
+def test_the_shipped_settings_and_their_bounds(resolved):
+    raw = resolved["jobs"][JOB]["settings"]
+    typed = parse_settings(raw)
+    assert (typed.max_assessor_rounds, typed.cannot_verify_review_share) == (2, 0.0)
+    assert parse_settings({**raw, "cannot_verify_review_share": 1}).cannot_verify_review_share == 1.0
+    for name, value in (("max_assessor_rounds", 0), ("max_assessor_rounds", 17), ("max_assessor_rounds", 2.0),
+                        ("cannot_verify_review_share", -0.1), ("cannot_verify_review_share", 1.1),
+                        ("cannot_verify_review_share", True), ("cannot_verify_review_share", "0")):
+        with pytest.raises(ValueError, match=name):
+            parse_settings({**raw, name: value})
+
+
+def test_a_run_from_before_these_settings_takes_them_as_a_coverage_change(resolved):
+    old = deepcopy(resolved)
+    for name in ("max_assessor_rounds", "cannot_verify_review_share"):
+        del old["jobs"][JOB]["settings"][name]
+    earlier = parse_resolved_settings(old["jobs"][JOB]["settings"])
+    assert (earlier.max_assessor_rounds, earlier.cannot_verify_review_share) == (16, 1.0)
+    assert {(item["path"][-1], item["category"], item["before"], item["after"])
+            for item in operational_changes(old, resolved)} == {
+        ("max_assessor_rounds", "coverage", 16, 2), ("cannot_verify_review_share", "coverage", 1.0, 0.0)}
+    wrong = deepcopy(resolved)
+    wrong["jobs"][JOB]["settings"]["cannot_verify_review_share"] = 2
+    with pytest.raises(MaterialConfigurationChange, match="share"):
+        operational_changes(resolved, wrong)

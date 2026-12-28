@@ -187,6 +187,8 @@ def test_real_cell_keeps_completed_batches_after_later_malformed_output(accepted
 
 
 def test_split_rows_count_only_actual_dispatch_and_reuse(accepted, settings, tmp_path):
+    from dataclasses import replace
+
     boundary = accepted({"app.py": SQL})
     evidence = boundary.resolver.materialize(boundary.files[0].identity, component_id="api")
     huge, small = [assessment_package(evidence, row_id=f"row-{n}") for n in range(2)]
@@ -198,7 +200,7 @@ def test_split_rows_count_only_actual_dispatch_and_reuse(accepted, settings, tmp
         return ModelResult(unknown_turn(request))
 
     arguments = dict(repository_root=ROOT, run_root=tmp_path, batch=BATCH, packages=[huge, small],
-                     settings=settings, worker_profile=PROFILE, reviewer_profile=REVIEWER,
+                     settings=replace(settings, cannot_verify_review_share=1.0), worker_profile=PROFILE, reviewer_profile=REVIEWER,
                      resolver=boundary.resolver, infer=infer)
     result = assessment.run_batch(**arguments)
     assert [(request.role, [row["row_id"] for row in request.task_input["packages"]]) for request in calls] == [
@@ -928,6 +930,7 @@ def test_tunable_min_and_max_requests_per_turn_and_deadlock_safe_clamping(
         max_requests_per_turn=25,
         max_queries=4,
         max_turns=4,
+        max_assessor_rounds=4,
         max_text_chars=512,
         max_list_items=6,
         max_citations=5,

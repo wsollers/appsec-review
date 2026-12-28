@@ -141,6 +141,10 @@ workbench authority; index summaries carry hash-pinned authority links instead o
 copies. Later lead/hunt assembly expands and verifies that authority with operation-local reuse,
 not a persistent verification bypass. Duplicate-row ambiguity still fails expansion.
 
+The projection adds a missing `reviewer_only` observation from the saved obligations: the assessor answered
+`cannot_verify` and the independent reviewer failed the obligation with cited evidence. The row keeps its
+status. An observation that the OWASP job already recorded is not added again.
+
 The dataset inventory selects the same admitted OWASP handoff manifest, never the floating
 `data/indexes/owasp/accepted.json` pointer. It verifies the run and target snapshot, exact
 handoff membership and hashes of every specialized shard, schema/family/shard/fingerprint
