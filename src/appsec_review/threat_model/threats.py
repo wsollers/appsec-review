@@ -12,9 +12,9 @@ from dataclasses import asdict, replace
 from typing import Any, Mapping, Sequence
 
 from appsec_review.graph.bounds import BOUNDS_RULE
-from appsec_review.threat_model.assemble import Assembly, SOURCE_ROOT, bounded_evidence
+from appsec_review.threat_model.assemble import Assembly, SOURCE_ROOT, bounded_evidence, evidence_files
 from appsec_review.threat_model.contract import (
-    AssetKind, AssetSensitivity, Basis, BoundaryKind, ControlAssessment, ControlAssessmentState, Element, ElementKind,
+    Asset, AssetKind, AssetSensitivity, Basis, BoundaryKind, ControlAssessment, ControlAssessmentState, Element, ElementKind,
     EvidenceRef, Fact, FactKind, Flow, Interaction,
     Limits, Mitigation, MitigationState, Stride, Threat, ThreatPriority, ThreatState, element_id,
 )
@@ -35,6 +35,9 @@ _HIGH_RISK_INTERACTIONS = frozenset({
     Interaction.SECRET_READ,
     Interaction.PRIVILEGE_CHANGE,
 })
+# A threat about secrets concerns every secret its elements hold; any other threat only those it is tied to.
+_SECRET_INTERACTIONS = frozenset({Interaction.SECRET_READ, Interaction.AUTH_VERIFY})
+_SECRET_TEMPLATES = frozenset({"argument-secret-exposure", "environment-secret-exposure"})
 _EXTERNAL_BOUNDARIES = frozenset({BoundaryKind.NETWORK, BoundaryKind.SUPPLY_CHAIN})
 _STRIDE_IMPACT_PHRASES: Mapping[Stride, str] = {
     Stride.SPOOFING: "caller or peer identity spoofing",
@@ -334,6 +337,17 @@ def enumerate_threats(
         for holder in asset.held_by:
             assets_by_holder.setdefault(holder, []).append(asset)
 
+    files = {item.id: evidence_files(item.evidence).union(assembly.evidence_files.get(item.id, ()))
+             for item in (*assembly.flows, *assembly.assets)}
+
+    def concerned(asset: Asset, template_id: str, flow: Flow | None, element_ids: tuple[str, ...]) -> bool:
+        if asset.sensitivity is AssetSensitivity.RESTRICTED_SECRET and (
+                template_id in _SECRET_TEMPLATES or flow is not None and flow.interaction in _SECRET_INTERACTIONS):
+            return True
+        if flow is not None:
+            return not files[flow.id].isdisjoint(files[asset.id])
+        return any(eid in asset.held_by and elements_by_id[eid].kind is ElementKind.DATA_STORE for eid in element_ids)
+
     flows_by_elem: dict[str, list[Flow]] = {e.id: [] for e in assembly.elements}
     for flow in assembly.flows:
         flows_by_elem.setdefault(flow.source, []).append(flow)
@@ -395,9 +409,11 @@ def enumerate_threats(
             ref_limit=limits.max_mitigation_refs_per_threat,
         )
 
+        held = {a.id: a for eid in element_ids for a in assets_by_holder.get(eid, ())}
+        tied = {aid for aid, a in held.items() if concerned(a, template_id, flow_obj, element_ids)}
         matched_assets = sorted(
-            {a.id: a for eid in element_ids for a in assets_by_holder.get(eid, ())}.values(),
-            key=lambda a: (tuple(AssetSensitivity).index(a.sensitivity),
+            held.values(),
+            key=lambda a: (a.id not in tied, tuple(AssetSensitivity).index(a.sensitivity),
                            a.asset_kind is AssetKind.APPLICATION_DATA, a.id),
         )
         asset_ids = tuple(sorted(a.id for a in matched_assets[:MAX_ASSETS_PER_THREAT]))
@@ -431,7 +447,7 @@ def enumerate_threats(
         piece_ids = tuple(sorted(pids))
 
         b_kinds = frozenset(boundaries_by_id[bid].kind for bid in boundary_ids if bid in boundaries_by_id)
-        sensitivities = frozenset(a.sensitivity for a in matched_assets)
+        sensitivities = frozenset(held[aid].sensitivity for aid in tied)
         priority = _compute_priority(
             stride=stride,
             flow_ids=flow_ids,
@@ -463,8 +479,8 @@ def enumerate_threats(
             asset_summaries=asset_summaries,
         )
         if len(matched_assets) > MAX_ASSETS_PER_THREAT:
-            impact_summary += (f" This threat lists the {MAX_ASSETS_PER_THREAT} most sensitive of the "
-                               f"{len(matched_assets)} assets held there.")
+            impact_summary += (f" This threat lists {MAX_ASSETS_PER_THREAT} of the {len(matched_assets)} assets held "
+                               "there: those it is tied to first, then the most sensitive.")
 
         return Threat(
             identity,

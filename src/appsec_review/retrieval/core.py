@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat as stat_mod
+import sys
 import threading
 from threading import RLock
 from types import MappingProxyType
@@ -770,6 +771,16 @@ def _shard_entity_count(facts: _ShardSnapshot) -> int | None:
     return None
 
 
+def _open_file_limit() -> int:
+    """How many files this process may have open."""
+    try:
+        import resource
+    except ImportError:  # Windows
+        return 512
+    soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    return sys.maxsize if soft == resource.RLIM_INFINITY else soft
+
+
 def _file_stamp(path: Path) -> tuple[int, ...]:
     with phase("file_checks"):
         stat = path.stat()
@@ -1216,14 +1227,20 @@ class RetrievalCore:
         from appsec_review.retrieval.worker_process import resolve
         return resolve(name)(self, *args, **kwargs)
 
+    def keep_every_shard_open(self) -> None:
+        """Pool a connection to every shard, as far as half of the open-file limit goes.
+
+        For one thread that goes through all shards again and again; every reuse still checks its file.
+        """
+        self._pooled_shards = max(self._pooled_shards, min(len(self._shard_cache), _open_file_limit() // 2))
+
     def renew_connection_state(self) -> None:
         """Start without connections in a process split off from the one that opened this core.
 
         The process answers one lookup at a time. It keeps a connection to every shard, as far as its open-file
         limit goes, and reads them through the file cache it shares with the other processes.
         """
-        import resource
-        self._pooled_shards = min(len(self._shard_cache), resource.getrlimit(resource.RLIMIT_NOFILE)[0] // 2)
+        self._pooled_shards = min(len(self._shard_cache), _open_file_limit() // 2)
         self._map_shards = True
         self._finalizer.detach()
         self._thread_local = threading.local()

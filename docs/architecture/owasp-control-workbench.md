@@ -436,15 +436,27 @@ Assumed semantics and requested prerequisites still prevent a decisive
 outcome; Python authorization retains its complete-module prerequisite gate.
 
 The error-handling controls whose procedure asks what the callers do (`V16.3.4`, `V16.5.1`, `V16.5.3`) also
-get direct callers from the accepted code graph (`call_context.py`). The asked function is matched to its graph
-symbol by file hash, place and name, so methods, overloads and functions in unnamed namespaces are found. At
-most 3 calling functions and 16,000 bytes go with each question, established calls first. Each has its own
-cited record, and `call_context.links` in the package ties it to its question as `exact` or `possible`. A link
-is `possible`, with the reason, when the graph matched it by name, when an indirect call has several targets, or
-when the call's place is approximate. An `exact` link can support a prerequisite; a `possible` one is only something
-to read, and neither is ever the assessed subject. Callers that are over the bound, in another component or
-without readable source are counted in the job's gaps, and so are questions the graph has no answer for. The
-question is still asked. Packages of all other controls are unchanged by this step.
+get direct callers from the accepted code graph (`call_context.py`). Two parts of it are searched. The call-site
+facts of the builds hold the calls a compiler resolved, but in a large build only for the neighbourhood of the
+findings. The merged graph (`alternate-cpg`) also holds the functions and calls read from the source text; its
+lookups (`retrieval/cpg_callers.py`) go through the shard's own indexes and never scan it. The asked function is
+matched by file hash, place and name, so methods, overloads and functions in unnamed namespaces are found. One
+that the graph holds without a name, such as an operator, is matched by its exact place.
+
+At most 3 calling functions and 16,000 bytes go with each question, established calls first; calls matched by
+name only and indirect calls with more than 4 possible targets come last. Each has its own cited record, and `call_context.links` in the package ties it to its question as
+`exact` or `possible`. A link is `exact` only if a compiler established the call and its one target. It is
+`possible`, with the reason, when the call was read from the source text, when the graph matched it by name, when
+an indirect call has several targets, when the call's place is approximate, or when the asked function was matched
+by place only. An `exact` link can support a prerequisite; a `possible` one is only something to read, and neither
+is ever the assessed subject.
+
+`call_context.unknown` lists the questions without any linked caller, with the reason: the graph does not have the
+function, has no call to it, or the callers are over the bound, in another component or without readable source.
+This is missing information, not evidence that nothing calls the function. The graph leaves out a call from the
+source text that more than 4 functions could be meant by, links a call through a base class only to that class, and
+does not follow every pointer or macro. The same causes are counted in the job's gaps. The question is still asked.
+Packages of all other controls are unchanged by this step.
 
 An authentic but unrelated reference fails binding. Semantic predicate
 entailment remains **analyst-assessed**, not an extractor-proven fact. Documents, declarations and
@@ -456,6 +468,9 @@ ambiguity and omissions remain metadata and coverage gaps.
 
 Assessment dispatches actual configured `Infer` requests over bounded packages. A separate fresh
 **blinded reviewer** receives the original evidence, never the worker's answer or transcript.
+It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of those without a verdict it
+answers the share set by `cannot_verify_review_share` (none by default); the others stay `cannot_verify` and
+are counted as not reviewed. `max_assessor_rounds` limits the worker's rounds in the direct flow.
 Models propose; application validation and deterministic joins derive states. Assumptions,
 evidence requests, dissent, counterevidence, hypotheses and limitations remain in the publication.
 Malformed scalar identifiers, outcomes, hypothesis fields, citations and retrieval locators are
@@ -475,6 +490,14 @@ validation reason as a row gap rather than throwing away earlier batches in the 
 - When the worker judged an obligation `satisfied` and the independent reviewer judged it `not_satisfied`, the row
   stays `cannot_verify` and also gives a lead in the state `disputed`. Its text says who passed and who failed it,
   and its locations are the reviewer's citations. A disputed lead is not a verified control gap.
+- When the worker answered `cannot_verify` and the independent reviewer judged the obligation `not_satisfied`, the
+  row also stays `cannot_verify` and gives a lead in the state `reviewer_only`, with `dispute.reason`
+  `reviewer_only`. Its text says that only the reviewer found it and the assessor could not verify it. The
+  reviewer's citations pass the same checks, and the row is neither a disagreement nor a verified control gap.
+  It has no special priority: it is scored like any other lead. It can only occur for an obligation that
+  `cannot_verify_review_share` selects for review.
+  The index makes the same lead from the saved obligations of an attempt that did not record the observation, so
+  such an attempt needs a rerun from `job_review_data_indexing`, not a new assessment.
 - A failed row in the control-gap projection takes its spans from its failing obligations, the confirmed ones when
   there are any: contradicting citations first, then what else was cited for them. Code cited only for a satisfied
   obligation is left out. `mechanisms` holds the

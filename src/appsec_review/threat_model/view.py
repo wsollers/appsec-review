@@ -108,6 +108,9 @@ class EvidenceView(Protocol):
     def owasp_batches(self, family: str, *, batch: int) -> Iterator[tuple[EvidenceRecord, ...]]:
         """Every record of the family, at most ``batch`` at a time; nothing is left out."""
 
+    def native_results(self, record: EvidenceRecord) -> tuple[Any, ...] | None:
+        """The scanner's own results behind an observation; ``None`` when one of them cannot be read."""
+
     def artifacts(self, producer: str, output_kind: str, *, limit: int) -> Page:
         """Artifact-level records published by one producer output, in entity-id order."""
 
@@ -116,6 +119,12 @@ class EvidenceView(Protocol):
 
     def build_projects(self) -> tuple[BuildProject, ...]:
         """The MSBuild projects of the target catalog; none when it holds none or was not read."""
+
+    def symbol_binaries(self, paths: tuple[str, ...]) -> Mapping[str, frozenset[str]]:
+        """The artifact-catalog ids of the binaries whose debug symbols name each of these target files.
+
+        A file no symbol names is left out.
+        """
 
     def captured_sources(self, scope_id: str, paths: tuple[str, ...]) -> CapturedText:
         """The text of these target files as the scope's CodeQL database kept it, within fixed bounds.

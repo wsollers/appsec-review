@@ -591,6 +591,12 @@ the disposition or `stylistic`; `counts.dispositions.files` counts accepted sour
 and `counts.dispositions.leads` counts leads kept (`first_party`) and excluded per reason;
 `source_dispositions` records the globs. The accepted-scope evidence map carries the same file counts.
 
+One exclusion needs no setting: a `generic-api-key` hit whose retained scanner result shows a name without
+quotes in program source (`keyForward = K_ARROW_UP`) is no secret and gets `exclusion: ordinary_code` with
+the reason in `exclusion_detail`; it is counted in `counts.dispositions.leads` only when there is one.
+Quoted values, also as a macro or function argument or in a self-test, values in configuration files and
+hits whose scanner result cannot be read stay secret leads.
+
 ## Opt-in medium/low exploration
 
 Every shipped production profile, `copilot-dev` and its variants enable bounded medium/low

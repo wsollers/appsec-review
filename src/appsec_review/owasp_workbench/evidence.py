@@ -332,6 +332,7 @@ class EvidenceResolver:
         self._entity_cache: dict[str, tuple[Mapping[str, Any], tuple[Mapping[str, Any], ...]]] = {}
         self._subject_indexes: dict[tuple[int, tuple[Any, ...]], _SubjectIndex] = {}
         self._roots: dict[int, tuple[Any, dict[str, tuple[Any, ...]]]] = {}
+        self._known_ids: dict[str, tuple[Any, dict[str, Any]]] = {}
         self._listing: tuple[Any, ProjectListing] | None = None
         self._path_owners: dict[str, _PathOwners] = {}
         self._first_party: tuple[Any, frozenset[str]] | None = None
@@ -442,6 +443,13 @@ class EvidenceResolver:
                 and producer not in ("bounded_inference", "model", "worker", "inference")
                 and not any(key in payload for key in ("model_output", "model_text", "worker_conclusion")))
 
+    def _by_id(self, field: str, items: Any) -> dict[str, Any]:
+        """The scope's components or build units by their identifier, built once for all records."""
+        known = self._known_ids.get(field)
+        if known is None or known[0] is not items:
+            known = self._known_ids[field] = (items, {getattr(item, field): item for item in reversed(items)})
+        return known[1]
+
     def _owners(self, path: str | None, items: Any) -> tuple[Any, ...]:
         """Return every item with the closest root; several projects may share one folder."""
         if path is None:
@@ -544,7 +552,7 @@ class EvidenceResolver:
             declared.extend(owners)
         if len(set(declared)) > 1 or (declared and owners and declared[0] not in owners):
             raise ValueError("accepted evidence build unit disagrees with source scope")
-        if declared and declared[0] not in {item.build_unit_id for item in self.scope.build_units}:
+        if declared and declared[0] not in self._by_id("build_unit_id", self.scope.build_units):
             raise ValueError("accepted evidence names an unknown build unit")
         return declared[0] if declared else None
 
@@ -583,7 +591,7 @@ class EvidenceResolver:
         if not owners and path is not None and not path.startswith("@generated/"):
             raise ValueError("accepted evidence source has no component ownership")
         unit = self._build(entity)
-        build = next((item for item in self.scope.build_units if item.build_unit_id == unit), None)
+        build = self._by_id("build_unit_id", self.scope.build_units).get(unit)
         if not owners and build is not None:
             owners = tuple(item.component_id for item in self._owners(build.root, self.scope.components))
             if len(owners) > 1 and not declared:
@@ -595,7 +603,7 @@ class EvidenceResolver:
                 raise ValueError("accepted evidence component disagrees with source scope")
             # The producer derived this component from the folder; the project listing is stronger.
             return owners
-        if declared and declared[0] not in {item.component_id for item in self.scope.components}:
+        if declared and declared[0] not in self._by_id("component_id", self.scope.components):
             raise ValueError("accepted evidence names an unknown component")
         return (declared[0],) if declared else owners
 
@@ -1245,7 +1253,8 @@ def _context_record(row: Mapping[str, Any]) -> dict[str, Any]:
 def _shared_rows(scope: AcceptedScope, shards: Sequence[Mapping[str, Any]], kinds: Sequence[str], budget: int,
                  unread: dict[str, int]) -> Iterator[Mapping[str, Any]]:
     """At most ``budget`` rows of these kinds, one from each shard in turn; ``unread`` gets how many shards hold more."""
-    readers = [iter(scope.store.entities((shard,), kinds=kinds, limit=budget + 1)) for shard in shards]
+    store = scope.store  # Each access builds the selection again from every shard record.
+    readers = [iter(store.entities((shard,), kinds=kinds, limit=budget + 1)) for shard in shards]
     waiting, given, cut = readers, 0, 0
     try:
         while waiting:
@@ -1404,6 +1413,9 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
                             manifest_sha256=core.manifest_sha256, dispositions=settings.source_dispositions,
                             selection=getattr(core, "selection", None))
     resolver = EvidenceResolver(core, scope, max_source_lines=settings.max_source_lines)
+    # A record without an own index is looked up in every shard, and checked in all of them on each reuse.
+    if keep_open := getattr(core, "keep_every_shard_open", None):
+        keep_open()
     components, evidence, limitations = [], [], []
     for (index, shard_id), shard in sorted(resolver.shards.items()):
         limitations.extend(f"{index}/{shard_id}: {redact(str(gap))[0]}" for gap in shard.get("gaps", ()))

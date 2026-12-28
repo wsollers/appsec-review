@@ -37,16 +37,16 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `assembly` | `assembly.dfd` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L662) |
-| `assembly` | `assembly.pieces` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L679) |
-| `facts` | `facts.declarations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L644) |
-| `facts` | `facts.interactions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L638) |
-| `facts` | `facts.structure` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L633) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L588) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L783) |
-| `publication` | `publication.render` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L767) |
-| `threats` | `threats.enumerate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L697) |
-| `validation` | `validation.resolve_citations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L732) |
+| `assembly` | `assembly.dfd` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L666) |
+| `assembly` | `assembly.pieces` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L683) |
+| `facts` | `facts.declarations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L648) |
+| `facts` | `facts.interactions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L642) |
+| `facts` | `facts.structure` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L637) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L592) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L787) |
+| `publication` | `publication.render` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L771) |
+| `threats` | `threats.enumerate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L701) |
+| `validation` | `validation.resolve_citations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_generation/job.py#L736) |
 
 ### Accepted input declarations
 
@@ -85,6 +85,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_codeql_analysis` | `codeql_plan_and_summary` | `appsec-review/codeql-analysis-handoff/1` | current_out | required | reject |
 | `job_codeql_analysis` | `codeql_database` | `appsec-review/codeql-database-dir/1` | current_out | optional | gap |
 | `job_post_build_security_assessment` | `build_security` | `appsec-review/retrieval-index/2` | current_out | required | reject |
+| `job_debug_symbol_indexing` | `normalized_symbols` | `appsec-review/retrieval-index/2` | current_out | required | reject |
 
 ### Published dataset declarations
 
@@ -291,6 +292,11 @@ flowchart LR
   input_schema32["appsec-review/retrieval-index/2"]
   producer32 --> input32 --> job
   input32 -. schema .-> input_schema32
+  producer33["job_debug_symbol_indexing"]
+  input33["normalized_symbols"]
+  input_schema33["appsec-review/retrieval-index/2"]
+  producer33 --> input33 --> job
+  input33 -. schema .-> input_schema33
   output0["generated_dfd"]
   output_schema0["appsec-review/generated-dfd/1"]
   job --> output0
@@ -352,7 +358,8 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
    `LANGUAGE_BUILD_RECEIPTS`, `CODEQL_PLAN_AND_SUMMARY`, `CODEQL_DATABASE`, `CODE_GRAPH_FACTS`,
    `TREE_SITTER_AST`, `PRIORITY_ITEMS`, `CLANGD_SYMBOLS`, `SVF_ALIAS_SETS`, `BINARY_FUNCTIONS`,
    `DEPENDENCY_CONTEXT`, `TAG_ASSIGNMENTS`, `CI_OBSERVATIONS`, `STATIC_TOOL_OBSERVATIONS`,
-   `CODEQL_OBSERVATIONS`, `CLANG_STATIC_OBSERVATIONS`, `OWASP_WORKBENCH`, and optional siblings)
+   `CODEQL_OBSERVATIONS`, `CLANG_STATIC_OBSERVATIONS`, `OWASP_WORKBENCH`, `NORMALIZED_SYMBOLS`, and
+   optional siblings)
    to record exact input-ledger states. Record the unregistered deployment-inventory producer
    (`not_registered` row; `input_unavailable` gap emitted when
    `require_deployment_inventory = true`, while exposure unknowns remain explicit in the model
@@ -370,7 +377,9 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
    CodeQL scope, joined through the build receipt and the CodeQL plan, and the list of target files
    in the accepted database's source archive. The list is used only when its counts equal the
    accepted CodeQL summary; otherwise the build has a `provenance_unavailable` gap. It says what the
-   build compiled, not which of its programs contains a file.
+   build compiled, not which of its programs contains a file. A compiled file that no project or
+   build point lists goes to the one built binary whose debug symbols name it
+   (`NORMALIZED_SYMBOLS`, read through its path index only).
 2. In `facts.interactions`, read eligible graph entry/sink, guard/sanitizer, syntax-call
    (`max_callee_queries = 1024`), and priority-signal rows using the pinned interaction catalog.
    Retain evidence basis and location limitations. Languages are compared as families
@@ -384,6 +393,8 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
    batch sizes here, and `max_declaration_records` limits only the facts kept. A component is said
    to satisfy its applicable controls only when every applicable result was assessed and satisfied;
    when none was assessed, the assumption says so and stays `unverified`.
+   A `generic-api-key` hit counts as secret material unless its retained scanner result shows a name
+   without quotes in program source; the finding itself is kept.
 4. Each lane reports only its own unavailable/partial inputs, truncations, empty result, and
    provenance/location gaps. Write immutable working references for later assembly.
 
@@ -395,17 +406,20 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
    (`max_boundaries = 400`), entry points (`max_entry_points = 16000`), actors, assets, explicit
    `roles`, security `assumptions`, and unknowns.
 2. Attribute each interaction site to processes by the most exact accepted evidence: a listed source
-   file, the build unit or CodeQL scope, the files of a captured build, then a source root. A site
-   known only by a build is attributed to every program of that build, with
-   `ownership = "build_unit"`. Count the sites with no owner and the sites shared by several programs
-   of one build in two gaps.
+   file (named by a project, a build point or debug symbols), the build unit or CodeQL scope, the files
+   of a captured build, then a source root. A site known only by a build belongs to a program only
+   when no other program of that build could contain it, with `ownership = "build_unit"`. When
+   several could, it is given to none. Count the sites with no owner and these undecided sites in two
+   gaps.
 3. Apply deterministic identity/merge and bound rules, retaining the most important records and then
    the stronger evidence first, and recording truncated populations by kind instead of claiming a
    complete DFD. At `max_assets`, secrets and what the programs and stores of the model hold
    stay before application data named after a class or module. An asset or assumption that no
    evidence ties to an element names none; a gap counts these. The same asset seen twice (name, kind and
-   holder, or file when the holder is unknown) is one record. A threat lists at most the 100 most
-   sensitive assets of its elements and says how many they hold. `max_assets` (5000) can be
+   holder, or file when the holder is unknown) is one record. A threat lists at most 100
+   assets of its elements, those it is tied to first and then the most sensitive, and says how many they
+   hold. Only the tied ones count for its priority: secrets for a threat about secrets, otherwise assets
+   with evidence in a file of the threat's flow or in the data store it is about. `max_assets` (5000) can be
    raised for a large target: 5,000 assets add about 5 MB to the documents, and an existing run accepts
    the new value and runs this job again.
 4. In `assembly.pieces`, partition the assembled model into bounded functional subsystem pieces
@@ -455,6 +469,8 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
    (`out/threat_model_observations/*.sqlite`, `appsec-review/retrieval-index/2`) inside
    `jobs/job_threat_model_generation/default/attempt_<NNNN>/out/`; validate JSON Schemas,
    cross-references, counts, `max_core_bundle_kb = 32768`, and artifact bindings.
+   The published retrieval manifest leaves out the debug symbol shards: there can be hundreds, a
+   reader skips a manifest over its size bound, and a job that needs symbols declares them itself.
 3. Re-render all emitted text, SVG, XML, and JSON views and compare exact bytes with
    `publication.render`. Reject changed working files or nonpure rendering. Seal `attempt_<NNNN>`
    read-only (`chmod a-w`), write compact `<16 KB` `status.json`
@@ -508,12 +524,12 @@ repair upstream coverage. **Nonretryable does not mean advisory.** See
 
 | Code | Scope and walk meaning |
 | --- | --- |
-| `input_unavailable` | Absent or disabled optional producer, or unregistered deployment inventory ([T-108](../TODO.md)) when `require_deployment_inventory = true`. |
+| `input_unavailable` | Absent or disabled optional producer, or unregistered deployment inventory ([T-108](../TODO.md)) when `require_deployment_inventory = true`. Also: `generic-api-key` hits whose scanner result could not be read, kept as secret material (`declarations.generic_key.unchecked`); no debug symbols to place compiled files with (`structure.debug_symbols`). |
 | `output_missing` | Declared producer `Artifact` published no material. |
-| `producer_reported_gap` | Upstream `Artifact` completed with partial coverage; readable, not complete. |
+| `producer_reported_gap` | Upstream `Artifact` completed with partial coverage; readable, not complete. Also: `generic-api-key` hits set aside as ordinary code (`declarations.generic_key.ordinary_code`). |
 | `truncated` | With the number left out where it is known: named query, element/role/assumption/piece/threat/bundle bound, SVG/render node-edge limit, or `.tm7` export cap. |
 | `empty_result` | Fact lane read inputs but established no facts, or a published input gave zero records. |
-| `provenance_unavailable` | Structure names/paths were redacted or truncated by the index; affected processes are identified by record instead of name. Also: the files a captured build compiled could not be established. |
+| `provenance_unavailable` | Structure names/paths were redacted or truncated by the index; affected processes are identified by record instead of name. Also: the files a captured build compiled could not be established; compiled files that debug symbols place in several binaries, or in one the model does not know (`structure.debug_symbols`). |
 | `location_unresolved` | Fact lacks a usable location; interaction sites belong to no known process (`assembly.unowned_interactions`); sites that several programs of a build could contain are given to none and counted once (`assembly.build_wide_interactions`); assets have no known holder (`assembly.assets_without_holder`); assumptions name no known element (`assembly.assumptions_without_subject`); or final cited record is demoted during citation validation. For programs and libraries: a product name that is unknown or named twice (`structure.project_products`), an imported library name that fits several files (`structure.imported_libraries`), source files not read for run-time loaded libraries (`structure.runtime_libraries`), and programs whose source files are unknown (`structure.programs_without_sources`). |
 
 A step that faults is retried once. A second fault fails the job and stops the review

@@ -288,3 +288,15 @@ def test_session_types_are_found_across_a_long_comment_without_slowing_down() ->
     assert time.perf_counter() - started < 5
     assert c.SESSION_STATE not in functions["plain"].mentions
     assert c.SESSION_STATE in functions["held"].mentions
+
+
+def test_the_subjects_and_the_gaps_of_one_file_share_one_scan(monkeypatch):
+    from appsec_review.owasp_workbench.subject_selection import C_CPP, parse_gaps, parse_subjects
+
+    scans, result = [], c.CScan
+    monkeypatch.setattr(c, "CScan", lambda *args, **kwargs: scans.append(1) or result(*args, **kwargs))
+    text = SERVER + "// a text no other test scans\n"
+    subjects = parse_subjects(text, language=C_CPP)
+    parse_gaps(text, language=C_CPP)
+    assert {item.name for item in subjects} >= {"log_message", "serve_file"}
+    assert len(scans) == 1

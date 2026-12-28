@@ -35,6 +35,33 @@ SOURCES = {
 }
 
 
+class MergedGraph:
+    """The merged graph as its published index part: calls the compiler resolved and calls read from the text."""
+
+    def __init__(self, path, sha):
+        self.path, self.sha = path, sha
+        self.database = sqlite3.connect(path)
+        self.database.executescript(_SCHEMA.replace("relation_id INTEGER", "relation_id TEXT")
+                                    + "CREATE INDEX locations_path_entity ON locations(path, entity_id);")
+
+    def symbol(self, name, path, first, last=None, *, key=None):
+        self.database.execute("INSERT INTO entities VALUES(?,'symbol','',?,'','{}')",
+                              (f"asr:symbol:{key or name}", name))
+        self.database.execute("INSERT INTO locations VALUES(?,?,?,?,?,0)",
+                              (f"asr:symbol:{key or name}", path, self.sha.get(path, "0" * 64), first, last or first))
+
+    def call(self, caller, callee, path, line, how="receiver_type", *, dispatch=None, candidates=1):
+        """A call read from the text and resolved ``how``, or with ``dispatch`` one the compiler recorded."""
+        number = self.database.execute("SELECT count(*) FROM relations").fetchone()[0]
+        evidence = ({"result": {"callee": {"dispatch": dispatch, "candidate_count": candidates}}} if dispatch
+                    else {"call_resolution": how})
+        edge = {"edge_subtype": "codeql_call" if dispatch else "syntactic_call", "exact": bool(dispatch), "line": line,
+                "location": {"path": path, "file_sha256": self.sha[path]}, "evidence": [evidence]}
+        self.database.execute("INSERT INTO relations VALUES(?,'CALLS',?,?,?,NULL,?)", (
+            f"asr:relation:{number:04}", f"asr:symbol:{caller}", f"asr:symbol:{callee}", int(bool(dispatch)),
+            json.dumps({"cpg_edges_json": json.dumps([edge])})))
+
+
 class Graph:
     """A small call-site index part with the real tables."""
 
@@ -71,17 +98,21 @@ def world(accepted, settings, tmp_path):
         core = fixture.resolver.core
         core.clock, core.limits, core.indexes = monotonic, SimpleNamespace(timeout_ms=5000), {}
         parts = Graph(tmp_path / f"graph-{len(list(tmp_path.glob('graph-*')))}.sqlite", fixture)
+        merged = MergedGraph(tmp_path / f"merged-{parts.path.name}", parts.sha)
         if graph:
-            core.indexes = {"graph": [{"producer": {"family": "call_site"}}, {"producer": {"family": "data_flow"}}]}
+            core.indexes = {"graph": [{"producer": {"family": "call_site"}}, {"producer": {"family": "data_flow"}}],
+                            "analysis": [{"shard_id": "alternate-cpg"}, {"shard_id": "findings"}]}
 
         def connect(shard, deadline):
-            assert shard["producer"]["family"] == "call_site"
-            return sqlite3.connect(f"file:{parts.path}?mode=ro", uri=True)
+            assert shard.get("shard_id") == "alternate-cpg" or shard["producer"]["family"] == "call_site"
+            opened = merged if "shard_id" in shard else parts
+            return sqlite3.connect(f"{opened.path.as_uri()}?mode=ro", uri=True)
         core._database = connect
         evidence, _ = component_evidence(fixture.resolver, "api", fixture.files, settings)
 
         def package(control_id="V16.5.1", *, callers=True):
             parts.database.commit()
+            merged.database.commit()
             provider = CallContext(lambda: fixture.resolver, evidence) if callers else None
             rule = next(item for item in PROCEDURES if item.control == control_id)
             identity = f"ASVS:5.0.0:{control_id}"
@@ -97,7 +128,7 @@ def world(accepted, settings, tmp_path):
                   "source_support": {"languages": ["c-cpp"]}}], evidence,
                 retrieval_manifest={}, assessment_mode="assessment", max_subjects=40, call_context=provider)
             return result, provider
-        return SimpleNamespace(graph=parts, package=package, resolver=fixture.resolver, fixture=fixture)
+        return SimpleNamespace(graph=parts, merged=merged, package=package, resolver=fixture.resolver, fixture=fixture)
     return make
 
 
@@ -161,17 +192,22 @@ def test_a_control_that_needs_no_caller_keeps_its_exact_package(world):
     assert _questions(package) and not provider.gaps()
 
 
-@pytest.mark.parametrize("prepare, expected", [
-    (None, "holds no call facts"),
-    (lambda graph: None, "has no function at the place of"),
-    (lambda graph: graph.symbol("Loader::parse(const char *)", "src/loader.cpp", 1), "records no direct caller of"),
-])
-def test_an_unanswered_lookup_is_counted_and_leaves_the_question(world, prepare, expected):
+@pytest.mark.parametrize("prepare, expected, said", [
+    (None, "holds no call facts", "holds no call facts"),
+    (lambda graph: None, "has no function at the place of", "has no function at this place"),
+    (lambda graph: graph.symbol("Loader::parse(const char *)", "src/loader.cpp", 1), "records no direct caller of",
+     "no call to it from another function"),
+], ids=["no-graph", "no-function", "no-caller"])
+def test_an_unanswered_lookup_is_counted_and_said_in_the_question(world, prepare, expected, said):
     item = world({"src/loader.cpp": ASKED}, graph=prepare is not None)
     if prepare:
         prepare(item.graph)
     package, provider = item.package()
-    assert package == item.package(callers=False)[0]
+    context, plain = package["call_context"], item.package(callers=False)[0]
+    question, = _questions(package).values()
+    (unknown,), links = context["unknown"], context["links"]
+    assert not links and unknown["primary_evidence_ids"] == question["evidence_ids"] and said in unknown["reason"]
+    assert all(package[key] == plain[key] for key in ("evidence_references", "proof_obligations"))
     (reason, places), = provider.gaps().items()
     assert expected in reason and "1 asked function(s)" in reason
     assert places == {("api", "V16.5.1")}
@@ -183,8 +219,9 @@ def test_an_interrupted_lookup_is_a_gap(world, monkeypatch):
     def stop(*_):
         raise sqlite3.OperationalError("interrupted")
     monkeypatch.setattr(call_context, "read_packed", stop)
-    reason, = item.package()[1].gaps()
-    assert "did not finish" in reason
+    package, provider = item.package()
+    reason, = provider.gaps()
+    assert "did not finish" in reason and "did not finish" in package["call_context"]["unknown"][0]["reason"]
 
 
 def test_callers_over_the_bound_are_counted_and_established_calls_come_first(world):
@@ -221,7 +258,7 @@ def test_recursion_and_declarations_are_not_callers(world):
     item.graph.call(None, "Loader::parse(const char *)", "src/loader.cpp", 6)
     item.graph.call(None, "Loader::parse(const char *)", "src/loader.hpp", 2, ambiguous=1)
     package, provider = item.package()
-    assert "call_context" not in package
+    assert not package["call_context"]["links"]
     reason, = provider.gaps()
     assert "records no direct caller" in reason
 
@@ -237,6 +274,7 @@ def test_a_caller_in_another_component_is_not_sent(world, monkeypatch):
         "tools" if entity["location"]["path"] == "src/app.cpp" else real(entity, component)))
     package, provider = item.package()
     assert not _links(package)
+    assert any("another component" in entry["reason"] for entry in package["call_context"]["unknown"])
     assert any("1 caller(s) of 1 asked function(s) belong to another component" in reason for reason in provider.gaps())
 
 
@@ -257,16 +295,19 @@ def test_a_part_carries_only_the_callers_of_its_own_questions(world):
     for question in (item for item in package["proof_obligations"] if item["supported"]):
         part = _slice_package_obligations(package, [question])
         own = [link for link in links if link["primary_evidence_id"] in question["evidence_ids"]]
-        assert part.get("call_context", {}).get("links", []) == own
+        assert part["call_context"]["links"] == own
         assert {item["evidence_id"] for item in part["evidence_references"]} == {
             *question["evidence_ids"], *(link["evidence_id"] for link in own)}
 
 
-def test_trimmed_callers_take_their_links_with_them(world):
+def test_trimmed_callers_take_their_links_with_them_and_are_said_to_be_missing(world):
     _, package = _two_questions(world)
     size = len(json.dumps(assemble((package,))))
     view, _, _ = trim(assemble((package,)), estimate=lambda value: len(json.dumps(value)), budget=1, before=size)
-    assert "call_context" not in view["packages"][0]
+    context = view["packages"][0]["call_context"]
+    left_out, = (entry for entry in context["unknown"] if "did not fit" in entry["reason"])
+    assert not context["links"] and set(left_out["primary_evidence_ids"]) == {
+        link["primary_evidence_id"] for link in package["call_context"]["links"]}
     assert all(set(item["evidence_ids"]) <= set(view["evidence"]) for item in view["packages"][0]["proof_obligations"]
                if item["supported"])
 
@@ -293,6 +334,25 @@ def test_the_request_labels_callers_and_keeps_them_apart_from_the_subject(world)
         assert (link["evidence_id"] in question["decisive_evidence_ids"]) == (link["match"] == "exact")
         assert (link["evidence_id"] in question["context_only_evidence_ids"]) == (link["match"] == "possible")
         assert question.get("primary_evidence_ids", question["decisive_evidence_ids"]) == question["evidence_ids"]
+
+
+def test_the_request_says_which_question_has_unknown_callers(world):
+    item = world({**SOURCES, "src/other.cpp": ASKED.replace("Loader", "Reader")})
+    _asked(item)
+    item.graph.call("Shell::poll(Loader &)", "Loader::parse(const char *)", "src/app.cpp", 9)
+    package, _ = item.package()
+    asked = {name.split("::")[0]: question for name, question in _questions(package).items()}
+    row, = _wire(package)["packages"]
+    context = row["call_context"]
+    sent = {question["obligation_id"]: wired for question, wired in zip(package["proof_obligations"],
+                                                                        row["proof_obligations"], strict=True)}
+    (unknown,), (link,) = context["unknown"], context["links"]
+    assert "no function at this place" in unknown["reason"]
+    assert unknown["primary_evidence_ids"] == sent[asked["Reader"]["obligation_id"]]["evidence_ids"]
+    assert [link["primary_evidence_id"]] == sent[asked["Loader"]["obligation_id"]]["evidence_ids"]
+    for name, stays in (("Reader", "unknown"), ("Loader", "links")):
+        part = _slice_package_obligations(package, [asked[name]])["call_context"]
+        assert part[stays] == package["call_context"][stays] and bool(part["links"]) == (stays == "links")
 
 
 def test_a_row_is_not_offered_the_callers_of_another_row(world):
@@ -328,3 +388,97 @@ def test_only_an_established_caller_can_support_a_prerequisite(world):
     binding = outcomes["exact"]["citation_checks"][1]["prerequisite_binding"]
     assert binding["kind"] == "caller" and binding["call_line"] == 9
     assert outcomes["possible"]["outcome"] == "cannot_verify"
+
+
+TEXT = "the call was read from the source text, not confirmed by a compiler, and matched by "
+
+
+def test_a_function_only_in_the_merged_graph_gets_its_callers_as_possible(world):
+    item = world()
+    item.merged.symbol("parse", "src/loader.cpp", 1, 7)
+    item.merged.symbol("boot", "src/app.cpp", 2, 6)
+    item.merged.symbol("poll", "src/app.cpp", 8, 10)
+    item.merged.call("boot", "parse", "src/app.cpp", 3, "name_only")
+    item.merged.call("poll", "parse", "src/app.cpp", 9)
+    package, _ = item.package()
+    links = {name.split("::")[-1]: link for name, link in _links(package).items()}
+    assert {name: (link["match"], link["reason"], link["call_line"]) for name, link in links.items()} == {
+        "poll": ("possible", TEXT + "name and the type of the object it is called on", 9),
+        "boot": ("possible", TEXT + "name only", 3)}
+    # The weakest match comes last, so the bound cuts it first.
+    order = [link["evidence_id"] for link in package["call_context"]["links"]]
+    assert order.index(links["poll"]["evidence_id"]) < order.index(links["boot"]["evidence_id"])
+
+
+def test_an_indirect_call_with_many_targets_comes_after_a_named_call(world, monkeypatch):
+    monkeypatch.setattr(call_context, "MAX_FUNCTIONS", 1)
+    item = world()
+    _asked(item)
+    item.graph.call("(unnamed namespace)::boot(Loader &)", "Loader::parse(const char *)", "src/app.cpp", 3,
+                    dispatch="function_pointer_resolved", candidates=90)
+    item.merged.symbol("parse", "src/loader.cpp", 1, 7)
+    item.merged.symbol("poll", "src/app.cpp", 8, 10)
+    item.merged.call("poll", "parse", "src/app.cpp", 9, "qualified")
+    package, provider = item.package()
+    (_, link), = _links(package).items()
+    assert link["reason"] == TEXT + "its qualified name" and link["call_line"] == 9
+    assert any("over the bound" in reason for reason in provider.gaps())
+
+
+def test_a_call_in_both_sources_is_sent_once_as_the_compiler_established_it(world):
+    item = world()
+    _asked(item)
+    item.graph.call("Shell::poll(Loader &)", "Loader::parse(const char *)", "src/app.cpp", 9)
+    item.merged.symbol("parse", "src/loader.cpp", 1, 7)
+    item.merged.symbol("poll", "src/app.cpp", 8, 10)
+    item.merged.call("poll", "parse", "src/app.cpp", 9, "name_only")
+    link, = _links(item.package()[0]).values()
+    assert link["match"] == "exact" and "reason" not in link
+
+
+OVERLOADS = {
+    "src/loader.cpp": "namespace {\nbool parse(const char *text) {\n  if (!text) {\n    log_error(\"no text\");\n"
+                      "    return false;\n  }\n  return true;\n}\nbool parse(int code) {\n  if (!code) {\n"
+                      "    log_error(\"no code\");\n    return false;\n  }\n  return true;\n}\n}\n",
+    "src/app.cpp": "void one() {\n  parse(\"x\");\n}\nvoid two() {\n  parse(2);\n}\n"}
+
+
+def test_overloads_in_an_unnamed_namespace_keep_their_own_callers(world):
+    item = world(OVERLOADS)
+    for key, first, last in (("text", 2, 8), ("code", 9, 15)):
+        item.merged.symbol("(unnamed namespace)::parse", "src/loader.cpp", first, last, key=key)
+    item.merged.symbol("one", "src/app.cpp", 1, 3)
+    item.merged.symbol("two", "src/app.cpp", 4, 6)
+    item.merged.call("one", "text", "src/app.cpp", 2, dispatch="direct")
+    item.merged.call("two", "code", "src/app.cpp", 5, dispatch="direct")
+    package, _ = item.package()
+    records = {record["evidence_id"]: record for record in package["evidence_references"]}
+    assert {(records[link["primary_evidence_id"]]["reference"]["locator"]["lines"][0],
+             records[link["evidence_id"]]["source_subject"]["name"], link["match"])
+            for link in package["call_context"]["links"]} >= {(2, "one", "exact"), (9, "two", "exact")}
+    assert len({link["primary_evidence_id"] for link in package["call_context"]["links"]}) == 2
+
+
+@pytest.mark.parametrize("dispatch, candidates, match", [
+    ("template_instantiation", 1, "exact"), ("virtual_resolved", 1, "exact"), ("virtual_resolved", 3, "possible")])
+def test_template_and_virtual_calls_of_the_merged_graph(world, dispatch, candidates, match):
+    item = world()
+    item.merged.symbol("parse<char>", "src/loader.cpp", 1, 7, key="parse")
+    item.merged.symbol("poll", "src/app.cpp", 8, 10)
+    item.merged.call("poll", "parse", "src/app.cpp", 9, dispatch=dispatch, candidates=candidates)
+    link, = _links(item.package()[0]).values()
+    assert link["match"] == match
+    assert link.get("reason") == (None if match == "exact" else "an indirect call with 3 possible targets")
+
+
+def test_a_function_the_graph_does_not_name_is_matched_by_place_but_a_lambda_in_it_is_not(world):
+    item = world()
+    item.merged.symbol("<anonymous@3>", "src/loader.cpp", 3, 4, key="lambda")
+    item.merged.symbol("poll", "src/app.cpp", 8, 10)
+    item.merged.call("poll", "lambda", "src/app.cpp", 9, dispatch="direct")
+    package, provider = item.package()
+    assert not _links(package) and any("no function at the place" in reason for reason in provider.gaps())
+    item.merged.symbol("<anonymous@1>", "src/loader.cpp", 1, 7, key="operator")
+    item.merged.call("poll", "operator", "src/app.cpp", 9, dispatch="direct")
+    link, = _links(item.package()[0]).values()
+    assert link["match"] == "possible" and "matched only by its place" in link["reason"]

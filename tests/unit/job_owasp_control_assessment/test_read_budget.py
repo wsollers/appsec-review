@@ -26,7 +26,8 @@ def case(accepted, settings):
     boundary.resolver.max_source_lines = 800
     package = assessment_package(boundary.resolver.materialize(boundary.files[0].identity, component_id="api"))
     package["expansion_identities"] += [item.identity for item in boundary.files[1:]]
-    limits = replace(settings, max_source_lines=800, max_queries=60, max_requests_per_turn=FILES, max_turns=4)
+    limits = replace(settings, max_source_lines=800, max_queries=60, max_requests_per_turn=FILES, max_turns=4,
+                     max_assessor_rounds=3, cannot_verify_review_share=1.0)
     return boundary, package, limits
 
 
