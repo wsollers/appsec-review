@@ -1,13 +1,17 @@
 """A language that the pattern scanners read without a security rule is a gap, never silence."""
 
+import functools
 import json
 
 from appsec_review.jobs.job_evidence_collection import job as ec_job
 from appsec_review.jobs.job_evidence_collection.adapters import (
     ADAPTERS, SEMGREP_SUFFIX_LANGUAGES, ScanCatalog, semgrep_language_gaps,
 )
+from appsec_review.seeding.ledger import CPP_SEED_SUFFIXES
 from appsec_review.storage import file_sha256
-from appsec_review.tool_inputs import SEI_CERT_SOURCE, SEMGREP_UNSUPPORTED_SOURCE, SOURCE_SUFFIXES
+from appsec_review.tool_inputs import (
+    C_FAMILY_UNSUPPORTED_SOURCE, CLANG_COMPILE_UNITS, SEI_CERT_SOURCE, SEMGREP_UNSUPPORTED_SOURCE, SOURCE_SUFFIXES,
+)
 
 from .support import FakeExecutor, ROOT, attempt_scope, make_unit_context, seed_accepted_catalog_and_plan
 
@@ -74,16 +78,35 @@ def test_every_source_file_type_is_given_to_semgrep_with_a_language_or_counted_a
     assert not set(SEMGREP_UNSUPPORTED_SOURCE) & SOURCE_SUFFIXES
 
 
-def test_source_files_not_given_to_semgrep_are_counted_per_language():
-    def gaps(*paths, **fields):
-        catalog = ScanCatalog("f" * 64, "a" * 64, tuple({"path": path, **fields} for path in paths), ())
-        return ADAPTERS["tool-semgrep"].applicability(catalog).gaps
+def _not_given(tool_id, *paths):
+    catalog = ScanCatalog("f" * 64, "a" * 64, tuple({"path": path} for path in paths), ())
+    return ADAPTERS[tool_id].applicability(catalog).gaps
 
+
+def test_source_files_not_given_to_semgrep_are_counted_per_language():
+    gaps = functools.partial(_not_given, "tool-semgrep")
     script, page = gaps("a.py", "web/x.mjs", "web/y.cjs", "Views/Index.cshtml", "README.md", "node_modules/z.mjs")
     assert page == "1 Razor file(s) (.cshtml) were not given to tool-semgrep and were not assessed by it"
     assert script.startswith("2 JavaScript file(s) (.cjs, .mjs) were not given")
     # They are named too when the target holds nothing that Semgrep is given.
     assert len(gaps("Pages/Index.razor")) == 1 and gaps("a.py") == ()
+    assert gaps("a.pyw", "b.zsh", "c.ksh", "d.bash") == (
+        "1 Python file(s) (.pyw) were not given to tool-semgrep and were not assessed by it",
+        "3 Shell file(s) (.bash, .ksh, .zsh) were not given to tool-semgrep and were not assessed by it")
+
+
+def test_c_family_files_not_given_to_opengrep_are_counted_once():
+    """The files it is given are counted by the rule coverage, Kotlin by its own gap, the rest here."""
+    paths = ("a.cpp", "e.ixx", "g.inl", "k.kt", "k.kts", "third_party/v.inl", "x.py")
+    kotlin, native = _not_given("tool-opengrep", *paths)
+    assert "2 Kotlin file(s)" in kotlin
+    assert native == "2 C++ file(s) (.inl, .ixx) were not given to tool-opengrep and were not assessed by it"
+    assert len(_not_given("tool-opengrep", "only.cppm")) == 1 and _not_given("tool-opengrep", "a.cpp", "B.java") == ()
+
+
+def test_every_c_family_file_type_is_given_to_opengrep_or_counted_as_not_given():
+    others = set(C_FAMILY_UNSUPPORTED_SOURCE)
+    assert not others & SEI_CERT_SOURCE and CPP_SEED_SUFFIXES | CLANG_COMPILE_UNITS <= SEI_CERT_SOURCE | others
 
 
 def test_the_file_type_gap_reaches_the_published_evidence(tmp_path):

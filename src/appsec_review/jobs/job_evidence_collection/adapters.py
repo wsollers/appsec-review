@@ -23,7 +23,7 @@ from appsec_review.jobs.job_tree_sitter_ast.model import (
 from appsec_review.provenance import json_selector, xml_selector
 from appsec_review.storage import canonical_json
 from appsec_review.tool_inputs import (
-    C_CPP_SOURCE, NATIVE_BINARIES, SEI_CERT_SOURCE, SEMGREP_UNSUPPORTED_SOURCE, SOURCE_SUFFIXES,
+    C_CPP_SOURCE, C_FAMILY_UNSUPPORTED_SOURCE, NATIVE_BINARIES, SEI_CERT_SOURCE, SEMGREP_UNSUPPORTED_SOURCE, SOURCE_SUFFIXES,
     semgrep_skip_not_applicable, shellcheck_unsupported_dialect, supports_path,
 )
 
@@ -177,19 +177,19 @@ def _all_source(catalog: ScanCatalog) -> Applicability:
     )
     return Applicability(bool(paths), f"catalog contains {len(paths)} source input(s)" if paths else
                          "target catalog contains no supported source files", paths, "source_files",
-                         _semgrep_unsupported_gaps(catalog))
+                         _unsupported_source_gaps(catalog, "tool-semgrep", SEMGREP_UNSUPPORTED_SOURCE))
 
 
-def _semgrep_unsupported_gaps(catalog: ScanCatalog) -> tuple[str, ...]:
-    """One gap per language whose cataloged source files Semgrep is not given because of their file type."""
+def _unsupported_source_gaps(catalog: ScanCatalog, tool_id: str, languages: Mapping[str, str]) -> tuple[str, ...]:
+    """One gap per language whose cataloged source files the tool is not given because of their file type."""
     files: dict[str, Counter[str]] = {}
     for item in catalog.files:
         suffix = PurePosixPath(str(item["path"])).suffix.lower()
-        language = SEMGREP_UNSUPPORTED_SOURCE.get(suffix)
+        language = languages.get(suffix)
         if language and not is_vendor_source_path(str(item["path"]), disposition=item.get("disposition")):
             files.setdefault(language, Counter())[suffix] += 1
     return tuple(f"{sum(counts.values())} {language} file(s) ({', '.join(sorted(counts))}) were not given to "
-                 "tool-semgrep and were not assessed by it" for language, counts in sorted(files.items()))
+                 f"{tool_id} and were not assessed by it" for language, counts in sorted(files.items()))
 
 
 def _sei_cert_source(catalog: ScanCatalog) -> Applicability:
@@ -206,7 +206,8 @@ def _sei_cert_source(catalog: ScanCatalog) -> Applicability:
     gaps = (f"SEI CERT rule pack has no Kotlin rules; {len(kotlin)} Kotlin file(s) are outside its scope",) if kotlin else ()
     return Applicability(bool(paths), f"catalog contains {len(paths)} C, C++, or Java input(s)" if paths else
                          "target catalog contains no C, C++, or Java source for the SEI CERT rule pack",
-                         paths, "source_files", gaps)
+                         paths, "source_files",
+                         (*gaps, *_unsupported_source_gaps(catalog, "tool-opengrep", C_FAMILY_UNSUPPORTED_SOURCE)))
 
 
 def _gitleaks(catalog: ScanCatalog) -> Applicability:

@@ -616,7 +616,7 @@ def _checkpoint_identity(unit: UnitContext, adapter: ToolAdapter, catalog: ScanC
         "releases": {key: policy.releases.values.get(key) for key in
                      ("platform", "validation", adapter.tool_id, f"rules_{adapter.tool_id}")},
         **_rule_pack_identity(unit, adapter),
-        **({"language_rule_coverage": 2} if adapter.tool_id in SEI_CERT_TOOLS else {}),
+        **({"language_rule_coverage": 3} if adapter.tool_id in SEI_CERT_TOOLS else {}),
         "job_settings": dict(unit.job.config.settings),
         "task_settings": dict(unit.job.config.step(unit.step_id).task(unit.task_id).settings),
     }
