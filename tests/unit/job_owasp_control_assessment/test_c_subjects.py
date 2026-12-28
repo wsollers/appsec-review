@@ -318,6 +318,19 @@ def test_a_call_that_can_be_a_file_operation_is_a_file_path_site(statement: str)
 
 
 @pytest.mark.parametrize("statement", [
+    "_wfopen(p, mode);", "fopen_s(&file, p, mode);", "_access(p, 0);", "::_waccess(p, 0);", "_wremove(p);", "_unlink(p);",
+    "_open(p, flags);", "_wrename(p, q);", "_fullpath(full, p, size);",
+])
+def test_the_underscore_wide_and_checked_forms_are_file_path_sites(statement: str) -> None:
+    assert file_path_lines("void f(const wchar_t *p, const wchar_t *q) {\n" + statement + "\n}\n") == (2,)
+
+
+@pytest.mark.parametrize("statement", ["fopen_s(&file, \"a.txt\", mode);", "_open();", "door->_open(p, q);", "Guard _access(p, q);"])
+def test_a_fixed_path_or_a_member_with_an_underscore_name_is_no_file_path_site(statement: str) -> None:
+    assert file_path_lines("void f(const char *p, const char *q) {\n" + statement + "\n}\n") == ()
+
+
+@pytest.mark.parametrize("statement", [
     "v.erase(std::remove(v.begin(), v.end(), x), v.end());", "v.erase(std::remove(begin(v), end(v), x), end(v));",
     "remove(v.begin(), v.end(), x);", "std::ranges::remove(v, x);", "ranges::remove(v, x);",
     "list.remove(x);", "list->remove(x);", "list\n  .remove(x);", "list ->\n  access(x, y);", "Registry::remove(x);",

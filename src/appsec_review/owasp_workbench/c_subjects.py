@@ -102,11 +102,19 @@ _PATH_POSITION = {
     "chmod": 0, "chown": 0, "readlink": 0, "link": 0, "symlink": 0, "truncate": 0, "chdir": 0, "mkfifo": 0,
     "mknod": 0, "utime": 0, "openat": 1, "fstatat": 1, "unlinkat": 1, "faccessat": 1, "mkdirat": 1,
     "renameat": 1, "readlinkat": 1, "ifstream": 0, "ofstream": 0, "fstream": 0, "wifstream": 0, "wofstream": 0,
+    # The underscore, wide and checked forms of the same calls in the Microsoft C library.
+    "_wfopen": 0, "_fsopen": 0, "_wfsopen": 0, "fopen_s": 1, "_wfopen_s": 1, "_wfreopen": 0, "freopen_s": 1,
+    "_wfreopen_s": 1, "_open": 0, "_wopen": 0, "_sopen": 0, "_wsopen": 0, "_sopen_s": 1, "_wsopen_s": 1,
+    "_creat": 0, "_wcreat": 0, "_fullpath": 1, "_wfullpath": 1, "_stat": 0, "_stat32": 0, "_stat64": 0,
+    "_wstat": 0, "_wstat32": 0, "_wstat64": 0, "_access": 0, "_waccess": 0, "_access_s": 0, "_waccess_s": 0,
+    "_unlink": 0, "_wunlink": 0, "_wremove": 0, "_wrename": 0, "_mkdir": 0, "_wmkdir": 0, "_rmdir": 0,
+    "_wrmdir": 0, "_chmod": 0, "_wchmod": 0, "_chdir": 0, "_wchdir": 0, "_utime": 0, "_wutime": 0,
 }
 # Path-taking calls whose name is also an everyday word, with the fewest and most arguments they take, including the
 # ``std::filesystem`` overloads. ``open`` is variadic, and takes one inside a class derived from a file stream.
 _EVERYDAY_PATH_CALLS = {"open": (1, 1 << 30), "stat": (2, 2), "access": (2, 2), "unlink": (1, 1), "remove": (1, 2),
-                        "rename": (2, 3), "link": (2, 2), "truncate": (2, 2)}
+                        "rename": (2, 3), "link": (2, 2), "truncate": (2, 2), "_open": (2, 3), "_stat": (2, 2),
+                        "_access": (2, 2), "_unlink": (1, 1)}
 # Scopes of the library's own file functions, and words of a scope that is about files.
 _FILE_SCOPE = re.compile(r"(?i)^(?:std|(?:std|boost|b|g)?fs|.*(?:file|path|director(?:y|ies)|folder|disk).*)$")
 # Words that can stand before a call where a declaration has its type.
