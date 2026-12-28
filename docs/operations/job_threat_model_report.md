@@ -29,7 +29,8 @@ JSON, Markdown, self-contained HTML, and LaTeX/PDF (`appsec-review/tool-report-l
 ### Report structure
 
 1. **Executive Threat Model Summary**: system element/flow/crossing counts, STRIDE distribution bar
-   chart, crossing observations, documented roles, trust assumptions, and named gaps.
+   chart, **What this model does not cover**, crossing observations, documented roles and trust
+   assumptions.
 2. **Overall System Threat Model**: system DFD (`diagrams/system-dfd.svg` in Markdown, embedded SVG
    in HTML, vector TikZ in LaTeX/PDF) and STRIDE candidate questions. The summary table identifies
    each row by a report-local `TM-…` number and lists its expected controls, **not** controls found
@@ -37,6 +38,19 @@ JSON, Markdown, self-contained HTML, and LaTeX/PDF (`appsec-review/tool-report-l
 3. **Functional Piece Threat Models**: each piece has its own diagram
    (`diagrams/pieces/<slug>.svg`), scoped questions, control assessments and crossing observations,
    using that piece's evidence document.
+
+### What this model does not cover
+
+JSON (`coverage`), Markdown, HTML and PDF carry the same section, whatever the display settings are.
+It is built only from the accepted `result.json` (`gaps`) and `threat-model.json` (`unknowns`, assets
+with an empty `held_by`, pieces without elements). Topics appear in this order: limits reached,
+evidence not available, items that belong to no known program, nothing located, evidence only partly
+complete, open questions. Within a topic, equal causes are grouped with a count, most frequent first:
+at most five reasons with three examples each, then "and N more". The section names the two files
+that hold the full lists. Gap wordings the report does not know are shown as reported, with numbers,
+quoted text and paths masked for grouping. An empty section states that nothing was reported, which
+does not show that the model is complete. Reports published before this section existed have no
+`coverage` and remain valid.
 
 ### Reading a control assessment
 
@@ -67,8 +81,8 @@ reports keep their own schema and rendered outputs. The new renderer does not re
 - `enabled` (`bool`, default `false` in schema; `true` in `appsec-review.toml`): requires
   `jobs.job_threat_model_generation.settings.enabled = true`.
 - `include_pieces` (`bool`, default `true`): include per-piece DFD diagrams and issue tables.
-- `include_roles_and_assumptions` (`bool`, default `true`): include documented roles, assumptions,
-  and gaps.
+- `include_roles_and_assumptions` (`bool`, default `true`): include documented roles and
+  assumptions.
 - `include_boundary_controls` (`bool`, default `true`): include separate system and piece crossing
   observations.
 - `max_threats_per_section` (`int` in `[1, 2000]`; `1000` in `appsec-review.toml`): bound displayed
@@ -95,11 +109,11 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L893) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L694) |
-| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L728) |
-| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L787) |
-| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L835) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L895) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L696) |
+| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L730) |
+| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L789) |
+| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_threat_model_report/job.py#L837) |
 
 ### Accepted input declarations
 

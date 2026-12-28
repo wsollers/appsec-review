@@ -608,6 +608,85 @@ def test_unresolved_scoped_citation_is_not_replaced_by_threat_or_flow_evidence(m
         build_threat_model_report(**inputs)
 
 
+def _gap(code: str, reason: str, scope_id: str = "scope") -> dict[str, Any]:
+    return {"schema": "appsec-review/producer-gap/1", "code": code, "reason": reason, "scope_id": scope_id}
+
+
+def _incomplete_inputs() -> dict[str, Any]:
+    inputs = _assessment_inputs()
+    inputs["system_result"] = {"gaps": [
+        *(_gap("producer_reported_gap", f"job_example_{i}/records was accepted with {i} upstream gaps (coverage partial)")
+          for i in range(1, 6)),
+        _gap("input_unavailable", "job_example/cpg is disabled in configuration"),
+        _gap("location_unresolved", "12 of 40 interaction sites belong to no known process and have no flow"),
+        _gap("truncated", "assembly.max_flows reached its bound of 40; the result is not complete; 7 were left out"),
+        *(_gap("parser_error", f"unit {i} could not be read from src/platform/win32/net_socket.cpp") for i in (3, 4)),
+    ]}
+    inputs["system_threat_model"] |= {
+        "unknowns": [{"id": "u1", "kind": "assumption_unverified", "statement": "The gateway checks every caller."}],
+        "assets": [{"id": "a1", "name": "Session store", "held_by": []}, {"id": "a2", "name": "Held", "held_by": ["p"]}],
+        "pieces": [{"id": "p1", "name": "Update service", "element_ids": []}, {"id": "p2", "name": "Full", "element_ids": ["e"]}],
+    }
+    return inputs
+
+
+def test_coverage_section_says_what_is_missing_most_important_first_in_every_format() -> None:
+    built = build_threat_model_report(**_incomplete_inputs(), gaps_path="jobs/x/out/result.json",
+                                      model_path="jobs/x/out/threat-model.json")
+    _check_report_schema(ROOT, "threat-model-report.schema.json", built.payload)
+    coverage = built.payload["coverage"]
+    assert [(topic["key"], topic["count"]) for topic in coverage["topics"]] == [
+        ("limits_reached", 1), ("evidence_unavailable", 3), ("no_known_owner", 2), ("nothing_located", 1),
+        ("evidence_partial", 5), ("open_questions", 1),
+    ]
+    partial, = coverage["topics"][4]["reasons"]
+    assert (partial["count"], len(partial["examples"]), partial["more_examples"]) == (5, 3, 2)
+    parser = coverage["topics"][1]["reasons"][0]
+    assert (parser["text"], parser["count"]) == ("unit ... could not be read from ...", 2)
+    for output, encode in _rendered(built):
+        positions = [output.index(encode(text)) for text in (
+            "What this model does not cover",
+            "Missing evidence says nothing about whether a part is secure.",
+            "jobs/x/out/",
+            "Limits reached", "The limit on assembly.max_flows was reached",
+            "Evidence not available", "src/platform/win32/net_socket.cpp",
+            "belong to no known program", "12 of 40 interaction sites",
+            "Nothing located", "Update service",
+            "Evidence only partly complete", "and 2 more",
+            "Open questions in the model", "The gateway checks every caller.",
+            "Overall System Threat Model",
+        )]
+        assert positions[:-1] == sorted(positions[:-1])
+        assert "Session store" in output
+        assert "Named coverage gaps" not in output
+
+
+def test_coverage_section_is_bounded_and_counts_what_it_leaves_out() -> None:
+    inputs = _assessment_inputs()
+    words = ("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta")
+    inputs["system_result"] = {"gaps": [_gap("parser_error", f"{word} failed") for word in words]}
+    built = build_threat_model_report(**inputs)
+    _check_report_schema(ROOT, "threat-model-report.schema.json", built.payload)
+    topic, = built.payload["coverage"]["topics"]
+    assert (topic["count"], len(topic["reasons"]), topic["more_reasons"]) == (7, 5, 2)
+    for output, _ in _rendered(built):
+        assert "and 2 more reasons (2 items); see the full list" in output
+
+
+def test_coverage_section_without_reported_gaps_does_not_claim_completeness() -> None:
+    built = build_threat_model_report(**_assessment_inputs(), include_roles_and_assumptions=False)
+    assert built.payload["coverage"]["topics"] == []
+    for output, encode in _rendered(built):
+        assert encode("This does not show that the model is complete") in output
+
+
+def test_report_published_before_the_coverage_section_still_validates_and_renders() -> None:
+    payload = dict(build_threat_model_report(**_assessment_inputs()).payload)
+    del payload["coverage"]
+    _check_report_schema(ROOT, "threat-model-report.schema.json", payload)
+    assert "What this model does not cover" not in render_threat_model_markdown(payload)
+
+
 def test_historical_model_preserves_recorded_mitigation_without_backfilling_expectations() -> None:
     inputs = _assessment_inputs()
     model = inputs["system_threat_model"]
@@ -683,6 +762,9 @@ def test_job_runner_publishes_pdf_html_markdown_and_diagrams(tmp_path: Path) -> 
     report_json = read_bound_json(run_root, payload["artifact"])
     assert report_json["schema"] == THREAT_MODEL_REPORT_SCHEMA
     assert report_json["counts"]["system_threats"] >= 2
+    full_list = report_json["coverage"]["full_list"]
+    assert (run_root / full_list["gaps"]).name == "result.json" and (run_root / full_list["gaps"]).is_file()
+    assert (run_root / full_list["model"]).name == "threat-model.json" and (run_root / full_list["model"]).is_file()
     assert any("run" in cmd for cmd in seen_cmds)
 
 

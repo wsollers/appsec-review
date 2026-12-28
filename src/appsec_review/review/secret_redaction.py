@@ -11,12 +11,25 @@ span-preserving: it never redacts source identifiers, dictionary/JSON lookup key
 JWT/JWS/PKCE algorithm constants, or short low-entropy words unless an explicit scanner-reported secret value
 matches, and it preserves exact line counts, trailing whitespace, and trailing newlines so line/byte spans
 never drift.
+
+A source path or a code symbol is evidence, not a credential. Where a rule would hide a long token only because it
+mixes letters and digits, the token is first read as a path or a symbol (:mod:`.readable_names`): each path segment
+is judged separately, a segment that looks random or matches a known key pattern is hidden, and the rest stays
+readable. The rules of a scanner-flagged secret line (``assignments=True``) do not use this.
+
+A passphrase made of words has the shape of a symbol, so the text around a value goes first
+(:mod:`.credential_context`): a value presented as a credential is hidden, and only a path to a known kind of file
+without anything to hide stays readable there. The user information of a URL is hidden whatever it looks like.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 import math
 import re
+
+from appsec_review.review.credential_context import names_credential, presented_as_credential
+from appsec_review.review.readable_names import reads_as_name, reads_as_symbol, split_known_suffix
 
 REDACTION_RULE = "appsec-review/secret-redaction/1"
 _MARK = "<redacted:"
@@ -52,6 +65,13 @@ _CODE_BEARER = re.compile(
     r"(?P<value>[A-Za-z0-9._~+/=-]{20,512})"
 )
 _BASIC_AUTH_URL = re.compile(r"(?P<head>https?://[^/\s:@\"'`]+:)(?P<value>[^@\s/\"'`]+)(?=@)")
+# The part before ``@`` in a URL of any scheme: the password after ``user:``, or all of it. A password may hold a
+# slash that should have been escaped; ``host:8080/path@tag`` is not one.
+_URL_LOGIN = re.compile(
+    r"(?P<head>://(?:[^/\s:@\"'`]{0,256}:)?)(?P<value>[^/\s\"'`]{1,1024})(?=@)"
+    r"|(?P<slash_head>://[^/\s:@\"'`]{0,256}:)(?P<slash_value>(?![0-9]+/)[^\s\"'`@]{1,1024})(?=@)"
+)
+_TEMPLATE_VALUE = re.compile(r"(?:%[a-z]|%?\([^()]*\)s?|\$?\{+[^{}]*\}+|\$[A-Za-z_][A-Za-z0-9_]*|<[^<>]*>|[:*])+")
 _KNOWN_SECRET_TOKEN = re.compile(
     r"\b(?:"
     r"gh[pousr]_[A-Za-z0-9_]{16,}"
@@ -69,6 +89,19 @@ _PROSE_SECRET_INNER = re.compile(
     r"session[_-]?key|credential|authorization\s*:|bearer\s+[A-Za-z0-9._~+/=-]{12,}|BEGIN [A-Z0-9 ]*PRIVATE KEY)"
 )
 _TOKEN = re.compile(r"[A-Za-z0-9+/_\-=.]{20,}")
+# A run that can hold a path with either separator; ``_TOKEN`` alone would cut a Windows path into pieces.
+_PATH_RUN = re.compile(r"[A-Za-z0-9+/\\_\-=.@~]+")
+_PATH_LOOKBACK = 256
+# Characters around a value that are read for a credential word, so a very long line stays cheap.
+_CONTEXT_REACH = 128
+_CONTEXT_VALUE = 1024
+_LINES_ABOVE = 12
+_LIST_ENTRY = re.compile(r"\s*[-*]\s+[^\s:]+\s*$")
+_PATH_SEPARATORS = re.compile(r"([/\\]+)")
+_PATH_OPTION = re.compile(r"(?P<key>-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,63})=(?P<path>[^=]+)")
+_PATH_SEGMENT = re.compile(r"@?[A-Za-z0-9._~-]+(?:\+\+[A-Za-z0-9._-]*)?")
+_LINE_SUFFIX = re.compile(r"(?::[0-9]+){0,2}(?:-[0-9]+(?::[0-9]+)?)?$")
+_NUMBERED_STANDARD = re.compile(r"(?i)(?:rfc|cwe|cve|iso|iec|fips)[-_]?[0-9]+(?:[-_][0-9]+)?")
 _CANONICAL_ID_TOKEN = re.compile(
     r"^(?:(?:gap|claim|finding|finding_package|finding_lead|hunt|dossier|score|evrel|adjudication|decision|"
     r"verdict|judge|chain|cell|pkg|unit|basis|verification)-[0-9a-f]{16,64}|[0-9a-f]{40,64})$"
@@ -183,6 +216,141 @@ def _redact_known_tokens(text: str) -> str:
     return _KNOWN_SECRET_TOKEN.sub(_sub, text)
 
 
+def _redact_url_logins(text: str) -> str:
+    def _sub(match: re.Match[str]) -> str:
+        kind = "slash_" if match.group("value") is None else ""
+        value = match.group(kind + "value")
+        if _already(value) or _TEMPLATE_VALUE.fullmatch(value):
+            return match.group(0)
+        return match.group(kind + "head") + placeholder(len(value))
+
+    basic = _BASIC_AUTH_URL.sub(
+        lambda m: m.group(0) if _already(m.group("value")) else m.group("head") + placeholder(len(m.group("value"))),
+        text,
+    )
+    return _URL_LOGIN.sub(_sub, basic) if "@" in basic else basic
+
+
+def _is_readable_segment(segment: str, *, strict: bool = False) -> bool:
+    if _KNOWN_SECRET_TOKEN.search(segment) and _valid_known_secret_match(segment):
+        return False
+    if _CANONICAL_ID_TOKEN.fullmatch(segment) and "-" in segment:
+        return True
+    stem = split_known_suffix(segment)[0]
+    numbers = _BENIGN_TECH_TOKEN_DIGITS.sub("x", _NUMBERED_STANDARD.sub("x", stem))
+    if _SECRET_KEY_TERM.search(stem) and re.search(r"[0-9]{3,}", numbers):
+        return False
+    return reads_as_name(stem, strict=strict)
+
+
+def _hide_segment(segment: str) -> str:
+    stem, suffix = split_known_suffix(segment)
+    return placeholder(len(stem)) + suffix
+
+
+def _readable_path(run: str, before: str = "") -> str | None:
+    """``run`` with only its secret-looking segments hidden, or ``None`` when it is not a source path.
+
+    A path that ends in a known file suffix may have hidden segments. Without one the suffix is no evidence, so
+    every segment, and all of them together, must read as names; Base64 text with ``/`` in it does not.
+    """
+    word = re.split(r"[\s\"'`<>()\[\]{}]", before)[-1]
+    if len(word) >= _PATH_LOOKBACK or ("://" in word + run[:2] and not word.lower().endswith("file:")):
+        return None
+    head = ""
+    path = run
+    if "=" in run:
+        option = _PATH_OPTION.fullmatch(run)
+        if option is None or _SECRET_KEY_TERM.search(option.group("key")) or names_credential(option.group("key")):
+            return None
+        if not reads_as_name(option.group("key")):
+            return None
+        head, path = option.group("key") + "=", option.group("path")
+    body = path.rstrip(".")
+    pieces = _PATH_SEPARATORS.split(body)
+    segments = [piece for piece in pieces[::2] if piece]
+    if len(segments) < 2 or any(_PATH_SEGMENT.fullmatch(segment) is None for segment in segments):
+        return None
+    if not split_known_suffix(segments[-1])[1]:
+        if not all(_is_readable_segment(segment, strict=True) for segment in segments):
+            return None
+        return run if reads_as_name("_".join(segments), strict=True) else None
+    readable = [index % 2 == 1 or not piece or _is_readable_segment(piece) for index, piece in enumerate(pieces)]
+    if not any(keep and index % 2 == 0 and piece for index, (keep, piece) in enumerate(zip(readable, pieces))):
+        return None
+    shown = "".join(piece if keep else _hide_segment(piece) for keep, piece in zip(readable, pieces))
+    return head + shown + path[len(body):]
+
+
+def _is_readable_symbol(core: str, text: str, start: int) -> bool:
+    """Whether ``core``, found at ``start`` in ``text``, is a code symbol that nothing there calls a credential."""
+    return (
+        not _SECRET_KEY_TERM.search(core)
+        and not (_KNOWN_SECRET_TOKEN.search(core) and _valid_known_secret_match(core))
+        and reads_as_symbol(core)
+        and not presented_as_credential(text, start, start + len(core))
+    )
+
+
+def _is_plain_source_path(value: str) -> bool:
+    """Whether ``value`` is a path to a known kind of file, with an optional line, and nothing in it to hide."""
+    path = value[:_LINE_SUFFIX.search(value).start()]
+    segments = [segment for segment in _PATH_SEPARATORS.split(path)[::2] if segment]
+    return bool(segments and split_known_suffix(segments[-1])[1]) and _readable_path(path) == path
+
+
+def _is_readable_path_at(value: str, text: str, start: int) -> bool:
+    if _readable_path(value) != value:
+        return False
+    return _is_plain_source_path(value) or not presented_as_credential(text, start, start + len(value))
+
+
+def _hide_tokens(text: str, hide_token: Callable[[re.Match[str], str, int], str], around: _Around) -> str:
+    """Apply ``hide_token`` to every long token, letting a source path keep its readable segments.
+
+    ``hide_token`` receives the match, the text to look back in, and the offset of the match in that text. A path is
+    only consulted when a token of it would be hidden, so reading paths never hides more than the token rule.
+    A path presented as a credential stays only when it names a known kind of file and has nothing to hide.
+    """
+
+    def run(match: re.Match[str]) -> str:
+        value = match.group(0)
+        hidden = _TOKEN.sub(lambda token: hide_token(token, text, match.start()), value)
+        if hidden == value or ("/" not in value and "\\" not in value):
+            return hidden
+        path = _readable_path(value, text[max(0, match.start() - _PATH_LOOKBACK):match.start()])
+        if path is None:
+            return hidden
+        if not _is_plain_source_path(value.rstrip(".")) and presented_as_credential(*around.span(match)):
+            return hidden
+        return path
+
+    return _PATH_RUN.sub(run, text)
+
+
+@dataclass(frozen=True)
+class _Around:
+    """The text next to the piece being redacted, read only to see whether a value is presented as a credential."""
+
+    before: str = ""
+    after: str = ""
+
+    def place(self, text: str, start: int) -> tuple[str, int]:
+        low, high = max(0, start - _CONTEXT_REACH), start + _CONTEXT_VALUE
+        before = self.before[-_CONTEXT_REACH:] if low == 0 else ""
+        after = self.after[:_CONTEXT_REACH] if high >= len(text) else ""
+        return before + text[low:high] + after, len(before) + start - low
+
+    def span(self, match: re.Match[str]) -> tuple[str, int, int]:
+        text, start = self.place(match.string, match.start())
+        return text, start, start + len(match.group(0))
+
+
+def _around(above: str, body: str, start: int, end: int) -> _Around:
+    before = body[max(0, start - _CONTEXT_REACH):start]
+    return _Around((above if start < _CONTEXT_REACH else "") + before, body[end:end + _CONTEXT_REACH])
+
+
 def _is_non_secret_protocol_or_alg(value: str) -> bool:
     trimmed = value.strip()
     if not trimmed:
@@ -269,7 +437,8 @@ def _is_unquoted_code_expression(line_body: str, val_start: int, val_end: int, u
     return False
 
 
-def _is_genuine_code_secret_literal(value: str, *, on_secret_lhs: bool) -> bool:
+def _is_genuine_code_secret_literal(value: str, *, on_secret_lhs: bool, place: tuple[str, int] = ("", 0)) -> bool:
+    """``place`` is the text that holds ``value`` and the offset of ``value`` in it."""
     if not value or _already(value):
         return False
     if _PRIVATE_KEY_BEGIN.search(value):
@@ -310,7 +479,7 @@ def _is_genuine_code_secret_literal(value: str, *, on_secret_lhs: bool) -> bool:
         return False
     if not (any(c.isdigit() for c in value) and any(c.isalpha() for c in value)):
         return False
-    if _is_safe_code_identifier(value):
+    if _is_safe_code_identifier(value) or _is_readable_symbol(value, *place) or _is_readable_path_at(value, *place):
         return False
     if re.fullmatch(r"[0-9a-fA-F]{32,}", value):
         return True
@@ -408,6 +577,7 @@ def _redact_single_source_line(
     assignments: bool,
     backticks: bool | None,
     secrets: tuple[str, ...],
+    around: _Around = _Around(),
 ) -> str:
     indent, body, suffix = _split_line_parts(line)
     if not body:
@@ -416,10 +586,7 @@ def _redact_single_source_line(
         return f"{indent}{placeholder(len(body))}{suffix}"
     redact_backticks = assignments if backticks is None else backticks
     redacted = _apply_scanner_secrets(body, secrets) if secrets else body
-    redacted = _BASIC_AUTH_URL.sub(
-        lambda m: m.group(0) if _already(m.group("value")) else m.group("head") + placeholder(len(m.group("value"))),
-        redacted,
-    )
+    redacted = _redact_url_logins(redacted)
     redacted = _CODE_BEARER.sub(
         lambda m: m.group(0) if _already(m.group("value")) else m.group("head") + placeholder(len(m.group("value"))),
         redacted,
@@ -438,6 +605,8 @@ def _redact_single_source_line(
         if not assignments:
             if len(inner) < 12 and not (_KNOWN_SECRET_TOKEN.search(inner) and _valid_known_secret_match(inner)):
                 return match.group(0)
+            if _is_plain_source_path(inner):
+                return match.group(0)
         return f"{match.group('open')}{placeholder(len(inner))}{match.group('open')}"
 
     def assigned(match: re.Match[str]) -> str:
@@ -454,11 +623,12 @@ def _redact_single_source_line(
         redacted = _ASSIGNED.sub(assigned, redacted)
     redacted = _redact_known_tokens(redacted)
 
-    def token(match: re.Match[str]) -> str:
+    def token(match: re.Match[str], line: str, offset: int) -> str:
         value = match.group(0)
+        start = offset + match.start()
         if _already(value):
             return value
-        if not assignments and _preserve_non_secret_token(redacted, match.start(), match.end(), value):
+        if not assignments and _preserve_non_secret_token(line, start, offset + match.end(), value):
             return value
         core = value.rstrip(".")
         trailing = value[len(core):]
@@ -467,17 +637,34 @@ def _redact_single_source_line(
             return value
         if _is_safe_code_identifier(core) or _is_charset_table(core):
             return value
+        if not assignments and _is_readable_symbol(core, *around.place(line, start)):
+            return value
         if (
             assignments
             and re.fullmatch(r"[0-9a-f]{64}", core)
-            and redacted[max(0, match.start() - 32):match.start()].endswith(":")
-            and "asr:" in redacted[max(0, match.start() - 32):match.start()]
+            and line[max(0, start - 32):start].endswith(":")
+            and "asr:" in line[max(0, start - 32):start]
         ):
             return value
         return placeholder(len(core)) + trailing
 
-    redacted = _TOKEN.sub(token, redacted)
+    if assignments:
+        redacted = _TOKEN.sub(lambda match: token(match, redacted, 0), redacted)
+    else:
+        redacted = _hide_tokens(redacted, token, around)
     return f"{indent}{redacted}{suffix}"
+
+
+def _previous(lines: list[str], index: int) -> str:
+    """The line above, as text before the line at ``index``: a name and its value can be on two lines.
+
+    Blank lines are skipped, and an entry of a list is read under the line that introduces the list.
+    """
+    entry = index < len(lines) and _LIST_ENTRY.match(lines[index])
+    for above in reversed(lines[max(0, index - _LINES_ABOVE):index]):
+        if above.strip() and not (entry and _LIST_ENTRY.match(above)):
+            return above.strip()[-_CONTEXT_REACH:] + "\n"
+    return ""
 
 
 def redact_source_line(
@@ -498,6 +685,7 @@ def redact_source_line(
         return text
     secrets = _normalize_scanner_secrets(scanner_secrets)
     if "\n" in text or "\r" in text:
+        lines = text.splitlines(keepends=True)
         return "".join(
             _redact_single_source_line(
                 raw_line,
@@ -505,8 +693,9 @@ def redact_source_line(
                 assignments=assignments,
                 backticks=backticks,
                 secrets=secrets,
+                around=_Around(before=_previous(lines, index)),
             )
-            for raw_line in text.splitlines(keepends=True)
+            for index, raw_line in enumerate(lines)
         )
     return _redact_single_source_line(
         text,
@@ -561,12 +750,9 @@ def _redact_pem_line_preserving_syntax(body: str, *, is_begin: bool, is_end: boo
     return placeholder(len(body))
 
 
-def _redact_single_code_line(body: str, *, secrets: tuple[str, ...]) -> str:
+def _redact_single_code_line(body: str, *, secrets: tuple[str, ...], around: _Around = _Around()) -> str:
     out = _apply_scanner_secrets(body, secrets) if secrets else body
-    out = _BASIC_AUTH_URL.sub(
-        lambda m: m.group(0) if _already(m.group("value")) else m.group("head") + placeholder(len(m.group("value"))),
-        out,
-    )
+    out = _redact_url_logins(out)
 
     def code_bearer(match: re.Match[str]) -> str:
         val = match.group("value")
@@ -610,7 +796,9 @@ def _redact_single_code_line(body: str, *, secrets: tuple[str, ...]) -> str:
             return match.group(0)
         if _is_quoted_lookup_or_key_context(out, match.start(), match.end(), inner):
             return match.group(0)
-        if _is_genuine_code_secret_literal(inner, on_secret_lhs=False):
+        if _is_genuine_code_secret_literal(
+            inner, on_secret_lhs=False, place=around.place(match.string, match.start("body"))
+        ):
             return f"{match.group('open')}{placeholder(len(inner))}{match.group('open')}"
         return match.group(0)
 
@@ -628,7 +816,9 @@ def _redact_single_code_line(body: str, *, secrets: tuple[str, ...]) -> str:
             return value
         if _is_safe_code_identifier(core):
             return value
-        if not _is_genuine_code_secret_literal(core, on_secret_lhs=False):
+        if not _is_genuine_code_secret_literal(
+            core, on_secret_lhs=False, place=around.place(match.string, match.start())
+        ):
             return value
         return placeholder(len(core)) + trailing
 
@@ -656,7 +846,7 @@ def redact_source_text(
     raw_lines = text.splitlines(keepends=True)
     out_lines: list[str] = []
     in_private_key = False
-    for raw_line in raw_lines:
+    for index, raw_line in enumerate(raw_lines):
         indent, body, suffix = _split_line_parts(raw_line)
         if not body:
             out_lines.append(raw_line)
@@ -673,7 +863,7 @@ def redact_source_text(
             if has_end:
                 in_private_key = False
             continue
-        redacted_body = _redact_single_code_line(body, secrets=secrets)
+        redacted_body = _redact_single_code_line(body, secrets=secrets, around=_Around(_previous(raw_lines, index)))
         out_lines.append(f"{indent}{redacted_body}{suffix}")
     result = "".join(out_lines)
     return result, result != text
@@ -693,13 +883,10 @@ def redact_code_secrets(
     )[0]
 
 
-def _redact_prose_segment(segment: str) -> str:
+def _redact_prose_segment(segment: str, around: _Around) -> str:
     if not segment:
         return segment
-    out = _BASIC_AUTH_URL.sub(
-        lambda m: m.group(0) if _already(m.group("value")) else m.group("head") + placeholder(len(m.group("value"))),
-        segment,
-    )
+    out = _redact_url_logins(segment)
 
     def prose_bearer(match: re.Match[str]) -> str:
         head = match.group("head")
@@ -712,6 +899,8 @@ def _redact_prose_segment(segment: str) -> str:
             return match.group(0)
         prefix = out[max(0, match.start() - 24):match.start()].lower()
         auth_header = bool(re.search(r"authorization\s*:\s*$", prefix))
+        if not auth_header and _is_plain_source_path(core):
+            return match.group(0)
         scheme = head.strip().lower()
         is_secret = (
             auth_header
@@ -751,6 +940,8 @@ def _redact_prose_segment(segment: str) -> str:
                 return match.group(0)
             if _is_quoted_lookup_or_key_context(out, match.start("q"), match.end(), qval):
                 return match.group(0)
+            if op == ":" and _is_plain_source_path(qval):
+                return match.group(0)
             return f"{head}{q}{placeholder(len(qval))}{q}"
         uval = match.group("uval")
         core = uval.rstrip(".,;:")
@@ -760,7 +951,7 @@ def _redact_prose_segment(segment: str) -> str:
         if _is_unquoted_code_expression(out, match.start("uval"), match.end("uval") - len(trailing), core):
             if len(core) < 16 or _is_safe_code_identifier(core):
                 return match.group(0)
-        if op == ":" and core.lower() in _PROSE_COLON_STOPWORDS:
+        if op == ":" and (core.lower() in _PROSE_COLON_STOPWORDS or _is_plain_source_path(core)):
             return match.group(0)
         if op == ":" and core.isalpha() and core == core.lower() and len(core) < 12 and not _PROSE_SECRET_INNER.search(core):
             lhs_clean = head.split(":", 1)[0].strip().lower()
@@ -781,6 +972,8 @@ def _redact_prose_segment(segment: str) -> str:
             return match.group(0)
         if _is_quoted_lookup_or_key_context(out, match.start(), match.end(), inner):
             return match.group(0)
+        if _is_plain_source_path(inner):
+            return match.group(0)
         if _PROSE_SECRET_INNER.search(inner) or (_KNOWN_SECRET_TOKEN.search(inner) and _valid_known_secret_match(inner)):
             if " " not in inner and not _is_safe_code_identifier(inner):
                 return f"{quote}{placeholder(len(inner))}{quote}"
@@ -795,6 +988,8 @@ def _redact_prose_segment(segment: str) -> str:
                 and not _is_charset_table(inner)
                 and not _preserve_non_secret_token(inner, 0, len(inner), inner)
                 and not _is_safe_prose_snake_identifier(inner)
+                and not _is_readable_symbol(inner, *around.place(match.string, match.start() + 1))
+                and not _is_readable_path_at(inner, *around.place(match.string, match.start() + 1))
             ):
                 return f"{quote}{placeholder(len(inner))}{quote}"
         return match.group(0)
@@ -802,7 +997,7 @@ def _redact_prose_segment(segment: str) -> str:
     out = _PROSE_QUOTED.sub(prose_quoted, out)
     out = _redact_known_tokens(out)
 
-    def prose_bare_token(match: re.Match[str]) -> str:
+    def prose_bare_token(match: re.Match[str], line: str, offset: int) -> str:
         value = match.group(0)
         if _already(value):
             return value
@@ -810,13 +1005,17 @@ def _redact_prose_segment(segment: str) -> str:
         trailing = value[len(core):]
         if not (any(c.isdigit() for c in core) and any(c.isalpha() for c in core)):
             return value
-        if _is_charset_table(core) or _preserve_non_secret_token(out, match.start(), match.end(), value):
+        if _is_charset_table(core) or _preserve_non_secret_token(
+            line, offset + match.start(), offset + match.end(), value
+        ):
             return value
-        if _is_safe_prose_snake_identifier(core):
+        if _is_safe_prose_snake_identifier(core) or _is_readable_symbol(
+            core, *around.place(line, offset + match.start())
+        ):
             return value
         return placeholder(len(core)) + trailing
 
-    return _TOKEN.sub(prose_bare_token, out)
+    return _hide_tokens(out, prose_bare_token, around)
 
 
 def redact_prose_secrets(text: str, *, secret_context: bool = False) -> str:
@@ -826,7 +1025,7 @@ def redact_prose_secrets(text: str, *, secret_context: bool = False) -> str:
     raw_lines = text.splitlines(keepends=True)
     out_lines: list[str] = []
     in_private_key = False
-    for raw_line in raw_lines:
+    for index, raw_line in enumerate(raw_lines):
         indent, body, suffix = _split_line_parts(raw_line)
         if not body:
             out_lines.append(raw_line)
@@ -843,13 +1042,40 @@ def redact_prose_secrets(text: str, *, secret_context: bool = False) -> str:
             continue
         parts: list[str] = []
         cursor = 0
+        above = _previous(raw_lines, index)
         for match in _INLINE_BACKTICK.finditer(body):
-            parts.append(_redact_prose_segment(body[cursor:match.start()]))
-            parts.append(f"`{redact_code_secrets(match.group('code'), secret_context=False)}`")
+            parts.append(_redact_prose_segment(
+                body[cursor:match.start()], _around(above, body, cursor, match.start())
+            ))
+            code = match.group("code")
+            around = _around(above, body, match.start("code"), match.end("code"))
+            code_indent, code_body, code_suffix = _split_line_parts(code)
+            if code_body and "PRIVATE KEY-----" not in code_body.upper():
+                code = f"{code_indent}{_redact_single_code_line(code_body, secrets=(), around=around)}{code_suffix}"
+            else:
+                code = redact_code_secrets(code)
+            parts.append(f"`{code}`")
             cursor = match.end()
-        parts.append(_redact_prose_segment(body[cursor:]))
+        parts.append(_redact_prose_segment(body[cursor:], _around(above, body, cursor, len(body))))
         out_lines.append(f"{indent}{''.join(parts)}{suffix}")
     return "".join(out_lines)
+
+
+def redact_path_field(path: str) -> str:
+    """A field that is a repository-relative path by contract, with only a secret-looking segment hidden.
+
+    The prose rules do not apply: they look for credentials between words, and a path field has no words around it.
+    Only a known key pattern or a long segment that reads as random is hidden, so the file stays identifiable. An
+    optional line suffix is kept.
+    """
+    lines = _LINE_SUFFIX.search(path).group(0)
+    pieces = _PATH_SEPARATORS.split(_redact_known_tokens(path[:len(path) - len(lines)]))
+    return "".join(
+        piece
+        if index % 2 or _already(piece) or len(split_known_suffix(piece)[0]) < 20 or _is_readable_segment(piece)
+        else _hide_segment(piece)
+        for index, piece in enumerate(pieces)
+    ) + lines
 
 
 def redact_message(text: str | None, *, bound: int = 240) -> str | None:
@@ -865,6 +1091,7 @@ __all__ = [
     "placeholder",
     "redact_code_secrets",
     "redact_message",
+    "redact_path_field",
     "redact_prose_secrets",
     "redact_source_line",
     "redact_source_text",

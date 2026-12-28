@@ -56,7 +56,7 @@ from appsec_review.reporting.model import (
 )
 from appsec_review.reporting.tokens import BoxKind
 from appsec_review.review.models import IntegrityError
-from appsec_review.review.secret_redaction import redact_code_secrets, redact_prose_secrets
+from appsec_review.review.secret_redaction import redact_code_secrets, redact_path_field, redact_prose_secrets
 from appsec_review.storage import atomic_bytes
 
 RENDERER_ID = "appsec-review-detailed-finding-report/1"
@@ -154,6 +154,19 @@ def sanitize_report_text(value: Any, *, code: bool = False, single_line: bool = 
     return text
 
 
+_PATH_VALUE_RE = re.compile(
+    r"(?=[^:]*(?::[\\/])?[^:]*(?:[\\/]|\.[A-Za-z0-9]+(?::|$)))(?:[A-Za-z]:)?[^\s:=\"'`<>]+(?::\d+){0,2}(?:-\d+)?"
+)
+
+
+def sanitize_report_path(value: Any, *, max_len: int = 512) -> str:
+    """A field that holds a file path with an optional line; anything else in it is treated as report text."""
+    text = "" if value is None else str(value).strip()
+    if len(text) > max_len or _PATH_VALUE_RE.fullmatch(text) is None:
+        return sanitize_report_text(value, code=True, max_len=max_len)
+    return _REDACT_MARKER_RE.sub("[REDACTED]", redact_path_field(text))
+
+
 def assert_no_redaction_markers(text: str, *, artifact_name: str) -> None:
     """Fail closed if any internal ``<redacted:...>`` placeholder survived sanitization."""
     lowered = text.lower()
@@ -172,7 +185,7 @@ def sanitize_flow_diagram(diagram: FlowDiagram) -> FlowDiagram:
             node_id=sanitize_report_text(node.node_id, max_len=96) or f"n{idx}",
             label=sanitize_report_text(node.label, code=True, max_len=240) or f"Step {idx + 1}",
             role=node.role,
-            location=sanitize_report_text(node.location, code=True, max_len=240),
+            location=sanitize_report_path(node.location, max_len=240),
             detail=sanitize_report_text(node.detail, code=True, max_len=240),
         )
         for idx, node in enumerate(diagram.nodes[:_MAX_DIAGRAM_NODES])
@@ -2056,7 +2069,7 @@ def build_detailed_finding_report(
             cwe = _extract_cwe(pkg, dossier_doc, title)
             domain = _extract_domain(pkg, dossier_doc)
             p_path, p_start, p_end, sym_hint = prelim_locs[pkg_id]
-            p_path_clean = sanitize_report_text(p_path, code=True, max_len=512) or "unspecified"
+            p_path_clean = sanitize_report_path(p_path, max_len=512) or "unspecified"
             p_display = _format_location_display(p_path_clean, p_start, p_end)
             enclosing_sym = sanitize_report_text(sym_hint or "<file-scope>", code=True, max_len=180) or "<file-scope>"
             violated_invariant = _extract_violated_invariant(dossier_doc)
@@ -2639,7 +2652,7 @@ def _dossier_enrichment_boxes(defect: Mapping[str, Any], dossier: Mapping[str, A
         src_items: list[Item] = []
         for src in valid_sources[:3]:
             loc = src.get("location") if isinstance(src.get("location"), Mapping) else {}
-            s_path = sanitize_report_text(src.get("path") or loc.get("path") or "source", code=True, max_len=240)
+            s_path = sanitize_report_path(src.get("path") or loc.get("path") or "source", max_len=240)
             s_start = src.get("start_line") or src.get("excerpt_start_line") or loc.get("start_line")
             s_end = src.get("end_line") or src.get("excerpt_end_line") or loc.get("end_line")
             line_sfx = (
@@ -2982,7 +2995,7 @@ def build_report_document(
                     (
                         Cell(sanitize_report_text(node.get("label"), max_len=240)),
                         Cell(role_title(str(node.get("role") or "hop")), mono=True),
-                        Cell(sanitize_report_text(node.get("location") or "-", code=True, max_len=240), mono=True),
+                        Cell(sanitize_report_path(node.get("location") or "-", max_len=240), mono=True),
                         Cell(sanitize_report_text(node.get("detail") or "-", max_len=320)),
                     )
                     for node in (bundle.get("nodes") or ())
@@ -3080,6 +3093,7 @@ __all__ = [
     "render_mermaid_flowchart",
     "render_svg_flow_diagram",
     "sanitize_flow_diagram",
+    "sanitize_report_path",
     "sanitize_report_text",
     "stream_cpg_slice_index",
     "write_defect_diagram_files",
