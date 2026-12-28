@@ -66,6 +66,7 @@ from .batching import (
 )
 from .call_context import exact_link
 from .containment import PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
+from .control_groups import for_cheaper_model
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .first_pass import mark_set_aside, run_first_pass
 from .guidance import compose, pin_bundle
@@ -562,8 +563,9 @@ def _receipt_key(
         "guidance": guidance["bundle_sha256"],
         "model_policy": dict(profile),
         "rules": RESULT_RULE,
-        # The first pass only leaves questions out, and the package identity already says which are asked.
-        "limits": {key: value for key, value in asdict(settings).items() if key != "first_pass_profile"},
+        # These only choose the questions and the model, which the packages and the model policy already say.
+        "limits": {key: value for key, value in asdict(settings).items()
+                   if key not in {"first_pass_profile", "control_groups"}},
     }
     if primary_profile is not None:
         payload["primary_model_policy"] = dict(primary_profile)
@@ -2459,6 +2461,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
               validation_retrieval: Mapping[str, int] | None = None,
               fallback_profile: Mapping[str, Any] | None = None,
               first_pass_profile: Mapping[str, Any] | None = None,
+              group_profile: Mapping[str, Any] | None = None,
               part_pool: PublicationThreadPoolExecutor | None = None,
               max_part_workers: int | None = None,
               attempt_id: str = "-", unit_id: str = "validation.assessment",
@@ -2485,13 +2488,20 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             and worker_result.get("review_flow", ReviewFlow.DIRECT.value) != settings.review_flow):
         raise ValueError("OWASP verification cannot mix assessor and reviewer flows")
     effective_fallback = reviewer_profile if fallback_profile is None else fallback_profile
-    worker = dict(worker_result) if worker_result is not None else investigate(
-        repository_root=repository_root, run_root=run_root, batch=batch, packages=ready,
-        role="control_assessor", profile=worker_profile, fallback_profile=effective_fallback,
+    cheaper = [package for package in ready
+               if group_profile is not None and for_cheaper_model(package, settings.control_groups)]
+    cheaper_ids = {package["row_id"] for package in cheaper}
+    worker = dict(worker_result) if worker_result is not None else _merge_reviews([investigate(
+        repository_root=repository_root, run_root=run_root, batch=batch, packages=items,
+        role="control_assessor", profile=profile, fallback_profile=fallback,
         settings=settings, resolver=resolver, infer=infer, part_pool=part_pool,
         max_part_workers=max_part_workers,
         attempt_id=attempt_id, unit_id=unit_id,
-        response_remediation_attempts=response_remediation_attempts) if ready else empty
+        response_remediation_attempts=response_remediation_attempts)
+        # The assessor's model takes over what the cheaper one cannot answer.
+        for profile, fallback, items in (
+            (worker_profile, effective_fallback, [item for item in ready if item["row_id"] not in cheaper_ids]),
+            (group_profile, worker_profile, cheaper)) if items]) if ready else empty
     if worker_result is None and first_pass is not None:
         if not ready and first_pass["set_aside"]:
             worker = {**empty, "status": "succeeded", "row_status": {}, "parts": [],

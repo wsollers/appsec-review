@@ -490,6 +490,13 @@ control once per call. Only one plain, reasoned `no` sets a question aside. Ever
 redacted. A question set aside is not an answer: it stays `cannot_verify` with the reason, its row stays partial, and
 it is counted. How often the first pass misses a real problem has not been measured, so nothing enables it.
 
+Controls can also be assessed by group (`owasp_workbench/control_groups.py`, every group in full by default). The
+configuration lists the controls whose failure can realistically have only a low or medium result, judged from the
+text of the control and not from the results of any target; every other control is high. A group may be asked in full,
+by a fixed share, by a cheaper model or not at all. The share is drawn from the control and the function, so it does
+not depend on the batch, the order or the component. Questions are left out when the packages are built, before
+repeated questions are joined. They are recorded as not assessed and counted by control.
+
 Assessment dispatches actual configured `Infer` requests over bounded packages. A separate fresh
 **blinded reviewer** receives the original evidence, never the worker's answer or transcript.
 It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of those without a verdict it

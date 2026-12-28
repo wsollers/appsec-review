@@ -116,6 +116,7 @@ from appsec_review.owasp_workbench.engine import (
 )
 from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_inputs
 from appsec_review.owasp_workbench.observations import DISPUTED, REVIEWER_ONLY
+from appsec_review.owasp_workbench.control_groups import leave_out
 from appsec_review.owasp_workbench.repeats import ask_once, is_repeat, record_repeats
 from appsec_review.owasp_workbench.versions import implemented_parser_versions
 from appsec_review.review.scope import accept_manifest
@@ -1630,7 +1631,10 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         finally:
             if callers is not None:
                 callers.close()
-        repeated = ask_once(built) if loaded["assessment_mode"] == "assessment" else 0
+        assessing = loaded["assessment_mode"] == "assessment"
+        left_out = leave_out([package for values in built.values() for package in values],
+                             settings.control_groups) if assessing else {}
+        repeated = ask_once(built) if assessing else 0
         for batch in unit.output("batching.partition_work")["work"]["batches"]:
             values = built[batch["batch_id"]]
             guidance = prepare_guidance(unit.job.repository_root, unit.job.run_root, batch, settings.review_flow)
@@ -1649,6 +1653,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 "non_dispatch_dispositions": sorted(nondispatch, key=lambda item: item["row_id"]),
                 "gaps": _gap_records(unit, callers.gaps() if callers is not None else {}),
                 "repeated_question_count": repeated,
+                "questions_left_out_by_control": left_out,
                 "package_count": sum(len(items) for items in output.values())}
 
     def make_cell(cell_id: str):
@@ -1705,6 +1710,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             reviewer_profile=settings["models"][typed.reviewer_profile],
                             fallback_profile=settings["models"][typed.reviewer_profile],
                             first_pass_profile=settings["models"].get(typed.first_pass_profile),
+                            group_profile=settings["models"].get(typed.control_groups.model_profile),
                             resolver=_res, infer=transport(), independent=False,
                             part_pool=part_pool,
                             attempt_id=unit.job.attempt_id, unit_id=_uid))
@@ -2664,6 +2670,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                  "accounting": joined["accounting"], "failed_batches_by_cell": validation,
                  "gaps": sorted({gap for result in joined["results"] for gap in result["gaps"]})}
         results = joined["results"]
+        left_out = unit.output("batching.build_packages").get("questions_left_out_by_control", {})
         value["coverage"] = {
             "catalog_controls": sum(len(catalog.records) for family, catalog in _catalogs(unit).items()
                                     if family in {"ASVS", "MASVS"}),
@@ -2686,6 +2693,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "questions_set_aside_by_first_pass": sum(
                 (item.get("obligation") or {}).get("not_asked", {}).get("why") == "first_pass"
                 for row in results for item in row.get("obligations", ())),
+            "questions_left_out_by_control_group": sum(left_out.values()),
+            "questions_left_out_by_control": left_out,
             "unreviewed_cannot_verify_obligations": _unreviewed_cannot_verify(
                 unit.output("verification.independent_review").get("batch_results", [])),
         }

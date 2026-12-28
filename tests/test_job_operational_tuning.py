@@ -849,6 +849,10 @@ def test_shipped_resolved_config_supports_operational_settings_including_seeded_
             node[leaf] = 7 if current == "auto" else "auto"
         elif setting.value_type in {"identifier", "identifier_or_empty"}:
             node[leaf] = f"{current or 'any'}-other"
+        elif setting.value_type == "control_list":
+            node[leaf] = [*current, "V99.1.1"]
+        elif setting.value_type == "group_effort":
+            node[leaf] = "off" if current != "off" else "full"
         elif setting.value_type == "first_check_admitted":
             node[leaf] = "all" if current != "all" else "none"
         elif setting.value_type.endswith("integer"):

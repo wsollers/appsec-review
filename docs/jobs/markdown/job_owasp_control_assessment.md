@@ -589,6 +589,7 @@ and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_
 | `worker: round_limit, it still asked for source after N round(s) and gave no verdict` | The assessor used its `max_assessor_rounds`; the affected obligations stay `cannot_verify`. |
 | `reviewer: N obligation(s) that the assessor could not verify were not selected for independent review` | `cannot_verify_review_share` left them out; they stay `cannot_verify`. |
 | `not assessed: the first pass found nothing here that the control applies to` | `first_pass_profile` names a cheaper model and it set the question aside; the obligation's `not_asked` has its reason. Nothing was assessed; this is not a clean result. |
+| `not assessed: the settings do not ask controls of the ? group`, `not assessed: outside the ? share that is asked of the ? group` | `control_groups` leaves the question out; the obligation's `not_asked` names the group. Nothing was assessed; this is not a clean result. |
 | `not assessed: no function to assess` | The component has no function this control's procedure can judge. Nothing was assessed; this is not a clean result. |
 | `component target class is unresolved: collation assigned no target tag, and ...` | No program with a class is known to contain the component; the text names the programs that contain it without having a class. |
 | `model did not return this obligation` or the unsupported obligation's own reason | Exact obligation remains unassessed. |
