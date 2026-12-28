@@ -317,6 +317,12 @@ recogniser reads (Python and C/C++ are read; T-5013) gets `unsupported_missing_e
 reason "no supported source language for this component" on every admitted row. A component with
 no class is `cannot_determine`, not N/A, and is not dispatched.
 
+Collation derives a class from what a component's own files do, so a library that only offers functions gets
+none. `owasp_workbench/linked_classes.py` gives such a first-party library the classes of the programs that contain
+it, from CMake, Make, Automake and Visual Studio build files and recorded build links, following library-to-library
+links. Every inherited class is cited with its program and the build facts, under the basis `inherited`. Tools and
+tests hand down only their own class, and nothing is inherited without a build fact.
+
 ### Shared limits of the priority and graph context
 
 `graph_context` holds at most `max_evidence_per_component` records of a component, and all components together
@@ -397,7 +403,9 @@ outcome; Python authorization retains its complete-module prerequisite gate.
 An authentic but unrelated reference fails binding. Semantic predicate
 entailment remains **analyst-assessed**, not an extractor-proven fact. Documents, declarations and
 tags are context, not proof; downstream/self publications cannot serve as original upstream proof.
-Secret literals are redacted without erasing security-relevant identifiers. Redaction, clipping,
+Secret literals are redacted without erasing security-relevant identifiers, by the shared
+`review/secret_redaction.py` with short literals beside a credential name also hidden; only the text an excerpt can
+show is read. Redaction, clipping,
 ambiguity and omissions remain metadata and coverage gaps.
 
 Assessment dispatches actual configured `Infer` requests over bounded packages. A separate fresh
@@ -418,6 +426,9 @@ validation reason as a row gap rather than throwing away earlier batches in the 
   obligation's rationale is the mechanism and its contradicting citations are the locations; a hypothesis for the
   same place is not doubled. A lead without an independent confirmation keeps the state
   `awaiting_independent_verification`.
+- When the worker judged an obligation `satisfied` and the independent reviewer judged it `not_satisfied`, the row
+  stays `cannot_verify` and also gives a lead in the state `disputed`. Its text says who passed and who failed it,
+  and its locations are the reviewer's citations. A disputed lead is not a verified control gap.
 - A failed row in the control-gap projection takes its spans from its failing obligations, the confirmed ones when
   there are any: contradicting citations first, then what else was cited for them. Code cited only for a satisfied
   obligation is left out. `mechanisms` holds the

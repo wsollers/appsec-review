@@ -632,7 +632,7 @@ def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],
         gaps.append(f"{left_out} matching {noun} found in the component but omitted by the evidence cap or "
                     "source limits")
     if not ordered:
-        gaps.append("no resolving subject/evidence for this bounded procedure")
+        gaps.append("not assessed: no function to assess; no resolving subject/evidence for this bounded procedure")
     elif len(rules) > 1:
         found = {item.language for item in site_rules.values()}
         gaps.extend(f"no resolving {language} subject/evidence for this bounded procedure"

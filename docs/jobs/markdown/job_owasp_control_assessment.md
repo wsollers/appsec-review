@@ -304,6 +304,13 @@ flowchart LR
 5. In `characterization.classify_components`, derive roles from accepted metadata and eligible
    routing tags. Retain ambiguity when unresolved. The handler does not pass the helper's optional
    inference callback; component classification is deterministic here.
+   - A first-party library with no target class, or only `target:library`, takes the classes of the programs that
+     contain it (`owasp_workbench/linked_classes.py`). Containment is read from the accepted CMake, Make, Automake
+     and Visual Studio build files and from recorded build links, through libraries that link libraries. Each
+     inherited class cites the program and the build facts (basis `inherited`).
+   - A test or tool program hands down only its own class. A library that no build fact puts into a program with a
+     class stays `cannot_determine`, and the reason says so. Third-party components take no class this way.
+     The tags of collation are not changed, so jobs that read those directly do not see an inherited class.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
@@ -329,6 +336,8 @@ flowchart LR
 2. In assessment mode require a reviewed versioned proof procedure and usable source subjects.
    Missing procedures and unavailable environment-bound runtime/manual adapters become
    `unsupported_missing_evidence`; source-supported routing uncertainty can remain conditional.
+   A row whose control has no subject in the component says "not assessed: no function to assess" and is not sent
+   to a model. It never means that no issue was found.
 3. Retain the applicability fingerprint and outcome partition.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
@@ -341,6 +350,7 @@ flowchart LR
    and deterministic role/persona assignment under batch/component bounds.
 2. In `batching.build_packages`, assemble subject-bound obligations, original evidence and
    prohibited conclusions. Retain subject/evidence omissions and pin the selected guidance bundle.
+   Batches of components with an inherited class come after all others, so those keep their place and cell.
    Subjects come only from first-party sources (the T-165 `source_dispositions` table the loader
    copies into this job's settings, `config/first_party.py`); excluded vendored, SDK, generated and
    test files are a counted gap on the component.
@@ -572,6 +582,8 @@ and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_
 | Source lines outside the subject, excerpt/character caps, structured metadata and routing-only evidence notices | The evidence establishes only its stated scope; tags/priority/graph context are not control proof. |
 | Worker failed; `batch not launched: max_batches cap; row remains accounted and unresolved` | Failed/capped batch still needs terminal rows. |
 | `worker: <status>`, `reviewer: <status>` | Missing evidence, transport, timeout, invalid answer or bounded protocol failure; inspect the retained model receipt. |
+| `not assessed: no function to assess` | The component has no function this control's procedure can judge. Nothing was assessed; this is not a clean result. |
+| `component target class is unresolved: collation assigned no target tag, and ...` | No program with a class is known to contain the component; the text names the programs that contain it without having a class. |
 | `model did not return this obligation` or the unsupported obligation's own reason | Exact obligation remains unassessed. |
 | Authentic evidence does not concern the named subject; incomplete/redacted/ambiguous evidence; complete function does not resolve external authorization policy/middleware/identity/guard prerequisites | Citation-check reasons are retained with their exception type. A genuine location does not establish a different subject or a missing control prerequisite. |
 | Material prerequisites assumed/requested; satisfied proposal has unresolved proof requirements; adverse proposal lacks subject-bound contradiction evidence | Proposition is downgraded to `cannot_verify`. |
