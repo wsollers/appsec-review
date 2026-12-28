@@ -3,8 +3,11 @@
 import json
 
 from appsec_review.jobs.job_evidence_collection import job as ec_job
-from appsec_review.jobs.job_evidence_collection.adapters import ADAPTERS, semgrep_language_gaps
+from appsec_review.jobs.job_evidence_collection.adapters import (
+    ADAPTERS, SEMGREP_SUFFIX_LANGUAGES, ScanCatalog, semgrep_language_gaps,
+)
 from appsec_review.storage import file_sha256
+from appsec_review.tool_inputs import SEI_CERT_SOURCE, SEMGREP_UNSUPPORTED_SOURCE, SOURCE_SUFFIXES
 
 from .support import FakeExecutor, ROOT, attempt_scope, make_unit_context, seed_accepted_catalog_and_plan
 
@@ -64,3 +67,28 @@ def test_csharp_gap_reaches_the_published_job_gaps(tmp_path):
         assembled = ec_job._assemble_manifest(unit, ("index",))
     gap, = [item for item in assembled["gaps"] if "was not assessed by" in item]
     assert "no security rule" in gap and "1 of 2 selected" in gap
+
+
+def test_every_source_file_type_is_given_to_semgrep_with_a_language_or_counted_as_not_given():
+    assert SOURCE_SUFFIXES | SEI_CERT_SOURCE <= set(SEMGREP_SUFFIX_LANGUAGES)
+    assert not set(SEMGREP_UNSUPPORTED_SOURCE) & SOURCE_SUFFIXES
+
+
+def test_source_files_not_given_to_semgrep_are_counted_per_language():
+    def gaps(*paths, **fields):
+        catalog = ScanCatalog("f" * 64, "a" * 64, tuple({"path": path, **fields} for path in paths), ())
+        return ADAPTERS["tool-semgrep"].applicability(catalog).gaps
+
+    script, page = gaps("a.py", "web/x.mjs", "web/y.cjs", "Views/Index.cshtml", "README.md", "node_modules/z.mjs")
+    assert page == "1 Razor file(s) (.cshtml) were not given to tool-semgrep and were not assessed by it"
+    assert script.startswith("2 JavaScript file(s) (.cjs, .mjs) were not given")
+    # They are named too when the target holds nothing that Semgrep is given.
+    assert len(gaps("Pages/Index.razor")) == 1 and gaps("a.py") == ()
+
+
+def test_the_file_type_gap_reaches_the_published_evidence(tmp_path):
+    unit, catalog, _ = make_unit_context(
+        tmp_path, unit_id="source_sast.semgrep_scan", target_files={"Pages/Index.razor": "<p>x</p>"})
+    with attempt_scope(unit):
+        scan = ec_job._execute_tool(unit, ADAPTERS["tool-semgrep"], catalog, lambda u: None, None)
+    assert any("1 Razor file(s)" in gap and "not assessed" in gap for gap in scan["gaps"])

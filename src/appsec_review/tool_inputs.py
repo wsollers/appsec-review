@@ -40,6 +40,16 @@ SOURCE_SUFFIXES = frozenset({
     ".cs", ".rb", ".php", ".swift", ".sh",
 })
 SEI_CERT_SOURCE = C_CPP_SOURCE | {".java"}
+# Program source that Semgrep is not given; its files are counted in a coverage gap.
+SEMGREP_UNSUPPORTED_SOURCE = MappingProxyType({
+    **dict.fromkeys((".c++", ".h++", ".inl", ".ipp", ".tpp", ".ixx", ".cppm"), "C++"),
+    **dict.fromkeys((".mjs", ".cjs"), "JavaScript"), **dict.fromkeys((".mts", ".cts"), "TypeScript"),
+    **dict.fromkeys((".cshtml", ".razor"), "Razor"), **dict.fromkeys((".aspx", ".ascx", ".ashx", ".asmx"), "ASP.NET"),
+    **dict.fromkeys((".ps1", ".psm1"), "PowerShell"), **dict.fromkeys((".bat", ".cmd"), "Windows batch"),
+    **dict.fromkeys((".m", ".mm"), "Objective-C"), **dict.fromkeys((".pl", ".pm"), "Perl"),
+    ".kts": "Kotlin", ".vb": "Visual Basic", ".fs": "F#", ".vue": "Vue", ".svelte": "Svelte", ".jsp": "JSP",
+    ".scala": "Scala", ".groovy": "Groovy", ".phtml": "PHP", ".bash": "Shell", ".lua": "Lua", ".dart": "Dart",
+})
 IAC_SUFFIXES = frozenset({".tf", ".tfvars", ".hcl"})
 CHECKOV_CONFIG_SUFFIXES = frozenset({
     *IAC_SUFFIXES, ".json", ".yml", ".yaml", ".template", ".bicep", ".bicepparam",

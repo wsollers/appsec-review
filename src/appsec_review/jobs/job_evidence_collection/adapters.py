@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 import hashlib
 import inspect
@@ -22,7 +23,7 @@ from appsec_review.jobs.job_tree_sitter_ast.model import (
 from appsec_review.provenance import json_selector, xml_selector
 from appsec_review.storage import canonical_json
 from appsec_review.tool_inputs import (
-    C_CPP_SOURCE, NATIVE_BINARIES, SEI_CERT_SOURCE, SOURCE_SUFFIXES,
+    C_CPP_SOURCE, NATIVE_BINARIES, SEI_CERT_SOURCE, SEMGREP_UNSUPPORTED_SOURCE, SOURCE_SUFFIXES,
     semgrep_skip_not_applicable, shellcheck_unsupported_dialect, supports_path,
 )
 
@@ -175,7 +176,20 @@ def _all_source(catalog: ScanCatalog) -> Applicability:
         and not is_vendor_source_path(path, disposition=item.get("disposition") if isinstance(item, Mapping) else None),
     )
     return Applicability(bool(paths), f"catalog contains {len(paths)} source input(s)" if paths else
-                         "target catalog contains no supported source files", paths, "source_files")
+                         "target catalog contains no supported source files", paths, "source_files",
+                         _semgrep_unsupported_gaps(catalog))
+
+
+def _semgrep_unsupported_gaps(catalog: ScanCatalog) -> tuple[str, ...]:
+    """One gap per language whose cataloged source files Semgrep is not given because of their file type."""
+    files: dict[str, Counter[str]] = {}
+    for item in catalog.files:
+        suffix = PurePosixPath(str(item["path"])).suffix.lower()
+        language = SEMGREP_UNSUPPORTED_SOURCE.get(suffix)
+        if language and not is_vendor_source_path(str(item["path"]), disposition=item.get("disposition")):
+            files.setdefault(language, Counter())[suffix] += 1
+    return tuple(f"{sum(counts.values())} {language} file(s) ({', '.join(sorted(counts))}) were not given to "
+                 "tool-semgrep and were not assessed by it" for language, counts in sorted(files.items()))
 
 
 def _sei_cert_source(catalog: ScanCatalog) -> Applicability:

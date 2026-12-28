@@ -54,6 +54,8 @@ Semgrep and OpenGrep also check their rules per language of the selected files. 
 packs have no rule for a language, or only `INFO` review signals, the tool records a gap that the
 language was not assessed, with the number of rules and of files read. The tool status is then
 `PARTIAL`. C# is such a language: the packs have one review signal for it, and OpenGrep does not read C# files.
+Some source file types are not given to Semgrep at all, for example `.mjs`, `.kts`, `.cshtml` and `.razor`
+(`SEMGREP_UNSUPPORTED_SOURCE` in `tool_inputs.py`). A gap per language counts them as not assessed.
 
 ```mermaid
 flowchart LR
