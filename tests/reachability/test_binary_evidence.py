@@ -198,6 +198,16 @@ def test_a_source_call_that_the_binary_lacks_keeps_the_gap(program):
     assert (found["gaps_lifted"], found["edges_added"], found["disagreements"]) == (1, 0, {})
 
 
+@pytest.mark.parametrize(("more", "reason"), [
+    ({"without_key": 1}, "without_key"), ({"image_gaps": 1}, "image_gaps"), ({"inlined_at": None}, "inlined_copies_unknown"),
+    ({"references": ["nobody"]}, "unknown_reference"), ({}, None)])
+def test_callers_without_a_name_are_counted_for_a_function_without_the_gap(program, more, reason):
+    """The export knows no caller of ``helper`` and has no gap for it. The binary has one that can't be named."""
+    found = program.load((ONE, [no_other_callers("helper", **more)]))
+    assert found["callers_not_named"] == ({reason: 1} if reason else {})
+    assert any("answers don't show it" in warning for warning in found["warnings"]) == bool(reason)
+
+
 @pytest.mark.parametrize("kind", ["address_taken", "callback"])
 def test_a_reference_of_the_source_that_the_binary_lacks_keeps_the_gap(program, kind):
     calls = [row("helper", "lonely", kind)]

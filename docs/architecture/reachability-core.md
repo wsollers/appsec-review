@@ -515,6 +515,7 @@ It counts the rest and goes on with less:
 | a target, a reference or a function in `inlined_at` isn't in the export | the others are added; nothing is closed or lifted | `unknown_keys` |
 | the export has no open call at that place | the calls are added | `call_rows_without_open_call` |
 | the function has no such gap | the calls are added | `functions_without_that_gap` |
+| the same, and the binaries may have callers without a name (`without_key`, `image_gaps`, `unknown_reference`, `inlined_copies_unknown`) | none: the function can still be `not_reachable`. The load warns about it. | `callers_not_named` |
 | the row or the rows of all binaries don't prove enough | the calls are added; the call or gap stays | `open_calls_left_open` and `gaps_kept`, by the first reason that applies |
 
 | Reason for an open call | Meaning |

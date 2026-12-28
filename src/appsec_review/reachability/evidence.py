@@ -87,6 +87,7 @@ class Evidence:
         self._disagreements: Counter[str] = Counter()
         self.references: set[int] = set()       # the vias of rows that list the references to a function
         self.copies: set[int] = set()           # the same for the functions that hold a copy of it
+        self._unnamed: Counter[str] = Counter()     # functions without the gap that may have a caller without a name
         self._closed = 0
         self._not_open = 0
 
@@ -443,7 +444,8 @@ class Evidence:
                 "AND a.source=c.source AND (a.copies<0 OR a.copies>0 AND a.inlined<>c.inlined)) "
                 "FROM callers c ORDER BY function,source"), key=itemgetter(0)):
             rows, function = list(found), ids[staged]
-            reason = "listed_twice" if any(row[2] > 1 for row in rows) else _KEPT[min((row[3] for row in rows if row[3]), default=0)]
+            unnamed = _KEPT[min((row[3] for row in rows if row[3]), default=0)]
+            reason = "listed_twice" if any(row[2] > 1 for row in rows) else unnamed
             if not reason:
                 # The export's own calls stay, so this only says that something about the evidence is wrong.
                 disagreement = ("inlined_copies_differ" if any(row[6] for row in rows) else
@@ -455,6 +457,8 @@ class Evidence:
                           "binary_without_row" if self._all != {row[1] for row in rows} else disagreement)
             if not gap[function]:
                 without += 1
+                if unnamed:
+                    self._unnamed[unnamed] += 1
             elif reason:
                 kept[reason] += 1
             else:
@@ -481,6 +485,9 @@ class Evidence:
                      for sha in sorted(self.binaries - given)]
         if self._unknown:
             warnings.append(f"{self._unknown.total()} function keys of the evidence aren't in the export")
+        if self._unnamed:
+            warnings.append(f"{self._unnamed.total()} functions have callers in the binaries that may be missing here, and the export "
+                            "has no gap for them, so their answers don't show it")
         if self._disagreements.total():
             warnings.append(f"{self._disagreements.total()} times the evidence disagrees with the source or with itself; "
                             "those calls and gaps stay open")
@@ -495,6 +502,7 @@ class Evidence:
             "open_calls_closed": self._closed, "open_calls_left_open": dict(sorted(self._left_open.items())),
             "call_rows_without_open_call": self._not_open,
             "gaps_lifted": lifted, "gaps_kept": kept, "functions_without_that_gap": without,
+            "callers_not_named": dict(sorted(self._unnamed.items())),
             "disagreements": {name: count for name, count in sorted(self._disagreements.items()) if count},
             "by_source": {store.execute("SELECT text FROM vias WHERE id=?", (via,)).fetchone()[0]: counts
                           for via, counts in sorted(cited.items())},
