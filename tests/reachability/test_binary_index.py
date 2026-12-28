@@ -184,6 +184,15 @@ def test_the_full_name_tells_the_instances_of_a_template_apart(tmp_path, names, 
     assert case.counts["functions_of_binary"]["ambiguous"] == (0 if expected else 2)
 
 
+def test_the_summary_names_what_the_export_does_not_have(tmp_path):
+    case = Case(tmp_path, [("run", 1, {"column": 5, "full_name": "run()"}), ("step", 2, {"column": 5}), ("rest", 3)])
+    index = Fake({1: [[RUN]], 2: [[STEP]]}, [(RUN, 1, 2)])
+    case.convert(index)
+    assert case.counts["missing_in_export"] == {"linkage_name": 3, "column": 1, "full_name": 2}
+    without = write_evidence(index, case.store, tmp_path / "without.jsonl", windows_paths=True)
+    assert without["missing_in_export"] == {"linkage_name": 3, "column": 3, "full_name": 3}
+
+
 def test_two_functions_of_the_binary_are_not_one_of_the_store(tmp_path):
     case = Case(tmp_path, [("run", 1), ("Box<T>::step", 2)])
     index = Fake({1: [[RUN]], 2: [[at("Box<int>::step", 2)]], 3: [[at("Box<short>::step", 2)]]}, [(RUN, 1, 2)])

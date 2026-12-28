@@ -22,7 +22,8 @@ python -m appsec_review.reachability load --export EXPORT --build server --outpu
 The index is made by `peelf-index`, a separate tool, in `audit` mode. Index each binary of the build alone, and
 write one evidence file for each. `--windows-paths` treats upper and lower case as the same.
 `--export` names the export that the store was made from. The converter takes `full_name`, `column` and `linkage_name` from its
-`functions` file, if that has them. The current export writes the first two.
+`functions` file, if that has them. The current export writes the first two. The summary counts the functions without them, because
+fewer functions can then be matched.
 
 | Module | What it knows |
 |---|---|
@@ -100,5 +101,6 @@ The command prints counts as JSON:
 | `open_calls` | places where the store has an open call; those with a row, and with at least one target |
 | `rows` | rows by kind |
 | `functions_without_a_body_here` | store functions that only have inlined copies, or no match at all |
+| `missing_in_export` | store functions with a body for which `--export` gave no `linkage_name`, `column` or `full_name`; all of them without `--export` |
 
 Unmatched functions are normal: most belong to libraries that the store doesn't have.

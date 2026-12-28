@@ -604,7 +604,9 @@ class _Converter:
             "binary": self.index.binary, "binary_sha256": self.index.binary_sha256, "functions_of_binary": self.symbol_counts,
             "lambda_groups": {"several_lambdas": len(self.groups), "not_settled": len(self._unsettled)},
             "calls": dict(sorted(self.calls.items())), "open_calls": self.open_calls, "rows": dict(sorted(self.rows.items())),
-            "functions_without_a_body_here": self.not_found}
+            "functions_without_a_body_here": self.not_found, "missing_in_export": {
+                name: missing for name, field in ((LINKAGE, "linkage"), (COLUMN, "column"), (FULL, "full"))
+                if (missing := sum(not getattr(function, field) for function in self.functions.values()))}}
 
 
 def _by_column(symbols: set[Symbol], functions: list[_Function]) -> dict[Symbol, _Match] | None:
