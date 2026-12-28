@@ -3384,7 +3384,8 @@ def build_job() -> Job:
 
         results = run_scopes(plan_value.scopes)
         fallback, fallback_record, fallback_gaps = _replay_fallback(unit, settings, results["database"])
-        _drop_other_replay_fallback(unit, fallback)
+        if any(_replay_has_fallback(scope, settings) for scope in plan_value.scopes):
+            _drop_other_replay_fallback(unit, fallback)
         if fallback is not None:
             # Every worker of the first pass has finished, so the plan and the seeds can move to the new scope.
             replaced = set(fallback_record["replaced_scope_ids"])
