@@ -317,7 +317,7 @@ directly into a typed `appsec-review/producer-gap/1` record (`producer_reported_
 | Inherited shard gaps and noncomplete coverage rows | Original index/shard area remains incomplete. |
 | `scanner_correlation`: no accepted scanner-correlation facts | Source-SAST input unavailable; document hunts have no scanner lead. |
 | `function_scope`: unresolved or ambiguous source function | Lead-to-function association is not established. |
-| `build_provenance`: ambiguous build context, no source-matched safe build-action facts, or no safe compile command explicitly naming the source | No inferred compile authority or fabricated command. |
+| `build_provenance`: ambiguous build context, no accepted build fact naming the source file, or no safe compile command explicitly naming it. The last two are one gap per kind of file, with the number of packages | No inferred compile authority or fabricated command. |
 | `history_context`: no source-matched accepted metric vector | Ranking/history context absent for the package's paths. |
 | `security_tagging`: no accepted matching tag assignment | Routing context absent, not absence of security behavior. |
 | `compiled_analysis`: no accepted matching Clang function declaration | Native function context unavailable. |

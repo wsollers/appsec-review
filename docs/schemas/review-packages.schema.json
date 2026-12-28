@@ -171,6 +171,16 @@
           "type": "string",
           "minLength": 1
         },
+        "component_ids": {
+          "description": "Every component that lists the file, primary first; present only for a shared file.",
+          "type": "array",
+          "minItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
         "suppression_status": {
           "enum": [
             "suppressed",
@@ -483,6 +493,10 @@
               },
               "normalization_rule": {
                 "type": "string"
+              },
+              "omitted_tokens": {
+                "type": "integer",
+                "minimum": 0
               }
             }
           }
@@ -2851,6 +2865,9 @@
                 },
                 "complete": {
                   "type": "boolean"
+                },
+                "native_options": {
+                  "const": "not recorded; compile-time hardening is unknown, not absent"
                 }
               }
             }

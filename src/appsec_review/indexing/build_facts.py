@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from pathlib import Path, PurePosixPath
 import re
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from appsec_review.storage import file_sha256
 
@@ -37,6 +37,12 @@ _SAFE_DEFINE_VALUES = {
     "_GLIBCXX_ASSERTIONS": frozenset({"0", "1"}),
     "NDEBUG": frozenset({"0", "1"}),
 }
+_PLATFORM_DEFINES = frozenset({
+    "_WIN32_WINNT", "WINVER", "NTDDI_VERSION", "_ITERATOR_DEBUG_LEVEL", "_HAS_ITERATOR_DEBUGGING", "_MSC_VER",
+    "_MSC_FULL_VER", "_MSC_BUILD", "_M_AMD64", "_M_X64", "_M_IX86", "_M_ARM64", "_FILE_OFFSET_BITS",
+    "__MSVC_RUNTIME_CHECKS", "_CPPUNWIND", "_WIN32", "_WIN64", "_MT", "_DLL", "_DEBUG",
+})
+_PLATFORM_VALUE = re.compile(r"(?:0[xX][0-9A-Fa-f]{1,8}|\d{1,10})[uUlL]{0,3}")
 
 
 def _logical_path(value: str, target_prefixes: Sequence[str]) -> tuple[str, bool]:
@@ -62,8 +68,25 @@ def _token(ordinal: int, kind: str, value: str | None, redacted: bool) -> dict[s
     return token
 
 
-def classify_command(argv: Sequence[str], *, target_prefixes: Sequence[str] = ("/target/source", "/target", "/workspace")) -> list[dict[str, Any]]:
-    """Classify every argv token in order; the raw token is never returned verbatim unless allowlisted."""
+def _safe_define(body: str) -> tuple[str | None, bool]:
+    """Render ``NAME[=value]`` with only allowlisted values, and say whether anything was withheld."""
+    name, separator, value = body.partition("=")
+    if not _SAFE_VALUE.fullmatch(name) or _SECRETISH.search(name):
+        return None, True
+    if not separator:
+        return name, False
+    if value in _SAFE_DEFINE_VALUES.get(name, ()) or (name in _PLATFORM_DEFINES and _PLATFORM_VALUE.fullmatch(value)):
+        return f"{name}={value}", False
+    return name + "=<redacted>", True
+
+
+def classify_command(argv: Sequence[str], *, target_prefixes: Sequence[str] = ("/target/source", "/target", "/workspace"),
+                     locate: Callable[[str], tuple[str, bool]] | None = None) -> list[dict[str, Any]]:
+    """Classify every argv token in order; the raw token is never returned verbatim unless allowlisted.
+
+    ``locate`` replaces the default path rule when the caller knows the command's working directory.
+    """
+    logical_path = locate or (lambda value: _logical_path(value, target_prefixes))
     tokens: list[dict[str, Any]] = []
     pending: str | None = None
     for ordinal, raw in enumerate(str(item) for item in argv):
@@ -74,7 +97,7 @@ def classify_command(argv: Sequence[str], *, target_prefixes: Sequence[str] = ("
         if pending is not None:
             kind, pending = pending, None
             if kind in {"output", "include_path", "library_path", "source_input", "dependency_file"}:
-                logical, redacted = _logical_path(raw, target_prefixes)
+                logical, redacted = logical_path(raw)
                 tokens.append(_token(ordinal, kind, logical, redacted))
             elif kind == "language" and _SAFE_VALUE.fullmatch(raw):
                 tokens.append(_token(ordinal, kind, raw, False))
@@ -93,16 +116,12 @@ def classify_command(argv: Sequence[str], *, target_prefixes: Sequence[str] = ("
         elif _SECURITY_FLAGS.fullmatch(raw):
             tokens.append(_token(ordinal, "security_flag", raw, False))
         elif raw.startswith(("-D", "/D")) and len(raw) > 2:
-            name, separator, value = raw[2:].partition("=")
-            safe = bool(_SAFE_VALUE.fullmatch(name)) and not _SECRETISH.search(name)
-            value_safe = safe and separator and value in _SAFE_DEFINE_VALUES.get(name, ())
-            rendered = (raw[:2] + name + ("=" + value if value_safe else "=<redacted>" if separator else "")
-                        if safe else None)
-            tokens.append(_token(ordinal, "define", rendered, not safe or bool(separator and not value_safe)))
+            define, redacted = _safe_define(raw[2:])
+            tokens.append(_token(ordinal, "define", raw[:2] + define if define is not None else None, redacted))
         elif raw.startswith("-U") and _SAFE_VALUE.fullmatch(raw[2:]):
             tokens.append(_token(ordinal, "undefine", raw, False))
         elif raw.startswith(("-I", "-L")) and len(raw) > 2:
-            logical, redacted = _logical_path(raw[2:], target_prefixes)
+            logical, redacted = logical_path(raw[2:])
             tokens.append(_token(ordinal, "include_path" if raw.startswith("-I") else "library_path", logical, redacted))
         elif raw.startswith("-l") and _SAFE_VALUE.fullmatch(raw[2:]):
             tokens.append(_token(ordinal, "library", raw, False))
@@ -129,7 +148,7 @@ def classify_command(argv: Sequence[str], *, target_prefixes: Sequence[str] = ("
             if kind == "positional":
                 tokens.append(_token(ordinal, kind, None, True))
             else:
-                logical, redacted = _logical_path(raw, target_prefixes)
+                logical, redacted = logical_path(raw)
                 tokens.append(_token(ordinal, kind, logical, redacted))
     return tokens
 

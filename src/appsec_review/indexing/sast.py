@@ -9,10 +9,10 @@ make a lead disappear. Scanner severity orders attention only; it is never adjud
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 from pathlib import Path
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 from appsec_review.review.dispositions import FIRST_PARTY, SourceDispositions
 from appsec_review.retrieval.observations import (
@@ -21,12 +21,16 @@ from appsec_review.retrieval.observations import (
 
 from appsec_review.indexing.products_base import AcceptedShards, Fact, Product
 
+if TYPE_CHECKING:
+    from appsec_review.indexing.component_owners import OwnerLookup
+
 
 # scanner-correlation/2: membership follows the observation CLASS, so shellcheck (``shell_lint``) and psalm
 # (``source_sast``) joined once their parsers emitted true categories (/1 saw their generic ``static_analysis``
 # category as class ``other``); a scanner whose inline suppression directive the syntax facts do not track now
 # reports suppression state ``unknown`` instead of an unfounded ``not_suppressed``.
-RULE_VERSION = "appsec-review/scanner-correlation/2"
+# scanner-correlation/3: a first-party lead belongs to the component that security tagging decided for its file.
+RULE_VERSION = "appsec-review/scanner-correlation/3"
 SUPPRESSION_RULE = "appsec-review/inline-suppression-match/1"
 DUPLICATE_RULE = "appsec-review/same-location-lead-correlation/1"
 # Scanners that run the same rule pack: the same rule at the same exact line is one lead with two
@@ -36,6 +40,7 @@ METHOD_SAME_CWE = "same-location-same-cwe"
 METHOD_SAME_RULE = "same-location-same-rule"
 METHOD_SHARED_PACK = "same-location-same-rule-shared-pack"
 MENU_KINDS = ("high_critical", "unknown")
+UNASSIGNED = "unassigned"
 # Suppression directives name tools; map them to the observation scanners they silence.
 _SUPPRESSION_TOOLS = {
     "semgrep": {"tool-semgrep", "tool-opengrep"}, "gosec": {"tool-gosec"}, "codeql": {"codeql"},
@@ -131,7 +136,9 @@ def _match_suppressions(lead: Mapping[str, Any], by_path: Mapping[str, list[Mapp
 def build_scanner_correlation(shards: AcceptedShards, syntax: Mapping[str, Any] | None,
                               dispositions: list[Mapping[str, Any]], settings: Mapping[str, Any],
                               rule_version: str = RULE_VERSION, *, scanner_gaps: tuple[str, ...] = (),
-                              source_dispositions: SourceDispositions | Mapping[str, Any] | None = None) -> Product:
+                              source_dispositions: SourceDispositions | Mapping[str, Any] | None = None,
+                              component_owners: OwnerLookup | None = None) -> Product:
+    """Without ``component_owners`` a lead keeps the component that its producer or the syntax facts name."""
     resolved_dispositions = (
         source_dispositions
         if isinstance(source_dispositions, SourceDispositions)
@@ -202,19 +209,26 @@ def build_scanner_correlation(shards: AcceptedShards, syntax: Mapping[str, Any] 
         path = location.get("source_path")
         source_disposition = resolved_dispositions.classify(path) if isinstance(path, str) else FIRST_PARTY
         in_review_scope = source_disposition == FIRST_PARTY
-        raw_component = payload.get("component") or (files.get(path, {}).get("component_id") if path else None)
-        component_id = str(raw_component or "unassigned") if in_review_scope else f"disposition:{source_disposition}"
+        owners, basis = component_owners(path) if component_owners is not None and path else ((), "")
+        if owners:
+            raw_component = owners[0]
+        else:
+            raw_component = payload.get("component") or (files.get(path, {}).get("component_id") if path else None)
+            basis = "producer" if raw_component else UNASSIGNED
+        component_id = str(raw_component or UNASSIGNED) if in_review_scope else f"disposition:{source_disposition}"
         lead = {
             "observation_id": row.identity, "scanner": scanner_of(payload), "rule_id": rule_of(payload),
             "category": str(payload.get("category") or "source_sast"), "native_severity": severity["native"],
             "producer_normalized_severity": payload.get("severity"),
             "normalized_reported_severity": severity["value"], "severity_rule": SEVERITY_RULE,
             "severity_basis": severity["basis"], "cwe": cwes, "flow_ids": [], "location": location,
-            "component_id": component_id, "source_disposition": source_disposition,
+            "component_id": component_id, "component_basis": basis, "source_disposition": source_disposition,
             "in_review_scope": in_review_scope, "shard_id": row.shard_id,
             "shard_sha256": row.shard_sha256, "language": payload.get("language") or (
                 files.get(path, {}).get("language") if path else None),
         }
+        if len(owners) > 1:
+            lead["component_ids"] = list(owners)
         if not in_review_scope and raw_component is not None:
             lead["catalog_component_id"] = str(raw_component)
         if path is not None:
@@ -226,6 +240,12 @@ def build_scanner_correlation(shards: AcceptedShards, syntax: Mapping[str, Any] 
         lead["suppression_rule"] = SUPPRESSION_RULE
         lead["_row"] = row
         leads.append(lead)
+
+    unowned = [lead for lead in leads if lead["in_review_scope"] and lead["component_id"] == UNASSIGNED]
+    if unowned:
+        severe = sum(lead["normalized_reported_severity"] in {"critical", "high"} for lead in unowned)
+        product.partial(f"unassigned component: {len(unowned)} first-party scanner lead(s), {severe} of them high or "
+                        "critical, have no component owner")
 
     # Duplicate correlation keeps every member; only the canonical lead lacks ``duplicate_of``.
     groups: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
@@ -315,6 +335,10 @@ def build_scanner_correlation(shards: AcceptedShards, syntax: Mapping[str, Any] 
                                               and lead["suppressed"]),
               "high_critical_duplicates": sum(1 for lead in leads if lead["observation_id"] in expected["high_critical"]
                                               and lead["duplicate_of"]),
+              **{f"component_basis:{name}": value for name, value in sorted(
+                  Counter(lead["component_basis"] for lead in leads if lead["in_review_scope"]).items())},
+              "first_party_shared_owner_leads": sum(1 for lead in leads if lead["in_review_scope"]
+                                                    and "component_ids" in lead),
               **{f"other_{name}": value for name, value in sorted(other_counts.items())}}
     for lead in leads:
         key = f"lead_language:{str(lead.get('language') or 'unknown').lower()}"

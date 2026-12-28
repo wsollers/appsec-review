@@ -117,7 +117,7 @@ def parse_extractor_log(text: str, source_root: str) -> list[dict[str, Any]]:
     return failures
 
 
-def _log_files(root: Path, problems: Counter[str]) -> Iterator[Path]:
+def log_files(root: Path, problems: Counter[str]) -> Iterator[Path]:
     """The ``.log`` files under ``root`` in a stable order. Links are yielded, never followed."""
     if os.path.islink(root) or os.path.islink(root.parent) or not os.path.isdir(root):
         return
@@ -141,7 +141,7 @@ def _log_files(root: Path, problems: Counter[str]) -> Iterator[Path]:
                 yield Path(path)
 
 
-def _read_log(path: Path) -> bytes:
+def read_log(path: Path, limit: int = _MAX_LOG_BYTES + 1) -> bytes:
     flags = os.O_RDONLY
     for name in ("O_NOFOLLOW", "O_NONBLOCK", "O_BINARY"):
         flags |= getattr(os, name, 0)
@@ -150,7 +150,7 @@ def _read_log(path: Path) -> bytes:
     with os.fdopen(os.open(path, flags), "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise OSError("extractor log is not a regular file")
-        return stream.read(_MAX_LOG_BYTES + 1)
+        return stream.read(limit)
 
 
 def scan_extractor_logs(database_dir: Path, source_root: str) -> dict[str, Any]:
@@ -159,12 +159,12 @@ def scan_extractor_logs(database_dir: Path, source_root: str) -> dict[str, Any]:
     problems: Counter[str] = Counter()  # A reason with nothing to count is recorded with a count of zero.
     failures: list[dict[str, Any]] = []
     logs_read = bytes_read = logs_with_failures = 0
-    for path in _log_files(root, problems):
+    for path in log_files(root, problems):
         if bytes_read >= _MAX_TOTAL_BYTES or len(failures) >= _MAX_FAILURES:
             problems["the limit on total log size or failures was reached"] = 0
             break
         try:
-            data = _read_log(path)
+            data = read_log(path)
         except OSError:
             problems["logs that are links or could not be read"] += 1
             continue

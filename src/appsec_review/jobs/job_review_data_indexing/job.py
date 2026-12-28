@@ -23,8 +23,11 @@ from typing import Any
 
 from appsec_review import osv_matching
 from appsec_review.indexing import fts_worker, input_matrix, matrix, products
+from appsec_review.indexing.component_owners import accepted_component_owners
 from appsec_review.indexing.behavior import PROJECTION_RULE as BEHAVIOR_PROJECTION_RULE
 from appsec_review.indexing.build_facts import build_command_facts, capture_events
+from appsec_review.indexing.compile_facts import (
+    build_compile_facts, build_receipts as accepted_build_receipts, input_identity as compile_record_identity)
 from appsec_review.indexing.derive import Derived, fact, publish_derived
 from appsec_review.indexing.history_coverage import history_coverage
 from appsec_review.indexing.inventory import (
@@ -1494,13 +1497,17 @@ def build_job(*, providers: Providers = registry_providers,
                 dispositions = list((scanner or {}).get("dispositions") or [])
                 scanner_gaps = tuple(scanner.get("gaps") or ()) if scanner is not None else (
                     "accepted scanner domain handoff unavailable; scanner dispositions are unknown",)
+                owners = accepted_component_owners(view)
+                if owners.problem:
+                    scanner_gaps += (f"component ownership: {owners.problem}; scanner leads keep the older "
+                                     "folder-root component",)
                 inputs.update(sast_shards=ShardSet.identities([*view.select("observations"), *view.select("priority")]),
                               syntax_sha256=(syntax_reference or {}).get("sha256"), dispositions=digest(dispositions),
-                              scanner_gaps=scanner_gaps,
+                              scanner_gaps=scanner_gaps, component_owners=owners.identity,
                               menu_partition_size=int(settings["menu_partition_size"]))
                 build = lambda: to_derived(build_scanner_correlation(
                     view, syntax, dispositions, settings, version, scanner_gaps=scanner_gaps,
-                    source_dispositions=source_dispositions), snapshot, max_facts)
+                    source_dispositions=source_dispositions, component_owners=owners.lookup), snapshot, max_facts)
             elif query_set == "history_context":
                 inputs["metric_shards"] = ShardSet.identities([*view.select("history"), *view.select("priority")])
                 inputs["composition_rule"] = "final-fact-budget/1"
@@ -1522,12 +1529,18 @@ def build_job(*, providers: Providers = registry_providers,
                               captures=sorted(capture_events(run_root, handoffs)),
                               max_build_exec_events=int(settings["max_build_exec_events"]),
                               max_commands_per_action=int(settings["max_commands_per_action"]))
+                build_records = accepted_build_receipts(run_root)
+                inputs["compile_records"] = compile_record_identity(run_root, build_records)
+                inputs["source_shards"] = ShardSet.identities(view.select("source", job="job_target_catalog"))
 
                 def build() -> Derived:
-                    return _bound_composed_product(merge_product(rule.build(context, selected), build_command_facts(
+                    derived = merge_product(rule.build(context, selected), build_command_facts(
                         view, run_root, handoffs, max_events=int(settings["max_build_exec_events"]),
                         max_commands=int(settings["max_commands_per_action"])), snapshot,
-                        area="build_provenance:command_facts"), query_set, max_facts)
+                        area="build_provenance:command_facts")
+                    return _bound_composed_product(merge_product(
+                        derived, build_compile_facts(view, run_root, build_records), snapshot,
+                        area="build_provenance:compile_flags"), query_set, max_facts)
             elif query_set == "control_evidence":
                 gap_artifact = (document.get("owasp") or {}).get("control_gaps_artifact")
                 if isinstance(gap_artifact, Mapping) and gap_artifact.get("sha256"):

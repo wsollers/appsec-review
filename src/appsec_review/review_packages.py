@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import asdict, dataclass, fields
 import hashlib
@@ -17,6 +17,9 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from appsec_review.application_paths import application_asset
+from appsec_review.indexing.compile_facts import (
+    BUILD_FACT_TYPES, C_FAMILY_SOURCES, FACT_TYPE as FLAG_FACT_TYPE, commands_for, flag_facts, package_command, sources_of)
+from appsec_review.indexing.component_owners import OwnerLookup, accepted_component_owners
 from appsec_review.indexing.products_base import AcceptedShards, Row
 from appsec_review.indexing.store import shard_key
 from appsec_review.jobs.component_ownership import resolve_root_ownership
@@ -719,6 +722,7 @@ def _build_document_subject_resolver(
     core: RetrievalCore,
     view: AcceptedShards,
     priority_by_path: Mapping[str, list[Any]],
+    component_owners: OwnerLookup | None = None,
 ):
     component_roots = [
         (str(row.payload.get("root") or "."), str(row.payload["component_id"]))
@@ -733,7 +737,7 @@ def _build_document_subject_resolver(
                 priority_comp[rel_path] = cid
                 break
 
-    def resolve_component(rel_path: str) -> str:
+    def folder_component(rel_path: str) -> str:
         if component_roots:
             owned = resolve_root_ownership(rel_path, component_roots)
             if owned is not None:
@@ -743,6 +747,13 @@ def _build_document_subject_resolver(
         if len(component_roots) == 1:
             return component_roots[0][1]
         return "unassigned"
+
+    def tagged_components(rel_path: str) -> tuple[str, ...]:
+        return component_owners(rel_path)[0] if component_owners is not None else ()
+
+    def resolve_component(rel_path: str) -> str:
+        owners = tagged_components(rel_path)
+        return owners[0] if owners else folder_component(rel_path)
 
     source_shards = view.select("source", job="job_target_catalog") or view.select("source")
     impl_source_by_path: dict[str, Any] = {}
@@ -837,6 +848,7 @@ def _build_document_subject_resolver(
             impl_rows_by_id: dict[str, Any] = {}
             comp_ids: set[str] = set()
             for tb_res in tb_entries:
+                same_file: set[str] = set()
                 local_impl = [
                     impl_source_by_path[p]
                     for p in tb_res.get("source_paths", ())
@@ -844,10 +856,13 @@ def _build_document_subject_resolver(
                 ]
                 for src_row in local_impl:
                     impl_rows_by_id[src_row.identity] = src_row
-                    comp_ids.add(resolve_component(str(src_row.location["path"])))
+                    path = str(src_row.location["path"])
+                    comp_ids.add(resolve_component(path))
+                    # The boundary names the same file's folder or co-owners; that is not a second component.
+                    same_file.update((folder_component(path), *tagged_components(path)))
                 if local_impl or tb_res.get("origin") != "target_document":
                     for cid in tb_res.get("component_ids", ()):
-                        if isinstance(cid, str) and cid and cid != "document-corpus":
+                        if isinstance(cid, str) and cid and cid != "document-corpus" and cid not in same_file:
                             comp_ids.add(cid)
             if len(comp_ids) > 1:
                 comp_ids.discard("unassigned")
@@ -861,6 +876,15 @@ def _build_document_subject_resolver(
                                            _UNMAPPED_DOC_REASON)
 
     return resolve_subject
+
+
+def _build_file_kind(paths: Sequence[str]) -> str:
+    suffixes = {Path(path).suffix.lower() for path in paths}
+    if suffixes & C_FAMILY_SOURCES:
+        return "c-family-source-files"
+    if suffixes & {".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".inc"}:
+        return "header-files"
+    return "other-source-files"
 
 
 def _build_fact_gaps(payload: Mapping[str, Any], identity: str) -> list[dict[str, str]]:
@@ -882,6 +906,7 @@ def _lead(value: Mapping[str, Any]) -> dict[str, Any]:
             "native_severity": value["native_severity"],
             "reported_severity": value["normalized_reported_severity"],
             "severity_rule": value["severity_rule"], "component_id": value["component_id"],
+            **({"component_ids": list(value["component_ids"])} if value.get("component_ids") else {}),
             "suppression_status": value["suppression_status"], "duplicate_of": value["duplicate_of"],
             "location_exact": bool(location["exact"]),
             "location": {key: location[key] for key in ("mapping_method", "source_path", "file_sha256",
@@ -1597,12 +1622,15 @@ def assemble_review_packages(
     )
     build_by_path: dict[str, list[tuple[Mapping[str, Any], Any]]] = {}
     for payload, row in _facts(view, "build_provenance"):
-        if payload.get("fact_type") != "build_action":
-            continue
-        for source_input in payload.get("result", {}).get("source_inputs", ()):
-            for prefix in ("relative:", "target:"):
-                if isinstance(source_input, str) and source_input.startswith(prefix):
-                    build_by_path.setdefault(source_input[len(prefix):], []).append((payload, row))
+        if payload.get("fact_type") in BUILD_FACT_TYPES:
+            for source_path in sources_of(payload.get("result", {})):
+                build_by_path.setdefault(source_path, []).append((payload, row))
+
+    def build_action_id(payload: Mapping[str, Any], row: Any) -> str:
+        return payload["result"].get("build_action_id") or row.identity
+
+    def compiled_by(path: str | None) -> list[tuple[Mapping[str, Any], Any]]:
+        return flag_facts(build_by_path.get(path, ()), lambda pair: str(pair[0]["fact_type"]))
 
     def context_for(selected: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any],
                                                                 list[str], list[str], list[dict[str, Any]], list[dict[str, str]],
@@ -1679,18 +1707,17 @@ def assemble_review_packages(
                           for gap in _build_fact_gaps(payload, row.identity))
         metrics = [metric for payload, _ in sorted(metric_rows.values(), key=lambda pair: pair[1].identity)
                    for metric in payload["result"].get("metrics", ())]
-        commands = [command for payload, _ in sorted(build_rows.values(), key=lambda pair: pair[1].identity)
-                    for command in payload["result"].get("command_facts", ())
-                    if any(token.get("kind") == "source_input" and token.get("safe_value") in
-                           {f"relative:{path}" for path in paths} | {f"target:{path}" for path in paths}
-                           for token in command.get("ordered_tokens", ()))]
+        flag_rows = {row.identity: (payload, row) for path in paths for payload, row in compiled_by(path)}
+        commands = [package_command(command, row.identity) if payload["fact_type"] == FLAG_FACT_TYPE else command
+                    for payload, row in sorted(flag_rows.values(), key=lambda pair: pair[1].identity)
+                    for command in commands_for(payload["fact_type"], payload["result"], paths)]
         environments = {item["name"]: item for payload, _ in sorted(build_rows.values(), key=lambda pair: pair[1].identity)
                         for item in payload["result"].get("environment_facts", ())}
         dep_limit = resolved_bounds.max_dependencies_per_package
         metrics = within("history_context", metrics, _MAX_METRICS_PER_PACKAGE)
         commands = within("build_provenance", commands, dep_limit)
         environment_facts = within("build_provenance", [environments[key] for key in sorted(environments)], dep_limit)
-        actions = sorted({payload["result"]["build_action_id"] for payload, _ in build_rows.values()})
+        actions = sorted({build_action_id(payload, row) for payload, row in build_rows.values()})
         artifacts = sorted({item for payload, _ in build_rows.values()
                             for item in payload["result"].get("produced_artifact_ids", ())})
         artifacts = within("build_provenance", artifacts, dep_limit)
@@ -1699,14 +1726,14 @@ def assemble_review_packages(
                    "bindings": []}
         for lead in selected:
             path = lead["location"].get("source_path")
-            matching_actions = sorted({payload["result"]["build_action_id"] for payload, _ in build_by_path.get(path, ())})
+            matching_actions = sorted({build_action_id(payload, row) for payload, row in build_by_path.get(path, ())})
             bindings.append({"observation_id": lead["observation_id"],
                              "function_scope_id": scopes[lead["observation_id"]].identity if lead["observation_id"] in scopes else None,
                              "source_path": path, "action_ids": matching_actions,
                              "match": "source_file" if matching_actions else "unresolved"})
-            if len(matching_actions) > 1:
+            if len(compiled_by(path)) > 1:
                 local_gaps.append(_gap("build_provenance", lead["observation_id"], "ambiguous",
-                                       "multiple accepted build actions compile the lead's source file"))
+                                       "multiple accepted build facts compile the lead's source file"))
         context["bindings"] = sorted(bindings, key=lambda item: item["observation_id"])
         # A lead's own tags come before the tags of its file, so a cut takes the file's tags first.
         tag_rows = {row.identity: row for lead in selected
@@ -1742,12 +1769,11 @@ def assemble_review_packages(
         if not metric_rows:
             local_gaps.append(_gap("history_context", ",".join(paths) or "unresolved-source", "unavailable",
                                    "no source-matched accepted metric vector"))
-        if not build_rows:
-            local_gaps.append(_gap("build_provenance", ",".join(paths) or "unresolved-source", "unavailable",
-                                   "no source-matched safe build-action facts"))
-        if not commands and build_rows:
-            local_gaps.append(_gap("build_provenance", ",".join(paths), "unavailable",
-                                   "no safe compile command explicitly names the source file"))
+        # The same gap for every package of one kind of file, so the run reports it once and not per package.
+        if not commands:
+            local_gaps.append(_gap("build_provenance", _build_file_kind(paths), "unavailable",
+                                   "no safe compile command explicitly names the source file" if build_rows else
+                                   "no accepted build fact names the source file"))
         if not tag_rows:
             local_gaps.append(_gap("security_tagging", ",".join(paths) or "unresolved-source", "unavailable",
                                    "no accepted tag assignment matches the lead or source file"))
@@ -1807,7 +1833,7 @@ def assemble_review_packages(
                                  context_ids=sorted({*(row.identity for _, row in chunk), *refs}),
                                  tag_context=tags, compiled_context=compiled, inputs=inputs, omitted_context=omitted))
     resolve_doc_subject = (
-        _build_document_subject_resolver(core, view, priority_by_path)
+        _build_document_subject_resolver(core, view, priority_by_path, accepted_component_owners(view).lookup)
         if document_facts
         else None
     )

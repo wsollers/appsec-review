@@ -12,10 +12,11 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 from appsec_review.indexing.store import ShardSet, shard_key, shard_summary
+from appsec_review.jobs.component_roots import Component, longest_root, owners_or_folder, root_of, under
 from appsec_review.retrieval.core import RetrievalGap, resolve_accepted_manifest
 from appsec_review.retrieval.index import IndexSelection, load_verified_manifest
 from appsec_review.review.dispositions import DISPOSITIONS, DISPOSITION_RULE, FIRST_PARTY, SourceDispositions
@@ -177,13 +178,6 @@ class ProducerCoverage:
 
 
 @dataclass(frozen=True, slots=True)
-class Component:
-    component_id: str
-    root: str
-    identity: str
-
-
-@dataclass(frozen=True, slots=True)
 class BuildUnit:
     build_unit_id: str
     root: str
@@ -198,25 +192,6 @@ class SourceFile:
     language: str | None
     # Source disposition (review/dispositions.py): first_party unless a configured glob names it otherwise.
     disposition: str = FIRST_PARTY
-
-
-def _root_of(value: Any) -> str:
-    text = str(value or ".").replace("\\", "/").strip("/")
-    return "." if text in {"", "."} else str(PurePosixPath(text))
-
-
-def _under(path: str, root: str) -> bool:
-    return root == "." or path == root or path.startswith(root + "/")
-
-
-def _longest(path: str | None, items: Iterable[Any], key: Callable[[Any], str]) -> Any | None:
-    if path is None:
-        return None
-    matches = [item for item in items if _under(path, key(item))]
-    if not matches:
-        return None
-    return sorted(matches, key=lambda item: (-len(key(item)) if key(item) != "." else 0, key(item),
-                                             getattr(item, "identity", "")))[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,15 +245,11 @@ class AcceptedScope:
         return tuple(shard for shard in self.shards if predicate(shard))
 
     def folder_component_for(self, path: str | None) -> Component | None:
-        return _longest(path, self.components, lambda item: item.root)
+        return longest_root(path, self.components, lambda item: item.root)
 
     def components_for(self, path: str | None) -> tuple[Component, ...]:
         """Every component that owns ``path``, most exposed first; the folder's component when nothing else does."""
-        owners = self.file_owners(path) if self.file_owners is not None and path is not None else ()
-        if owners:
-            return owners
-        folder = self.folder_component_for(path)
-        return (folder,) if folder is not None else ()
+        return owners_or_folder(path, self.components, self.file_owners)
 
     def component_for(self, path: str | None) -> Component | None:
         """The one component a unit or package for ``path`` is filed under: the first of ``components_for``."""
@@ -310,7 +281,7 @@ class AcceptedScope:
             :MAX_SHARED_OWNERS]
 
     def build_unit_for(self, path: str | None) -> BuildUnit | None:
-        return _longest(path, self.build_units, lambda item: item.root)
+        return longest_root(path, self.build_units, lambda item: item.root)
 
     def source_for(self, path: str | None) -> SourceFile | None:
         if path is None:
@@ -575,7 +546,7 @@ def accept_manifest(run_root: Path, *, manifest_path: Path | None = None,
             producers_list = [by_name[item.producer] for item in producers_list]
     producers = tuple(producers_list)
 
-    components = sorted({Component(str(row["native_id"]), _root_of(row["payload"].get("root")), row["identity"])
+    components = sorted({Component(str(row["native_id"]), root_of(row["payload"].get("root")), row["identity"])
                          for row in store.entities(by_name["catalog_components"].shards, kinds=("component",))},
                         key=lambda item: (item.component_id, item.identity))
     units: dict[str, BuildUnit] = {}
@@ -584,7 +555,7 @@ def accept_manifest(run_root: Path, *, manifest_path: Path | None = None,
         if not isinstance(unit_id, str) or not unit_id:
             continue
         languages = row["payload"].get("languages") or ()
-        candidate = BuildUnit(unit_id, _root_of(row["payload"].get("root")), row["identity"],
+        candidate = BuildUnit(unit_id, root_of(row["payload"].get("root")), row["identity"],
                               tuple(sorted(str(item) for item in languages)))
         if unit_id in units and units[unit_id] != candidate:
             raise IntegrityError(f"accepted build catalog declares build unit {unit_id} twice")
