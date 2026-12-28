@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from appsec_review.reachability import Program
+from appsec_review.reachability import Program, query
 from appsec_review.reachability.__main__ import main
 from appsec_review.reachability.binary_index import LAMBDAS, SHARED, WEAK, write_evidence
 from appsec_review.reachability.export import load_export
@@ -26,7 +26,7 @@ def key(name, line):
 class Case:
     """An export of the source with these functions: name and line, and more if needed."""
 
-    def __init__(self, folder, functions, opened=(), gaps=()):
+    def __init__(self, folder, functions, opened=(), gaps=(), direct=()):
         self.folder = folder
         self.export, self.store = folder / "export", folder / "store.sqlite"
         self.export.mkdir()
@@ -39,6 +39,7 @@ class Case:
             rows.append({"key": self.keys[label], "name": name, "path": FILE, "start_line": line, "end_line": line, "has_body": True,
                          "is_virtual": False, "parameters": 0, "variadic": False, "signature": name, "generated": False, **extra})
         calls = [[self.keys[caller], "", kind, FILE, line, "hook", 0] for caller, line, kind in opened]
+        calls += [[self.keys[caller], self.keys[callee], "direct", FILE, 1, "", 0] for caller, callee in direct]
         for table, content in {"functions": rows, "calls": calls, "roots": [[rows[0]["key"], "main", FILE, 1]]}.items():
             self.write(self.export / f"{table}.jsonl", content)
         self.write(self.export / "gaps.jsonl", [["callers_not_recorded", FILE, "why", "", self.keys[name], 0] for name in gaps])
@@ -67,13 +68,23 @@ class Case:
         with Program(loaded) as program:
             return program.meta["evidence"]
 
+    def states(self, *names):
+        """Whether input reaches these functions, with the evidence that was read last."""
+        output = self.folder / "answers"
+        query([self.folder / "loaded.sqlite"], [{"item": name, "function": self.keys[name]} for name in names], output)
+        found = {answer["item"]: answer["result"] for answer in map(json.loads, output.read_text(encoding="utf-8").splitlines())}
+        return [found[name] for name in names]
+
     def read(self, output):
         self.loaded = self.load([output], [json.loads(output.read_text(encoding="utf-8").splitlines()[0])["binary_sha256"]])
         self.header, *rows, self.end = map(json.loads, output.read_text(encoding="utf-8").splitlines())
         names = {found: name for name, found in self.keys.items()}
         self.sets = sets = {row["set"]: row["targets"] for row in rows if row["kind"] == "target_set"}
-        self.calls = [(names[row["caller"]], row["line"], [names[target] for target in row.get("targets", sets.get(row.get("target_set")))],
-                       row["certainty"], row["complete"], row["basis"]) for row in rows if row["kind"] == "call_targets"]
+        calls = [(names.get(row["caller"], row["caller"]), row["line"],
+                  [names[target] for target in row.get("targets", sets.get(row.get("target_set")))],
+                  row["certainty"], row["complete"], row["basis"]) for row in rows if row["kind"] == "call_targets"]
+        self.calls = [call for call in calls if call[0] in self.keys]
+        self.unnamed = [(caller, *more) for caller, _, *more in calls if caller not in self.keys]
         self.others = [{**row, "function": names[row["function"]]} for row in rows if "function" in row]
         return self.calls
 
@@ -165,11 +176,12 @@ def test_a_partly_known_name_gives_only_candidates(tmp_path):
     assert case.counts["functions_of_binary"]["matched_by_part_of_the_name"] == 1
 
 
-def test_an_ambiguous_function_has_no_row(tmp_path):
+def test_an_ambiguous_function_is_no_target_and_a_caller_without_a_name(tmp_path):
     case = Case(tmp_path, [("run", 1), ("step", 2, {"label": "a"}), ("step", 2, {"label": "b"})])
     assert case.convert(Fake({1: [[RUN]], 2: [[STEP]]}, [(RUN, 1, 2), (STEP, 2, 1)])) == []
     assert case.counts["functions_of_binary"]["ambiguous"] == 1
-    assert case.counts["calls"]["left_out_caller_not_in_store"] == 1
+    assert [targets for _, targets, *_ in case.unnamed] == [["run"]]
+    assert case.counts["calls"] == {"direct": 2, "target_ambiguous": 1, "unnamed_caller_ambiguous": 1, "rows_proven_incomplete": 1}
 
 
 @pytest.mark.parametrize(("names", "expected"), [
@@ -182,6 +194,7 @@ def test_the_full_name_tells_the_instances_of_a_template_apart(tmp_path, names, 
     index = Fake({1: [[RUN]], 2: [[STEP]], 3: [[at("rest", 3)]], 10: [[first]], 11: [[second]]}, [(first, 9, 2), (second, 9, 3)])
     assert [(caller, targets, sure) for caller, _, targets, sure, *_ in case.convert(index)] == expected
     assert case.counts["functions_of_binary"]["ambiguous"] == (0 if expected else 2)
+    assert [targets for _, targets, *_ in case.unnamed] == ([] if expected else [["step"], ["rest"]])
 
 
 def test_the_summary_names_what_the_export_does_not_have(tmp_path):
@@ -216,6 +229,167 @@ def test_functions_without_a_match_are_counted_by_reason(tmp_path, symbol, reaso
     case = Case(tmp_path, [("run", 1), ("step", 2, {"linkage_name": "?step@@YAXD@Z"}), ("Cart::step", 3)])
     assert case.convert(Fake({1: [[RUN]], 2: [[symbol]]}, [(RUN, 1, 2)])) == []
     assert case.counts["functions_of_binary"]["unmatched"] == {reason: 1}
+    assert case.counts["calls"] == {"direct": 1, f"target_{reason}": 1}
+
+
+# -- direct calls without a caller or a place in the store --------------------------------------------------
+LEAF, IDLE = at("leaf", 3), at("idle", 4)
+OPEN, NOT_REACHED = ["unknown"] * 2, ["not_reachable"] * 2
+
+
+def with_leaf(folder, *more, **step):
+    """Nothing calls ``step``, and it calls ``leaf``."""
+    return Case(folder, [("run", 1), ("step", 2, step), ("leaf", 3), ("idle", 4), *more], direct=[("step", "leaf")])
+
+
+def call(owners, target=2, lines=((BUILT, 50),), around=None):
+    return Site("direct", lines, owners, (Result(frozenset((target,)), DIRECT, True),), True, 0x4a0, around)
+
+
+def calling(code, owners, others=(), **more):
+    """An index in which ``step`` has the address 2 and the functions ``owners`` call it."""
+    index = Fake({1: [[RUN]], 2: [[STEP]], 3: [[LEAF]], **code}, others=[*others, *owners])
+    around = more.pop("around", None)
+    index._sites = [call(tuple(map(index.symbols.index, owners)), around=around and tuple(map(index.symbols.index, around)), **more)]
+    return index
+
+
+HIDDEN, IN_LIBRARY = Symbol("hidden"), Symbol("lib::Pool::grow", "D:\\lib\\pool.cpp", 7)
+TWO_NAMES = (("same", 6, {"label": "left"}), ("same", 6, {"label": "right"}))
+
+
+@pytest.mark.parametrize(("owner", "reason", "kind"), [
+    (None, "without_owner", "without_owner"), (HIDDEN, "without_source_line", "library"), (IN_LIBRARY, "file_not_in_store", "library"),
+    (at("foreign", 9), "no_function_there", "other"), (at("Shop::sell", 8), "other_name_there", "other"),
+    (at("same", 6), "ambiguous", "other"), (at("named", 7, "?named@@YAXH@Z"), "names_disagree", "other"),
+    (at("`dynamic initializer for 'pool''", 9), "compiler_generated", "compiler_generated"),
+], ids=("no-owner", "no-place", "file", "place", "scope", "ambiguous", "linkage", "generated"))
+@pytest.mark.parametrize("lines", [(), ((BUILT, 50),), ((BUILT, 2), (BUILT, 3))], ids=("no-line", "line", "lines"))
+def test_a_caller_that_the_store_lacks_keeps_the_target_open(tmp_path, owner, reason, kind, lines):
+    case = with_leaf(tmp_path, *TWO_NAMES, ("named", 7, {"linkage_name": "?named@@YAXD@Z"}), ("Cart::sell", 8))
+    owners = (owner,) if owner else ()
+    assert case.convert(calling({5: [owners]} if owner else {}, owners, lines=lines)) == []
+    (caller, targets, certainty, complete, basis), = case.unnamed
+    assert caller == f"binary|bin/app {ONE[:12]}|0x4a0|{owner.name if owner else ''}"
+    assert (targets, certainty, complete) == (["step"], "proven", False) and basis.startswith(DIRECT + "; ")
+    assert case.states("step", "leaf") == OPEN
+    assert case.counts["calls"] == {"direct": 1, f"unnamed_caller_{reason}": 1, "rows_proven_incomplete": 1}
+    assert case.counts["unnamed_callers"] == {
+        "functions": len(owners), "name_once_in_export": int(reason == "names_disagree"),
+        "targets": {"compiler_generated": 0, "without_owner": 0, "library": 0, "other": 0, "several": 0, kind: 1}}
+
+
+@pytest.mark.parametrize(("lines", "line"), [((), 0), (((BUILT, 50),), 0), (((BUILT, 4),), 4)], ids=("no-line", "line-elsewhere", "line"))
+def test_a_caller_in_the_store_is_enough_without_its_line(tmp_path, lines, line):
+    case = with_leaf(tmp_path)
+    assert case.convert(calling({5: [[IDLE]]}, [IDLE], lines=lines)) == [("idle", line, ["step"], "proven", line > 0, DIRECT)]
+    assert case.unnamed == [] and case.states("step", "leaf") == NOT_REACHED
+
+
+def test_a_call_with_several_lines_of_its_caller_has_no_place(tmp_path):
+    case = with_leaf(tmp_path, ("long", 6, {"end_line": 9}))
+    long = at("long", 6)
+    index = calling({5: [[long]]}, [long], lines=((BUILT, 7), (BUILT, 8)))
+    index._sites *= 2
+    assert case.convert(index) == [("long", 0, ["step"], "proven", False, DIRECT)]       # the same caller and target once
+    assert case.unnamed == [] and case.states("step", "leaf") == NOT_REACHED
+
+
+def test_the_linkage_name_of_a_caller_is_enough(tmp_path):
+    case = with_leaf(tmp_path, ("own", 6, {"linkage_name": "?own@@YAXXZ"}))
+    own = Symbol("own", linkage="?own@@YAXXZ")
+    assert case.convert(calling({5: [[own], "?own@@YAXXZ"]}, [own])) == [("own", 0, ["step"], "proven", False, DIRECT)]
+    assert case.unnamed == [] and case.states("step", "leaf") == NOT_REACHED
+
+
+def test_a_plain_name_alone_is_not_enough(tmp_path):
+    """The library has an ``init`` of its own. That nothing calls the one in the source says nothing about it."""
+    case = with_leaf(tmp_path, ("init", 6))
+    init = Symbol("init")
+    assert case.convert(calling({5: [[init]]}, [init])) == []
+    assert case.states("init", "step", "leaf") == ["not_reachable", *OPEN]
+    assert case.counts["unnamed_callers"]["name_once_in_export"] == 1
+
+
+@pytest.mark.parametrize(("name", "states"), [("shop::fill<int>", OPEN), ("fill", NOT_REACHED)], ids=("instance", "inner-name"))
+def test_an_instance_that_the_store_may_lack_keeps_the_target_open(tmp_path, name, states):
+    case = with_leaf(tmp_path, ("shop::fill", 6))
+    fill = at(name, 6)
+    assert case.convert(calling({5: [[fill]]}, [fill], lines=((BUILT, 6),))) == [
+        ("shop::fill", 6, ["step"], "candidate", False, DIRECT + WEAK)]
+    assert case.states("step", "leaf") == states
+    assert [(targets, certainty) for _, targets, certainty, *_ in case.unnamed] == [(["step"], "candidate")] * (states is OPEN)
+
+
+@pytest.mark.parametrize(("there", "states"), [(1, NOT_REACHED), (2, OPEN)], ids=("same-number", "more-in-binary"))
+def test_a_lambda_that_the_store_may_lack_keeps_the_target_open(tmp_path, there, states):
+    case = with_leaf(tmp_path, (LAMBDA, 9))
+    lambdas = [at(f"run::<lambda_{name}>::operator()", 9) for name in ("aa", "bb")[:there]]
+    index = calling({10 + number: [[symbol]] for number, symbol in enumerate(lambdas)}, lambdas[:1], lines=())
+    assert [(caller, line, targets) for caller, line, targets, *_ in case.convert(index)] == [(LAMBDA, 0, ["step"])] * (there == 1)
+    assert case.states("step", "leaf") == states
+
+
+@pytest.mark.parametrize(("code", "reason"), [
+    ([[IDLE, at("foreign", 9)]], "no_function_there"), ([[IDLE, HIDDEN]], "joined_code"), ([[IDLE], "?idle@@YAXXZ", "?other@@YAXXZ"], "joined_code"),
+    ([[IDLE], "?other@@YAXXZ"], "joined_code"), ([[IDLE, RUN], "?idle@@YAXXZ", "?run@@YAXXZ"], ""), ([[IDLE], "?idle@@YAXXZ"], ""),
+    ([[IDLE], "_idle"], ""), ([[IDLE], "_ZN4idleC1Ev", "_ZN4idleC2Ev"], ""), ([[IDLE], "??_Gidle@@UEAAPEAXI@Z", "??_Eidle@@UEAAPEAXI@Z"], ""),
+], ids=("unknown", "no-place", "second-name", "other-name", "both-known", "own-name", "c-name", "constructors", "destructors"))
+def test_joined_callers_that_the_store_may_lack_keep_the_target_open(tmp_path, code, reason):
+    case = with_leaf(tmp_path)
+    found = case.convert(calling({5: code}, code[0], lines=((BUILT, 4),)))
+    assert found[-1] == ("idle", 4, ["step"], "proven", True, DIRECT)
+    assert [caller for caller, *_ in found[:-1]] == ["run"] * (RUN in code[0])          # this line isn't in ``run``
+    assert case.states("step", "leaf") == (OPEN if reason else ["unknown" if RUN in code[0] else "not_reachable"] * 2)
+    assert [name for name in case.counts["calls"] if name.startswith("unnamed")] == ([f"unnamed_caller_{reason}"] if reason else [])
+
+
+@pytest.mark.parametrize(("inner", "around", "callers", "states"), [
+    (HIDDEN, (IDLE,), ["idle"], NOT_REACHED), (IDLE, (HIDDEN,), ["idle"], OPEN), (IDLE, (RUN,), ["idle"], NOT_REACHED),
+    (HIDDEN, (IN_LIBRARY,), [], OPEN), (IDLE, (), ["idle"], OPEN),
+], ids=("library-in-ours", "ours-in-library", "ours-in-ours", "library-in-library", "body-unknown"))
+def test_an_inlined_call_runs_with_the_code_around_it(tmp_path, inner, around, callers, states):
+    case = with_leaf(tmp_path)
+    code = {10 + number: [[symbol]] for number, symbol in enumerate(around) if symbol != RUN}
+    found = case.convert(calling(code, [inner], others=around, lines=((BUILT, 4),), around=around))
+    assert [(caller, targets) for caller, _, targets, *_ in found] == [(caller, ["step"]) for caller in callers]
+    assert case.states("step", "leaf") == states and bool(case.unnamed) == (states is OPEN)
+
+
+def test_joined_targets_of_callers_without_a_name_share_one_set(tmp_path):
+    case = with_leaf(tmp_path)
+    index = Fake({1: [[RUN]], 2: [[STEP, IDLE]], 5: [[HIDDEN]]})
+    index._sites = [call((index.symbols.index(HIDDEN),))] * 3
+    case.convert(index)
+    assert [(targets, certainty) for _, targets, certainty, *_ in case.unnamed] == [(["step", "idle"], "candidate")] * 3
+    assert list(case.sets) == ["0x2"] and case.states("step", "idle") == OPEN
+    assert case.counts["unnamed_callers"]["targets"]["library"] == 2
+
+
+def test_the_summary_tells_what_kinds_of_callers_a_target_has(tmp_path):
+    case = with_leaf(tmp_path)
+    index = Fake({1: [[RUN]], 2: [[STEP]], 3: [[LEAF]], 4: [[IDLE]], 5: [[HIDDEN]], 6: [[IN_LIBRARY]]})
+    hidden, library = map(index.symbols.index, (HIDDEN, IN_LIBRARY))
+    index._sites = [call((hidden,)), call((library,)), call((hidden,), 3), call((), 3), call((), 4)]
+    case.convert(index)
+    assert case.counts["unnamed_callers"] == {"functions": 2, "name_once_in_export": 0, "targets": {
+        "compiler_generated": 0, "without_owner": 1, "library": 1, "other": 0, "several": 1}}
+
+
+def test_a_direct_call_to_code_without_a_function_is_counted(tmp_path):
+    case = with_leaf(tmp_path)
+    index = Fake({1: [[RUN]], 6: [[], "?other@@YAXXZ"]}, [(RUN, 1, 6), (RUN, 1, 7)])
+    index._sites += (Site("direct", (), ()),)
+    assert case.convert(index) == case.unnamed == []
+    assert case.counts["calls"] == {"direct": 3, "direct_without_target": 1, "target_with_linkage_name_only": 1, "target_without_function": 1}
+
+
+def test_pointer_calls_without_a_caller_are_only_counted(tmp_path):
+    case = with_leaf(tmp_path)
+    index = Fake({1: [[RUN]], 2: [[STEP]], 5: [[HIDDEN]]})
+    index._sites = [index.pointer(HIDDEN, 50, (2,), SIGNATURE)]
+    assert case.convert(index) == case.unnamed == [] and case.states("step") == ["not_reachable"]
+    assert case.counts["calls"] == {"indirect": 1, "left_out_caller_not_in_store": 1}
 
 
 # -- lambdas of one line ------------------------------------------------------------------------------------
@@ -239,6 +413,7 @@ def test_two_lambdas_on_one_line_as_callers(tmp_path, lambdas, calls, expected, 
     assert by_caller == {"left": set(targets), "right": set(targets)}
     assert {(line, *more) for _, line, _, *more in found} == {(9, *rest)}
     assert case.counts["lambda_groups"] == {"several_lambdas": 1, "not_settled": unsettled}
+    assert len(case.unnamed) == (3 if len(lambdas) == 3 else 0)
 
 
 @pytest.mark.parametrize(("called", "certainty"), [((10, 11), "proven"), ((10,), "candidate")], ids=("both", "one"))
@@ -487,8 +662,23 @@ def test_a_call_in_inlined_code_belongs_to_the_inlined_function(tmp_path, export
     export.call(0x13, "run", 3, target=0x20, inside="small")
     export.call(0x15, "run", 1, target=0x20, inside="foreign")
     with PeelfIndex(export.folder) as index:
-        assert case.convert(index) == [("small", 3, ["step"], "proven", True, DIRECT)]
-    assert case.counts["calls"]["left_out_caller_not_in_store"] == 1
+        assert case.convert(index) == [("run", 0, ["step"], "proven", False, DIRECT), ("small", 3, ["step"], "proven", True, DIRECT)]
+    assert case.unnamed == []
+
+
+def test_calls_have_an_address_and_a_linker_stub_is_no_caller(export):
+    export.function(0x10, "run", 1)
+    export.function(0x12, "small", 3, "inline")
+    export.function(0x20, "step", 2)
+    export.add("thunk", Address(0x90), Address(0x20), "incremental")
+    export.call(0x11, "run", 1, target=0x90)
+    export.call(0x13, "run", 3, target=0x20, inside="small")
+    export.call(0x90, "nobody", 1, target=0x20)
+    export.call(0x99, "nobody", 1, target=0x20)
+    with PeelfIndex(export.folder) as index:
+        run, small = (next(number for number, symbol in enumerate(index.symbols) if symbol.name == name) for name in ("run", "small"))
+        assert [(site.address, site.owners, site.around) for site in index.sites()] == [
+            (0x11, (run,), None), (0x13, (small,), (run,)), (0x99, (), None)]
 
 
 def test_signature_candidates_are_functions_of_the_type_whose_address_is_used(export):

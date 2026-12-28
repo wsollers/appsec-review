@@ -63,7 +63,8 @@ class Result(NamedTuple):
 class Site(NamedTuple):
     """A call. ``kind`` is direct, import or indirect. ``owners``: the innermost functions around it, one if code isn't shared.
 
-    ``complete``: the results have every target.
+    ``complete``: the results have every target. ``around``: for a call in inlined code, the functions that the machine code
+    belongs to. None if those are the owners.
     """
 
     kind: str
@@ -71,6 +72,8 @@ class Site(NamedTuple):
     owners: tuple[int, ...]
     results: tuple[Result, ...] = ()
     complete: bool = False
+    address: int = 0
+    around: tuple[int, ...] | None = None
 
 
 class Callers(NamedTuple):
@@ -196,18 +199,20 @@ class PeelfIndex:
                 "SELECT c.site,c.kind,c.target,c.resolution,t.base_register FROM call_site c JOIN transfer t USING(image_id,site) "
                 "ORDER BY c.image_id,c.site"):
             places = tuple(sorted(set(lines(site))))
-            owners = tuple(sorted({self._inlined[definition] for definition, in inlined(site)}))
-            around = {symbol for body, in bodies(site) for symbol in self._bodies.get(body, ())}
-            owners = owners or tuple(sorted(around))
+            inner = tuple(sorted({self._inlined[definition] for definition, in inlined(site)}))
+            body = tuple(sorted({symbol for name, in bodies(site) for symbol in self._bodies.get(name, ())}))
+            owners, where = inner or body, (int(site, 16), body if inner else None)
             if resolution == "import_slot":
-                yield Site("import", places, owners)
+                yield Site("import", places, owners, (), False, *where)
             elif target is not None:
-                yield Site("direct", places, owners, (Result(frozenset((self._entry(int(target, 16)),)), DIRECT, True),), True)
+                if not owners and self._thunks.get(where[0], (0, ""))[1] == "incremental":
+                    continue        # The jump of a linker stub. Calls to the stub count as calls to the function behind it.
+                yield Site("direct", places, owners, (Result(frozenset((self._entry(int(target, 16)),)), DIRECT, True),), True, *where)
             elif kind == "direct":
-                yield Site("direct", places, owners)
+                yield Site("direct", places, owners, (), False, *where)
             else:
                 results = [result for result in (*candidates(site, base), signatures(site)) if result.targets]
-                yield Site("indirect", places, owners, tuple(results) or (Result(_NOTHING, NO_TARGET),))
+                yield Site("indirect", places, owners, tuple(results) or (Result(_NOTHING, NO_TARGET),), False, *where)
 
     def closed_callers(self) -> Iterable[Callers]:
         """Functions whose callers are all known: none in this schema."""
