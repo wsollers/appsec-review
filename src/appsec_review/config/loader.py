@@ -704,7 +704,7 @@ class ThreatModelSettings:
     max_data_stores: int = 400
     max_external_entities: int = 400
     max_boundaries: int = 400
-    max_assets: int = 1000
+    max_assets: int = 5000
     max_roles: int = 200
     max_assumptions: int = 600
     max_pieces: int = 64

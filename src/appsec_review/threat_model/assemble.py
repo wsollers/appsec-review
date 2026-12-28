@@ -32,12 +32,19 @@ Rules, in the order they are applied:
 - Entry points are the owned inbound interaction sites, one per site and owning process.
 - An actor is offered per external entity with the attacker positions the crosswalk lists for the
   templates of its flows. They are candidates for a reader; nothing here asserts a position.
+- An asset is held by what the evidence ties it to (``_resolve_holder_elements``), or by nothing. An
+  assumption that is about nothing known has no subject. Both are counted in a gap; neither is
+  given to an element picked by its id.
+- At a limit the most important records stay (assets: what a program holds and secrets before
+  application data; flows and entry points: those outsiders reach first), and the gap counts the
+  kinds left out.
 """
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model.contract import (
@@ -56,10 +63,15 @@ FLOW_BOUND = "assembly.max_flows"
 BOUNDARY_BOUND = "assembly.max_boundaries"
 ENTRY_POINT_BOUND = "assembly.max_entry_points"
 ASSET_BOUND = "assembly.max_assets"
+UNPLACED_ASSETS_SCOPE = "assembly.assets_without_holder"
+UNTIED_ASSUMPTIONS_SCOPE = "assembly.assumptions_without_subject"
 ROLE_BOUND = "assembly.max_roles"
 ASSUMPTION_BOUND = "assembly.max_assumptions"
 UNOWNED_SCOPE = "assembly.unowned_interactions"
 SHARED_BUILD_SCOPE = "assembly.build_wide_interactions"
+SOURCE_FILES_BOUND = "assembly.source_files"
+FILES_WITHOUT_PROGRAM_SCOPE = "assembly.files_without_program"
+SOURCE_FILES_SHARE = 4  # the programs' file lists take at most this part of ``max_core_bundle_kb``
 INBOUND, OUTBOUND = "inbound", "outbound"
 # How an interaction site was attributed to its processes, strongest first. A flow records the
 # weakest rule among its sites in ``attributes["ownership"]``.
@@ -564,6 +576,14 @@ _SYNTHETIC_RUNTIME_LABELS: Mapping[str, str] = {
 _SHARED_NATIVE_HEADER_DIRS = frozenset({"include", "inc", "headers"})
 
 
+_OUTSIDE_BOUNDARIES = frozenset({BoundaryKind.NETWORK, BoundaryKind.SUPPLY_CHAIN})
+_SENSITIVE = frozenset({AssetSensitivity.RESTRICTED_SECRET, AssetSensitivity.CONFIDENTIAL})
+
+
+def _evidence_path(ev: EvidenceRef) -> str | None:
+    return ev.locator.split(":", 1)[0] if ev.kind == "index_entity" and ev.locator else None
+
+
 def _runtime_family(path: str | None) -> str | None:
     if not isinstance(path, str) or not path.strip():
         return None
@@ -572,6 +592,11 @@ def _runtime_family(path: str | None) -> str | None:
         return None
     ext = filename.rsplit(".", 1)[-1].lower()
     return _RUNTIME_FAMILY_BY_EXT.get(ext)
+
+
+def _module_stem(path: str) -> str:
+    head, dot, _ = path.rpartition(".")
+    return head if dot and "/" not in path[len(head):] else path
 
 
 class _Owners:
@@ -610,6 +635,28 @@ class _Owners:
                     for value in values:
                         index.setdefault(value, set()).add(candidate)
         self._roots = sorted(self._by_root, key=lambda root: (-len(root), root))
+        self._listing = frozenset(candidate for found in self._by_path.values() for candidate in found)
+        self._by_module: dict[str, set[tuple[str, bytes]]] = {}
+        for path, candidates in self._by_path.items():
+            self._by_module.setdefault(_module_stem(path), set()).update(candidates)
+
+    def holding(self, paths: Iterable[str], components: Iterable[str]) -> frozenset[bytes]:
+        """The processes shown to contain these source files, else the only one they can belong to.
+
+        A program that lists the file, or the other half of its module (``a/b.h`` of ``a/b.cpp``),
+        contains it. Build, source root and component are weaker: they count only when they leave
+        one program. Files that are not program source (documents, settings) prove no program.
+        """
+        code = sorted({path for path in paths if _runtime_family(path) is not None})
+        for index, values in ((self._by_path, code), (self._by_module, sorted({_module_stem(p) for p in code}))):
+            listed = self._processes(candidate for value in values for candidate in index.get(value, ()))
+            if listed:
+                return listed
+        possible = frozenset().union(*(self._of_path(path)[0] for path in code))
+        if not possible:
+            possible = self._processes(self._narrow_primary({
+                candidate for component in components for candidate in self._by_comp.get(component, ())}))
+        return possible if len(possible) == 1 else frozenset()
 
     def is_listed_path(self, path: str | None) -> bool:
         return path is not None and path in self._by_path
@@ -648,6 +695,30 @@ class _Owners:
     def _processes(self, candidates: Iterable[tuple[str, bytes]]) -> frozenset[bytes]:
         return frozenset().union(*(self._reach[candidate] for candidate in candidates))
 
+    def _undecided(self, built: set[tuple[str, bytes]], listing: set[tuple[str, bytes]]) -> set[tuple[str, bytes]]:
+        """The candidates known by their build that may contain a file some program is shown to contain.
+
+        A program with a file list of its own, or with a library that lists the file, is settled.
+        """
+        shown = self._processes(listing)
+        return {item for item in built if item not in self._listing and not self._reach[item] <= shown} \
+            if shown else built
+
+    def _of_path(self, path: str) -> tuple[frozenset[bytes], str]:
+        listing = self._by_path.get(path, set())
+        built = self._undecided(self._by_unit_path.get(path, set()) - listing, listing)
+        if built:  # known per build, not per program: every program of the build is named, and so is the weaker rule
+            return self._processes(listing | self._narrow_primary(built)), BUILD_UNIT
+        if listing:
+            return self._processes(listing), SOURCE_PATH
+        for root in self._roots:  # longest first; "" matches only compatible roots
+            if path.startswith(root):
+                compat_root = self._compatible(self._by_root[root], path, root=root)
+                procs = self._processes(self._narrow_primary(compat_root))
+                if procs:
+                    return procs, SOURCE_ROOT
+        return frozenset(), SOURCE_ROOT
+
     def of(self, site: _Site) -> tuple[frozenset[bytes], str]:
         """The owning process keys and the rule that found them (an ``OWNERSHIP`` value)."""
         listing = self._by_path.get(site.path, set()) if site.path is not None else set()
@@ -656,20 +727,16 @@ class _Owners:
             narrowed = matched & listing  # a unit with several artifacts: prefer those that list the file
             if narrowed:
                 return self._processes(narrowed), SOURCE_PATH
+            contained = self._processes(matched) & self._processes(listing)
+            if contained and not self._undecided(matched, listing):
+                return contained, SOURCE_PATH  # through a library that lists the file
             compat_unit = self._compatible(matched, site.path)
             if compat_unit:
                 return self._processes(self._narrow_primary(compat_unit)), BUILD_UNIT
-        built = self._by_unit_path.get(site.path, set()) - listing if site.path is not None else set()
-        if built:  # known per build, not per program: every program of the build is named, and so is the weaker rule
-            return self._processes(listing | self._narrow_primary(built)), BUILD_UNIT
-        if listing:
-            return self._processes(listing), SOURCE_PATH
-        for root in self._roots if site.path is not None else ():  # longest first; "" matches only compatible roots
-            if site.path.startswith(root):
-                compat_root = self._compatible(self._by_root[root], site.path, root=root)
-                procs = self._processes(self._narrow_primary(compat_root))
-                if procs:
-                    return procs, SOURCE_ROOT
+        if site.path is not None:
+            owned, ownership = self._of_path(site.path)
+            if owned or ownership != SOURCE_ROOT:
+                return owned, ownership
         if site.component_id is not None and site.component_id in self._by_comp:
             compat_comp = self._compatible(self._by_comp[site.component_id], site.path)
             procs = self._processes(self._narrow_primary(compat_comp))
@@ -894,7 +961,71 @@ def _decompose_multi_module_processes(
     return out_procs, out_folds, tuple(groups), frozenset(non_primary)
 
 
-def _process(thing: _Thing, libraries: Sequence[str], limits: Limits) -> Element:
+def _code(paths: Iterable[str]) -> set[str]:
+    return {path for path in paths if _runtime_family(path) is not None}
+
+
+def _source_files(processes: Mapping[bytes, _Thing], libraries: Mapping[bytes, _Thing],
+                  folds: Mapping[bytes, frozenset[bytes]], sites: Sequence[_Site], limits: Limits, unit_id: str,
+                  gaps: list[Mapping[str, Any]]) -> dict[bytes, dict[str, Any]]:
+    """The attributes that name each program's source files; a file in several programs is in each.
+
+    A program contains the files its own list or a library linked into it names. When a build made
+    one program and all its libraries go into it, the program contains all files of the build.
+    Files no program is shown to contain are counted in a gap.
+    """
+    members = {key: _code(thing.paths) for key, thing in processes.items()}
+    for key, library in libraries.items():
+        for process in folds[key]:
+            members[process] |= _code(library.paths)
+    of_unit: dict[str, set[bytes]] = {}
+    for things in (processes, libraries):
+        for key, thing in things.items():
+            for unit in thing.units:
+                of_unit.setdefault(unit, set()).update({key} if thing.kind is FactKind.PROCESS else folds[key] or {b""})
+    for key, thing in processes.items():
+        if thing.unit_paths and all(of_unit[unit] == {key} for unit in thing.units):
+            members[key] |= _code(thing.unit_paths)
+    known = frozenset().union(*members.values())
+    unlinked = frozenset().union(*(_code(thing.paths) for key, thing in libraries.items() if not folds[key])) - known
+    built = frozenset().union(*(
+        _code(thing.unit_paths) for things in (processes, libraries) for thing in things.values())) - known - unlinked
+    if unlinked or built:
+        gaps.append(producer_gap(
+            GapCode.LOCATION_UNRESOLVED,
+            f"{len(unlinked) + len(built)} source files are in no known program: {len(unlinked)} are in libraries no "
+            f"program is shown to link, {len(built)} are known only by the build that compiled them",
+            unit_id=unit_id, scope_id=FILES_WITHOUT_PROGRAM_SCOPE))
+
+    # Subsystems and runtime processes name their files in ``source_modules``.
+    listed = {key: paths for key, paths in members.items()
+              if paths and not any(fact.attributes.get("source_modules") for fact in processes[key].facts)}
+    times = Counter(path for paths in listed.values() for path in paths)
+    seen = {site.path for site in sites}
+    room, dropped = limits.max_core_bundle_kb * 1024 // SOURCE_FILES_SHARE, 0
+    attributes: dict[bytes, dict[str, Any]] = {}
+    for left, key in zip(range(len(listed), 0, -1), sorted(listed, key=lambda item: (len(listed[item]), item))):
+        share, kept = room // left, []
+        for path in sorted(listed[key], key=lambda item: (item not in seen, item)):
+            size = len(canonical(path)) + 1
+            if size > share:
+                break
+            share, room = share - size, room - size
+            kept.append(path)
+        dropped += len(listed[key]) - len(kept)
+        attributes[key] = {"source_files": tuple(sorted(kept)), "source_file_count": len(listed[key]),
+                           "shared_source_file_count": sum(times[path] > 1 for path in listed[key])}
+    if dropped:
+        gaps.append(producer_gap(
+            GapCode.TRUNCATED,
+            f"the file lists of the programs leave out {dropped} of {sum(map(len, listed.values()))} entries to keep "
+            "the model within its size limit; files with a known interaction are kept first",
+            unit_id=unit_id, scope_id=SOURCE_FILES_BOUND))
+    return attributes
+
+
+def _process(thing: _Thing, libraries: Sequence[str], limits: Limits,
+             source_files: Mapping[str, Any] = {}) -> Element:
     facts = thing.facts
     built = any(fact.attributes.get("built") is True for fact in facts)
     synthetic_runtimes = sorted(
@@ -906,6 +1037,7 @@ def _process(thing: _Thing, libraries: Sequence[str], limits: Limits) -> Element
         "artifact_path": min((path for fact in facts if isinstance(path := fact.attributes.get("artifact_path"), str)),
                              default=None),
         "libraries": tuple(sorted(set(libraries))),
+        **source_files,
     }
     if synthetic_runtimes:
         attributes["runtime"] = synthetic_runtimes[0]
@@ -1045,13 +1177,23 @@ def _flow(crossing: _Crossing, limits: Limits) -> Flow:
                  "ownership": max(crossing.ownership, key=OWNERSHIP.index)})
 
 
-def _bounded(records: list[Any], limit: int, bound: str, unit_id: str, gaps: list[Mapping[str, Any]]) -> list[Any]:
-    """Strongest basis first, then id; a reached bound is a ``truncated`` gap."""
+def _bounded(records: list[Any], limit: int, bound: str, unit_id: str, gaps: list[Mapping[str, Any]], *,
+             importance: Callable[[Any], tuple[int, ...]] = lambda _: (),
+             label: Callable[[Any], str] | None = None) -> list[Any]:
+    """Most important first, then strongest basis, then id; a reached bound is a ``truncated`` gap."""
     if len(records) <= limit:
         return records
+    ordered = sorted(records, key=lambda item: (importance(item), _rank(item.basis, item.id)))
     if not any(gap.get("scope_id") == bound for gap in gaps):
-        gaps.append(truncated_gap(bound, limit, unit_id=unit_id, dropped=len(records) - limit))
-    return sorted(records, key=lambda item: _rank(item.basis, item.id))[:limit]
+        kinds = Counter(map(label, ordered[limit:])) if label is not None else None
+        gaps.append(truncated_gap(bound, limit, unit_id=unit_id, dropped=len(records) - limit, kinds=kinds))
+    return ordered[:limit]
+
+
+def _boundary_order(reference: Reference, interaction: Interaction) -> int:
+    """0 for what outsiders can reach, 1 for another trust boundary, 2 for none."""
+    rule = reference.boundary_for(interaction)
+    return 2 if rule is None else int(rule.boundary_kind not in _OUTSIDE_BOUNDARIES)
 
 
 def _by_id(records: Iterable[Any]) -> tuple[Any, ...]:
@@ -1067,14 +1209,12 @@ def _collect_supplied_documents(facts: Sequence[Fact]) -> tuple[str, ...]:
 
 
 def _resolve_holder_elements(
-    group: Sequence[Fact], elements_by_id: Mapping[str, Element],
+    group: Sequence[Fact], elements_by_id: Mapping[str, Element], owners: _Owners,
+    process_ids: Mapping[bytes, str],
 ) -> tuple[str, ...]:
-    by_comp: dict[str, list[str]] = {}
-    for elem in elements_by_id.values():
-        if elem.kind in {ElementKind.PROCESS, ElementKind.DATA_STORE}:
-            for comp in elem.component_ids:
-                by_comp.setdefault(comp, []).append(elem.id)
-    holders: set[str] = set()
+    """The programs and stores the evidence shows to hold this asset; none when it shows none."""
+    possible = {eid: elem for eid, elem in elements_by_id.items()
+                if elem.kind in {ElementKind.PROCESS, ElementKind.DATA_STORE}}
     hints = {
         h.strip().lower() for fact in group
         for h in (
@@ -1082,35 +1222,45 @@ def _resolve_holder_elements(
             *_nonempty_texts(fact.attributes.get("held_by")),
         )
     }
-    comps = _fact_components(group)
-    for hint in hints:
-        if hint in elements_by_id and elements_by_id[hint].kind in {ElementKind.PROCESS, ElementKind.DATA_STORE}:
-            holders.add(hint)
-        else:
-            for elem in elements_by_id.values():
-                if elem.kind in {ElementKind.PROCESS, ElementKind.DATA_STORE} and elem.name.lower() == hint:
-                    holders.add(elem.id)
-    for comp in comps:
-        holders.update(by_comp.get(comp, ()))
-    fact_paths = {
-        p for fact in group
-        if isinstance(p := fact.attributes.get("path"), str) and p.strip()
+    named = {eid for eid, elem in possible.items() if eid in hints or elem.name.lower() in hints}
+    if named:
+        return tuple(sorted(named))
+    comps = frozenset(_fact_components(group))
+    paths = {
+        path for fact in group
+        for path in (fact.attributes.get("path"), *(_evidence_path(ev) for ev in fact.evidence))
+        if isinstance(path, str) and path.strip()
     }
-    if fact_paths and len(holders) > 1:
-        narrowed = {
-            eid for eid in holders
-            if fact_paths & set(_texts(elements_by_id[eid].attributes.get("source_modules")))
-        }
-        if narrowed:
-            holders = narrowed
-    if not holders:
-        candidates = sorted(
-            e.id for e in elements_by_id.values() if e.kind in {ElementKind.DATA_STORE, ElementKind.PROCESS}
+    keys = owners.holding(paths, comps)
+    if keys:
+        return tuple(sorted(process_ids[key] for key in keys if key in process_ids))
+    in_component = [elem for elem in possible.values() if comps & frozenset(elem.component_ids)]
+    # A store of a component that has a program only inherited that component from the program.
+    if len(in_component) == 1 and in_component[0].kind is ElementKind.DATA_STORE:
+        return (in_component[0].id,)
+    return ()
+
+
+def _asset_label(asset: Asset) -> str:
+    return f"{asset.asset_kind.value} ({asset.sensitivity.value})"
+
+
+def _merged_assets(assets: Iterable[Asset], limit: int) -> dict[str, Asset]:
+    """One asset per name, kind and holders; assets without a holder must also come from the same files."""
+    groups: dict[tuple[Any, ...], list[Asset]] = {}
+    for asset in sorted(assets, key=lambda item: item.id):
+        files = () if asset.held_by else tuple(sorted({str(_evidence_path(ref)) for ref in asset.evidence}))
+        groups.setdefault((asset.name, asset.asset_kind, asset.held_by, files), []).append(asset)
+    merged: dict[str, Asset] = {}
+    for same in groups.values():
+        merged[same[0].id] = same[0] if len(same) == 1 else replace(
+            same[0],
+            evidence=bounded_evidence((ref for asset in same for ref in asset.evidence), limit),
+            basis=min((asset.basis for asset in same), key=lambda basis: _rank(basis, "")),
+            sensitivity=min((asset.sensitivity for asset in same), key=tuple(AssetSensitivity).index),
+            cia_concerns=tuple(p for p in SecurityProperty if any(p in asset.cia_concerns for asset in same)),
         )
-        if candidates:
-            stores = [eid for eid in candidates if elements_by_id[eid].kind is ElementKind.DATA_STORE]
-            holders.add(stores[0] if stores else candidates[0])
-    return tuple(sorted(holders))
+    return merged
 
 
 def _build_assets(
@@ -1118,6 +1268,8 @@ def _build_assets(
     elements_by_id: Mapping[str, Element],
     flows: Sequence[Flow],
     named_store_ids: frozenset[str],
+    owners: _Owners,
+    process_ids: Mapping[bytes, str],
     limits: Limits,
     unit_id: str,
     gaps: list[Mapping[str, Any]],
@@ -1128,9 +1280,7 @@ def _build_assets(
     candidates: dict[str, Asset] = {}
 
     for group in _grouped(facts, FactKind.ASSET_HINT).values():
-        holders = _resolve_holder_elements(group, elements_by_id)
-        if not holders:
-            continue
+        holders = _resolve_holder_elements(group, elements_by_id, owners, process_ids)
         names = [str(raw).strip() for fact in group
                  for raw in (fact.attributes.get("name"), fact.name)
                  if isinstance(raw, str) and raw.strip()]
@@ -1154,6 +1304,16 @@ def _build_assets(
             bounded_evidence((ev for fact in group for ev in fact.evidence), limit),
             asset_kind, sensitivity, cia,
         )
+    candidates = _merged_assets(candidates.values(), limit)
+    hinted = frozenset(candidates)
+    unplaced = [asset for asset in candidates.values() if not asset.held_by]
+    if unplaced:
+        sensitive = sum(asset.sensitivity in _SENSITIVE for asset in unplaced)
+        gaps.append(producer_gap(
+            GapCode.LOCATION_UNRESOLVED,
+            f"{len(unplaced)} of {len(hinted)} assets ({sensitive} sensitive) could not be tied to one program or data "
+            "store. They are listed without a holder and raise no threat's priority.",
+            unit_id=unit_id, scope_id=UNPLACED_ASSETS_SCOPE))
 
     flows_by_elem: dict[str, list[Flow]] = {}
     for flow in flows:
@@ -1226,7 +1386,19 @@ def _build_assets(
                 ),
             )
 
-    bounded = _bounded(list(candidates.values()), limits.max_assets, ASSET_BOUND, unit_id, gaps)
+    def importance(asset: Asset) -> tuple[int, ...]:
+        # What a program or store of the model holds, then secrets, then confidential and special kinds;
+        # application data named after a class or module comes last.
+        if asset.id not in hinted:
+            tier = 0 if asset.sensitivity in _SENSITIVE else 2
+        elif asset.sensitivity in _SENSITIVE:
+            tier = 1
+        else:
+            tier = 4 if asset.asset_kind is AssetKind.APPLICATION_DATA else 3
+        return (tier, tuple(AssetSensitivity).index(asset.sensitivity), not asset.held_by)
+
+    bounded = _bounded(list(candidates.values()), limits.max_assets, ASSET_BOUND, unit_id, gaps,
+                       importance=importance, label=_asset_label)
     return _by_id(bounded)
 
 
@@ -1293,7 +1465,8 @@ def _build_roles(
         if role_paths and len(matched_procs) > 1:
             narrowed_procs = [
                 pid for pid in matched_procs
-                if role_paths & set(_texts(elements_by_id[pid].attributes.get("source_modules")))
+                if any(role_paths & set(_texts(elements_by_id[pid].attributes.get(name)))
+                       for name in ("source_modules", "source_files"))
             ]
             if narrowed_procs:
                 matched_procs = narrowed_procs
@@ -1507,6 +1680,7 @@ def _build_assumptions(
         | {r.id for r in roles}
     )
     candidates: dict[str, Assumption] = {}
+    untied = 0
 
     for group in _grouped(facts, FactKind.ASSUMPTION_HINT).values():
         lead = group[0]
@@ -1545,14 +1719,20 @@ def _build_assumptions(
         comps = frozenset(_fact_components(group))
         if not subj and comps:
             subj.update(eid for eid, elem in elements_by_id.items() if comps & frozenset(elem.component_ids))
-        if not subj:
-            subj.add(min(elements_by_id))
+        untied += not subj
         asid = element_id("assump", {"hint": lead.native_identity})
         candidates[asid] = Assumption(
             asid, category, state, stmt, rationale, impact, guidance,
             tuple(sorted(subj & known_subjects)), (), basis,
             bounded_evidence((ev for fact in group for ev in fact.evidence), limit),
         )
+
+    if untied:
+        gaps.append(producer_gap(
+            GapCode.LOCATION_UNRESOLVED,
+            f"{untied} security assumptions named by the evidence are not shown to be about any part of the model; "
+            "they are listed without a subject",
+            unit_id=unit_id, scope_id=UNTIED_ASSUMPTIONS_SCOPE))
 
     for b in boundaries:
         if b.kind in {BoundaryKind.NETWORK, BoundaryKind.PROCESS}:
@@ -1640,7 +1820,9 @@ def _build_assumptions(
                 ),
             )
 
-    bounded = _bounded(list(candidates.values()), limits.max_assumptions, ASSUMPTION_BOUND, unit_id, gaps)
+    bounded = _bounded(list(candidates.values()), limits.max_assumptions, ASSUMPTION_BOUND, unit_id, gaps,
+                       importance=lambda item: (not item.subject_ids,),
+                       label=lambda item: item.category.value)
     kept = _by_id(bounded)
 
     critical_subjects = (
@@ -1688,7 +1870,9 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             unknowns.append(unknown(UnknownKind.RUNTIME_ROLE_UNKNOWN,
                                     f"library {library.name} is not shown to link into any process",
                                     would_resolve=RESOLVE_LINKS))
-    raw_processes = {key: _process(thing, folded.get(key, ()), limits) for key, thing in processes.items()}
+    source_files = _source_files(processes, libraries, folds, sites, limits, unit_id, gaps)
+    raw_processes = {key: _process(thing, folded.get(key, ()), limits, source_files.get(key, {}))
+                     for key, thing in processes.items()}
     kept_proc_list = _bounded(list(raw_processes.values()), limits.max_processes, PROCESS_BOUND, unit_id, gaps)
     kept_proc_ids = {elem.id for elem in kept_proc_list}
     elements = {key: elem for key, elem in raw_processes.items() if elem.id in kept_proc_ids}
@@ -1904,8 +2088,12 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             unit_id=unit_id, scope_id=SHARED_BUILD_SCOPE))
 
     by_flow = {(flow := _flow(crossing, limits)).id: (flow, crossing) for crossing in crossings.values()}
-    flows = _bounded([flow for flow, _ in by_flow.values()], limits.max_flows, FLOW_BOUND, unit_id, gaps)
-    entry_points = _bounded(list(_by_id(entry_points)), limits.max_entry_points, ENTRY_POINT_BOUND, unit_id, gaps)
+    flows = _bounded([flow for flow, _ in by_flow.values()], limits.max_flows, FLOW_BOUND, unit_id, gaps,
+                     importance=lambda flow: (not flow.crosses,), label=lambda flow: flow.interaction.value)
+    entry_points = _bounded(
+        list(_by_id(entry_points)), limits.max_entry_points, ENTRY_POINT_BOUND, unit_id, gaps,
+        importance=lambda item: (_boundary_order(reference, item.interaction),),
+        label=lambda item: item.interaction.value)
 
     peers_raw: dict[str, list[Flow]] = {}
     for flow in flows:
@@ -2093,7 +2281,9 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             for f in flows
         ]
 
-    kept_boundaries = _bounded(list(raw_boundaries.values()), limits.max_boundaries, BOUNDARY_BOUND, unit_id, gaps)
+    kept_boundaries = _bounded(list(raw_boundaries.values()), limits.max_boundaries, BOUNDARY_BOUND, unit_id, gaps,
+                               importance=lambda item: (item.kind not in _OUTSIDE_BOUNDARIES,),
+                               label=lambda item: item.kind.value)
     kept_boundary_ids = {b.id for b in kept_boundaries}
     flows = [
         f if set(f.crosses) <= kept_boundary_ids
@@ -2144,7 +2334,8 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
     sorted_actors = _by_id(actors)
 
     assets = _build_assets(
-        facts, elements_by_id, sorted_flows, kept_named_store_ids, limits, unit_id, gaps,
+        facts, elements_by_id, sorted_flows, kept_named_store_ids, owners,
+        {key: elem.id for key, elem in elements.items()}, limits, unit_id, gaps,
     )
     roles = _build_roles(
         facts, elements_by_id, sorted_flows, sorted_boundaries, sorted_eps, sorted_actors,

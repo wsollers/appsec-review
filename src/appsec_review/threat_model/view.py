@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Iterator, Mapping, Protocol
 
 from appsec_review.interchange import GapCode, producer_gap
-from appsec_review.threat_model.contract import EvidenceRecord, InputLedgerRow, InputState
+from appsec_review.threat_model.contract import EvidenceRecord, FactKind, InputLedgerRow, InputState
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +31,14 @@ class Page:
 
 
 @dataclass(frozen=True, slots=True)
+class CallArgument:
+    """The shape of one written argument of a call. ``callee`` is set when it is itself a call."""
+    node_type: str
+    callee: str | None = None
+    names_scoped_symbol: bool = False  # ``&Class::member``
+
+
+@dataclass(frozen=True, slots=True)
 class CapturedBuild:
     """What one accepted build is recorded to have compiled, from its captured CodeQL database.
 
@@ -45,6 +53,26 @@ class CapturedBuild:
     problem: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class BuildProject:
+    """One project file of a build description, with its complete source list.
+
+    ``path`` is unknown when the catalog does not say which file the project is. ``products`` are the
+    names its output can have, ``builds`` is ``None`` when the file does not settle the kind.
+    References are paths of other projects whose output it links.
+    """
+    build_unit_id: str
+    name: str
+    path: str | None
+    sources: tuple[str, ...]
+    evidence: EvidenceRecord
+    products: tuple[str, ...] = ()
+    builds: FactKind | None = None
+    references: tuple[str, ...] = ()
+    conditional_references: tuple[str, ...] = ()
+    unused_references: int = 0
+
+
 class EvidenceView(Protocol):
     def input_status(self, producer: str, output_kind: str) -> InputStatus:
         """State of a declared input; never raises for an absent optional producer."""
@@ -52,12 +80,18 @@ class EvidenceView(Protocol):
     def entities(self, producer: str, output_kind: str, kind: str, *, limit: int) -> Page:
         """Entities of one kind published by one producer output, in entity-id order."""
 
-    def entity_batches(self, producer: str, output_kind: str, kind: str, *,
-                       batch: int) -> Iterator[tuple[EvidenceRecord, ...]]:
-        """Every entity of one kind, at most ``batch`` at a time; nothing is left out."""
+    def entity_batches(self, producer: str, output_kind: str, kind: str, *, batch: int,
+                       containing: str | None = None) -> Iterator[tuple[EvidenceRecord, ...]]:
+        """Every entity of one kind, at most ``batch`` at a time; nothing is left out.
+
+        ``containing`` keeps only the entities whose payload has this text somewhere.
+        """
 
     def search_calls(self, name: str, *, limit: int, languages: tuple[str, ...] | None = None) -> Page:
         """Exact written-name calls, optionally language-bounded; unknown languages remain diagnostic."""
+
+    def call_arguments(self, records: tuple[EvidenceRecord, ...]) -> Mapping[str, tuple[CallArgument, ...]]:
+        """Arguments, by entity id, of calls ``search_calls`` returned; a call without a recorded list is left out."""
 
     def owasp_records(self, family: str, *, limit: int) -> Page:
         """Records from ``job_owasp_control_assessment/owasp_workbench`` shards by family."""
@@ -70,6 +104,9 @@ class EvidenceView(Protocol):
 
     def captured_builds(self) -> tuple[CapturedBuild, ...]:
         """The accepted builds whose compiled sources CodeQL captured, in build-unit order."""
+
+    def build_projects(self) -> tuple[BuildProject, ...]:
+        """The MSBuild projects of the target catalog; none when it holds none or was not read."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,8 +150,11 @@ def open_input(view: EvidenceView, producer: str, output_kind: str, *, unit_id: 
     return OpenedInput(True, row, ())
 
 
-def truncated_gap(query: str, limit: int, *, unit_id: str, dropped: int | None = None) -> Mapping[str, Any]:
+def truncated_gap(query: str, limit: int, *, unit_id: str, dropped: int | None = None,
+                  kinds: Mapping[str, int] | None = None) -> Mapping[str, Any]:
     counted = "" if dropped is None else f"; {dropped} were left out"
+    if kinds:
+        counted += ": " + ", ".join(f"{count} {kind}" for kind, count in sorted(kinds.items()))
     return producer_gap(GapCode.TRUNCATED,
                         f"{query} reached its bound of {limit}; the result is not complete{counted}",
                         unit_id=unit_id, scope_id=query)

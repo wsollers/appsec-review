@@ -56,7 +56,7 @@ from typing import Any, Iterable, Iterator, Mapping
 
 from appsec_review.indexing.inventory import compile_glob
 from appsec_review.indexing.matrix import canonical_language
-from appsec_review.indexing.store import accepted_handoff, handoff_manifests, open_shard
+from appsec_review.indexing.store import accepted_handoff_outline, handoff_manifests, open_shard
 from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB, OWASP_DOCUMENTS
 from appsec_review.runtime.artifacts import Artifact, completed_instances, sanitize_instance_slug
 from appsec_review.runtime.selection import resolved_job_is_enabled
@@ -64,7 +64,8 @@ from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import observed_digest, validation_scope
 from appsec_review.threat_model.contract import EvidenceRecord, EvidenceRef, InputState, Publication, SourceSpan
-from appsec_review.threat_model.view import CapturedBuild, InputStatus, Page
+from appsec_review.threat_model.msbuild_projects import read_build_projects
+from appsec_review.threat_model.view import BuildProject, CallArgument, CapturedBuild, InputStatus, Page
 
 
 class UpstreamIntegrityError(ValueError):
@@ -73,16 +74,19 @@ class UpstreamIntegrityError(ValueError):
 BUILD_RECEIPTS_INPUT = ("job_language_build", "language_build_receipts")
 CODEQL_PLAN_INPUT = ("job_codeql_analysis", "codeql_plan_and_summary")
 CODEQL_DATABASE_INPUT = ("job_codeql_analysis", "codeql_database")
+CATALOG_DOCUMENTS_INPUT = ("job_target_catalog", "catalog_documents")
 CAPTURE_INPUTS = (BUILD_RECEIPTS_INPUT, CODEQL_DATABASE_INPUT, CODEQL_PLAN_INPUT)
 BASE_DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_target_catalog", "build_units"),
     ("job_target_catalog", "components"),
     ("job_target_catalog", "source_files"),
+    CATALOG_DOCUMENTS_INPUT,
     ("job_artifact_indexing", "artifact_catalog"),
     ("job_artifact_indexing", "artifact_relationships"),
     ("job_language_build", "build_actions"),
     ("job_cpp_compiled_analysis", "cpp_build_graph"),
     ("job_code_graph_index", "code_graph_facts"),
+    ("job_code_graph_index", "alternate_cpg_index"),
     ("job_tree_sitter_ast", "tree_sitter_ast"),
     ("job_review_prioritization", "priority_items"),
     ("job_cpp_symbol_index", "clangd_symbols"),
@@ -130,6 +134,22 @@ _CALLS_FTS = (f"SELECT {_ENTITY_COLUMNS} FROM search_fts JOIN entities e ON e.id
               f"LEFT JOIN locations l ON l.entity_id = e.identity WHERE search_fts MATCH ? AND {_CALL} "
               "ORDER BY e.identity LIMIT ?")
 _CALLS_SCAN = f"{_ENTITIES} WHERE {_CALL} ORDER BY e.identity LIMIT ?"
+_ARGUMENT_BATCH = 400
+# One row per child of a call's argument list, or one row without a child when the list is empty.
+_CALL_ARGUMENTS = """
+SELECT listed.source_id AS call, json_extract(item.payload_json, '$.child_index') AS position,
+       json_extract(a.payload_json, '$.grammar_native_type') AS node_type,
+       json_extract(a.payload_json, '$.named') AS named,
+       json_extract(a.payload_json, '$.syntax.written_name') AS callee,
+       json_extract(a.payload_json, '$.grammar_native_type') = 'pointer_expression' AND EXISTS (
+           SELECT 1 FROM relations part JOIN entities p ON p.identity = part.target_id
+           WHERE part.source_id = a.identity AND part.kind = 'CONTAINS'
+             AND json_extract(p.payload_json, '$.grammar_native_type') = 'qualified_identifier') AS scoped
+FROM relations listed
+LEFT JOIN relations item ON item.source_id = listed.target_id AND item.kind = 'CONTAINS'
+LEFT JOIN entities a ON a.identity = item.target_id
+WHERE listed.kind = 'CONTAINS' AND json_extract(listed.payload_json, '$.field') = 'arguments'
+  AND listed.source_id IN ({})"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,7 +392,7 @@ class IndexEvidenceView:
             return self._producers[producer]
         found: _Producer | None = None
         accepted = None if self._pins is not None and producer not in self._pins \
-            else accepted_handoff(self.run_root, producer)
+            else accepted_handoff_outline(self.run_root, producer)
         if accepted is not None:
             if self._pins is not None and accepted.sha256 != self._pins[producer]:
                 raise UpstreamIntegrityError(
@@ -642,15 +662,26 @@ class IndexEvidenceView:
                     f"{_RELATIONS} WHERE kind = ? ORDER BY relation_id LIMIT ?", (kind, bound + 1)))
         return self._page(records, bound)
 
-    def entity_batches(self, producer: str, output_kind: str, kind: str, *,
-                       batch: int) -> Iterator[tuple[EvidenceRecord, ...]]:
-        """What ``entities`` would list with no limit, in shard order and at most ``batch`` at a time."""
+    def entity_batches(self, producer: str, output_kind: str, kind: str, *, batch: int,
+                       containing: str | None = None) -> Iterator[tuple[EvidenceRecord, ...]]:
+        """What ``entities`` would list with no limit, in shard order and at most ``batch`` at a time.
+
+        ``containing`` keeps only the entities whose payload has this text somewhere.
+        """
         self._declared(producer, output_kind)
         size = self._limit(batch)
         found = self._producer(producer)
         for shard in () if found is None or not kind else found.owned.get(output_kind, ()):
             publication = self._publication(producer, output_kind, shard)
             with closing(self._open(found, shard)) as database:
+                if containing is not None:
+                    after = ""
+                    while rows := database.execute(
+                            f"{_ENTITIES} WHERE e.kind = ? AND e.identity > ? AND instr(e.payload_json, ?) > 0 "
+                            "ORDER BY e.identity LIMIT ?", (kind, after, containing, size)).fetchall():
+                        after = str(rows[-1]["identity"])
+                        yield tuple(self._entity(row, publication) for row in rows)
+                    continue
                 for query, key, build in (
                         (f"{_ENTITIES} WHERE e.kind = ? AND e.identity > ? ORDER BY e.identity LIMIT ?",
                          "identity", self._entity),
@@ -707,6 +738,31 @@ class IndexEvidenceView:
                     records.append(record)
         page = self._page(records, bound)
         return Page(page.records, page.truncated or overflow)
+
+    def call_arguments(self, records: tuple[EvidenceRecord, ...]) -> dict[str, tuple[CallArgument, ...]]:
+        """The written arguments of tree-sitter calls, read from the syntax tree in the calls' own shards."""
+        found = self._producer(SYNTAX_INPUT[0]) if SYNTAX_INPUT in self._inputs else None
+        wanted: dict[Publication, list[str]] = {}
+        for record in records:
+            wanted.setdefault(record.publication, []).append(record.entity_id)
+        arguments: dict[str, list[tuple[int, CallArgument]]] = {}
+        for shard in () if found is None else found.owned.get(SYNTAX_INPUT[1], ()):
+            calls = sorted(wanted.get(self._publication(*SYNTAX_INPUT, shard), ()))
+            if not calls:
+                continue
+            with closing(self._open(found, shard)) as database:
+                for start in range(0, len(calls), _ARGUMENT_BATCH):
+                    batch = calls[start:start + _ARGUMENT_BATCH]
+                    for row in database.execute(_CALL_ARGUMENTS.format(",".join("?" * len(batch))), batch):
+                        listed = arguments.setdefault(str(row["call"]), [])
+                        node_type = row["node_type"]
+                        if node_type is None or row["named"] == 0 or node_type == "comment":
+                            continue
+                        listed.append((int(row["position"] or 0), CallArgument(
+                            str(node_type), row["callee"] if isinstance(row["callee"], str) else None,
+                            bool(row["scoped"]))))
+        return {call: tuple(item for _position, item in sorted(listed, key=lambda pair: pair[0]))
+                for call, listed in arguments.items()}
 
     def owasp_records(self, family: str, *, limit: int) -> Page:
         """Records from ``job_owasp_control_assessment/owasp_workbench`` shards of ``family``."""
@@ -899,6 +955,13 @@ class IndexEvidenceView:
             captures.append(CapturedBuild(unit, None, evidence=(receipts[1],),
                                           problem="no CodeQL scope read the sources its build captured"))
         return tuple(sorted(captures, key=lambda item: (item.build_unit_id, item.scope_id or "")))
+
+    def build_projects(self) -> tuple[BuildProject, ...]:
+        """The MSBuild projects in the catalog's digest-checked ``build-targets.json``."""
+        self._declared(*CATALOG_DOCUMENTS_INPUT)
+        catalog = self._producer(CATALOG_DOCUMENTS_INPUT[0])
+        found = None if catalog is None else self._document(catalog, CATALOG_DOCUMENTS_INPUT, "build-targets.json")
+        return () if found is None else read_build_projects(*found)
 
     @staticmethod
     def _captured_paths(codeql: _Producer, scope: Mapping[str, Any],

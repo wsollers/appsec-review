@@ -11,12 +11,13 @@ from dataclasses import replace
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
+from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model.assemble import (
     BOUNDARY_BOUND, RESOLVE_INTERACTIONS, Assembly, bounded_evidence,
 )
 from appsec_review.threat_model.contract import (
     BASIS_PRECEDENCE, EVIDENCE_SCHEMA, RESULT_SCHEMA, AssetKind, AssetSensitivity, Basis, Boundary, BoundaryKind,
-    Element, ElementKind, Flow, Limits, NameBasis, PieceKind, SystemPiece, Threat, ThreatPriority, UnknownKind,
+    Element, ElementKind, Flow, Interaction, Limits, NameBasis, PieceKind, SystemPiece, Threat, ThreatPriority, UnknownKind,
     canonical, element_id, strongest, unknown,
 )
 from appsec_review.threat_model.documents import RESOLVE_ASSET, plain
@@ -25,6 +26,8 @@ from appsec_review.threat_model.view import truncated_gap
 
 PIECE_BOUND = "assembly.max_pieces"
 PIECE_THREAT_BOUND = "assembly.max_threats_per_piece"
+AUTHENTICATION_PIECE = "assembly.authentication_piece"
+NO_AUTHENTICATION_SITE = "No place that checks who is signing in was found."
 
 _PRIORITY_ORDER = tuple(ThreatPriority)
 _CAMEL_SPLIT = re.compile(r"([a-z0-9])([A-Z])")
@@ -250,6 +253,14 @@ def assign_pieces(
             gaps.append(truncated_gap(PIECE_BOUND, limits.max_pieces, unit_id=unit_id))
         candidate_specs = candidate_specs[:limits.max_pieces]
 
+    authentication_located = any(
+        item.interaction is Interaction.AUTH_VERIFY for item in (*assembly.flows, *assembly.entry_points))
+    if not authentication_located and any(spec[0].kind is PieceKind.AUTHENTICATION for spec in candidate_specs):
+        gaps.append(producer_gap(
+            GapCode.LOCATION_UNRESOLVED,
+            f"{NO_AUTHENTICATION_SITE} The authentication part lists only things related to it.",
+            unit_id=unit_id, scope_id=AUTHENTICATION_PIECE))
+
     new_boundaries = list(assembly.boundaries)
     sub_boundary_for_slug: dict[str, Boundary] = {}
     sub_crossings_by_flow: dict[str, list[str]] = {}
@@ -366,8 +377,11 @@ def assign_pieces(
             (ev for eid in sorted_eids for ev in elements_by_id[eid].evidence),
             limit,
         )
+        summary = rule.summary
+        if rule.kind is PieceKind.AUTHENTICATION and not authentication_located:
+            summary = f"{NO_AUTHENTICATION_SITE} {summary}"
         piece = SystemPiece(
-            pid, rule.slug, rule.kind, rule.name, rule.summary,
+            pid, rule.slug, rule.kind, rule.name, summary,
             sorted_eids, sorted_fids, sorted_bids, sorted_ep_ids,
             sorted_asset_ids, sorted_role_ids, sorted_assump_ids, (),
             pbasis, pev,

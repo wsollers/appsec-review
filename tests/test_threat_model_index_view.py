@@ -46,7 +46,7 @@ from appsec_review.threat_model.index_view import (
 from appsec_review.threat_model.lanes.interactions import interactions
 from appsec_review.threat_model.lanes.structure import structure
 from appsec_review.threat_model.reference import load_reference
-from appsec_review.threat_model.view import Page
+from appsec_review.threat_model.view import CallArgument, Page
 from tests.handoff_fixture import write_fixture_handoff
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,6 +87,39 @@ def call(key: str, written: str, line: int, *, category: str = "call_expression"
         "syntax": {"category": category, "written_name": written, "enclosing_definition": "asr:ast_node:" + "1" * 64,
                    "syntactic_qualifiers": ["serve"], "resolution": "unresolved"}},
         name="call_expression", text=f"call_expression {written}", line=line)
+
+
+def written_call(key: str, written: str, line: int, *arguments: str) -> tuple[list[EntityRecord], list[RelationRecord]]:
+    """A call with its argument list as normalize.py publishes it; ``&A::b`` and ``f()`` keep their own shape."""
+    node = call(key, written, line)
+    records, relations = [node], []
+
+    def child(parent: EntityRecord, name: str, kind: str, position: int, field: str | None = None, *,
+              named: bool = True, callee: str | None = None) -> EntityRecord:
+        payload: dict[str, Any] = {"grammar_native_type": kind, "field": field, "named": named, "language": "c"}
+        if callee is not None:
+            payload["syntax"] = {"category": "call_expression", "written_name": callee}
+        made = entity(EntityKind.AST_NODE, f"{key}/{name}", payload, name=kind, line=line)
+        records.append(made)
+        relations.append(RelationRecord(RelationKind.CONTAINS, parent.identity.value, made.identity.value, True, 1.0,
+                                        payload={"field": field, "child_index": position, "syntax_relation": True}))
+        return made
+
+    child(node, "function", "identifier", 0, "function")
+    listed = child(node, "arguments", "argument_list", 1, "arguments")
+    child(listed, "open", "(", 0, named=False)
+    for index, text in enumerate(arguments):
+        if text.startswith("&") and "::" in text:
+            pointer = child(listed, f"a{index}", "pointer_expression", 2 * index + 1)
+            child(pointer, f"a{index}/scope", "qualified_identifier", 1, "argument")
+        elif text.endswith(")"):
+            child(listed, f"a{index}", "call_expression", 2 * index + 1, callee=text.partition("(")[0])
+        elif text.startswith("//"):
+            child(listed, f"a{index}", "comment", 2 * index + 1)
+        else:
+            child(listed, f"a{index}", "identifier", 2 * index + 1)
+        child(listed, f"c{index}", ",", 2 * index + 2, named=False)
+    return records, relations
 
 
 class Run:
@@ -453,6 +486,34 @@ def test_shard_of_another_output_kind_of_the_same_producer_is_not_returned(tmp_p
     assert ast.sha256 in opened and coverage.sha256 not in opened
 
 
+def test_call_arguments_are_read_from_the_syntax_tree_of_the_calls_own_shard(tmp_path: Path) -> None:
+    run = Run(tmp_path)
+    calls = [written_call("socket", "connect", 1, "fd", "// peer", "address", "sizeof(address)"),
+             written_call("hookup", "connect", 2, "button", "&Button::clicked", "SLOT(close())"),
+             written_call("empty", "accept", 3)]
+    bare = call("bare", "accept", 4)
+    run.accept(SYNTAX[0], [
+        run.shard(SYNTAX[0], "analysis", "ts-c", [item for records, _ in calls for item in records] + [bare],
+                  [item for _, relations in calls for item in relations]),
+        run.shard(SYNTAX[0], "analysis", "ts-other", [call("other", "connect", 9)])])
+    with admitted(run):
+        view = run.view()
+        found = view.call_arguments(view.search_calls("connect", limit=9).records
+                                    + view.search_calls("accept", limit=9).records)
+        result = interactions(view, load_reference(ROOT), Limits())
+    identity = {key: calls[index][0][0].identity.value for index, key in enumerate(("socket", "hookup", "empty"))}
+    assert found == {
+        identity["socket"]: (CallArgument("identifier"), CallArgument("identifier"),
+                             CallArgument("call_expression", "sizeof")),
+        identity["hookup"]: (CallArgument("identifier"), CallArgument("pointer_expression", None, True),
+                             CallArgument("call_expression", "SLOT")),
+        identity["empty"]: (),
+    }, "a call without a recorded argument list is left out, not reported as having none"
+    (fact,) = result.facts
+    assert fact.evidence[0].entity_id == identity["socket"]
+    assert any(gap["scope_id"] == "syntax.socket_call" and gap["reason"].startswith("4 calls") for gap in result.gaps)
+
+
 def test_changed_shard_bytes_are_refused(tmp_path: Path) -> None:
     run, shards = _graph_run(tmp_path, 2)
     with pytest.raises(UpstreamIntegrityError, match="bytes changed after acceptance"):
@@ -522,7 +583,8 @@ def test_the_real_lanes_run_over_the_view(tmp_path: Path) -> None:
         "build_unit_id": UNIT, "artifact_origin": "build-output"})
     run.accept_catalog(build=[unit])
     run.accept(INDEXING, [run.shard(INDEXING, "artifacts", f"catalog-{UNIT}-native", [binary])])
-    run.accept(SYNTAX[0], [run.shard(SYNTAX[0], "analysis", "ts-c", [call("a", "recv", 42)])])
+    run.accept(SYNTAX[0], [run.shard(SYNTAX[0], "analysis", "ts-c",
+                                     *written_call("a", "recv", 42, "fd", "buffer", "size", "flags"))])
     rules = load_reference(ROOT)
     assert "recv" in rules.callee_names()
     with admitted(run):
@@ -548,8 +610,31 @@ def test_the_real_lanes_run_over_the_view(tmp_path: Path) -> None:
     assert states[GRAPH] == (InputState.ABSENT, 0)
 
 
+@pytest.mark.parametrize("as_text", [False, True], ids=["whole", "text"])
+def test_handlers_named_by_the_operator_are_found_in_the_published_code_graph(tmp_path: Path, as_text: bool) -> None:
+    def node(key: str, line: int, **extra: Any) -> EntityRecord:
+        found = {"node_kind": "function", "node_id": key, **extra}
+        return entity(EntityKind.SYMBOL, key, {"cpg_node_json": json.dumps(found)} if as_text else {"cpg_node": found},
+                      line=line)
+
+    entries = [{"position": 0, "path": "src/net.c", "line": 7, "sender": "unauthenticated_remote", "certain": True,
+                "source": "declared_entry_point"}]
+    run = Run(tmp_path)
+    run.accept(GRAPH[0], [run.shard(GRAPH[0], "analysis", "graph-c", [
+        node("plain", 3), node("handler", 7, declared_entry_points=entries)])])
+    with admitted(run):
+        view = run.view()
+        found = [item for batch in view.entity_batches(GRAPH[0], "alternate_cpg_index", "symbol", batch=1,
+                                                       containing="declared_entry_points") for item in batch]
+        (fact,) = interactions(view, load_reference(ROOT), Limits()).facts
+        assert all(view.resolves(item) for item in fact.evidence)
+    assert [item.name for item in found] == ["handler"]
+    assert (fact.attributes["interaction"], fact.attributes["source_class"], fact.attributes["path"]) == (
+        "network_receive", "unauthenticated_remote", "src/net.c")
+
+
 def test_declared_inputs_preserve_base_order_and_append_declaration_inputs() -> None:
-    assert len(BASE_DECLARED_INPUTS) == 17
+    assert len(BASE_DECLARED_INPUTS) == 19
     assert len(DECLARATION_INPUTS) == 13
     assert DECLARED_INPUTS == BASE_DECLARED_INPUTS + DECLARATION_INPUTS
     assert DECLARATION_INPUTS == (
@@ -795,6 +880,22 @@ def test_a_captured_build_lists_the_scope_files_its_database_archived(tmp_path: 
     assert [item.name for item in build.evidence] == ["plan.json", "summary.json", "accepted-language-builds.json"]
     for item in build.evidence:
         assert view.resolves(cite_artifact(item, Basis.DECLARED, "structure.captured_sources"))
+
+
+def test_build_projects_are_read_from_the_accepted_catalog_document(tmp_path: Path) -> None:
+    root = tmp_path / "run"
+    documents = _publish_instance(root, "job_target_catalog", "default") / "catalog_documents"
+    documents.mkdir()
+    atomic_json(documents / "build-targets.json", {"targets": [
+        {"build_unit_id": "msbuild-1", "build_system": "msbuild", "build_points": [
+            {"kind": "project", "name": "Client", "evidence": "client/Client.vcxproj:1", "sources": ["client/a.cpp"]}]},
+        {"build_unit_id": "cmake-1", "build_system": "cmake", "build_points": [
+            {"kind": "project", "name": "Other", "sources": ["other/b.cpp"]}]}]})
+    view = IndexEvidenceView(root)
+    (project,) = view.build_projects()
+    assert (project.name, project.path, project.sources) == ("Client", "client/Client.vcxproj", ("client/a.cpp",))
+    assert view.resolves(cite_artifact(project.evidence, Basis.DECLARED, "structure.project_sources"))
+    assert IndexEvidenceView(_captured_run(tmp_path / "other")).build_projects() == ()
 
 
 def test_a_capture_that_differs_from_its_accepted_summary_lists_nothing_and_says_so(tmp_path: Path) -> None:

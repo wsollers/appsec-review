@@ -7,11 +7,14 @@ changing one rule rebuilds only that shard and the products that declare it as a
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from itertools import islice
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any
 
 from appsec_review.indexing.store import digest
@@ -29,18 +32,58 @@ AUTHORITY = "computed from accepted run-owned evidence; a fact or link is not a 
 PUBLISHED_GAP_LIMIT = 2_000
 
 
+_OMITTED = re.compile(r"truncated: (\d+) additional gap\(s\) omitted.*")
+_NOTHING = re.compile(r"(?i)\bnothing (?:was |is )?mapped\b|(?<![\d.,])0 (?:were |was |are )?mapped\b"
+                      r"|(?<![\d.,])0 of [1-9]|\bno [\w -]+ fact was derivable\b")
+_VARIABLE = re.compile(r"""'[^']*'|"[^"]*"|\S*[\d/\\]\S*""")
+
+
+def says_nothing_mapped(gap: str) -> bool:
+    """Whether a gap reports an empty result; a shortened list must never leave such a gap out."""
+    return _NOTHING.search(gap) is not None
+
+
+def _shortened(values: Sequence[str], limit: int) -> list[tuple[str, str]]:
+    """The gaps that fit, each with a note on how many of its kind are left out, then the total left out."""
+    earlier = [_OMITTED.fullmatch(value) for value in values]
+    values = [value for value, match in zip(values, earlier) if match is None]
+    omitted = sum(int(match.group(1)) for match in earlier if match is not None)
+    kinds = [_VARIABLE.sub("#", value) for value in values]
+    first: dict[str, int] = {}
+    for index, kind in enumerate(kinds):
+        first.setdefault(kind, index)
+    examples = sorted(first.values(), key=lambda index: (
+        0 if says_nothing_mapped(values[index]) else 1 if "unavailable" in values[index].lower() else 2, index))
+    chosen = examples[:max(limit - 1, 0)]
+    others = (index for index in range(len(values)) if first[kinds[index]] != index)
+    chosen.extend(islice(others, max(limit - 1 - len(chosen), 0)))
+    kept = set(chosen)
+    left = Counter(kind for index, kind in enumerate(kinds) if index not in kept)
+    leading = [index for index in examples if index in kept and says_nothing_mapped(values[index])]
+    rows = []
+    for index in [*leading, *sorted(kept.difference(leading))]:
+        more = left[kinds[index]] if len(first) > 1 and first[kinds[index]] == index else 0
+        rows.append((values[index], f" (+{more} more of this kind)" if more else ""))
+    total = f"truncated: {omitted + len(values) - len(kept)} additional gap(s) omitted"
+    hidden = len(examples) - sum(1 for index in examples if index in kept)
+    return [*rows, (total, f", {hidden} kind(s) of gap not shown" if hidden else "")]
+
+
 def bounded_gaps(gaps: Sequence[str], *, limit: int = 20, characters: int = 300) -> list[str]:
-    """Bound display diagnostics while explicitly accounting for every omitted gap and character."""
+    """Bound display diagnostics while explicitly accounting for every omitted gap and character.
+
+    A list over the limit keeps one example of every kind of gap before it repeats a kind, and puts the
+    gaps that say nothing was mapped first. Gaps are of one kind when they differ only in names in quotes,
+    numbers, identifiers and paths.
+    """
     values = [str(gap) for gap in gaps]
-    kept = values[:limit] if len(values) <= limit else [
-        *values[:limit - 1], f"truncated: {len(values) - limit + 1} additional gap(s) omitted"]
     result = []
-    for value in kept:
-        if len(value) > characters:
+    for value, note in _shortened(values, limit) if len(values) > limit else ((value, "") for value in values):
+        if len(value) + len(note) > characters:
             # Reserve a fixed suffix budget so the omitted count includes the displaced text.
-            prefix = value[:characters - 64]
+            prefix = value[:characters - 64 - len(note)]
             value = f"{prefix} [truncated: {len(value) - len(prefix)} characters omitted]"
-        result.append(value)
+        result.append(value + note)
     return result
 
 

@@ -43,6 +43,7 @@ from appsec_review.storage import atomic_json, file_sha256
 from appsec_review.threat_model.index_view import UpstreamIntegrityError, _infer_legacy_shard_owner
 from appsec_review.threat_model.validate import validate_documents
 from tests.handoff_fixture import write_fixture_handoff
+from tests.threat_model_support import with_socket_arguments
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN_ID = "2026-11-15-0036"
@@ -166,8 +167,11 @@ class SyntheticAttempt:
         fingerprint = hashlib.sha256(f"{producer}/{index}/{shard_id}/{self._shard_seq}".encode()).hexdigest()
         path = self.run_root / "data" / "indices" / index / f"{producer}-{shard_id}-{fingerprint[:8]}.sqlite"
         builder = IndexBuilder(path, name=index, fingerprint=fingerprint, target_snapshot=SNAPSHOT, shard_id=shard_id)
-        for item in entities:
+        records, relations = with_socket_arguments(entities)
+        for item in records:
             builder.add_entity(item)
+        for relation in relations:
+            builder.add_relation(relation)
         builder.add_coverage("unit", "complete")
         sha = builder.build()
         unit = f"index.shard{self._shard_seq}"

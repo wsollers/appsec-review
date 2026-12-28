@@ -66,6 +66,18 @@ Decisions:
   ``codeql_scope_ids``. When no other evidence lists the program's sources it also carries the
   target files in the capture as ``unit_source_paths``. That list is per build: when a build made
   several programs each of them carries it, so it is kept apart from ``source_paths``.
+- MSBuild names a product after its project unless the project says otherwise. A built program or
+  library that lists no sources of its own therefore takes the source list of the one MSBuild
+  project that makes a product of its name, when all projects of that name list the same files.
+  The catalog's ``build-targets.json`` holds these lists complete, with the project files. Without
+  it the index is used, which keeps the first ``MAX_INDEXED_ITEMS`` files of a project.
+- A project reference to a library project is a link, from the built library or, when the build
+  shows no such product, from a library fact with ``built: False`` that stands for the project. A
+  reference that depends on a condition, or that names no project of the catalog, makes no link and
+  is counted in one gap with scope ``PROJECT_REFERENCE_SCOPE``.
+- A file that only other programs' projects list is left out of the ``unit_source_paths`` of a
+  program or library. One whose own project list is empty or cut keeps its whole build's files, and
+  files of library projects stay with the whole build: a library can be linked without a reference.
 - ``component_ids`` are the components whose root is the deepest one containing the unit root.
 - ``test_only: True`` is set only from a build point of kind ``test`` or ``test_program``; no
   artifact producer publishes a test role, so it is otherwise omitted.
@@ -85,9 +97,9 @@ Decisions:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import re
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.retrieval.model import EntityKind, RelationKind
@@ -96,6 +108,7 @@ from appsec_review.threat_model.contract import (
     Basis, EvidenceRecord, EvidenceRef, Fact, FactKind, InputLedgerRow, InputState, LaneResult, Limits, canonical,
     cite, cite_artifact, merge_evidence,
 )
+from appsec_review.threat_model.msbuild_projects import MSBUILD_SYSTEMS
 from appsec_review.threat_model.view import (
     EvidenceView, empty_gap, no_records_gap, open_input, truncated_gap, with_count,
 )
@@ -111,6 +124,7 @@ INPUTS = tuple(sorted((BUILD_UNITS, COMPONENTS, ARTIFACT_CATALOG, ARTIFACT_RELAT
                        CPP_BUILD_GRAPH)))
 CAPTURE_INPUTS = (("job_codeql_analysis", "codeql_database"), ("job_codeql_analysis", "codeql_plan_and_summary"),
                   ("job_language_build", "language_build_receipts"))
+PROJECT_INPUT = ("job_target_catalog", "catalog_documents")
 
 TEST_POINT_KINDS = frozenset({"test", "test_program"})
 EXECUTABLE_POINT_KINDS = frozenset({"executable", "bin", "main_package", "program"}) | TEST_POINT_KINDS
@@ -120,7 +134,10 @@ RULE_DECLARED = "structure.declared_build_point"
 RULE_BUILT = "structure.built_artifact"
 RULE_LINK = "structure.link_relation"
 RULE_CAPTURED = "structure.captured_build_sources"
+RULE_PROJECT = "structure.project_sources"
+MAX_INDEXED_ITEMS = 500  # items of one list that ``retrieval.model.sanitize_producer_data`` keeps
 CAPTURED_SCOPE = "structure.captured_builds"
+PROJECT_REFERENCE_SCOPE = "structure.project_references"
 # What ``retrieval.model.sanitize_producer_data`` leaves in place of a withheld string.
 INDEX_MARKERS = frozenset({"<redacted>", "<truncated>"})
 REDACTED_NAME = "redacted-name"
@@ -142,7 +159,10 @@ class _Thing:
     sources: set[str] = field(default_factory=set)
     codeql_scopes: set[str] = field(default_factory=set)
     unit_sources: set[str] = field(default_factory=set)
+    foreign_sources: frozenset[str] = frozenset()  # listed only by the projects of other programs
+    project_listed: bool = False  # ``sources`` is what its own project lists, not all it contains
     built: bool = False
+    referenced: bool = False  # a library project no built product shows: only its files are known
     test_only: bool = False
     record: str | None = None  # set when the index withheld the name: the identity uses it instead
 
@@ -176,6 +196,7 @@ class _Reader:
         self.readable: set[tuple[str, str]] = set()
         self.input_gaps: list[Mapping[str, Any]] = []
         self.truncated: list[Mapping[str, Any]] = []
+        self._read: dict[tuple[tuple[str, str], str], tuple[EvidenceRecord, ...]] = {}
         for key in INPUTS:
             opened = open_input(view, *key, unit_id=unit_id)
             self.rows[key], self.counts[key] = opened.row, 0
@@ -186,11 +207,15 @@ class _Reader:
     def query(self, key: tuple[str, str], kind: str) -> tuple[EvidenceRecord, ...]:
         if key not in self.readable:
             return ()
+        if (key, kind) in self._read:
+            return self._read[key, kind]
         page = self._view.entities(key[0], key[1], kind, limit=self._limit)
         self.counts[key] += len(page.records)
         if page.truncated:
             self.truncated.append(truncated_gap(f"{LANE}.{key[1]}.{kind}", self._limit, unit_id=self._unit_id))
-        return tuple(sorted(page.records, key=lambda item: (item.entity_id, item.publication.sha256)))
+        records = tuple(sorted(page.records, key=lambda item: (item.entity_id, item.publication.sha256)))
+        self._read[key, kind] = records
+        return records
 
     def ledger(self) -> tuple[InputLedgerRow, ...]:
         return tuple(with_count(self.rows[key], self.counts[key]) for key in INPUTS)
@@ -471,6 +496,193 @@ def _compiled_sources(reader: _Reader, things: dict[_Key, _Thing], by_entity: di
             things[by_entity[ends[1]]].sources.update(compiled[ends[0]])
 
 
+@dataclass(slots=True)
+class _Project:
+    """All MSBuild projects of one name. References are lower-case names of other projects."""
+    unit: str
+    name: str
+    evidence: EvidenceRef
+    sources: frozenset[str]
+    withheld: int = 0
+    cut: bool = False  # it may contain files that ``sources`` does not list
+    products: frozenset[str] = frozenset()
+    builds: FactKind | None = None
+    references: frozenset[str] = frozenset()
+    possible: frozenset[str] = frozenset()  # references that depend on a condition
+    unused: int = 0
+
+    def makes(self, kind: FactKind) -> frozenset[str]:
+        if self.builds not in {None, kind}:
+            return frozenset()
+        suffix = ".exe" if kind is FactKind.PROCESS else ".lib"
+        return frozenset(name.casefold() for item in self.products if (name := _native_name(kind, item + suffix)))
+
+
+@dataclass(slots=True)
+class _Projects:
+    by_name: dict[str, _Project] = field(default_factory=dict)
+    unclear: frozenset[str] = frozenset()  # files of names whose projects list different files
+
+    def reached(self, start: str) -> set[str]:
+        """The project and every project it refers to, also under a condition."""
+        seen, pending = {start}, [start]
+        while pending:
+            project = self.by_name[pending.pop()]
+            found = (project.references | project.possible) - seen
+            seen |= found
+            pending.extend(found)
+        return seen
+
+    def files(self, names: Iterable[str]) -> frozenset[str]:
+        return frozenset().union(*(self.by_name[name].sources for name in names))
+
+
+_Row = tuple[_Project, "str | None", tuple[str, ...], tuple[str, ...]]  # project, its path, referenced paths
+
+
+def _project_rows(view: EvidenceView, reader: _Reader) -> tuple[list[_Row], int]:
+    """The projects of the catalog's build description, else the shorter lists in the index."""
+    rows: list[_Row] = []
+    described = view.build_projects()
+    for item in described:
+        if _text(item.name) is None:
+            continue
+        sources = frozenset(path for value in item.sources if (path := _relative(value)) is not None)
+        rows.append((_Project(item.build_unit_id, item.name, cite_artifact(item.evidence, Basis.DECLARED, RULE_PROJECT),
+                              sources, cut=not sources, products=frozenset(item.products), builds=item.builds,
+                              unused=item.unused_references),
+                     item.path, item.references, item.conditional_references))
+    if rows:
+        return rows, len(described)
+    for record in reader.query(BUILD_UNITS, EntityKind.BUILD_ACTION.value):
+        unit, points = _text(record.payload.get("build_unit_id")), record.payload.get("build_points")
+        if record.payload.get("build_system") not in MSBUILD_SYSTEMS or unit is None:
+            continue
+        for point in points if isinstance(points, (list, tuple)) else ():
+            if not isinstance(point, Mapping) or point.get("kind") != "project":
+                continue
+            name, listed = _text(point.get("name")), point.get("sources")
+            if name is None or _marked(name) or not isinstance(listed, (list, tuple)):
+                continue
+            sources = frozenset(path for item in listed if item not in INDEX_MARKERS
+                                and (path := _relative(item)) is not None)
+            if sources:
+                rows.append((_Project(unit, name, cite(record, Basis.DECLARED, RULE_PROJECT), sources,
+                                      sum(item in INDEX_MARKERS for item in listed), len(listed) >= MAX_INDEXED_ITEMS,
+                                      frozenset({name})), None, (), ()))
+    return rows, 0
+
+
+def _projects(rows: Sequence[_Row]) -> _Projects:
+    """Projects by lower-case name; a name whose projects list different files is left out."""
+    named: dict[str, list[_Row]] = {}
+    names_of: dict[str, set[str]] = {}
+    for row in rows:
+        named.setdefault(row[0].name.casefold(), []).append(row)
+        if row[1] is not None:
+            names_of.setdefault(row[1], set()).add(row[0].name.casefold())
+    lists = {name: {row[0].sources for row in group if row[0].sources} for name, group in named.items()}
+    kept = {name for name, found in lists.items() if len(found) <= 1}
+
+    def names(paths: Iterable[str]) -> set[str]:
+        return {name for path in paths if len(found := names_of.get(path, set())) == 1
+                for name in found if name in kept}
+
+    found = _Projects(unclear=frozenset().union(*(
+        sources for name, group in lists.items() if name not in kept for sources in group)))
+    for name in sorted(kept):
+        group = named[name]
+        lead = next((row[0] for row in group if row[0].sources), group[0][0])
+        linked = [names(row[2]) for row in group]
+        always = frozenset(set.intersection(*linked)) - {name}
+        found.by_name[name] = replace(
+            lead, builds=next(iter(kinds)) if len(kinds := {row[0].builds for row in group}) == 1 else None,
+            products=frozenset().union(*(row[0].products for row in group)), references=always,
+            possible=frozenset().union(*linked, *(names(row[3]) for row in group)) - always - {name},
+            unused=max(row[0].unused + sum(not names((path,)) for path in row[2]) for row in group))
+    return found
+
+
+def _project_sources(projects: _Projects, things: Mapping[_Key, _Thing],
+                     withheld: _Withheld) -> dict[_Key, str]:
+    """Match built programs and libraries to the project that makes them.
+
+    One that lists no sources takes the project's.
+    """
+    makers: dict[tuple[FactKind, str], set[str]] = {}
+    for name, project in projects.by_name.items():
+        for kind in (FactKind.PROCESS, FactKind.LIBRARY):
+            for product in project.makes(kind):
+                makers.setdefault((kind, product), set()).add(name)
+    matched: dict[_Key, str] = {}
+    for key in sorted(things):
+        thing = things[key]
+        found = makers.get((thing.kind, thing.name.casefold()), set()) if thing.built and thing.record is None else set()
+        if len(found) != 1:
+            continue
+        name = matched[key] = next(iter(found))
+        project = projects.by_name[name]
+        if project.sources and not thing.sources:
+            thing.sources.update(project.sources)
+            thing.project_listed = True
+            thing.evidence.append(project.evidence)
+            withheld.count += project.withheld
+    programs = {name for key, name in matched.items() if key[0] == FactKind.PROCESS.value}
+    in_programs = projects.files(programs) - projects.files(set(projects.by_name) - programs) - projects.unclear
+    for key, name in matched.items():
+        if things[key].project_listed and not projects.by_name[name].cut:
+            things[key].foreign_sources = in_programs - projects.files(projects.reached(name))
+    return matched
+
+
+def _project_links(projects: _Projects, things: dict[_Key, _Thing], matched: Mapping[_Key, str],
+                   links: dict[tuple[_Key, _Key], list[EvidenceRef]]) -> int:
+    """Add a link for every library project a product refers to; the number of references left out."""
+    made: dict[str, list[_Key]] = {}
+    for key, name in matched.items():
+        if key in things:
+            made.setdefault(name, []).append(key)
+    unused = 0
+    pending, seen = sorted(made), set(made)
+    while pending:
+        consumer = pending.pop()
+        project = projects.by_name[consumer]
+        unused += project.unused
+        for name in sorted(project.references):
+            library = projects.by_name.get(name)
+            if library is None or library.builds is FactKind.PROCESS:
+                continue
+            sources = [key for key in made.get(name, ()) if key[0] == FactKind.LIBRARY.value]
+            if not sources:
+                product = _native_name(FactKind.LIBRARY, library.name + ".lib")
+                if library.builds is not FactKind.LIBRARY or product is None:
+                    unused += 1
+                    continue
+                key = (FactKind.LIBRARY.value, "build_unit_id", library.unit, product)
+                if key not in things:
+                    thing = _thing(things, FactKind.LIBRARY, "build_unit_id", library.unit, product)
+                    thing.referenced = True
+                    thing.sources.update(library.sources)
+                    thing.evidence.append(library.evidence)
+                made.setdefault(name, []).append(key)
+                sources = [key]
+            if name not in seen:
+                seen.add(name)
+                pending.append(name)
+            for target in made[consumer]:
+                near = [key for key in sources if key[1:3] == target[1:3]] or sources
+                for source in near:
+                    if source != target:
+                        links.setdefault((source, target), []).append(project.evidence)
+    return unused
+
+
+def _ledger_row(view: EvidenceView, key: tuple[str, str]) -> InputLedgerRow:
+    status = view.input_status(*key)
+    return InputLedgerRow(*key, status.state, status.handoff_sha256, status.coverage_disposition,
+                          status.upstream_gap_count)
+
+
 def _captured(view: EvidenceView, things: Mapping[_Key, _Thing],
               unit_id: str) -> tuple[list[InputLedgerRow], list[Mapping[str, Any]]]:
     """Give the programs of a captured build its CodeQL scope and, when they list none, its sources.
@@ -478,17 +690,15 @@ def _captured(view: EvidenceView, things: Mapping[_Key, _Thing],
     The inputs are optional: a target without a captured build has no such record and no gap.
     """
     rows: list[InputLedgerRow] = []
-    for producer, output_kind in CAPTURE_INPUTS:
-        status = view.input_status(producer, output_kind)
-        rows.append(InputLedgerRow(producer, output_kind, status.state, status.handoff_sha256,
-                                   status.coverage_disposition, status.upstream_gap_count))
+    for key in CAPTURE_INPUTS:
+        rows.append(_ledger_row(view, key))
     if not any(row.state in {InputState.READ, InputState.PARTIAL} for row in rows):
         return rows, []
     by_unit: dict[str, list[_Thing]] = {}
     for thing in things.values():
         if thing.scope == "build_unit_id":
             by_unit.setdefault(thing.scope_id, []).append(thing)
-    listed = {id(thing) for thing in things.values() if thing.sources}
+    listed = {id(thing) for thing in things.values() if thing.sources and not thing.project_listed}
     counts = dict.fromkeys(CAPTURE_INPUTS, 0)
     gaps: list[Mapping[str, Any]] = []
     for build in view.captured_builds():
@@ -508,7 +718,7 @@ def _captured(view: EvidenceView, things: Mapping[_Key, _Thing],
             if build.scope_id is not None:
                 thing.codeql_scopes.add(build.scope_id)
             if id(thing) not in listed:
-                thing.unit_sources.update(build.paths)
+                thing.unit_sources.update(set(build.paths) - thing.foreign_sources)
             if build.scope_id is not None or thing.unit_sources:
                 thing.evidence.extend(cite_artifact(record, Basis.DECLARED, RULE_CAPTURED) for record in build.evidence)
     return [with_count(row, counts[(row.producer, row.output_kind)]) for row in rows], gaps
@@ -524,7 +734,7 @@ def _component_ids(reader: _Reader) -> dict[str, list[str]]:
 
 
 def _fact(thing: _Thing, roots: Mapping[str, str], components: Mapping[str, list[str]], limits: Limits) -> Fact:
-    root = roots.get(thing.scope_id) if thing.scope == "build_unit_id" else None
+    root = roots.get(thing.scope_id) if thing.scope == "build_unit_id" and not thing.referenced else None
     containing = [prefix for prefix in components if root is not None and root.startswith(prefix)]
     deepest = max(containing, key=len, default=None)
     attributes: dict[str, Any] = {
@@ -566,6 +776,9 @@ def structure(
     relations = (reader.query(ARTIFACT_RELATIONSHIPS, RelationKind.LINKS_INTO.value),
                  reader.query(CPP_BUILD_GRAPH, RelationKind.LINKS_INTO.value))
     _compiled_sources(reader, things, by_entity, relations[1], withheld)
+    rows, described = _project_rows(view, reader)
+    projects = _projects(rows)
+    matched = _project_sources(projects, things, withheld)
     for key in [
         k for k, thing in things.items()
         if thing.kind is FactKind.PROCESS
@@ -586,9 +799,16 @@ def structure(
                 and source != target and source[0] == FactKind.LIBRARY.value):
             link_evidence.setdefault((source, target), []).append(cite(record, Basis.DECLARED, RULE_LINK))
 
+    unused_references = _project_links(projects, things, matched, link_evidence)
+
     ledger = reader.ledger()
     gaps = [*reader.input_gaps, *reader.truncated, *capture_gaps,
             *(gap for row in ledger for gap in no_records_gap(row, unit_id=unit_id))]
+    if unused_references:
+        gaps.append(producer_gap(
+            GapCode.PROVENANCE_UNAVAILABLE,
+            f"{unused_references} project references depend on a build setting or name no known library project; the "
+            "libraries behind them are not tied to a program", unit_id=unit_id, scope_id=PROJECT_REFERENCE_SCOPE))
     if withheld.count:
         gaps.append(producer_gap(
             GapCode.PROVENANCE_UNAVAILABLE,
@@ -610,4 +830,5 @@ def structure(
     facts.sort(key=lambda fact: (fact.kind.value, canonical(fact.native_identity)))
     if reader.readable and not facts:
         gaps.append(empty_gap(LANE, unit_id=unit_id))
-    return LaneResult(tuple(facts), tuple(gaps), (*ledger, *capture_rows))
+    return LaneResult(tuple(facts), tuple(gaps),
+                      (*ledger, *capture_rows, with_count(_ledger_row(view, PROJECT_INPUT), described)))

@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 from typing import TYPE_CHECKING, Any
 
+from appsec_review.indexing.derive import says_nothing_mapped
 from appsec_review.indexing.store import AcceptedHandoff, digest, shard_key, shard_summary
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.shared import safe_path
@@ -83,7 +84,7 @@ def _shard_coverage(summary: Mapping[str, Any], shard: Mapping[str, Any]) -> dic
     state = max((row["status"] for row in rows), key=lambda value: _STATE_ORDER.get(value, 1), default=None)
     gaps = [str(row["gap"])[:300] for row in rows if row["gap"] and row["status"] != "complete"]
     gaps.extend(str(gap)[:300] for gap in shard.get("gaps", ()))
-    gaps = list(dict.fromkeys(gaps))
+    gaps = sorted(dict.fromkeys(gaps), key=lambda gap: not says_nothing_mapped(gap))
     if state is None:
         state, reason = "partial", "shard publishes no coverage row"
     elif state == "complete" and gaps:

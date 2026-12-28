@@ -16,6 +16,7 @@ from appsec_review.document_issues import (
     extract_multilang_route_handlers,
 )
 from appsec_review.indexing import input_matrix, products
+from appsec_review.indexing.derive import bounded_gaps
 from appsec_review.indexing.store import ShardSet
 from appsec_review.jobs.job_review_data_indexing.job import CONSUMES as INDEXING_CONSUMES, PRODUCT_SETS, threat_model_status
 from appsec_review.mcp import RetrievalMcpAdapter
@@ -324,6 +325,24 @@ def test_bounded_fact_gaps_account_for_omitted_records_and_text() -> None:
     assert len(gaps) == 20 and all(len(gap) <= 300 for gap in gaps)
     assert "264 characters omitted" in gaps[0]
     assert gaps[-1] == "truncated: 7 additional gap(s) omitted"
+
+
+def test_a_shortened_gap_list_keeps_every_kind_of_gap_and_the_zero_results() -> None:
+    gaps = [*(f"build unit unit-{number}: no produced artifact was catalogued" for number in range(100)),
+            "threat_model: 12 sites have no owner", "threat_model: nothing mapped: 0 of 10839 observations",
+            "history shards are unavailable"]
+    shown = bounded_gaps(gaps, limit=5)
+    assert shown == ["threat_model: nothing mapped: 0 of 10839 observations",
+                     "build unit unit-0: no produced artifact was catalogued (+99 more of this kind)",
+                     "threat_model: 12 sites have no owner", "history shards are unavailable",
+                     "truncated: 99 additional gap(s) omitted"]
+    assert bounded_gaps(gaps, limit=2) == [
+        shown[0], "truncated: 102 additional gap(s) omitted, 3 kind(s) of gap not shown"]
+    again = bounded_gaps([*shown, "one more"], limit=5)
+    assert again[0] == shown[0] and again[-1].startswith("truncated: 100 additional gap(s) omitted"), \
+        "cutting a cut list keeps the earlier total"
+    assert bounded_gaps(gaps[:5], limit=5) == gaps[:5]
+    assert bounded_gaps(gaps[:100], limit=2) == [gaps[0], "truncated: 99 additional gap(s) omitted"]
 
 
 def test_t172_retrieval_core_all_ten_query_methods_over_immutable_shards(tmp_path: Path) -> None:

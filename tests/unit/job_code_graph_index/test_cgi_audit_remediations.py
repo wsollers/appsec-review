@@ -1024,12 +1024,12 @@ def test_cgi_f12_oca_f01_all_alternate_cpg_consumers_declare_explicit_artifact_c
         job = reg.build(job_id)
         assert ALTERNATE_CPG in job.consumes, f"{job_id} must declare ALTERNATE_CPG in CONSUMES"
 
-    # Threat model generation reads only declared IndexEvidenceView inputs (code_graph_facts, never alternate_cpg_index)
-    # and JobContext fails closed if an undeclared ALTERNATE_CPG_INDEX read is attempted.
-    assert ("job_code_graph_index", "alternate_cpg_index") not in TM_DECLARED_INPUTS
+    # Threat model generation reads the index for the entry points an operator declared, never the raw records,
+    # and JobContext fails closed if an undeclared ALTERNATE_CPG read is attempted.
+    assert ("job_code_graph_index", "alternate_cpg_index") in TM_DECLARED_INPUTS
     assert ("job_code_graph_index", "alternate_cpg") not in TM_DECLARED_INPUTS
     tm_job = reg.build("job_threat_model_generation")
-    assert ALTERNATE_CPG_INDEX not in tm_job.consumes
+    assert ALTERNATE_CPG_INDEX in tm_job.consumes and ALTERNATE_CPG not in tm_job.consumes
     tm_attempt = tmp_path / "jobs" / "job_threat_model_generation" / "default" / "attempt_0001"
     tm_attempt.mkdir(parents=True, exist_ok=True)
     tm_ctx = JobContext(
@@ -1047,4 +1047,4 @@ def test_cgi_f12_oca_f01_all_alternate_cpg_consumers_declare_explicit_artifact_c
         consumes=tm_job.consumes,
     )
     with pytest.raises(ValueError, match="undeclared upstream artifact"):
-        tm_ctx.inputs(ALTERNATE_CPG_INDEX)
+        tm_ctx.inputs(ALTERNATE_CPG)

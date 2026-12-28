@@ -349,7 +349,7 @@ def test_prioritization_signal_keys_are_values_the_upstream_job_emits() -> None:
 def test_callee_names_are_sorted_exact_and_agree_with_the_graph_catalog() -> None:
     reference = _reference()
     names = reference.callee_names()
-    assert list(names) == sorted(set(names)) and 36 <= len(names) <= 120
+    assert list(names) == sorted(set(names)) and 36 <= len(names) <= 200
     for name, expected in (("accept", Interaction.NETWORK_LISTEN), ("recv", Interaction.NETWORK_RECEIVE),
                            ("getaddrinfo", Interaction.NETWORK_CONNECT), ("dlopen", Interaction.CODE_LOAD),
                            ("luaL_loadfile", Interaction.CODE_LOAD), ("getenv", Interaction.ENVIRONMENT_READ),
@@ -390,3 +390,11 @@ def test_functional_piece_rules_cover_all_piece_kinds_deterministically() -> Non
     for kind in PieceKind:
         rule = reference.piece_rule_for(kind)
         assert isinstance(rule, PieceRule) and rule.kind is kind and rule.slug and rule.name and rule.summary
+
+
+def test_checking_an_identity_is_told_apart_from_signing_in_to_a_service():
+    rules = _reference()
+    for name in ("LogonUserW", "AcceptSecurityContext", "BeginAuthSession", "jwt_decode"):
+        assert rules.interaction_for_callee(name) is Interaction.AUTH_VERIFY
+    for name in ("InitializeSecurityContextW", "ldap_simple_bind_s", "LoginWithXbox", "EOS_Auth_Login"):
+        assert rules.interaction_for_callee(name) is Interaction.NETWORK_CONNECT

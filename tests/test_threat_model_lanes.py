@@ -333,3 +333,45 @@ def test_extract_interactions_reads_every_guard_in_batches() -> None:
     result = extract_interactions(view, rules, Limits(max_query_rows=2))
     assert not [gap for gap in result.gaps if gap["code"] == "truncated"]
     assert result.ledger[0].records_read == 3
+
+
+def test_crypto_signal_is_not_a_secret_read_but_credential_calls_are() -> None:
+    rules = load_reference(ROOT)
+    assert rules.interaction_for_signal("sensitive_wrapper", "crypto") is None
+    view = FakeEvidenceView().add(record(
+        *SIGNAL_INPUT, "review_signal", "sig:hash",
+        {"rule_id": "crypto.hash", "basis": "verified_semantic_path", "category": "sensitive_wrapper",
+         "surface": "crypto", "path": "src/checksum.cpp", "function_id": "src/checksum.cpp#sum@9:1"},
+        at=span("src/checksum.cpp", 9)))
+    for line, callee in ((20, "CredReadW"), (31, "CryptUnprotectData")):
+        view.add_call(callee, _call_node(
+            f"call:{callee}", callee, path="src/login_store.cpp", line=line, language="cpp"))
+    result = extract_interactions(view, rules, Limits())
+    assert {(fact.attributes["interaction"], fact.attributes["path"], fact.attributes["callee"])
+            for fact in result.facts if fact.kind is FactKind.INTERACTION} == {
+        ("secret_read", "src/login_store.cpp", "CredReadW"),
+        ("secret_read", "src/login_store.cpp", "CryptUnprotectData"),
+    }
+
+
+def test_input_at_the_start_of_a_data_flow_is_placed_where_it_arrives() -> None:
+    def flow(identity: str, entry: str) -> Any:
+        return record(*GRAPH_INPUT, "dataflow_path", identity, _graph_envelope("dataflow_path", {
+            "source": {"entry_point": entry, "source_class": "remote"},
+            "sink": {"sink_site": "sink:copy", "sink_class": "memory_write"},
+        }), at=span("src/strings.cpp", 400))
+
+    entry = record(*GRAPH_INPUT, "entry_point", "entry:recv", _graph_envelope("entry_point", {
+        "source_class": "remote", "api_or_parameter": {"api": "recv"},
+    }), at=span("src/socket.cpp", 12))
+    view = FakeEvidenceView()
+    view.add(entry, flow("flow:known", "entry:recv"), flow("flow:unknown", "entry:absent"))
+
+    result = extract_interactions(view, load_reference(ROOT), Limits())
+
+    site, = (fact for fact in result.facts if fact.kind is FactKind.INTERACTION)
+    assert (site.attributes["interaction"], site.attributes["path"], site.attributes["callee"]) == (
+        "network_receive", "src/socket.cpp", "recv")
+    assert {ev.entity_id for ev in site.evidence} == {"entry:recv"}
+    gap, = (item for item in result.gaps if item["scope_id"] == "graph.flow_source")
+    assert gap["reason"].startswith("1 data flows")

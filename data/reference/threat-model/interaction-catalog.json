@@ -87,11 +87,6 @@
     },
     {
       "category": "sensitive_wrapper",
-      "surface": "crypto",
-      "interaction": "secret_read"
-    },
-    {
-      "category": "sensitive_wrapper",
       "surface": "deserialization",
       "interaction": "deserialize"
     },
@@ -158,6 +153,30 @@
   ],
   "callees": [
     {
+      "name": "AcceptSecurityContext",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "AuthenticateSessionTicket",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "BeginAuthSession",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
       "name": "BinaryFormatter",
       "interaction": "deserialize",
       "languages": [
@@ -183,6 +202,110 @@
     {
       "name": "CreateProcessW",
       "interaction": "process_spawn",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "CredEnumerate",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "CredEnumerateA",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "CredEnumerateW",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "CredRead",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "CredReadA",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "CredReadW",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "CryptUnprotectData",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "EOS_Auth_Login",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "EOS_Auth_VerifyIdToken",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "EOS_Auth_VerifyUserAuth",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "EOS_Connect_Login",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "EOS_Connect_VerifyIdToken",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "GetAuthTicketForWebApi",
+      "interaction": "network_connect",
       "languages": [
         "c",
         "cpp"
@@ -219,6 +342,30 @@
       ]
     },
     {
+      "name": "InitializeSecurityContext",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "InitializeSecurityContextA",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "InitializeSecurityContextW",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
       "name": "LoadLibraryA",
       "interaction": "code_load",
       "languages": [
@@ -229,6 +376,102 @@
     {
       "name": "LoadLibraryW",
       "interaction": "code_load",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "LoginWithCustomID",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "LoginWithEmailAddress",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "LoginWithPlayFab",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "LoginWithSteam",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "LoginWithXbox",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "LogonUser",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "LogonUserA",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "LogonUserExA",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "LogonUserExW",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "LogonUserW",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "LsaLogonUser",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "LsaRetrievePrivateData",
+      "interaction": "secret_read",
       "languages": [
         "c",
         "cpp"
@@ -249,7 +492,71 @@
       ]
     },
     {
+      "name": "PEM_read_ECPrivateKey",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
       "name": "PEM_read_PrivateKey",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "PEM_read_RSAPrivateKey",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "PEM_read_bio_ECPrivateKey",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "PEM_read_bio_PrivateKey",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "PEM_read_bio_RSAPrivateKey",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "PFAuthenticationLoginWithCustomIDAsync",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "PFAuthenticationLoginWithXUserAsync",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "PFXImportCertStore",
       "interaction": "secret_read",
       "languages": [
         "c",
@@ -296,6 +603,30 @@
       ]
     },
     {
+      "name": "RequestEncryptedAppTicket",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "SSL_CTX_use_PrivateKey_file",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "SSL_CTX_use_RSAPrivateKey_file",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
       "name": "SSL_read",
       "interaction": "network_receive",
       "languages": [
@@ -304,8 +635,32 @@
       ]
     },
     {
+      "name": "SSL_use_PrivateKey_file",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
       "name": "SSL_write",
       "interaction": "network_send",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "SecItemCopyMatching",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "SecKeychainFindGenericPassword",
+      "interaction": "secret_read",
       "languages": [
         "c",
         "cpp"
@@ -366,6 +721,22 @@
       ]
     },
     {
+      "name": "XUserAddAsync",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "XUserGetTokenAndSignatureAsync",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
       "name": "accept",
       "interaction": "network_listen",
       "languages": [
@@ -405,6 +776,14 @@
       ]
     },
     {
+      "name": "cjose_jws_verify",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
       "name": "connect",
       "interaction": "network_connect",
       "languages": [
@@ -415,6 +794,30 @@
     {
       "name": "curl_easy_perform",
       "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "d2i_PKCS12_bio",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "d2i_PKCS12_fp",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "d2i_PrivateKey_bio",
+      "interaction": "secret_read",
       "languages": [
         "c",
         "cpp"
@@ -555,8 +958,88 @@
       ]
     },
     {
+      "name": "gnutls_certificate_set_x509_key_file",
+      "interaction": "secret_read",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "gss_accept_sec_context",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "gss_init_sec_context",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
       "name": "initgroups",
       "interaction": "privilege_change",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "jwt_decode",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "krb5_rd_req",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "krb5_verify_init_creds",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "l8w8jwt_decode",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "ldap_bind_s",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "ldap_sasl_bind_s",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "ldap_simple_bind_s",
+      "interaction": "network_connect",
       "languages": [
         "c",
         "cpp"
@@ -613,6 +1096,14 @@
     {
       "name": "lua_load",
       "interaction": "code_load",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "mbedtls_pk_parse_keyfile",
+      "interaction": "secret_read",
       "languages": [
         "c",
         "cpp"
@@ -699,6 +1190,14 @@
       ]
     },
     {
+      "name": "r_jwt_verify_signature",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
       "name": "read",
       "interaction": "file_read",
       "languages": [
@@ -733,6 +1232,46 @@
     {
       "name": "recvmsg",
       "interaction": "network_receive",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "sasl_checkpass",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "sasl_client_start",
+      "interaction": "network_connect",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "sasl_server_start",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "sasl_server_step",
+      "interaction": "auth_verify",
+      "languages": [
+        "c",
+        "cpp"
+      ]
+    },
+    {
+      "name": "secret_password_lookup_sync",
+      "interaction": "secret_read",
       "languages": [
         "c",
         "cpp"

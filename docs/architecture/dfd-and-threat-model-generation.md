@@ -38,8 +38,8 @@ What the evidence supports today, by DFD element:
 
 | Element | Evidence on `main` today | Kind | Not available |
 | --- | --- | --- | --- |
-| Processes | Declared executable and library build points (`job_target_catalog` `build_units`); built executables and libraries (`job_artifact_indexing` `artifact_catalog`, `job_language_build` `build_actions`); link composition (`artifact_relationships` `LINKS_INTO`, `job_cpp_compiled_analysis` `cpp_build_graph`); what a build compiled (the source archive of its accepted CodeQL database) | deterministic | Runtime role (daemon, command-line tool, test helper) |
-| Entry points | Code graph `entry_point` facts with `source_class` remote, local_user, argv, environment, file, ipc, database (`job_code_graph_index`); tree-sitter call sites by written callee name (`job_tree_sitter_ast`, no build needed); prioritization `ingress` signals (`job_review_prioritization`) | deterministic | Graph facts exist only where CodeQL built a database and, by default, only near seeded finding locations. `accept`, `listen`, `bind`, `connect` and script loading are in no catalog. No job emits `surface:entry:*` tags (T-086) |
+| Processes | Declared executable and library build points (`job_target_catalog` `build_units`); built executables and libraries (`job_artifact_indexing` `artifact_catalog`, `job_language_build` `build_actions`); link composition (`artifact_relationships` `LINKS_INTO`, `job_cpp_compiled_analysis` `cpp_build_graph`); what a build compiled (the source archive of its accepted CodeQL database); the source files and project references of MSBuild projects (`job_target_catalog` `catalog_documents`) | deterministic | Runtime role (daemon, command-line tool, test helper) |
+| Entry points | Code graph `entry_point` facts with `source_class` remote, local_user, argv, environment, file, ipc, database (`job_code_graph_index`); functions that the operator listed as receiving outside data (`alternate_cpg_index`); tree-sitter call sites by written callee name (`job_tree_sitter_ast`, no build needed); prioritization `ingress` signals (`job_review_prioritization`) | deterministic | Graph facts exist only where CodeQL built a database and, by default, only near seeded finding locations. `accept`, `listen`, `bind`, `connect` and script loading are in no catalog. No job emits `surface:entry:*` tags (T-086) |
 | Declared interfaces | OpenAPI, AsyncAPI, protobuf and GraphQL operations with method, route and security state (`target_documents`, authority `declared`) | deterministic | Only when the target ships such a specification |
 | Data stores | Graph sink facts (`sql_query`, `path_access`), database source facts, dependency names (`job_dependency_intelligence` `dependency_context`) | deterministic | No functional category for a dependency (database, TLS, compression, scripting); no persistent-file inventory |
 | External entities | Only what an entry point or an outbound call implies | derived | Who the peer is |
@@ -137,7 +137,7 @@ through `runtime.consume.accepted_upstream`, `indexing.store.open_shard` and
 
 | Producer | Output kinds read | Availability | Authority |
 | --- | --- | --- | --- |
-| `job_target_catalog` | `handoff`, `components`, `build_units`, `target_documents`, `source_files`, `declaration_symbols` | envelope required, outputs optional (open question 1) | producer_evidence |
+| `job_target_catalog` | `handoff`, `components`, `build_units`, `target_documents`, `source_files`, `declaration_symbols`, `catalog_documents` (`build-targets.json`) | envelope required, outputs optional (open question 1) | producer_evidence |
 | `job_tree_sitter_ast` | `tree_sitter_ast`, `tree_sitter_coverage` | optional | producer_evidence |
 | `job_artifact_indexing` | `artifact_catalog`, `artifact_relationships` | optional | producer_evidence |
 | `job_language_build` | `build_actions`, `language_build_receipts` | optional | producer_evidence |
@@ -247,7 +247,7 @@ Maps evidence to a closed interaction vocabulary:
 | Interaction | Examples of what maps to it |
 | --- | --- |
 | `network_listen` | callee names `listen`, `accept`, `bind`; a `public_api` route signal; deployment listener |
-| `network_receive` | graph `entry_point` with `source_class` remote; callee names `recv`, `recvfrom`, `recvmsg`; declared operation |
+| `network_receive` | graph `entry_point` with `source_class` remote; a function the operator listed as receiving remote data; callee names `recv`, `recvfrom`, `recvmsg`; declared operation |
 | `network_connect` | callee names `connect`, `getaddrinfo`, HTTP client calls; deployment relationship |
 | `file_read` / `file_write` | graph `file` sources, `path_access` sinks; prioritization `state.fs_write` |
 | `datastore_query` | graph `sql_query` sinks and `database` sources; prioritization `state.db_write` |
@@ -256,6 +256,32 @@ Maps evidence to a closed interaction vocabulary:
 | `environment_read` / `argument_read` | graph `environment`, `argv` sources |
 | `local_ipc` | graph `ipc` sources |
 | `privilege_change` | prioritization `privilege_shift` |
+| `auth_verify` | calls that check somebody's identity, such as `pam_authenticate`, `LogonUser`, `AcceptSecurityContext`, `BeginAuthSession` and `jwt_decode` |
+| `secret_read` | calls that read a stored key or credential, such as `CredRead`, `CryptUnprotectData` and `PEM_read_PrivateKey` |
+
+A call that only encrypts, hashes or computes a checksum has no interaction of its own: it is not
+a secret read and does not create a secret store.
+
+The names of the C socket functions (`accept`, `bind`, `connect`, `listen`, `recv` and their variants)
+are ordinary words that other code uses too, for example to connect a button to a handler or to close
+a dialog. Such a call counts as network use only when it is written without a class or object in front
+of it, has as many arguments as the socket function takes, and passes no `&Class::member`,
+`SIGNAL`/`SLOT` or lambda. The calls left out are counted in a gap.
+
+A function that the operator listed as an entry point (`declared_entry_points` in the host settings) is read
+from the code graph with its sender. Every remote sender, and `unknown`, becomes `network_receive` and
+crosses the network boundary; `local_user` becomes `argument_read`, which is local. The sender is shown as
+the source class. An entry listed as uncertain is marked `(possible)` and counted in a gap. When the
+code graph names no such function, a gap says so.
+
+A program that signs in to somebody else's service (`InitializeSecurityContext`, an LDAP bind, a game
+platform login) counts as `network_connect`, not `auth_verify`: it proves its own identity and
+checks nobody's. When the authentication piece has no `auth_verify` site, its summary says so and
+a gap is recorded.
+
+When a data flow carries input to an operation that has no interaction, the input is placed at the
+flow's entry point, where it arrives, and not at the operation where the flow ends. A flow whose entry
+point is not in the graph adds no input and is counted in a gap.
 
 It also holds a dependency-name table (package or library name to `database`, `tls`,
 `compression`, `scripting`, `http_client`, `serialization`), because `dependency_context` has no
@@ -390,8 +416,23 @@ symbol for an entry point), never of content hashes or ordinals.
 How elements are established:
 
 - A **process** is a built executable, or a declared executable build point when nothing was
-  built. Libraries fold into the processes they link into (`LINKS_INTO`); a library with no
+  built. A built program that no other evidence gives sources takes the source list of the MSBuild
+  project of its name, if there is only one such list. Libraries fold into the processes they link
+  into (`LINKS_INTO`, or a project reference to a library project); a library with no
   established link is listed as a component of an `unknown` of kind `runtime_role_unknown`.
+  A project reference counts only when it holds for every configuration and is not marked as
+  not linked. References that depend on a build setting, or whose project cannot be found, link
+  nothing and are counted in one gap (`structure.project_references`). Not read: references in
+  imported property files, libraries named only in linker settings, and libraries loaded by name at
+  run time. Code in a file that a linked library lists belongs to the programs that contain the
+  library; code whose file no project lists stays with every program of the build.
+- A native program names its files in the attributes `source_files`, `source_file_count` and
+  `shared_source_file_count` (files that other programs contain too). They are the files its own
+  project lists and those of its libraries, or all files of the build when it made just one program.
+  Files of a build that belong to no known program are counted in a gap
+  (`assembly.files_without_program`). The lists together may take a quarter of
+  `max_core_bundle_kb`; files with a known interaction are kept first and a gap counts the rest
+  (`assembly.source_files`).
   Deployment services become processes with `basis: declared`, joined to a built artifact only
   when the descriptor names it.
 - An **external entity** is derived from an entry point or outbound call: a remote network peer,
@@ -406,6 +447,10 @@ How elements are established:
   evidence names: credentials and key material where a secrets observation or a `data:*` tag
   exists, the store behind a data-store element. Sensitivity is never assigned; it is an
   `unknown` of kind `asset_sensitivity_unknown`.
+  `held_by` names only the programs and stores that evidence ties to the asset: a name the evidence
+  gives, a program that lists the asset's file or the other half of its module, or the only program
+  its build, source root or component can mean. Otherwise it is empty, the asset raises no threat's
+  priority, and a `location_unresolved` gap (`assembly.assets_without_holder`) counts such assets.
 - `actors[]`: one per external entity, with the attacker-position candidates the crosswalk gives
   for its crossings.
 - `entry_points[]`: `{id, process, interaction, source_class, enclosing_symbol, basis,
@@ -623,6 +668,13 @@ in `governing-rules.md`, and the role text repeats none of it.
   of the job's release pattern in `release-dependencies.json` and their hashes are in the result,
   so a changed template or catalog invalidates reuse through the operator-declared release, as
   for other jobs.
+- Accepted results of other jobs can be hundreds of megabytes, almost all of it unit results this
+  job never reads. `load.accepted_inputs` parses each one once and saves an outline (the handoff
+  without the unit results, with its digest) in the attempt's own
+  `metadata/handoff-outlines.json`. Later steps run in new processes and read that. Before an
+  outline is used, the result file it came from is hashed again; if the file changed, the full
+  result is read and checked as before. If the saved outlines themselves were changed, the step
+  fails. An attempt without the file reads the full results.
 - The model step stores one receipt per partition at a run-level path
   (`data/threat-model/receipts/<key>.json`), keyed by the SHA-256 of the partition's canonical
   request, the pattern the OWASP workbench uses for its receipts. A later attempt with an

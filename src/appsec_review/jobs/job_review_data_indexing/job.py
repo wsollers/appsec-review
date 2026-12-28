@@ -43,11 +43,14 @@ from appsec_review.indexing.store import (
     AcceptedHandoff,
     ShardSet,
     accepted_handoff,
+    accepted_handoff_outline,
+    admit_handoff_outlines,
     as_identity,
     clear_handoff_memo,
     digest,
     gap_reason_text,
     handoff_manifests,
+    save_handoff_outlines,
     shard_key,
 )
 from appsec_review.jobs.artifacts import (
@@ -1376,7 +1379,9 @@ def build_job(*, providers: Providers = registry_providers,
             unit.job.events.write("DATASET_INPUTS_LOADED", shard_count=len(accepted), restored_count=len(restored),
                                   conflict_count=len(conflicts), job_count=len(job_ids))
             gaps = [f"restored dropped shard {'/'.join(shard_key(item))}" for item in restored]
-            return {"artifact": _artifact(run_root, path), "shard_count": len(accepted), "restored": len(restored),
+            return {"artifact": _artifact(run_root, path),
+                    "handoff_outlines": save_handoff_outlines(run_root, unit.job.attempt_root),
+                    "shard_count": len(accepted), "restored": len(restored),
                     "gaps": gaps, "terminal_status": "SUCCEEDED"}
         finally:
             clear_handoff_memo()
@@ -1611,7 +1616,9 @@ def build_job(*, providers: Providers = registry_providers,
         consumes = {job_id: tuple(upstream for upstream in values if upstream in active)
                     for job_id, values in consumes.items() if job_id in active}
         try:
-            handoffs = {job_id: accepted_handoff(run_root, job_id) for job_id in document["registry_jobs"] if job_id != JOB_ID}
+            admit_handoff_outlines(run_root, unit.output("load.accepted_inputs").get("handoff_outlines"))
+            handoffs = {job_id: accepted_handoff_outline(run_root, job_id)
+                        for job_id in document["registry_jobs"] if job_id != JOB_ID}
             artifacts_by_job = {
                 job_id: tuple(item for item in values if isinstance(item, Artifact))
                 for job_id, values in declarations.items()
@@ -1690,7 +1697,9 @@ def build_job(*, providers: Providers = registry_providers,
             document["registered_jobs"], jobs, reconcile_rows, product_status, JOB_ID,
             disabled_jobs=document.get("disabled_jobs", ()))
         try:
-            consumer_handoffs = {job_id: accepted_handoff(unit.job.run_root, job_id)
+            admit_handoff_outlines(unit.job.run_root,
+                                   unit.output("load.accepted_inputs").get("handoff_outlines"))
+            consumer_handoffs = {job_id: accepted_handoff_outline(unit.job.run_root, job_id)
                                  for job_id in document["registry_jobs"] if job_id != JOB_ID}
             matrices = {"schema": "appsec-review/coverage-matrices/2", "target_snapshot": document["target_snapshot"],
                         "languages": matrix.language_matrix(

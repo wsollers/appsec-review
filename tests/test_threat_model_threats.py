@@ -7,7 +7,8 @@ from dataclasses import replace
 from appsec_review.interchange import GapCode
 from appsec_review.threat_model.assemble import Assembly
 from appsec_review.threat_model.contract import (
-    Basis, ControlAssessmentState, Fact, FactKind, Interaction, Limits, Mitigation, MitigationState, Origin,
+    AssetKind, AssetSensitivity, Basis, ControlAssessmentState, ElementKind, Fact, FactKind, Interaction, Limits,
+    Mitigation, MitigationState, Origin,
     ThreatState, canonical, cite, element_id,
 )
 from appsec_review.threat_model.documents import build_documents, plain
@@ -123,11 +124,30 @@ def test_threat_limit_reached_is_a_truncated_gap() -> None:
     full, _ = enumerate_threats(assembly, reference(), LIMITS)
     threats, gaps = enumerate_threats(assembly, reference(), Limits(max_threats=2))
 
-    assert threats == full[:2]
+    order = list(type(full[0].priority))
+    kept = sorted(full, key=lambda item: (order.index(item.priority), item.id))[:2]
+    assert list(threats) == sorted(kept, key=lambda item: item.id)
     (gap,) = gaps
+    assert f"{len(full) - 2} were left out: " in str(gap)
     assert (gap["code"], gap["scope_id"], gap["unit_id"]) == (GapCode.TRUNCATED.value, "threats.max_threats",
                                                              "threats.enumerate")
     assert enumerate_threats(assembly, reference(), Limits(max_threats=len(full)))[1] == ()
+
+
+def test_a_program_with_very_many_assets_does_not_repeat_them_all_in_each_threat() -> None:
+    assembly = _assembly()
+    (program, *_) = [e.id for e in assembly.elements if e.kind is ElementKind.PROCESS]
+    secret = next(iter(assembly.assets))
+    crowd = tuple(replace(secret, id=element_id("asset", {"n": number}), name=f"Record{number}", held_by=(program,),
+                          asset_kind=AssetKind.APPLICATION_DATA, sensitivity=AssetSensitivity.INTERNAL)
+                  for number in range(150))
+    key = replace(secret, id=element_id("asset", {"n": "key"}), name="Signing key", held_by=(program,),
+                  asset_kind=AssetKind.CREDENTIAL_SECRET, sensitivity=AssetSensitivity.RESTRICTED_SECRET)
+    threats, _ = enumerate_threats(replace(assembly, assets=(*crowd, key)), reference(), LIMITS)
+
+    listed = [threat for threat in threats if program in threat.element_ids]
+    assert listed and all(len(threat.asset_ids) == 100 and key.id in threat.asset_ids for threat in listed)
+    assert all("100 most sensitive of the 151 assets" in str(threat.impact_summary) for threat in listed)
 
 
 def _mitigation_fact(
@@ -223,11 +243,13 @@ def test_only_an_admitted_path_and_its_bounding_guard_establish_partial_support(
     path = graph("dataflow_path", "path:receive", {
         "source": {"entry_point": "entry:receive", "source_class": "remote"}, "sink": sink,
         "guards": ["guard:size"]}, 20)
+    entry = graph("entry_point", "entry:receive", {
+        "source_class": "remote", "api_or_parameter": {"api": "recv"}}, 6)
     guard = graph("guard_fact", "guard:size", {
         "sink": sink, "guard_state": "dominating", "polarity": "true_branch", "constrains_sink_operand": True,
         "destination": {"object_bytes": 16}, "comparison": {"operator": "<=", "operands": [
             {"role": "lhs", "kind": "variable"}, {"role": "rhs", "kind": "constant", "value": 16}]}}, 14)
-    facts = interactions(FakeEvidenceView().add(path, guard), reference(), LIMITS).facts
+    facts = interactions(FakeEvidenceView().add(entry, path, guard), reference(), LIMITS).facts
     assembly = built(process("server"), *facts)
     hints = tuple(f for f in facts if f.kind is FactKind.MITIGATION_HINT)
     bound = bind_boundary_controls(assembly, hints, LIMITS)
@@ -236,7 +258,7 @@ def test_only_an_admitted_path_and_its_bounding_guard_establish_partial_support(
     supported, = (a for a in length.control_assessments if a.state is ControlAssessmentState.PARTIALLY_SUPPORTED)
     assert (supported.expected.requirement_id, supported.expected.failure_mode) == ("V1.4.1", "FM-BUFFER-WRITE")
     assert "16-byte destination" in supported.established and "lower bounds" in supported.missing_fact
-    assert {e.entity_id for e in length.mitigation.evidence} == {"path:receive", "guard:size"}
+    assert {e.entity_id for e in length.mitigation.evidence} == {"entry:receive", "path:receive", "guard:size"}
     assert not next(t for t in threats if t.template_id == "receive-operation-permission").mitigation.evidence
     _, surviving, gaps = resolve_citations(bound, threats, lambda ev: ev.entity_id != "guard:size")
     changed = next(t for t in surviving if t.id == length.id)

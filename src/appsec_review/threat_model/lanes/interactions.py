@@ -19,6 +19,12 @@ whose class or category then maps to no interaction yields no fact):
   ``result.sink_class`` (``normalize.py:581``, vocabulary ``contract.SinkClass``),
   ``result.api.display`` (``normalize.py:582``), ``result.enclosing_function`` (``normalize.py:585``).
 
+``job_code_graph_index`` / ``alternate_cpg_index``, entity kinds ``entry_point`` and ``symbol``: the
+payload holds the graph node as ``cpg_node`` or as JSON text in ``cpg_node_json``. A node of a function
+that the operator listed as a receiver of outside data has ``declared_entry_points``, built by
+``declared_record`` (``jobs/job_code_graph_index/declared_entries.py``): ``path``, ``line``, ``sender``
+and ``source``.
+
 ``job_tree_sitter_ast`` / ``tree_sitter_ast``, entity payload built in
 ``src/appsec_review/jobs/job_tree_sitter_ast/normalize.py:120-129``, ``syntax`` block built by
 ``project`` (``projection.py:122-128``): ``syntax.category`` (``"call_expression"``),
@@ -44,8 +50,10 @@ name inside a signal's ``function_id`` (else the whole ``function_id``).
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import json
 from typing import Any, Iterable, Iterator, Mapping, Protocol
 
+from appsec_review.config.declared_entry_points import SENDERS
 from appsec_review.graph.bounds import BOUNDS_RULE, guard_bounds_destination
 from appsec_review.graph.contract import Producer, ineligibility_reasons
 from appsec_review.interchange import GapCode, producer_gap
@@ -56,9 +64,10 @@ from appsec_review.threat_model.contract import (
     Limits, MitigationState, Stride, canonical, cite, merge_evidence, strongest,
 )
 from appsec_review.threat_model.reference import language_matches
-from appsec_review.threat_model.view import EvidenceView
+from appsec_review.threat_model.view import CallArgument, EvidenceView
 
 GRAPH_INPUT = ("job_code_graph_index", "code_graph_facts")
+DECLARED_ENTRY_INPUT = ("job_code_graph_index", "alternate_cpg_index")
 SYNTAX_INPUT = ("job_tree_sitter_ast", "tree_sitter_ast")
 SIGNAL_INPUT = ("job_review_prioritization", "priority_items")
 CLANGD_SYMBOLS_INPUT = ("job_cpp_symbol_index", "clangd_symbols")
@@ -71,6 +80,7 @@ INTERACTION_INPUTS = (
     CLANGD_SYMBOLS_INPUT,
     SVF_ALIAS_INPUT,
     BINARY_FUNCTIONS_INPUT,
+    DECLARED_ENTRY_INPUT,
 )
 SEMANTIC_SIGNAL_BASIS = "verified_semantic_path"
 LANE = "interactions"
@@ -80,6 +90,18 @@ MITIGATION_BOUND = "interactions.max_mitigation_hints"
 _INTERACTION_VALUES = frozenset(item.value for item in Interaction)
 _NON_GUARD_STATES = frozenset({"none", "post_dominating_only", "unguarded", "absent", "missing"})
 _FALLBACK_SINK_CLASSES = frozenset({"network_output", "crypto_misuse", "unclassified"})
+# The C socket functions of the catalog and how many arguments each takes. Their names are ordinary
+# words that UI toolkits, function binders and project classes also use.
+SOCKET_CALL_ARGUMENTS: Mapping[str, int] = {
+    "accept": 3, "accept4": 4, "bind": 3, "connect": 3, "listen": 2, "recv": 4, "recvfrom": 6, "recvmsg": 3,
+}
+_C_FAMILY = ("c", "cpp")
+_C_FAMILY_SIGNAL_RULE = "sink.outbound.c-family"
+_CALLBACK_MACROS = frozenset({"SIGNAL", "SLOT", "Q_SIGNAL", "Q_SLOT", "QMetaMethod::fromSignal"})
+_DECLARED_ENTRIES = "declared_entry_points"
+# ``source`` of a declared entry. The last one means that the operator is not sure that outside data arrives there.
+_DECLARED_POSSIBLE = "declared_possible_entry_point"
+_DECLARED_SOURCES = ("declared_entry_point", "declared_local_entry_point", _DECLARED_POSSIBLE)
 _EXTRA_GRAPH_KINDS = ("dataflow_path", "taint_flow", "flow_summary", "guard_fact", "guard", "sanitizer", "validator")
 _NON_FIRST_PARTY_DISPOSITIONS = frozenset({
     "vendored", "third_party", "sdk", "generated", "test", "tests", "fixture", "fixtures", "benchmark",
@@ -141,6 +163,37 @@ def _mapping(value: Any, key: str) -> Mapping[str, Any]:
     return found if isinstance(found, Mapping) else {}
 
 
+def _declared_entries(record: EvidenceRecord) -> list[Mapping[str, Any]]:
+    """What the operator's list says about the function of a code graph node."""
+    node: Any = record.payload.get("cpg_node")
+    if node is None:
+        try:
+            node = json.loads(str(record.payload.get("cpg_node_json")))
+        except ValueError:
+            return []
+    listed = node.get(_DECLARED_ENTRIES) if isinstance(node, Mapping) else None
+    return [item for item in (listed if isinstance(listed, (list, tuple)) else ())
+            if isinstance(item, Mapping) and item.get("source") in _DECLARED_SOURCES and item.get("sender") in SENDERS
+            and _text(item.get("path")) and isinstance(item.get("line"), int)]
+
+
+def _declared_candidates(record: EvidenceRecord, listed: list[Mapping[str, Any]],
+                         rules: InteractionRules) -> Iterator[_Candidate]:
+    """One reading per kind of input: a sure entry counts before a possible one, then the most exposed sender."""
+    best: dict[Interaction, Mapping[str, Any]] = {}
+    for item in sorted(listed, key=lambda item: (item["source"] == _DECLARED_POSSIBLE, SENDERS.index(item["sender"]))):
+        interaction = rules.interaction_for_source_class(
+            "local_user" if item["sender"] == "local_user" else "remote")
+        if interaction is not None:
+            best.setdefault(interaction, item)
+    qualified = _text(record.payload.get("qualified_name")) or _text(record.name)
+    for interaction, item in best.items():
+        possible = item["source"] == _DECLARED_POSSIBLE
+        found = _candidate(record, interaction, Basis.DECLARED, item["source"], enclosing_symbol=qualified,
+                           source_class=f"{item['sender']} (possible)" if possible else item["sender"])
+        yield replace(found, identity={**found.identity, "observation": [_DECLARED_ENTRIES, item["path"], item["line"]]})
+
+
 def _candidate(record: EvidenceRecord, interaction: Interaction, basis: Basis, rule: str, *,
                source_class: str | None = None, sink_class: str | None = None, callee: str | None = None,
                enclosing_symbol: str | None = None, build_unit_id: str | None = None,
@@ -165,6 +218,13 @@ def _candidate(record: EvidenceRecord, interaction: Interaction, basis: Basis, r
                       attributes, identity)
 
 
+def _is_socket_call(arguments: tuple[CallArgument, ...] | None, name: str) -> bool:
+    """Whether a written C or C++ call has the shape of the socket function it is named like."""
+    return arguments is not None and len(arguments) == SOCKET_CALL_ARGUMENTS[name] and not any(
+        item.names_scoped_symbol or item.node_type == "lambda_expression" or item.callee in _CALLBACK_MACROS
+        for item in arguments)
+
+
 def _callee_interaction(api_name: str | None, language: str | None,
                         rules: InteractionRules) -> tuple[Interaction, str] | None:
     if api_name is None:
@@ -173,6 +233,9 @@ def _callee_interaction(api_name: str | None, language: str | None,
     if not stripped:
         return None
     short = stripped.rsplit("::", 1)[-1].rsplit(".", 1)[-1]
+    if short in SOCKET_CALL_ARGUMENTS and (language is None or language_matches(language, _C_FAMILY)) \
+            and stripped not in {short, f"::{short}"}:
+        return None  # a member or a library function that shares a socket function's name
     seen: list[str] = []
     for candidate in (api_name, stripped, short):
         if candidate and candidate not in seen:
@@ -299,13 +362,7 @@ def _graph_candidate(
             return _candidate(record, resolved[0], Basis.VERIFIED_SEMANTIC, flow_rule,
                               source_class=_text(source_block.get("source_class")) or _text(payload.get("source_class")),
                               sink_class=sink_klass, callee=api_name, **common)
-        src_klass = _text(source_block.get("source_class")) or _text(payload.get("source_class"))
-        resolved_src = _resolve_source_interaction(src_klass, api_name, language, rules)
-        if resolved_src is None:
-            return None
-        flow_rule = resolved_src[1].replace("graph.entry_point.", f"graph.{kind}.")
-        return _candidate(record, resolved_src[0], Basis.VERIFIED_SEMANTIC, flow_rule,
-                          source_class=src_klass, callee=api_name, **common)
+        return None
     klass = _text(result.get("sink_class")) or _text(payload.get("sink_class")) or _text(payload.get("interaction"))
     api_name = (_text(_mapping(result, "api").get("display"))
                 or _text(result.get("callee")) or _text(payload.get("callee")))
@@ -314,6 +371,19 @@ def _graph_candidate(
         return None
     return _candidate(record, resolved[0], Basis.VERIFIED_SEMANTIC, resolved[1],
                       sink_class=klass, callee=api_name, **common)
+
+
+def _flow_source_id(record: EvidenceRecord, rules: InteractionRules) -> str | None:
+    """The entry point a path starts at, when the path's source class is an interaction.
+
+    A path record sits at the path's end, so it can't say where the input arrives. Empty text means
+    the path has such a source and names no entry point.
+    """
+    source = _mapping(_mapping(record.payload, "result"), "source")
+    klass = _text(source.get("source_class")) or _text(record.payload.get("source_class"))
+    if klass is None or _resolve_source_interaction(klass, None, None, rules) is None:
+        return None
+    return _text(source.get("entry_point")) or ""
 
 
 def _syntax_candidate(
@@ -325,7 +395,7 @@ def _syntax_candidate(
     if _is_non_first_party(record, dispositions):
         return None
     syntax = _mapping(record.payload, "syntax")
-    if syntax.get("category") != "call_expression" or syntax.get("written_name") != name:
+    if syntax.get("category") != "call_expression" or syntax.get("written_name") not in {name, f"::{name}"}:
         return None  # not exactly a catalogued callee: nothing is claimed
     enclosing = _text(syntax.get("enclosing_definition"))
     qualifiers = syntax.get("syntactic_qualifiers")
@@ -366,6 +436,11 @@ def _join_same_call(candidates: list[_Candidate]) -> list[_Candidate]:
     return joined
 
 
+def _span_key(record: EvidenceRecord) -> tuple[Any, ...] | None:
+    span = record.span
+    return None if span is None else (span.path, span.start_line, span.start_byte, span.end_byte)
+
+
 def _signal_symbol(payload: Mapping[str, Any]) -> str | None:
     function_id, path = _text(payload.get("function_id")), _text(payload.get("path"))
     if function_id is None:
@@ -404,8 +479,8 @@ def _clangd_symbol_candidate(
     lang = "cpp" if raw_lang in {"cpp", "c++", "cxx", "cc"} else ("c" if raw_lang == "c" else None)
     symbol_name = _text(record.name) or _text(payload.get("name"))
     resolved = _callee_interaction(symbol_name, lang, rules)
-    if resolved is None:
-        return None
+    if resolved is None or resolved[1] in SOCKET_CALL_ARGUMENTS:
+        return None  # a project symbol named like a socket function is not that function
     scope = _text(payload.get("scope"))
     enclosing = f"{scope}{symbol_name}" if scope and symbol_name and not symbol_name.startswith(scope) else symbol_name
     return _candidate(
@@ -491,7 +566,7 @@ def _binary_candidate(
             return None
         fn_name = _text(payload.get("name")) or _text(record.name)
         resolved = _callee_interaction(fn_name, None, rules)
-        if resolved is None:
+        if resolved is None or resolved[1] in SOCKET_CALL_ARGUMENTS:
             return None
         return _candidate(
             record,
@@ -728,6 +803,10 @@ def interactions(
     candidates: list[_Candidate] = []
     mitigation_candidates: list[_MitigationCandidate] = []
     receive_paths: list[tuple[_Candidate, EvidenceRecord]] = []
+    located_sources: dict[str, _Candidate | None] = {}
+    unlocated_sources = 0
+    socket_sites: set[tuple[Any, ...]] = set()
+    unproven_sockets = unproven_signals = 0
     bounded_guards: dict[tuple[str, str, str], tuple[EvidenceRef, str]] = {}
     gaps: list[Mapping[str, Any]] = []
     ledger: list[InputLedgerRow] = []
@@ -749,11 +828,23 @@ def interactions(
         return any(key in payload for key in ("family", "admissibility", "cross_check", "producer"))
 
     def graph(record: EvidenceRecord, kind: str) -> _Candidate | None:
+        found = graph_reading(record, kind)
+        if kind == "entry_point":
+            located_sources[record.entity_id] = found
+        return found
+
+    def graph_reading(record: EvidenceRecord, kind: str) -> _Candidate | None:
+        nonlocal unlocated_sources
         if _is_non_first_party(record, dispositions):
             return None
         payload = record.payload
         is_enveloped = _has_normalizer_envelope(payload)
         candidate = _graph_candidate(record, kind, rules, dispositions=dispositions)
+        if candidate is None and kind in {"dataflow_path", "taint_flow"}:
+            source_id = _flow_source_id(record, rules)
+            if source_id is not None:
+                candidate = located_sources.get(source_id)
+                unlocated_sources += source_id not in located_sources
         if kind in {"entry_point", "sink_site"} or is_enveloped:
             if candidate is None and kind in {"entry_point", "sink_site"}:
                 # Still inspect qualified sink_site sanitizer metadata if enveloped & eligible.
@@ -821,6 +912,25 @@ def interactions(
             return None
         return _syntax_candidate(record, name, interaction, dispositions=dispositions)
 
+    def socket_calls(name: str, records: tuple[EvidenceRecord, ...]) -> tuple[EvidenceRecord, ...]:
+        """The calls written like the socket function; the others are counted and not used."""
+        nonlocal unproven_sockets
+        written = view.call_arguments(records)
+        kept = tuple(record for record in records if _is_socket_call(written.get(record.entity_id), name))
+        socket_sites.update(_span_key(record) for record in kept)
+        unproven_sockets += len(records) - len(kept)
+        return kept
+
+    def review_signal(record: EvidenceRecord) -> _Candidate | None:
+        nonlocal unproven_signals
+        found = _signal_candidate(record, rules, dispositions=dispositions)
+        if (found is not None and record.payload.get("rule_id") == _C_FAMILY_SIGNAL_RULE
+                and str(_mapping(record.payload, "detail").get("callee")).removeprefix("::") in SOCKET_CALL_ARGUMENTS
+                and _span_key(record) not in socket_sites):
+            unproven_signals += 1
+            return None
+        return found
+
     def rows(source: tuple[str, str], kind: str) -> Iterator[EvidenceRecord]:
         for batch in view.entity_batches(*source, kind, batch=limits.max_query_rows):
             yield from batch
@@ -857,6 +967,12 @@ def interactions(
             count, unlocated = take(rows(GRAPH_INPUT, kind), lambda record, kind=kind: graph(record, kind))
             read += count
             unlocated_gap(f"graph.{kind}", unlocated)
+        if unlocated_sources:
+            gaps.append(producer_gap(
+                GapCode.LOCATION_UNRESOLVED,
+                f"{unlocated_sources} data flows name an input whose place in the code was not found; "
+                "the input was not added",
+                unit_id=unit_id, scope_id="graph.flow_source"))
         for kind in ("flow_summary", "guard_fact", "guard", "sanitizer", "validator"):
             for record in rows(GRAPH_INPUT, kind):
                 read += 1
@@ -879,15 +995,26 @@ def interactions(
         for name in callee_list:
             interaction = rules.interaction_for_callee(name)
             assert interaction is not None
-            page = view.search_calls(name, languages=rules.languages_for_callee(name), limit=limits.max_query_rows)
-            if page.truncated:
-                gaps.append(views.truncated_gap(f"syntax.call.{name}", limits.max_query_rows, unit_id=unit_id))
-            count, missing = take(page.records,
-                                  lambda record, name=name, interaction=Interaction(interaction):
-                                  syntax(record, name, interaction))
-            read += count
-            unlocated += missing
+            languages = rules.languages_for_callee(name)
+            is_socket = name in SOCKET_CALL_ARGUMENTS and set(languages) <= set(_C_FAMILY)
+            for written in (name, f"::{name}") if is_socket else (name,):
+                page = view.search_calls(written, languages=languages, limit=limits.max_query_rows)
+                if page.truncated:
+                    gaps.append(views.truncated_gap(f"syntax.call.{written}", limits.max_query_rows, unit_id=unit_id))
+                records = socket_calls(name, page.records) if is_socket and page.records else page.records
+                read += len(page.records) - len(records)
+                count, missing = take(records,
+                                      lambda record, name=name, interaction=Interaction(interaction):
+                                      syntax(record, name, interaction))
+                read += count
+                unlocated += missing
         unlocated_gap("syntax.call", unlocated)
+        if unproven_sockets:
+            gaps.append(producer_gap(
+                GapCode.PRODUCER_REPORTED_GAP,
+                f"{unproven_sockets} calls share a name with a socket function but are not written like one; "
+                "they were not counted as network use",
+                unit_id=unit_id, scope_id="syntax.socket_call"))
     close_input(opened.row, read, eligible)
 
     opened = views.open_input(view, *SIGNAL_INPUT, unit_id=unit_id)
@@ -897,9 +1024,15 @@ def interactions(
         read_any = True
         read, unlocated = take(
             rows(SIGNAL_INPUT, "review_signal"),
-            lambda record: _signal_candidate(record, rules, dispositions=dispositions),
+            review_signal,
         )
         unlocated_gap("signal.review_signal", unlocated)
+        if unproven_signals:
+            gaps.append(producer_gap(
+                GapCode.PRODUCER_REPORTED_GAP,
+                f"{unproven_signals} outbound-request signals rest only on the name of a socket function; "
+                "they were not counted as network use",
+                unit_id=unit_id, scope_id="signal.socket_call"))
     close_input(opened.row, read)
 
     opened = views.open_input(view, *CLANGD_SYMBOLS_INPUT, unit_id=unit_id)
@@ -949,6 +1082,41 @@ def interactions(
             unlocated_gap(f"binary.{bin_kind}", unlocated)
     close_input(opened.row, read)
 
+    opened = views.open_input(view, *DECLARED_ENTRY_INPUT, unit_id=unit_id)
+    gaps.extend(opened.gaps)
+    read = 0
+    if opened.readable:
+        read_any = True
+        definitions: dict[tuple[str, int], tuple[EvidenceRecord, list[Mapping[str, Any]]]] = {}
+        for kind in ("entry_point", "symbol"):  # one function can have several nodes
+            for batch in view.entity_batches(*DECLARED_ENTRY_INPUT, kind, batch=limits.max_query_rows,
+                                             containing=_DECLARED_ENTRIES):
+                for record in batch:
+                    listed = _declared_entries(record)
+                    if listed:
+                        read += 1
+                        key = (listed[0]["path"], listed[0]["line"])
+                        if key not in definitions or (definitions[key][0].span is None and record.span is not None):
+                            definitions[key] = record, listed
+        declared = [found for record, listed in definitions.values() if record.span is not None
+                    for found in _declared_candidates(record, listed, rules)]
+        candidates.extend(declared)
+        unlocated_gap("graph.declared_entry", sum(record.span is None for record, _ in definitions.values()))
+        possible = sum(found.reference.rule == _DECLARED_POSSIBLE for found in declared)
+        if possible:
+            gaps.append(producer_gap(
+                GapCode.PRODUCER_REPORTED_GAP,
+                f"{possible} input functions named by the operator are marked as possible only; "
+                "it is not certain that outside data arrives there",
+                unit_id=unit_id, scope_id="graph.declared_entry.possible"))
+    ledger.append(views.with_count(opened.row, read))
+    if opened.readable and not read:
+        gaps.append(producer_gap(
+            GapCode.EMPTY_RESULT,
+            "no function in the code graph is named by the operator as receiving outside data; "
+            "handlers called only from a framework or generated code can be missing",
+            unit_id=unit_id, scope_id="graph.declared_entry"))
+
     candidates = _join_same_call(candidates)
     for candidate in candidates:
         if candidate.interaction is Interaction.AUTH_VERIFY:
@@ -983,7 +1151,7 @@ def interactions(
             mitigation_facts.append(Fact(
                 FactKind.MITIGATION_HINT, [BOUNDS_RULE, path.entity_id, guard_id],
                 "Destination upper bound on one received-data path", Basis.VERIFIED_SEMANTIC,
-                (candidate.reference, guard), {
+                (cite(path, Basis.VERIFIED_SEMANTIC, BOUNDS_RULE), guard), {
                     "source": "code_analysis", "mitigation_kind": BOUNDS_RULE,
                     "control_id": "V1.4.1", "failure_mode": "FM-BUFFER-WRITE",
                     "operation_ref": candidate.reference.ref, "path": candidate.path,
