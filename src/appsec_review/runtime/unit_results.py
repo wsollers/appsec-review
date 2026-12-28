@@ -48,7 +48,9 @@ def unit_result_reference(run_root: Path, result_path: Path, output: dict[str, A
     """What the attempt result keeps of ``output``, which the caller has read from ``result_path``.
 
     ``references`` lists the run's files that the rows name, so that the accepted handoff still binds
-    every one of them.
+    every one of them. As for inline rows, that list holds only files that exist, with the first digest
+    given for each: a row that names a missing file, or gives another digest, stays in the unit's file,
+    where the acceptance audits check every row.
     """
     root = Path(run_root).resolve()
     kept: dict[str, Any] = {}

@@ -92,6 +92,8 @@ top-level counts, `unit_result` (`appsec-review/unit-result-reference/1`: `path`
 [`runtime/unit_results.py`](../../src/appsec_review/runtime/unit_results.py) writes and resolves these:
 a reader that needs the rows calls `unit_output`, which checks the digest and also accepts an older
 attempt with the rows inline. Building the accepted handoff refuses a missing or changed unit file.
+The acceptance audits check the path-and-hash references in those rows too, and report a missing or
+changed unit file.
 
 Consumers read upstream outputs exclusively through [`JobContext`](../../src/appsec_review/runtime/job.py)
 helpers (`inputs`, `require_inputs`, `read_json_inputs`, `read_first_json`, `iter_jsonl_inputs`,
