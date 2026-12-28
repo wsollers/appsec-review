@@ -381,7 +381,7 @@ no list has, the lists aren't the whole build and count as "no compile list" in 
 
 **What a compile error can hide** (`damage.py`). An error costs the expression or declaration that has it, and every expression that uses
 the damaged type or variable. The compiler gives no message for such a use, which can be in any file, but the database has an
-error expression there. `gaps.damage` lists all these places, each with the function, class or declaration around it. A function gets
+error expression there, or an expression whose type is made from the error. `gaps.damage` lists all these places, each with the function, class or declaration around it. A function gets
 `callers_not_recorded` if that code can call it:
 
 - its name is in that code, in a macro that the code uses (with every definition of the macro), or in a template with a
@@ -393,7 +393,8 @@ Everything else in the file is as in a file without errors. Some errors can chan
 of the file counts, and the file gets a row of its own, so everything in it is kept (`files_with_errors_that_count_whole`):
 
 - syntax errors, errors of the preprocessor, and a failed `static_assert`
-- an error without a place, 1,000 or more errors in one compilation (CodeQL stops there), or a compilation that ended early
+- an error without a place (not one that is only an argument of a class template without any code, like the
+  `Checked<sizeof(Failed<false>)>` of many assertion macros: there the declarations with that type are the places), 1,000 or more errors in one compilation (CodeQL stops there), or a compilation that ended early
 - a place whose code is not clear: brackets that don't match, `#include` in the middle, coroutines, or a file whose text isn't known
 
 `places_of_errors`, `names_at_places_of_errors`, `functions_named_at_places_of_errors` and `functions_called_there_without_name` in the

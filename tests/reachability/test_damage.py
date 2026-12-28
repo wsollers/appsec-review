@@ -106,6 +106,12 @@ def test_a_file_without_a_text_could_define_any_macro():
     assert "gone.h" in found.wide[FILE]
 
 
+def test_a_template_in_a_file_without_a_text_counts_the_places_whole():
+    found = damage("void f() { gone(1); }\n", ("expression", "function", 1, 1), files={"gone.h": ""},
+                   templates=[("gone", ["gone"], ("gone.h", 1, 1))], texts=lambda path: [b"void f() { gone(1); }\n"] if path == FILE else [])
+    assert "gone.h" in found.wide[FILE] and "gone" in found.words
+
+
 def test_code_calls_operators_and_special_members_without_a_name():
     functions = table("class_name,function_key,token", ("Box", "ctor", ""), ("Box", "plus", "+"), ("Box", "minus", "-"), ("Part", "part", ""),
                       ("Far", "far", ""), ("", "global_equal", "=="), ("", "global_new", "new"))

@@ -127,6 +127,8 @@ query predicate gaps(string kind, string path, int line, string detail) {
 query predicate files(string path, string compiled, string in_source) {
   exists(File f |
     path = Program::path(f) and
+    // The program that the linker made is no source file.
+    not f = any(LinkTarget t).getBinary() and
     (if exists(Compilation c | c.getAFileCompiled() = f) then compiled = "true" else compiled = "false") and
     (if Program::inSource(f) then in_source = "true" else in_source = "false")
   )

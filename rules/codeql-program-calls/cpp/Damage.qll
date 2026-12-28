@@ -31,7 +31,41 @@ module Damage {
     erroneous(t.(RoutineType).getReturnType()) or
     erroneous(t.(RoutineType).getAParameterType()) or
     erroneous(t.(PointerToMemberType).getBaseType()) or
-    erroneous(t.(Class).getATemplateArgument())
+    erroneous(t.(Class).getATemplateArgument()) or
+    t.(Class).getATemplateArgument() instanceof ErrorExpr
+  }
+
+  private string templateName(Class c) { result = Program::className(c).regexpReplaceAll("<.*", "") }
+
+  /** A template that no file defines is empty too: its instances have no code. */
+  private predicate empty(Class c) {
+    not exists(c.getABaseClass()) and
+    not exists(Declaration member | member = c.getAMember() | not member.(Function).isCompilerGenerated())
+  }
+
+  /**
+   * `Checked<sizeof(Failed<false>)>` with `template <int> struct Checked {};`: the error only makes a type, and no other
+   * type in its place would have any code. Where a declaration has the type, that is a place of its own.
+   */
+  private predicate argumentOfEmptyClass(ErrorExpr e) {
+    not exists(e.getParent()) and
+    not exists(e.getEnclosingFunction()) and
+    not function_template_argument_value(_, _, e) and
+    not variable_template_argument_value(_, _, e) and
+    not alias_template_argument_value(_, _, e) and
+    not template_template_argument_value(_, _, e) and
+    not concept_template_argument_value(_, _, e) and
+    not fun_decl_noexcept(_, e) and
+    not explicit_specifier_exprs(_, e) and
+    not decltypes(_, e, _, _, _) and
+    not attribute_arg_constant(_, e) and
+    not attribute_arg_expr(_, e) and
+    exists(Class c | c.getATemplateArgument() = e) and
+    forall(Class c, Class any_instance |
+      c.getATemplateArgument() = e and templateName(any_instance) = templateName(c)
+    |
+      empty(any_instance)
+    )
   }
 
   /** The database gives this argument of every call of an allocator as an error. */
@@ -131,6 +165,8 @@ module Damage {
     exists(Declaration of | of = d.getDeclaration() |
       result = regionOfFunction(of.(LocalScopeVariable).getFunction())
       or
+      result = regionOfFunction(of.(UserType).getEnclosingFunction())
+      or
       result = regionOfClass(of.(Field).getDeclaringType())
       or
       result = regionOfClass(of.(MemberFunction).getDeclaringType())
@@ -138,6 +174,7 @@ module Damage {
       result = TFunction(of)
       or
       not of instanceof LocalScopeVariable and
+      not exists(of.(UserType).getEnclosingFunction()) and
       not of.isMember() and
       not exists(TFunction(of)) and
       result = TItem(d.getLocation())
@@ -151,8 +188,16 @@ module Damage {
     )
   }
 
-  private predicate faultyExpression(ErrorExpr e) {
-    not allocatorArgument(e) and
+  private predicate faultyExpression(Expr e) {
+    (
+      e instanceof ErrorExpr and
+      not allocatorArgument(e) and
+      not argumentOfEmptyClass(e)
+      or
+      // With the wrong type, a call around it can go to another overload.
+      not e instanceof ErrorExpr and
+      erroneous(e.getType())
+    ) and
     // A template without an instance never runs.
     not e.isFromUninstantiatedTemplate(_)
   }
@@ -233,7 +278,7 @@ module Damage {
         lost_last = lost_first
       )
       or
-      exists(ErrorExpr e | faultyExpression(e) and kind = "expression" and region = regionOfExpression(e) |
+      exists(Expr e | faultyExpression(e) and kind = "expression" and region = regionOfExpression(e) |
         lost_first = near(e).getStartLine() and lost_last = near(e).getEndLine()
         or
         not exists(near(e)) and region.lines(_, lost_first, _, lost_last)
@@ -261,7 +306,7 @@ module Damage {
         line = d.getLocation().getStartLine()
       )
       or
-      exists(ErrorExpr e | faultyExpression(e) and not exists(regionOfExpression(e)) and kind = "expression" |
+      exists(Expr e | faultyExpression(e) and not exists(regionOfExpression(e)) and kind = "expression" |
         file = near(e).getFile() and line = near(e).getStartLine()
         or
         not exists(near(e)) and

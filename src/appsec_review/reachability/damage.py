@@ -287,7 +287,9 @@ class _Assessment:
             if lines not in read:
                 read.add(lines)
                 path, first, last = lines
-                self._read(b"\n".join(self.text(path)[0][first - 1:last]), True, origin)
+                # A file without a text makes every place with an error wide, see `_macros`.
+                for text in self.source.texts(path):
+                    self._read(b"\n".join(without_comments(text)[0].split(b"\n")[first - 1:last]), True, origin)
 
         def add_class(name: str, origin: Place) -> None:
             found = [name] if name not in classes else []

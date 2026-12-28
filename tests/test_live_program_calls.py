@@ -468,10 +468,12 @@ def test_live_every_call_has_its_function_and_no_other(tmp_path: Path) -> None:
 DAMAGED = {
     "table.h": """\
 enum class Kind { ONE, TWO, COUNT };
-int kept(); int in_other_function(); int outside_region(); int in_case(); int in_default(); int after_case(); int after_check();
+int kept(); int in_other_function(); int outside_region(); int in_case(); int in_default(); int after_check(); int after_type();
 int lost_argument(int); int lost_receiver(); int in_macro(int); int made();
 template <bool> struct FAILED; template <> struct FAILED<true> {};
 #define CHECK(e) typedef char check_[sizeof(FAILED<(bool)(e)>)]
+template <int> struct Checked {};
+#define CHECK_TYPE(e) typedef Checked<sizeof(FAILED<(bool)(e)>)> checked_
 #define COUNTED(x) in_macro(x)
 struct Made { Made(); ~Made(); };
 struct Table { int sizes[Kind::COUNT] = {}; int other; };
@@ -484,7 +486,8 @@ template <class T> int wrap(T value) { return lost_receiver(); }
 void use_template(Table& table) { wrap(table.sizes); }
 int named() { return sizeof(&outside_region); }
 Table& find();
-int main() { return use(find()) + use_macro(find()); }
+#include <sys/socket.h>
+int main() { char text[4]; return recv(3, text, 4, 0) + use(find()) + use_macro(find()); }
 """,
     "cases.cpp": """\
 #include "table.h"
@@ -504,6 +507,7 @@ int check() {
   Made made;
   return after_check();
 }
+int check_type() { CHECK_TYPE(number() == 3); return after_type(); }
 """,
     "bodies.cpp": """\
 #include "table.h"
@@ -513,6 +517,7 @@ int outside_region() { return 3; }
 int in_case() { return 4; }
 int in_default() { return 5; }
 int after_check() { return 6; }
+int after_type() { return 11; }
 int lost_argument(int) { return 7; }
 int lost_receiver() { return 8; }
 int in_macro(int) { return 9; }
@@ -533,15 +538,16 @@ def test_live_only_what_an_error_can_hide_stays_unknown(tmp_path: Path) -> None:
     called = {name[row["callee_key"]] for row in results.rows("calls") if not row["path"].startswith("/")}
     # The whole expression around a use of the member is lost, in a file without a message about it. After a bad label, no
     # call is.
-    assert {"kept", "in_case", "in_default", "after_check"} <= called
+    assert {"kept", "in_case", "in_default", "after_check", "after_type"} <= called
     assert not {"lost_argument", "in_macro"} & called, "the database now has these calls, so this shows nothing"
     damage = {(row["path"], row["region"], row["first"]) for row in results.rows("gaps", "damage")}
-    assert {("table.h", "class", "8"), ("use.cpp", "function", "2"), ("use.cpp", "function", "3"), ("use.cpp", "function", "5"),
-            ("cases.cpp", "function", "2"), ("check.cpp", "function", "3")} <= damage
+    assert {("table.h", "class", "10"), ("use.cpp", "function", "2"), ("use.cpp", "function", "3"), ("use.cpp", "function", "5"),
+            ("cases.cpp", "function", "2"), ("check.cpp", "function", "3"),
+            ("check.cpp", "function", "8")} <= damage
     export, store, answers = tmp_path / "export", tmp_path / "store", tmp_path / "answers"
     (tmp_path / "files.txt").write_text("".join(f"{path}\n" for path in DAMAGED if path.endswith(".cpp")))
     manifest = build_export(results.folder / "results", export, database_sha256="d" * 64, source_root=results.folder / "source",
-                            compile_lists=[tmp_path / "files.txt"])
+                            compile_lists=[tmp_path / "files.txt"], source_archive=results.folder / "db" / "src.zip")
     assert manifest["complete"] and manifest["source_files"]["files_with_errors_that_count_whole"] == 0
     load_export(export, store, build="live")
     lines = {line.split("(")[0].split()[-1]: number for number, line in enumerate(DAMAGED["bodies.cpp"].splitlines(), 1) if "{" in line}
@@ -549,7 +555,8 @@ def test_live_only_what_an_error_can_hide_stays_unknown(tmp_path: Path) -> None:
     states = {row["item"]: row["result"] for row in map(json.loads, answers.read_text().splitlines())}
     assert states == {
         "kept": "reachable", "lost_argument": "unknown", "in_macro": "unknown", "lost_receiver": "unknown",
-        "in_case": "unknown", "in_default": "unknown", "after_check": "unknown", "Made::Made": "unknown", "Made::~Made": "unknown",
+        "in_case": "unknown", "in_default": "unknown", "after_check": "unknown", "after_type": "unknown",
+        "Made::Made": "unknown", "Made::~Made": "unknown",
         # Their names are in the files with errors, but not in the code that an error can have changed.
         "in_other_function": "not_reachable", "outside_region": "not_reachable", "unused": "not_reachable"}
 
@@ -569,7 +576,7 @@ def test_live_a_failed_assertion_can_hide_a_call_that_runs(tmp_path: Path) -> No
     export, store, answers = tmp_path / "export", tmp_path / "store", tmp_path / "answers"
     (tmp_path / "files.txt").write_text("".join(f"{path}\n" for path in MISJUDGED))
     manifest = build_export(results.folder / "results", export, database_sha256="d" * 64, source_root=results.folder / "source",
-                            compile_lists=[tmp_path / "files.txt"])
+                            compile_lists=[tmp_path / "files.txt"], source_archive=results.folder / "db" / "src.zip")
     assert manifest["complete"]
     load_export(export, store, build="live")
     query([store], [{"item": name, "path": "other.cpp", "line": line} for line, name in enumerate(("runs", "stays_out", "unused"), 1)],
