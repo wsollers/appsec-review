@@ -655,6 +655,13 @@ in `governing-rules.md`, and the role text repeats none of it.
   of the job's release pattern in `release-dependencies.json` and their hashes are in the result,
   so a changed template or catalog invalidates reuse through the operator-declared release, as
   for other jobs.
+- Accepted results of other jobs can be hundreds of megabytes, almost all of it unit results this
+  job never reads. `load.accepted_inputs` parses each one once and saves an outline (the handoff
+  without the unit results, with its digest) in the attempt's own
+  `metadata/handoff-outlines.json`. Later steps run in new processes and read that. Before an
+  outline is used, the result file it came from is hashed again; if the file changed, the full
+  result is read and checked as before. If the saved outlines themselves were changed, the step
+  fails. An attempt without the file reads the full results.
 - The model step stores one receipt per partition at a run-level path
   (`data/threat-model/receipts/<key>.json`), keyed by the SHA-256 of the partition's canonical
   request, the pattern the OWASP workbench uses for its receipts. A later attempt with an

@@ -928,6 +928,31 @@ def test_sixteen_units_execute_end_to_end_via_unit_executor_with_restored_shard(
     assert ("history", "git-history") in shard_names
 
 
+def test_audit_and_coverage_are_byte_identical_from_outlines_and_full_handoffs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import appsec_review.jobs.job_review_data_indexing.job as job_mod
+
+    ctx, provider_tuple, fts_exec = _seed_unit_run(tmp_path, include_dropped_shard=True)
+    job = build_job(providers=lambda: provider_tuple, executor_factory=lambda _unit: fts_exec)
+    outputs = job.handler(ctx)["outputs"]
+    names = ("audit.inventory", "matrix.coverage")
+    published = {name: ctx.run_root / outputs[name]["artifact"]["path"] for name in names}
+    from_outlines = {name: path.read_bytes() for name, path in published.items()}
+
+    outputs["load.accepted_inputs"] = {
+        key: value for key, value in outputs["load.accepted_inputs"].items() if key != "handoff_outlines"}
+    monkeypatch.setattr(job_mod, "accepted_handoff_outline", job_mod.accepted_handoff)
+    handlers = {unit.unit_id: unit.handler for unit in job.units}
+    for name in names:
+        published[name].unlink()
+        step, task = name.split(".")
+        root = ctx.attempt_root / "again" / step
+        root.mkdir(parents=True)
+        handlers[name](UnitContext(ctx, name, step, task, root, outputs))
+        assert published[name].read_bytes() == from_outlines[name]
+
+
 def test_load_builds_a_reported_handoff_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import appsec_review.jobs.job_review_data_indexing.job as job_mod
 

@@ -51,6 +51,13 @@ All bounds are in `[jobs.job_review_data_indexing.settings]` in `appsec-review.t
 
 ### Coverage and bounded projections
 
+`load.accepted_inputs` also saves an outline of every accepted result it read (the handoff without
+its unit results, with its digest) in the attempt's `metadata/handoff-outlines.json`.
+`audit.inventory` and `matrix.coverage` read the outlines instead of parsing every result again.
+The result file is still hashed before its outline is used, and a changed file means a full read.
+Without the outlines, for example after a restart from an older checkpoint, both steps read the
+full results. What they publish is the same either way.
+
 The CodeQL language and build-unit lanes reduce the accepted **scope coverage rows**, not shard
 presence or observation counts. All-unavailable scopes stay unavailable; mixed, missing or
 incomplete coverage stays partial, with scoped reasons. An empty observation shard with complete

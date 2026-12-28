@@ -56,7 +56,7 @@ from typing import Any, Iterable, Iterator, Mapping
 
 from appsec_review.indexing.inventory import compile_glob
 from appsec_review.indexing.matrix import canonical_language
-from appsec_review.indexing.store import accepted_handoff, handoff_manifests, open_shard
+from appsec_review.indexing.store import accepted_handoff_outline, handoff_manifests, open_shard
 from appsec_review.jobs.artifacts import ARTIFACTS_BY_JOB, OWASP_DOCUMENTS
 from appsec_review.runtime.artifacts import Artifact, completed_instances, sanitize_instance_slug
 from appsec_review.runtime.selection import resolved_job_is_enabled
@@ -389,7 +389,7 @@ class IndexEvidenceView:
             return self._producers[producer]
         found: _Producer | None = None
         accepted = None if self._pins is not None and producer not in self._pins \
-            else accepted_handoff(self.run_root, producer)
+            else accepted_handoff_outline(self.run_root, producer)
         if accepted is not None:
             if self._pins is not None and accepted.sha256 != self._pins[producer]:
                 raise UpstreamIntegrityError(

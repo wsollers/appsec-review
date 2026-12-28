@@ -21,6 +21,11 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
 from appsec_review.config.loader import ThreatModelSettings, parse_threat_model_settings
+from appsec_review.indexing.store import (
+    accepted_handoff_outline,
+    admit_handoff_outlines,
+    save_handoff_outlines,
+)
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.artifacts import (
     ALTERNATE_CPG_INDEX,
@@ -346,6 +351,8 @@ def _augment_owasp_gap_assumptions(result: LaneResult, limits: Limits, *, unit_i
 
 
 def _view(unit: UnitContext) -> IndexEvidenceView:
+    if unit.unit_id != LOAD:
+        admit_handoff_outlines(unit.job.run_root, unit.outputs.get(LOAD, {}).get("handoff_outlines"))
     pins = getattr(unit.job, "upstream_handoffs", None)
     if pins is not None and not pins:
         attempt_root = getattr(unit.job, "attempt_root", None)
@@ -600,7 +607,10 @@ def build_job() -> Job:
             gaps.append(producer_gap(GapCode.INPUT_UNAVAILABLE, DEPLOYMENT_GAP, unit_id=unit.unit_id,
                                      scope_id=DEPLOYMENT_INPUT[0]))
         artifact = _write(unit, "work/inputs.json", canonical({"origin": origin, "ledger": rows}))
+        for producer in sorted({producer for producer, _kind in DECLARED_INPUTS}):
+            accepted_handoff_outline(unit.job.run_root, producer)
         return _result(artifact, gaps, reference_data=dict(reference.sha256s),
+                       handoff_outlines=save_handoff_outlines(unit.job.run_root, unit.job.attempt_root),
                        counts={"declared_inputs": len(DECLARED_INPUTS) + 1, "ledger_rows": len(rows)})
 
     def facts(unit: UnitContext, name: str, run: Any) -> Mapping[str, Any]:
