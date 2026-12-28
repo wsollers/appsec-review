@@ -22,6 +22,7 @@ from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_families import collect_leads
 from appsec_review.review.models import CellStatus, IntegrityError, Lane
 from appsec_review.review.package_view import UNIT_CONTEXT_FILE, ViewLimits, build_view
+from appsec_review.review import packages
 from appsec_review.review.packages import (
     UNIT_CONTEXT_SCHEMA, PackageSettings, assemble_packages, publish_packages, resolve_package_document,
     verify_package_manifest,
@@ -194,6 +195,36 @@ def test_verify_refuses_a_package_whose_unit_context_hash_does_not_match(assembl
     manifest["content_sha256"] = sha256_hex(manifest)
     manifest_path.write_bytes(canonical_json(manifest))
     with pytest.raises(IntegrityError, match="unlisted unit context|does not match the manifest"):
+        verify_package_manifest(manifest_path)
+
+
+def test_verify_reads_a_unit_context_once_and_still_holds_every_package_to_its_own_pin(
+        fixture, tmp_path: Path, monkeypatch) -> None:
+    scope = accept_manifest(fixture.run_root)
+    collection = _with_synthetic_leads(collect_leads(scope), fixture.ids["sast_critical"], 60)
+    assembly = assemble_packages(scope, PackageSettings(hunt_menu_partition_size=25), collection=collection)
+    manifest_path = publish_packages(assembly, tmp_path / "assembly")
+    assert len(_native_hunts(assembly)) == 3, "premise: several packages share one unit context"
+    read: list[str] = []
+    load = packages.load_unit_context
+    monkeypatch.setattr(packages, "load_unit_context",
+                        lambda directory, reference: read.append(reference["sha256"]) or load(directory, reference))
+    manifest = verify_package_manifest(manifest_path)
+    assert sorted(read) == sorted(item["sha256"] for item in manifest["unit_contexts"])
+
+    # A package rebuilt around another size of the same document has a valid identity, not a valid pin.
+    body = _native_hunts(assembly)[-1].document()
+    old = body.pop("package_id")
+    body["unit_context"]["size_bytes"] += 1
+    new = f"hunt-{sha256_hex(body)}"
+    content = canonical_json({**body, "package_id": new})
+    (manifest_path.parent / "packages" / f"{new}.json").write_bytes(content)
+    [entry] = [item for item in manifest["packages"] if item["package_id"] == old]
+    entry.update(package_id=new, sha256=hashlib.sha256(content).hexdigest(), bytes=len(content))
+    manifest.pop("content_sha256")
+    manifest["content_sha256"] = sha256_hex(manifest)
+    manifest_path.write_bytes(canonical_json(manifest))
+    with pytest.raises(IntegrityError, match="unit context does not match its reference"):
         verify_package_manifest(manifest_path)
 
 

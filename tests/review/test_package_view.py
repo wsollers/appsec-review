@@ -1,6 +1,7 @@
 """The model-facing package view (``package-view/6``) and package neighborhood (``package-neighborhood/3``)."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 
@@ -155,6 +156,32 @@ def test_context_is_trimmed_before_the_neighborhood_tags_first_and_the_package_r
     capped = [context_entry("asr:component:" + "1" * 64, "component"), context_entry("asr:tag_assignment:" + "2" * 64, "tag"),
               context_entry("asr:call_site:" + "3" * 64, "caller"), context_entry("asr:priority_item:" + "4" * 64, "priority")]
     assert [_Assembler.trim_context(capped) for _ in range(5)] == ["tag", "priority", "caller", "component", None]
+
+
+def test_trimming_several_rows_per_render_gives_the_package_that_a_render_per_row_gives(graph, monkeypatch) -> None:
+    from appsec_review.review import packages
+    from appsec_review.review.lead_families import collect_leads
+    fixture, _ids, assembly, _core = graph
+    [stored] = [item for item in assembly.packages if item.kind == "finding_lead" and fixture.ids["sast_critical"] in item.lead_ids]
+    scope = accept_manifest(fixture.run_root)
+    collection = collect_leads(scope)
+    lead = next(item for item in collection.leads if item.observation_id == fixture.ids["sast_critical"])
+    assembler = packages._Assembler(scope, PackageSettings(lead_cluster_lines=0), collection)
+    renders, build = [], assembler._build
+    monkeypatch.setattr(assembler, "_build", lambda *args, **kwargs: renders.append(1) or build(*args, **kwargs))
+
+    def built(limit: int) -> tuple[bytes, int]:
+        renders.clear()
+        assembler.settings = replace(assembler.settings, max_package_bytes=limit)
+        return assembler.finding_leads((lead,)).body, len(renders)
+
+    limits = range(len(stored.body) - 1, len(stored.body) // 3, -211)
+    several = [built(limit) for limit in limits]
+    monkeypatch.setattr(packages, "_dropped_bytes", lambda before, after: 1 << 40)
+    single = [built(limit) for limit in limits]
+    assert [body for body, _count in several] == [body for body, _count in single]
+    assert len({body for body, _count in single}) > 5
+    assert sum(count for _body, count in several) < sum(count for _body, count in single) / 2
 
 
 def test_every_stored_gap_is_accounted_inline_or_in_the_hash_referenced_file(graph) -> None:

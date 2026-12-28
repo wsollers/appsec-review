@@ -57,6 +57,7 @@ from contextlib import closing
 import copy
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields, replace
+from functools import cached_property, lru_cache
 import hashlib
 from itertools import zip_longest
 import json
@@ -429,7 +430,7 @@ class PackageSettings:
         return base
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class UnitContext:
     """A hunted unit's context published once (``package-unit-context/1``) and referenced by its partitions."""
 
@@ -437,9 +438,13 @@ class UnitContext:
     document: Mapping[str, Any]
     body: bytes
 
-    @property
+    @cached_property
     def sha256(self) -> str:
         return hashlib.sha256(self.body).hexdigest()
+
+    @cached_property
+    def entity_ids(self) -> frozenset[str]:
+        return frozenset(self.document["entity_ids"])
 
     @property
     def path(self) -> str:
@@ -644,6 +649,15 @@ def largest_part(body: bytes) -> tuple[str, int]:
         path += f"[{key}]" if isinstance(node, list) else f".{key}" if path else str(key)
         node, size = child, child_size
     return path, size
+
+
+def _dropped_bytes(before: Sequence[ContextEntry], after: Sequence[ContextEntry]) -> int:
+    """The most a package body can lose with the entries of ``before`` that ``after`` lacks: record and identity."""
+    if len(before) == len(after):
+        return 0
+    kept = {(item.role, item.id) for item in after}
+    return sum(len(canonical_json(item.record())) + len(canonical_json(item.id)) + 2
+               for item in before if (item.role, item.id) not in kept)
 
 
 def oversize_gap(producer: str, subject: str, body: bytes, limit: int) -> ScopeGap:
@@ -2831,7 +2845,8 @@ _DEBUG_AGGREGATE_TYPE_KINDS = frozenset({
 _DEBUG_PRIMITIVE_TYPE_KINDS = frozenset({"base_type", "pointer_type", "enumeration_type", "LF_ENUM"})
 
 
-def _debug_path_variants(raw_path: str | None, vendored_globs: Sequence[str] = ()) -> tuple[str, ...]:
+@lru_cache(maxsize=None)
+def _debug_path_variants(raw_path: str | None, vendored_globs: tuple[str, ...] = ()) -> tuple[str, ...]:
     if not isinstance(raw_path, str):
         return ()
     cleaned = raw_path.strip().replace("\\", "/").lstrip("/")
@@ -3834,8 +3849,7 @@ class _Assembler:
                            *(item["source_identity"] for item in underlying),
                            *debug_entity_ids})
         if unit_context is not None:
-            unit_entities = set(unit_context.document["entity_ids"])
-            entities = [item for item in entities if item not in unit_entities]
+            entities = [item for item in entities if item not in unit_context.entity_ids]
         if scanner_blind:
             entities = [item for item in entities if not item.startswith("asr:tool_observation:")]
         shard_hashes = sorted({*(item[0].shard_sha256 for item in leads),
@@ -4098,6 +4112,40 @@ class _Assembler:
         has_control = any(member.control_assessment is not None for member in leads) or any(
             item.control_assessment is not None for item in capped
         )
+
+        section_bytes: dict[str, int] = {}
+
+        def trim_rows(excess: int) -> bool:
+            """Trim rows until they could account for ``excess`` bytes, so that the body is not rendered in vain after
+            each of them; False when no row was left. No row is trimmed that a look at the body would have kept."""
+            trimmed = False
+            while excess > 0:
+                entries = list(capped)
+                role = self.trim_context(capped)
+                if role is not None:
+                    trimmed_context[role] += 1
+                    excess -= _dropped_bytes(entries, capped)
+                else:
+                    entries = list(nb_entries)
+                    if not section_bytes:
+                        section_bytes.update((name, len(canonical_json(neighborhood[name])))
+                                             for name in self.NEIGHBORHOOD_TRIM_ORDER)
+                    section = self.trim_neighborhood(neighborhood, nb_entries, floor)
+                    if section is None:
+                        section = self.trim_neighborhood(neighborhood, nb_entries)
+                        if section is None:
+                            return trimmed
+                        breached[section] += 1
+                    trimmed_rows[section] += 1
+                    left = len(canonical_json(neighborhood[section]))
+                    excess -= section_bytes[section] - left + _dropped_bytes(entries, nb_entries)
+                    section_bytes[section] = left
+                trimmed = True
+                # The retrieval identities a control assessment or a slice function brings along go with it.
+                if has_control or (role is None and section == "slice"):
+                    break
+            return trimmed
+
         while True:
             merged = {(item.role, item.id): item for item in (*capped, *nb_entries)}
             visible = [*compact_coverage_gaps(
@@ -4139,27 +4187,15 @@ class _Assembler:
             if has_control and control_tier < MAX_CONTROL_ASSESSMENT_TIER:
                 control_tier += 1
                 continue
-            role = self.trim_context(capped)
-            if role is not None:
-                trimmed_context[role] += 1
+            if trim_rows(len(body) - self.settings.max_package_bytes):
                 continue
-            section = self.trim_neighborhood(neighborhood, nb_entries, floor)
-            if section is None:
-                section = self.trim_neighborhood(neighborhood, nb_entries)
-                if section is None:
-                    if has_control and control_tier < MAX_CONTROL_ASSESSMENT_TIER:
-                        control_tier += 1
-                        continue
-                    if gap_tier < MAX_COVERAGE_GAPS_TIER:
-                        gap_tier += 1
-                        continue
-                    if len(leads) > 1:
-                        raise IntegrityError(f"finding-lead package for {partition_key} exceeds max_package_bytes; "
-                                             "its leads need packages of their own")
-                    oversize = [oversize_gap("package_size", partition_key, body, self.settings.max_package_bytes)]
-                    continue
-                breached[section] += 1
-            trimmed_rows[section] += 1
+            if gap_tier < MAX_COVERAGE_GAPS_TIER:
+                gap_tier += 1
+                continue
+            if len(leads) > 1:
+                raise IntegrityError(f"finding-lead package for {partition_key} exceeds max_package_bytes; "
+                                     "its leads need packages of their own")
+            oversize = [oversize_gap("package_size", partition_key, body, self.settings.max_package_bytes)]
         self.extra_gaps.extend((*(gap for gap in gaps if gap.state == "truncated"), *oversize))
         return Package(package_id, "finding_lead", "lead", lead.family, partition_key, tuple(sorted(members)),
                        None, body)
@@ -5332,7 +5368,12 @@ def verify_package_manifest(manifest_path: Path, *, run_root: Path | None = None
     validate_schema(MANIFEST_SCHEMA_FILE, document, "package manifest")
     verify_behavior_model(document, run_root)
     assembly_dir = manifest_path.parent
-    unit_contexts: dict[str, Mapping[str, Any]] = {}
+    packages: dict[str | None, list[Mapping[str, Any]]] = defaultdict(list)
+    for entry in document["packages"]:
+        packages[entry["unit_context_sha256"]].append(entry)
+    for entry in packages.pop(None, ()):
+        _verify_package(assembly_dir, entry)
+    # One unit context at a time with the packages that pin it: each is read once, and they are never all in memory.
     for entry in document["unit_contexts"]:
         reference = {"schema": entry["schema"], "path": entry["path"], "sha256": entry["sha256"],
                      "size_bytes": entry["bytes"]}
@@ -5341,26 +5382,32 @@ def verify_package_manifest(manifest_path: Path, *, run_root: Path | None = None
         unit_document = load_unit_context(assembly_dir, reference)
         if unit_document["unit_key"] != entry["unit_key"]:
             raise IntegrityError(f"unit context does not match the manifest: {entry['unit_key']}")
-        unit_contexts[entry["sha256"]] = unit_document
-    for entry in document["packages"]:
-        path = assembly_dir / "packages" / f"{entry['package_id']}.json"
-        if not path.is_file() or file_sha256(path) != entry["sha256"]:
-            raise IntegrityError(f"package bytes do not match the manifest: {entry['package_id']}")
-        body = json.loads(path.read_text(encoding="utf-8"))
-        package_id = body.pop("package_id")
-        if package_id != entry["package_id"] or package_id != f"{body['kind']}-{sha256_hex(body)}":
-            raise IntegrityError(f"package identity does not match its body: {entry['package_id']}")
-        reference = body.get("unit_context")
-        if (reference is None) != (entry["unit_context_sha256"] is None) or (
-                reference is not None and reference["sha256"] != entry["unit_context_sha256"]):
-            raise IntegrityError(f"package unit context reference does not match the manifest: {entry['package_id']}")
-        if reference is not None:
-            if reference["sha256"] not in unit_contexts:
-                raise IntegrityError(f"package references an unlisted unit context: {entry['package_id']}")
-            # The package's own pin: the referenced bytes must hash to the reference and merge cleanly.
-            load_unit_context(assembly_dir, reference)
-            merge_unit_context({**body, "package_id": package_id}, unit_contexts[reference["sha256"]])
+        for package in packages.pop(entry["sha256"], ()):
+            _verify_package(assembly_dir, package, reference, unit_document)
+    for unlisted in packages.values():
+        raise IntegrityError(f"package references an unlisted unit context: {unlisted[0]['package_id']}")
     return document
+
+
+def _verify_package(assembly_dir: Path, entry: Mapping[str, Any], unit_reference: Mapping[str, Any] | None = None,
+                    unit_document: Mapping[str, Any] | None = None) -> None:
+    """One package against its manifest entry and against the verified unit context that the entry names."""
+    path = assembly_dir / "packages" / f"{entry['package_id']}.json"
+    if not path.is_file() or file_sha256(path) != entry["sha256"]:
+        raise IntegrityError(f"package bytes do not match the manifest: {entry['package_id']}")
+    body = json.loads(path.read_text(encoding="utf-8"))
+    package_id = body.pop("package_id")
+    if package_id != entry["package_id"] or package_id != f"{body['kind']}-{sha256_hex(body)}":
+        raise IntegrityError(f"package identity does not match its body: {entry['package_id']}")
+    reference = body.get("unit_context")
+    if (reference is None) != (entry["unit_context_sha256"] is None) or (
+            reference is not None and reference["sha256"] != entry["unit_context_sha256"]):
+        raise IntegrityError(f"package unit context reference does not match the manifest: {entry['package_id']}")
+    if reference is not None and unit_reference is not None and unit_document is not None:
+        # The package's own pin: the bytes verified by the caller, by the same path, hash and size, and they merge cleanly.
+        if any(reference.get(key) != value for key, value in unit_reference.items()):
+            raise IntegrityError(f"package unit context does not match its reference: {entry['package_id']}")
+        merge_unit_context({**body, "package_id": package_id}, unit_document)
 
 
 def verify_behavior_model(document: Mapping[str, Any], run_root: Path | None) -> None:
