@@ -104,8 +104,8 @@ UNSETTLED = "unsettled"  # the records of the builds that read the file do not s
 NOT_COMPILED = "not_compiled"  # every captured build left the lines out
 WITHOUT_OWNER = frozenset({UNDECIDED, UNSETTLED, NOT_COMPILED})
 _WHY_UNPLACED = (
-    (NOT_COMPILED, "For {count} of them no captured build compiled the places they cite."),
-    (UNSETTLED, "For {count} of them the builds' records do not say which program has the places they cite."),
+    (NOT_COMPILED, "For {count} of them no captured build compiled their places."),
+    (UNSETTLED, "For {count} of them the builds' records do not say which program has their places."),
 )
 
 LOGGED_IN_USER = "logged_in_user"
@@ -1494,16 +1494,12 @@ def _resolve_holder_elements(
     comps = frozenset(_fact_components(group))
     paths = {
         path for fact in group
-        for path in (fact.attributes.get("path"), *(_evidence_path(ev) for ev in fact.evidence))
+        for path in (fact.attributes.get("path"), *fact.attributes.get("uncited_paths", ()),
+                     *(_evidence_path(ev) for ev in fact.evidence))
         if isinstance(path, str) and path.strip()
     }
     presence = [item for fact in group for item in fact.attributes.get("build_presence", ())]
     keys, reason = owners.holding(paths, comps, presence)
-    if any(fact.attributes.get("more_places") for fact in group):
-        # A build without any of the cited places may have one of those the evidence limit left out.
-        without = {scope for item in presence for scope in item["excluded"]}
-        if without.difference(*(item["contained"] for item in presence)):
-            reason = UNSETTLED
     if keys:
         return tuple(sorted(process_ids[key] for key in keys if key in process_ids)), reason
     in_component = [elem for elem in possible.values() if comps & frozenset(elem.component_ids)]
@@ -1525,7 +1521,7 @@ def _merged_assets(assets: Iterable[Asset], limit: int, files: dict[str, frozens
     """
     groups: dict[tuple[Any, ...], list[Asset]] = {}
     for asset in sorted(assets, key=lambda item: item.id):
-        apart = () if asset.held_by else tuple(sorted({str(_evidence_path(ref)) for ref in asset.evidence}))
+        apart = frozenset() if asset.held_by else files[asset.id]
         groups.setdefault((asset.name, asset.asset_kind, asset.held_by, apart), []).append(asset)
     merged: dict[str, Asset] = {}
     for same in groups.values():
@@ -1581,7 +1577,8 @@ def _build_assets(
         )
         basis = _basis_preserving_declared(group)
         aid = element_id("asset", {"hint": lead.native_identity})
-        files[aid] = evidence_files(ev for fact in group for ev in fact.evidence)
+        files[aid] = evidence_files(ev for fact in group for ev in fact.evidence).union(
+            path.replace("\\", "/") for fact in group for path in fact.attributes.get("uncited_paths", ()))
         reasons[aid] = reason
         candidates[aid] = Asset(
             aid, name, holders, basis,

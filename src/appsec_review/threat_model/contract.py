@@ -434,9 +434,9 @@ class Fact:
       (``contained``), does not have them (``excluded``) or may have them (``unknown``, scope id to
       reason). ``proven`` is the part of ``contained`` a CodeQL fact shows.
       ``proves`` (an ``AuthProof``) is present on an ``auth_verify`` that does not check who the user is.
-    - asset hint: ``build_presence`` is a tuple of the same records, one per distinct answer for the
-      cited places, each with its ``path``. ``more_places`` (present and ``True`` only then) says that
-      the asset was seen at more places than its evidence cites.
+    - asset hint: ``build_presence`` is a tuple of the same records, one per distinct answer for
+      every place the asset was seen at, cited or not, each with its ``path``. ``uncited_paths``
+      (tuple, present only then) are the files it was seen in that its evidence has no room to cite.
     """
     kind: FactKind
     native_identity: Any
