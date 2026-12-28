@@ -2163,7 +2163,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 if every and (focused is None or len(every.files) > len(focused.files)):
                     focused, reads = every, fit(every)
             for name, identity, spans in (focused.files.values() if focused else ()):
-                unread.expect(name, identity, spans)
+                if spans:
+                    unread.chosen(name, identity, spans)
             unread.note(focused.answers if focused else safe_responses, reads)
             left_out = 0
             owners = focused.owners if focused else range(len(reads.states))

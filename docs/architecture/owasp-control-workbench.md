@@ -334,8 +334,11 @@ same estimator and limit as the request check, for the assessor, the rescue mode
   ask again (next turn, or for a narrower range) or whether no further read is possible. Reads that were not
   returned do not count against the model's remaining queries.
 - Older evidence stays in the request, because later citations are checked against it.
-- What the model asked for and never saw is a limitation on each obligation of that request part, and the part
-  records the number as `unread_sources`.
+- What the model asked for and never saw for lack of room is a limitation on each obligation of that request part,
+  and the part records the number as `unread_sources`. A long file of which only chosen lines were given is named in
+  a separate limitation that says so; it does not count as unread, because room was not the reason.
+- One long file gives at most twice `max_source_lines` in chosen lines, no piece longer than one read. Of a longer
+  function the beginning is given, of a longer caller the lines around the call.
 
 A request part that is still too large is run again on the rescue model or, when there is none, in halves. If obligations
 stay unanswered, the `input_budget` gap names the component, the control and those obligations, for the reviewer too.
