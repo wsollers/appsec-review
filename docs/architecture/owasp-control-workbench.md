@@ -447,6 +447,9 @@ ambiguity and omissions remain metadata and coverage gaps.
 
 Assessment dispatches actual configured `Infer` requests over bounded packages. A separate fresh
 **blinded reviewer** receives the original evidence, never the worker's answer or transcript.
+It answers every obligation the worker judged `satisfied` or `not_satisfied`. Of those without a verdict it
+answers the share set by `cannot_verify_review_share` (none by default); the others stay `cannot_verify` and
+are counted as not reviewed. `max_assessor_rounds` limits the worker's rounds in the direct flow.
 Models propose; application validation and deterministic joins derive states. Assumptions,
 evidence requests, dissent, counterevidence, hypotheses and limitations remain in the publication.
 Malformed scalar identifiers, outcomes, hypothesis fields, citations and retrieval locators are
@@ -470,6 +473,8 @@ validation reason as a row gap rather than throwing away earlier batches in the 
   row also stays `cannot_verify` and gives a lead in the state `reviewer_only`, with `dispute.reason`
   `reviewer_only`. Its text says that only the reviewer found it and the assessor could not verify it. The
   reviewer's citations pass the same checks, and the row is neither a disagreement nor a verified control gap.
+  It has no special priority: it is scored like any other lead. It can only occur for an obligation that
+  `cannot_verify_review_share` selects for review.
   The index makes the same lead from the saved obligations of an attempt that did not record the observation, so
   such an attempt needs a rerun from `job_review_data_indexing`, not a new assessment.
 - A failed row in the control-gap projection takes its spans from its failing obligations, the confirmed ones when

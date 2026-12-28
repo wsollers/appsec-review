@@ -500,6 +500,11 @@ def _mirror_owasp_outputs(
         conn.close()
 
 
+def _unreviewed_cannot_verify(batches: Iterable[Mapping[str, Any]]) -> int:
+    """Obligations without a verdict that ``cannot_verify_review_share`` kept from the independent reviewer."""
+    return sum((batch.get("metrics") or {}).get("unreviewed_cannot_verify", 0) for batch in batches)
+
+
 def coverage_disposition(results, *, gaps: bool = False, failed: bool = False) -> str:
     """D5: the typed coverage disposition published beside ``terminal_status``.
 
@@ -2529,6 +2534,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "pending_independent_verification_count": states.count("awaiting_independent_verification"),
             "disputed_observation_count": states.count(DISPUTED),
             "reviewer_only_observation_count": states.count(REVIEWER_ONLY),
+            "unreviewed_cannot_verify_count": _unreviewed_cannot_verify(reviewed_batches),
             "gap_count": gap_count})
         value = {"schema": "appsec-review/verified-control-results/1", "results": verified}
         return {"verified_results": verified, "artifact": _artifact(unit, "verified-results.json", value),
@@ -2656,6 +2662,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                     or row["applicability"] in UNRESOLVED_OUTCOMES
                                     or row["control_status"] == "cannot_verify" for row in results),
             "lead_producing_rows": sum(row["lead_eligible"] for row in results),
+            "unreviewed_cannot_verify_obligations": _unreviewed_cannot_verify(
+                unit.output("verification.independent_review").get("batch_results", [])),
         }
         value["limitations"] = [
             *unit.output("standards_selection.ingest_catalogs")["manifest"]["gaps"],

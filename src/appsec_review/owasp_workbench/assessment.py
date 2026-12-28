@@ -103,6 +103,8 @@ GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 10_000
 COPILOT_GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 8_000
 MAX_NAMED_OBLIGATIONS = 8
 REVIEW_NOT_DISPATCHED = "reviewer: not_dispatched"
+NOT_SELECTED_FOR_REVIEW = "not selected for the independent review of cannot_verify answers"
+ROUND_LIMIT = "round_limit"
 CONTROL_UNRESOLVED = "material obligations remain unresolved; no safe/unsafe conclusion"
 MAX_PART_WORKERS = 4
 DYNAMIC_POOL_MAX_WORKERS = 10
@@ -1983,6 +1985,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             if staged.stage is not Stage.GATHER:
                 terminal = "turn_limit"
                 continue
+        if not staged and role == "control_assessor" and turn + 1 >= settings.max_assessor_rounds:
+            terminal = ROUND_LIMIT  # No round is left that could use the reads it asks for.
+            break
         requests = proposal["requests"]
         responses: list[Mapping[str, Any]] = []
         reads_done: list[dict[str, Any]] = []
@@ -2058,6 +2063,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     if (
         not is_rescue
         and rescue_profile is not None
+        and terminal != ROUND_LIMIT
         # A refused Copilot request has already been to every model of the refusal fallback, or the
         # fallback is switched off. The rescue is for timeouts and other errors.
         and not (refused and is_copilot_sdk)
@@ -2261,6 +2267,32 @@ def _review_plan(packages: Sequence[Mapping[str, Any]], worker: Mapping[str, Any
     return [(profile, items) for profile, items in ((reviewer_profile, main), (worker_profile, swapped)) if items]
 
 
+def _selected_for_review(packages: Sequence[Mapping[str, Any]], worker: Mapping[str, Any],
+                         share: float) -> tuple[list[Mapping[str, Any]], dict[str, set[str]]]:
+    """What the reviewer answers too, and per row the supported obligations it does not.
+
+    Every verdict of the assessor is reviewed, also one whose citations fail later. An obligation without a
+    verdict is reviewed when the digest of its identity falls within the share, whatever the order or batch.
+    """
+    verdicts = {(row["row_id"], item["obligation_id"]) for row in worker["proposal"]["results"]
+                for item in row["obligations"] if item["outcome"] != "cannot_verify"}
+    selected: list[Mapping[str, Any]] = []
+    left_out: dict[str, set[str]] = {}
+    for package in packages:
+        unreviewed = {
+            item["obligation_id"] for item in package["proof_obligations"]
+            if item.get("supported") and (key := (package["row_id"], item["obligation_id"])) not in verdicts
+            and int(digest(["cannot_verify_review", *key])[:16], 16) >= share * 2 ** 64}
+        if not unreviewed:
+            selected.append(package)
+            continue
+        left_out[package["row_id"]] = unreviewed
+        kept = [item for item in package["proof_obligations"] if item["obligation_id"] not in unreviewed]
+        if any(item.get("supported") for item in kept):
+            selected.append(_slice_package_obligations(package, kept))
+    return selected, left_out
+
+
 def _merge_reviews(reviews: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     if len(reviews) == 1:
         return dict(reviews[0])
@@ -2379,9 +2411,13 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         response_remediation_attempts=response_remediation_attempts) if ready else empty
     # A new request context with the original evidence, no worker answer or transcript.
     reviewer = empty
+    left_out: dict[str, set[str]] = {}
+    to_review: list[Mapping[str, Any]] = []
     if ready and independent and worker.get("proposal") is not None:
+        to_review, left_out = _selected_for_review(ready, worker, settings.cannot_verify_review_share)
+    if to_review:
         reviews = []
-        for profile, items in _review_plan(ready, worker, worker_profile, reviewer_profile):
+        for profile, items in _review_plan(to_review, worker, worker_profile, reviewer_profile):
             written = worker.get("answered_by", {})
             avoid = {name for package in items for item in package["proof_obligations"]
                      for name in (written.get(package["row_id"], {}).get(item["obligation_id"]) or {}).get("asked", ())}
@@ -2393,10 +2429,12 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         reviewer = _merge_reviews(reviews)
     worker_rows = {row["row_id"]: row for row in worker["proposal"]["results"]} if worker["proposal"] else {}
     review_rows = {row["row_id"]: row for row in reviewer["proposal"]["results"]} if reviewer["proposal"] else {}
+    to_review_ids = {package["row_id"] for package in to_review}
     results = []
     for package in packages:
         row_worker = worker if package["row_id"] in ready_ids else empty
-        row_reviewer = reviewer if package["row_id"] in ready_ids else empty
+        row_reviewer = reviewer if package["row_id"] in to_review_ids else empty
+        unreviewed = left_out.get(package["row_id"], set())
         assessed = accept_obligations(package, worker_rows.get(package["row_id"]), resolver)
         reviewed_obligations = accept_obligations(package, review_rows.get(package["row_id"]), resolver)
         answered_ids = {item["obligation_id"]
@@ -2411,6 +2449,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             status = first["outcome"]
             review_status = second["outcome"]
             obligation_id = first["obligation"]["obligation_id"]
+            if obligation_id in unreviewed:
+                second.update(gaps=[NOT_SELECTED_FOR_REVIEW], evidence_requests=[])
             reviewed = obligation_id in reviewed_ids and bool(first["obligation"].get("supported"))
             shared = _shared_models(written.get(obligation_id), checked.get(obligation_id)) if reviewed else []
             for model in shared[:1]:
@@ -2437,7 +2477,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             refs.extend((*first["supporting"], *first["contradictory"], *second["supporting"], *second["contradictory"]))
             gaps.extend(first["gaps"])
             # A reviewer that was never asked did not leave an obligation out.
-            if row_reviewer["status"] != "not_dispatched":
+            if row_reviewer["status"] != "not_dispatched" and obligation_id not in unreviewed:
                 gaps.extend(second["gaps"])
             observations.extend(obligation_observations(package["row_id"], first, disposition))
             if disposition == "dissent":
@@ -2468,8 +2508,17 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         row_completion = row_worker.get("row_status", {}).get(package["row_id"], row_worker["status"])
         for role, result in (("worker", row_worker), ("reviewer", row_reviewer)):
             role_status = result.get("row_status", {}).get(package["row_id"], result["status"])
-            if role_status not in {"succeeded", "reused"}:
-                gaps.append(f"{role}: {role_status}{_lost_to_budget(package, role, role_status, answered_ids, reviewed_ids)}")
+            if role == "reviewer" and unreviewed:
+                gaps.append(f"reviewer: {len(unreviewed)} obligation(s) that the assessor could not verify were "
+                            f"{NOT_SELECTED_FOR_REVIEW}")
+                if package["row_id"] not in to_review_ids:
+                    continue
+            if role_status == ROUND_LIMIT:
+                gaps.append(f"{role}: {ROUND_LIMIT}, it still asked for source after "
+                            f"{settings.max_assessor_rounds} round(s) and gave no verdict")
+            elif role_status not in {"succeeded", "reused"}:
+                gaps.append(f"{role}: {role_status}"
+                            + _lost_to_budget(package, role, role_status, answered_ids - unreviewed, reviewed_ids))
             gaps.extend(f"{role}: {_readable(gap, packages)}" for gap in result.get("row_gaps", {}).get(package["row_id"], ()))
         results.append({
             "row_id": package["row_id"], "package_id": package["package_id"],
@@ -2499,7 +2548,11 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
     return {
         "schema": "appsec-review/validator-batch-result/1", "batch_id": batch["batch_id"],
         "fingerprint": batch["fingerprint"], "terminal_state": "succeeded"
-        if worker["status"] in {"succeeded", "reused"} else "failed"
+        if worker["status"] in {"succeeded", "reused"}
+        # A batch that only ran out of rounds did what it was asked to; its rows name the missing verdicts.
+        or worker["status"] == ROUND_LIMIT and all(
+            status in {"succeeded", "reused", ROUND_LIMIT} for status in worker["row_status"].values())
+        else "failed"
         if worker["proposal"] is not None or any(item.get("dispatched") for item in worker["attempts"])
         or any(part.get("status") == PART_FAILED for part in worker.get("parts", ()))
         else "not_dispatched",
@@ -2508,6 +2561,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                     "model_requested_retrievals": sum(
                         result.get("retrieval_requests", 0) for result in (worker, reviewer)),
                     "retrieval": retrieval, "cost_usd": None,
+                    "unreviewed_cannot_verify": sum(map(len, left_out.values())),
                     "reused_model_results": sum(item["status"] == "reused" for item in (worker, reviewer)),
                     "input_tokens_reported": sum(known_input) if calls and len(known_input) == len(calls) else None,
                     "output_tokens_reported": sum(known_output) if calls and len(known_output) == len(calls) else None,

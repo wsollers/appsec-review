@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 
@@ -11,6 +12,10 @@ from appsec_review.owasp_workbench.observations import missing_reviewer_only
 from appsec_review.review.packages import compact_control_assessment
 from tests.test_owasp_downstream import _fixture, _publish, _record, _references, project_and_assemble
 from tests.unit.job_owasp_control_assessment.test_reviewer_independence import answer, case, run  # noqa: F401
+
+
+def review_all(case):  # noqa: F811
+    return {"settings": replace(case[2], cannot_verify_review_share=1.0)}
 
 
 def judged(case, verdicts, hypotheses=()):  # noqa: F811
@@ -59,7 +64,8 @@ def test_only_a_control_that_the_reviewer_alone_failed_is_marked_and_each_once(
         case, tmp_path, assessor, reviewer, disputed):  # noqa: F811
     stated = {"mechanism": "The name is joined into the query", "severity": "high", "ship_blocking": False}
     row, = run(case, tmp_path, judged(
-        case, {"control_assessor": [assessor] * 4, "independent_reviewer": [reviewer] * 4}, [stated]))["results"]
+        case, {"control_assessor": [assessor] * 4, "independent_reviewer": [reviewer] * 4}, [stated]),
+        **review_all(case))["results"]
     marked = [item for item in row["observations"] if item.get("dispute")]
     assert len(marked) == disputed
     assert {item["mechanism"] for item in marked} <= {stated["mechanism"]}
@@ -73,7 +79,8 @@ REVIEWER_ONLY = {"assessor": "cannot_verify", "independent_reviewer": "not_satis
 def test_a_failure_that_only_the_reviewer_found_is_a_lead_and_the_row_stays_unverified(case, tmp_path):  # noqa: F811
     row, = run(case, tmp_path, judged(case, {
         "control_assessor": ["cannot_verify", "satisfied", "satisfied", "satisfied"],
-        "independent_reviewer": ["not_satisfied", "satisfied", "satisfied", "satisfied"]}))["results"]
+        "independent_reviewer": ["not_satisfied", "satisfied", "satisfied", "satisfied"]}),
+        **review_all(case))["results"]
     first = row["obligations"][0]
     [lead] = row["observations"]
     assert (lead["state"], lead["verification_outcome"]) == ("reviewer_only", "unresolved")
@@ -98,7 +105,7 @@ def test_a_failure_that_the_reviewer_does_not_cite_is_no_lead(case, tmp_path):  
                 for item in row["obligations"]:
                     item["contradictory"] = []
         return turn
-    row, = run(case, tmp_path, infer)["results"]
+    row, = run(case, tmp_path, infer, **review_all(case))["results"]
     assert row["observations"] == [] and not row["lead_eligible"]
     assert {item["independent_assessment"]["outcome"] for item in row["obligations"]} == {"cannot_verify"}
 
@@ -230,3 +237,18 @@ def test_a_row_that_the_assessor_failed_is_not_marked_as_found_by_the_reviewer_o
     assert lead.control_assessment["control_status"] == "not_satisfied"
     assert "dispute" not in lead.control_assessment
     assert "; Found by the independent reviewer only, " in lead.message
+
+
+def test_a_failure_that_only_the_reviewer_found_is_scored_like_any_other_lead(tmp_path):
+    ranked = []
+    for name in ("agreed", "reviewer_only"):
+        fixture = _fixture(tmp_path / name)
+        record = _record(*_references(fixture))
+        stated = record["observations"][0].get("severity")
+        if name == "reviewer_only":
+            record, _ = reviewer_only_record(fixture, recorded=True)
+            record["observations"][0].update({"severity": stated} if stated else {})
+        [lead] = control_leads(fixture, record)[1]
+        ranked.append((lead.native_severity, lead.reported_severity, lead.severity_basis, lead.assessed_severity,
+                       lead.triage_state, lead.rule_cwe, lead.duplicate_of))
+    assert ranked[0] == ranked[1]

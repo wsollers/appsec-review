@@ -670,6 +670,8 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_obligations_per_batch'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'high_reasoning_tokens_per_subject'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'standard_tokens_per_subject'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'max_assessor_rounds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'cannot_verify_review_share'), category='coverage', value_type='share'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'min_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'max_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'max_window_lines'), category='coverage', value_type='positive_integer'),
@@ -831,6 +833,8 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str] = {
     ('jobs', 'job_owasp_control_assessment', 'settings', 'max_obligations_per_batch'): 48,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'high_reasoning_tokens_per_subject'): 1250,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'standard_tokens_per_subject'): 250,
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'max_assessor_rounds'): 16,
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'cannot_verify_review_share'): 1.0,
     # 0: a run frozen before the stall limit had only the total cap.
     ('jobs', 'job_independent_review_club', 'settings', 'deadlines', 'stage_stall_seconds'): 0,
     ('jobs', 'job_inference_security_review', 'settings', 'budgets', 'stage_stall_seconds'): 0,
@@ -1030,6 +1034,8 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
         return value == "all" or (type(value) is int and value > 0)
     if setting.value_type == "positive_integer_or_auto":
         return value == "auto" or (type(value) is int and value > 0)
+    if setting.value_type == "share":
+        return type(value) in (int, float) and 0 <= value <= 1
     integral = setting.value_type.endswith("integer")
     numeric = type(value) is int if integral else type(value) in (int, float)
     return numeric and (type(value) is int or math.isfinite(value)) and (

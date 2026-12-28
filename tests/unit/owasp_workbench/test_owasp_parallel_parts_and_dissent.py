@@ -541,6 +541,7 @@ def test_polarity_dissent_independent_confirmation_and_cannot_verify_unresolved_
     boundary, typed, worker_profile, reviewer_profile, batch, packages, applicability = _build_sql_package(
         monkeypatch, tmp_path, function_count=4, safe_functions={2, 3}
     )
+    typed = replace(typed, cannot_verify_review_share=1.0)
     supported_ids = [ob["obligation_id"] for ob in packages[0]["proof_obligations"] if ob.get("supported")]
     assert len(supported_ids) == 4
     single_pkg = deepcopy(packages[0])

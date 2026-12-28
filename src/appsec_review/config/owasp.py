@@ -48,6 +48,10 @@ class OwaspSettings:
     # workbench selects subjects only from first_party sources. Empty (the default) keeps every file first-party.
     source_dispositions: SourceDispositions = field(default_factory=SourceDispositions)
     review_flow: ReviewFlow = ReviewFlow.STAGED
+    # Stops the assessor of the direct flow. The requests keep naming max_turns, so recorded answers still replay.
+    max_assessor_rounds: int = 2
+    # Verdicts are always reviewed; this is the share of the assessor's cannot_verify answers reviewed too.
+    cannot_verify_review_share: float = 0.0
 
 
 def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:
@@ -74,6 +78,8 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "max_discovery_bytes": 8_388_608,
         "max_tag_records": 20_000,
         "source_dispositions": None,
+        "max_assessor_rounds": 2,
+        "cannot_verify_review_share": 0.0,
     }
     if not required <= set(value) or set(value) - required - optional.keys():
         raise ValueError(f"OWASP settings missing={sorted(required - set(value))}, "
@@ -110,6 +116,7 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
     bounds = {
         "max_evidence_per_component": 1000, "max_source_lines": 2000,
         "max_subjects_per_control": 256, "max_batches": 100000, "max_turns": 16, "max_queries": 100,
+        "max_assessor_rounds": 16,
         "min_requests_per_turn": 100, "max_requests_per_turn": 100,
         "max_text_chars": 65_536, "max_list_items": 256, "max_citations": 128, "max_hypotheses": 64,
         "max_obligations_per_batch": 512,
@@ -121,6 +128,9 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
     for key, maximum in bounds.items():
         if type(value[key]) is not int or not 1 <= value[key] <= maximum:
             raise ValueError(f"OWASP {key} must be between 1 and {maximum}")
+    share = value["cannot_verify_review_share"]
+    if type(share) not in (int, float) or not 0 <= share <= 1:
+        raise ValueError("OWASP cannot_verify_review_share must be a number between 0 and 1")
     if value["min_requests_per_turn"] > value["max_requests_per_turn"]:
         raise ValueError("OWASP min_requests_per_turn cannot exceed max_requests_per_turn")
     if value["enabled"] and mode is AssessmentMode.ASSESSMENT and flow is ReviewFlow.STAGED and value["max_turns"] < 4:
@@ -134,10 +144,11 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "max_batches", "max_turns", "max_queries", "min_requests_per_turn", "max_requests_per_turn",
         "max_text_chars", "max_list_items", "max_citations", "max_hypotheses",
         "max_obligations_per_batch", "max_obligations_per_part", "high_reasoning_tokens_per_subject", "standard_tokens_per_subject",
-        "max_discovery_files", "max_discovery_bytes", "max_tag_records")}, source_dispositions=dispositions,
-        review_flow=flow)
+        "max_discovery_files", "max_discovery_bytes", "max_tag_records", "max_assessor_rounds")},
+        source_dispositions=dispositions, review_flow=flow, cannot_verify_review_share=float(share))
 
 
 def parse_resolved_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:
-    """New runs pin the flow during loading. Only an older resolved job lacks it."""
-    return parse_settings({"review_flow": ReviewFlow.DIRECT.value, **value}, turn_limits=turn_limits)
+    """New runs pin these during loading. Only an older resolved job lacks them, and it ran as said here."""
+    return parse_settings({"review_flow": ReviewFlow.DIRECT.value, "max_assessor_rounds": 16,
+                           "cannot_verify_review_share": 1.0, **value}, turn_limits=turn_limits)
