@@ -1467,7 +1467,7 @@ class _ScaReachabilityContext:
                 elif kind == "review_signal" and payload.get("signal_kind") == "sca_reachability":
                     rec = (identity, sha, payload)
                     adv_keys = {str(payload.get("advisory_id") or "").strip().upper()}
-                    for cid in payload.get("cve_ids") or ():
+                    for cid in (*(payload.get("cve_ids") or ()), *(payload.get("aliases") or ())):
                         if isinstance(cid, str) and cid.strip():
                             adv_keys.add(cid.strip().upper())
                     adv_keys.discard("")
@@ -1542,7 +1542,7 @@ class _ScaReachabilityContext:
                     continue
                 rec = (str(row["identity"]), sha, res)
                 adv_keys = {str(res.get("advisory") or res.get("advisory_id") or "").strip().upper()}
-                for cid in res.get("cve_ids") or ():
+                for cid in (*(res.get("cve_ids") or ()), *(res.get("aliases") or ())):
                     if isinstance(cid, str) and cid.strip():
                         adv_keys.add(cid.strip().upper())
                 adv_keys.discard("")

@@ -15,7 +15,9 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote
 
 from appsec_review import osv_matching
+from appsec_review.jobs.job_dependency_intelligence.advisory_aliases import best_severity, unite_aliases
 from appsec_review.jobs.job_dependency_intelligence.archives import MATCH_CANDIDATE, identity_is_candidate
+from appsec_review.jobs.job_dependency_intelligence.package_versions import PACKAGE_VERSION_KEYS
 from appsec_review.jobs.job_dependency_intelligence.resolution import _ABSENT_VERSION_GRADE, _version_claim
 from appsec_review.jobs.job_dependency_intelligence.native_advisories import purl_parts
 from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_text
@@ -99,11 +101,12 @@ _NATIVE_PURL_TYPES = frozenset({"generic", "conan", "vcpkg"})
 _SEMVER_ECOSYSTEMS = frozenset({
     "npm", "crates.io", "Go", "GitHub Actions", "Hex", "Pub", "SwiftURL", "CocoaPods",
 })
-_DOTTED_QUALIFIER_ECOSYSTEMS = frozenset({"Maven", "NuGet", "RubyGems", "Packagist", "CRAN", "Hackage"})
 _UNKNOWN_VERSION_TOKENS = frozenset({
     "unknown", "unspecified", "none", "null", "n/a", "na",
     "latest", "any", "head", "main", "master", "trunk", "dev", "devel",
 })
+_SNAPSHOT_ID = re.compile(r"sha256-[0-9a-f]{24}")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 _DISTRO_PATCH_RE = re.compile(
     r"(?:\+dfsg|\+deb\d*|-ubuntu\d*|-deb\d+|-el\d+|-fc\d+|-r\d+)\b",
     re.IGNORECASE,
@@ -123,20 +126,6 @@ _PEP440_RE = re.compile(
     r"(?:\+(?P<local>[A-Za-z0-9][A-Za-z0-9._-]*))?$",
     re.IGNORECASE | re.ASCII,
 )
-_QUALIFIED_DOTTED_RE = re.compile(
-    r"^[vV]?(\d+(?:\.\d+){0,3})"
-    r"(?:[-_.]?(alpha|a|beta|b|milestone|m|rc|cr|pre|snapshot|final|ga|release|sp)[-_.]?(\d+)?)?$",
-    re.IGNORECASE | re.ASCII,
-)
-_QUALIFIER_RANK: Mapping[str | None, int] = {
-    "alpha": -5, "a": -5,
-    "beta": -4, "b": -4,
-    "milestone": -3, "m": -3,
-    "rc": -2, "cr": -2, "pre": -2,
-    "snapshot": -1,
-    None: 0, "final": 0, "ga": 0, "release": 0,
-    "sp": 1,
-}
 _PEP440_PRE_RANK: Mapping[str, int] = {
     "a": -3, "alpha": -3,
     "b": -2, "beta": -2,
@@ -650,25 +639,29 @@ def scan_target_reachability_index(
 
 def _extract_osv_symbols_and_modules(
     raw_json: str, ecosystem: str, pkg_name: str, affected_index: int,
-) -> tuple[list[str], list[str], list[str], str | None]:
-    """Extract affected symbols, module paths, CVE aliases, and severity from raw OSV JSON."""
+) -> tuple[list[str], list[str], list[str], str | None, list[str]]:
+    """Extract affected symbols, module paths, CVE aliases, severity and other aliases from raw OSV JSON."""
     symbols: set[str] = set()
     modules: set[str] = set()
     cves: set[str] = set()
+    others: set[str] = set()
     severity_label: str | None = None
     try:
         doc = json.loads(raw_json)
     except (ValueError, TypeError):
-        return [], [], [], None
+        return [], [], [], None, []
     if not isinstance(doc, Mapping):
-        return [], [], [], None
+        return [], [], [], None, []
 
     doc_id = str(doc.get("id") or "")
     if _CVE_RE.fullmatch(doc_id):
         cves.add(doc_id.upper())
     for alias in doc.get("aliases") or ():
-        if isinstance(alias, str) and _CVE_RE.fullmatch(alias.strip()):
-            cves.add(alias.strip().upper())
+        if isinstance(alias, str) and alias.strip():
+            if _CVE_RE.fullmatch(alias.strip()):
+                cves.add(alias.strip().upper())
+            else:
+                others.add(alias.strip())
 
     db_spec = doc.get("database_specific")
     if isinstance(db_spec, Mapping) and isinstance(db_spec.get("severity"), str):
@@ -703,7 +696,7 @@ def _extract_osv_symbols_and_modules(
             for func in eco_spec.get("functions") or eco_spec.get("symbols") or ():
                 if isinstance(func, str) and func.strip():
                     symbols.add(func.strip())
-    return sorted(symbols), sorted(modules), sorted(cves), severity_label
+    return sorted(symbols), sorted(modules), sorted(cves), severity_label, sorted(others)
 
 
 def _osv_feed_root(repository_root: Path, run_root: Path) -> Path | None:
@@ -719,29 +712,56 @@ def _osv_feed_root(repository_root: Path, run_root: Path) -> Path | None:
     return safe_path(repository_root, relative)
 
 
-def _run_osv_identity(repository_root: Path, run_root: Path) -> dict[str, str] | None:
-    """The one OSV snapshot in the run's receipts, else the current one; the caller verifies its bytes."""
-    def identity(row: Any) -> dict[str, str] | None:
-        if not isinstance(row, Mapping) or row.get("feed_id") != "osv" or not row.get("snapshot_id"):
-            return None
-        return {"feed_id": "osv", "snapshot_id": str(row.get("snapshot_id", "")),
-                "manifest_sha256": str(row.get("manifest_sha256", ""))}
+def _osv_identity(row: Any) -> dict[str, str] | None:
+    if (not isinstance(row, Mapping) or row.get("feed_id") != "osv"
+            or not _SNAPSHOT_ID.fullmatch(str(row.get("snapshot_id", "")))
+            or not _SHA256.fullmatch(str(row.get("manifest_sha256", "")))):
+        return None
+    return {"feed_id": "osv", "snapshot_id": str(row["snapshot_id"]), "manifest_sha256": str(row["manifest_sha256"])}
 
+
+def _read_mapping(path: Path) -> Mapping[str, Any] | None:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return document if isinstance(document, Mapping) else None
+
+
+def _run_osv_identity(repository_root: Path, run_root: Path) -> tuple[dict[str, str] | None, str]:
+    """The OSV snapshot in the run's receipts, else the current one, or the reason there is none to use.
+
+    The current pointer moves while a run is open, so it counts only for a run whose receipts name no OSV snapshot.
+    The caller verifies the bytes.
+    """
     try:
         root = _osv_feed_root(repository_root, run_root)
     except KeyError:
-        return None
+        root = None
     if root is None:
-        return None
-    recorded: dict[str, dict[str, str]] = {}
+        return None, "osv_snapshot_not_admitted"
+    recorded: list[dict[str, str]] = []
     for path in sorted((Path(run_root) / REQUESTS / "feed-snapshot").glob("*.json")):
-        found = identity(json.loads(path.read_text(encoding="utf-8")).get("computation"))
-        if found is not None:
-            recorded[found["snapshot_id"]] = found
-    if len(recorded) == 1:
-        return next(iter(recorded.values()))
+        receipt = _read_mapping(path)
+        computation = receipt.get("computation") if receipt is not None else None
+        if not isinstance(computation, Mapping):
+            return None, "osv_snapshot_unavailable:unreadable_run_receipt"
+        if computation.get("feed_id") != "osv":
+            continue
+        found = _osv_identity(computation)
+        if found is None:
+            return None, "osv_snapshot_unavailable:unreadable_run_receipt"
+        if found not in recorded:
+            recorded.append(found)
+    if len(recorded) > 1:
+        return None, "osv_snapshot_unavailable:conflicting_run_receipts"
+    if recorded:
+        return recorded[0], ""
     pointer = root / "current.json"
-    return identity(json.loads(pointer.read_text(encoding="utf-8"))) if pointer.is_file() else None
+    if not pointer.exists():
+        return None, "osv_snapshot_not_admitted"
+    found = _osv_identity(_read_mapping(pointer))
+    return found, "" if found is not None else "osv_snapshot_unavailable:unreadable_current_pointer"
 
 
 def _resolve_osv_source(
@@ -753,8 +773,9 @@ def _resolve_osv_source(
     """The claim-selected public feed, else the snapshot this run already recorded.
 
     The feed sync runs outside a review, so a claim often selects nothing. The run's own shared-artifact receipt
-    then names the snapshot its other jobs used. A run without exactly one takes the current snapshot, as the
-    CVE lookup of this job does, and ``consume_pin`` records it for the rest of the run.
+    then names the snapshot its other jobs used. A run whose receipts name none takes the current snapshot, as the
+    CVE lookup of this job does, and ``consume_pin`` records it for the rest of the run. A snapshot that cannot be
+    read is a named reason; one whose bytes differ from its pin is an error.
     """
     from appsec_review.jobs.artifacts import FEED_SYNC_WORK
     from appsec_review.runtime.artifacts import resolve_artifact_inputs
@@ -767,13 +788,12 @@ def _resolve_osv_source(
                       and row.get("output_kind") == "feed_snapshot" and row.get("selector") == "osv"]
         if not selections:
             for resolved_input in resolve_artifact_inputs(run_root, FEED_SYNC_WORK):
-                try:
-                    sync_doc = json.loads(resolved_input.path.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    continue
+                sync_doc = _read_mapping(resolved_input.path)
+                if sync_doc is None:
+                    return None, None, "osv_snapshot_unavailable:unreadable_feed_sync_output"
                 osv_pub = (
                     sync_doc.get("outputs", {}).get("osv_sync.publish")
-                    if isinstance(sync_doc, Mapping) and isinstance(sync_doc.get("outputs"), Mapping)
+                    if isinstance(sync_doc.get("outputs"), Mapping)
                     else None
                 )
                 pointer = osv_pub.get("pointer") if isinstance(osv_pub, Mapping) else None
@@ -787,9 +807,9 @@ def _resolve_osv_source(
                         },
                     })
         if not selections:
-            recorded = _run_osv_identity(repository_root, run_root)
+            recorded, missing = _run_osv_identity(repository_root, run_root)
             if recorded is None:
-                return None, None, "osv_snapshot_not_admitted"
+                return None, None, missing
             selections = [{"status": "available", "identity": recorded}]
         if len(selections) != 1:
             raise ValueError("conflicting admitted OSV snapshots")
@@ -803,9 +823,7 @@ def _resolve_osv_source(
             safe_path(root, f"snapshots/{selected['identity']['snapshot_id']}"))}
     if not isinstance(pin, Mapping) or pin.get("feed_id") != "osv":
         raise ValueError("OSV input requires an immutable snapshot pin, not a path or callable")
-    if (not re.fullmatch(r"[0-9a-f]{64}", str(pin.get("manifest_sha256", "")))
-            or not re.fullmatch(r"sha256-[0-9a-f]{24}", str(pin.get("snapshot_id", "")))
-            or not isinstance(pin.get("directory"), str)):
+    if _osv_identity(pin) is None or not isinstance(pin.get("directory"), str):
         raise ValueError("OSV snapshot pin is missing its manifest identity")
     directory = Path(pin["directory"])
     if not directory.is_absolute():
@@ -813,20 +831,30 @@ def _resolve_osv_source(
     root = directory.parent.parent
     if directory != safe_path(root, f"snapshots/{pin['snapshot_id']}"):
         raise ValueError("OSV snapshot directory differs from its pin")
-    manifest_path = safe_path(directory, "manifest.json")
-    raw = manifest_path.read_bytes()
+    identity = _osv_identity(pin)
+    try:
+        raw = safe_path(directory, "manifest.json").read_bytes()
+    except FileNotFoundError:
+        return None, identity, "osv_snapshot_unavailable:snapshot_missing"
+    except OSError:
+        return None, identity, "osv_snapshot_unavailable:manifest_unreadable"
     if hashlib.sha256(raw).hexdigest() != pin["manifest_sha256"]:
         raise ValueError("OSV snapshot manifest hash mismatch")
-    manifest = json.loads(raw)
+    try:
+        manifest = json.loads(raw)
+    except (ValueError, RecursionError):
+        manifest = None
+    files = manifest.get("files") if isinstance(manifest, Mapping) else None
+    if not isinstance(files, Mapping) or any(
+            not isinstance(row, Mapping) or not isinstance(row.get("size_bytes"), int)
+            or not isinstance(row.get("sha256"), str) for row in files.values()):
+        return None, identity, "osv_snapshot_unavailable:manifest_malformed"
     if manifest.get("feed_id") != "osv" or manifest.get("snapshot_id") != pin["snapshot_id"]:
         raise ValueError("OSV snapshot manifest identity mismatch")
+    if any(not safe_path(directory, str(name)).is_file() for name in files):
+        return None, identity, "osv_snapshot_unavailable:snapshot_file_missing"
     consume_pin(run_root, pin)
-    identity = {
-        "feed_id": "osv",
-        "snapshot_id": str(pin["snapshot_id"]),
-        "manifest_sha256": str(pin["manifest_sha256"]),
-    }
-    record = manifest["files"].get("index/osv.sqlite")
+    record = files.get("index/osv.sqlite")
     if record is None:
         return None, identity, "osv_snapshot_index_unavailable"
     path = safe_path(directory, "index/osv.sqlite")
@@ -930,21 +958,6 @@ def _pep440_key(text: str) -> tuple[tuple[Any, ...], bool] | None:
     return (epoch, release, phase), has_local
 
 
-def _qualified_dotted_key(text: str) -> tuple[tuple[Any, ...], bool] | None:
-    if _DISTRO_PATCH_RE.search(text):
-        return None
-    match = _QUALIFIED_DOTTED_RE.fullmatch(text.strip())
-    if match is None:
-        return None
-    core = _trim_trailing_zeros([int(p) for p in match.group(1).split(".")])
-    qual = match.group(2).lower() if match.group(2) is not None else None
-    if qual not in _QUALIFIER_RANK:
-        return None
-    qrank = _QUALIFIER_RANK[qual]
-    qnum = int(match.group(3) or 0)
-    return (core, qrank, qnum if qrank != 0 else 0), False
-
-
 def _compare_ecosystem_versions(left: str, right: str, ecosystem: str | None) -> int | None:
     """Conservatively compare two concrete versions within ``ecosystem``, or ``None`` if uncomparable."""
     if not isinstance(left, str) or not isinstance(right, str) or not ecosystem:
@@ -959,10 +972,15 @@ def _compare_ecosystem_versions(left: str, right: str, ecosystem: str | None) ->
         parsed_l, parsed_r = _pep440_key(left), _pep440_key(right)
     elif base_eco in _SEMVER_ECOSYSTEMS:
         parsed_l, parsed_r = _semver_key_extended(left), _semver_key_extended(right)
-    elif base_eco in _DOTTED_QUALIFIER_ECOSYSTEMS:
-        parsed_l, parsed_r = _qualified_dotted_key(left), _qualified_dotted_key(right)
-        if parsed_l is None or parsed_r is None:
-            parsed_l, parsed_r = _semver_key_extended(left), _semver_key_extended(right)
+    elif base_eco in PACKAGE_VERSION_KEYS:
+        key = PACKAGE_VERSION_KEYS[base_eco]
+        order_l, order_r = key(left.strip()), key(right.strip())
+        if order_l is None or order_r is None:
+            return None
+        if order_l != order_r:
+            return -1 if order_l < order_r else 1
+        distro = base_eco != "Maven" and (_DISTRO_PATCH_RE.search(left) or _DISTRO_PATCH_RE.search(right))
+        return None if distro else 0
     else:
         return None
     if parsed_l is None or parsed_r is None:
@@ -1412,13 +1430,14 @@ def _match_osv_indexed(
                     return matched, gaps
                 adv_id = match["advisory_id"]
                 raw_json = conn.execute("SELECT raw_json FROM advisory WHERE id = ?", (adv_id,)).fetchone()[0]
-                symbols, modules, cves, sev = _extract_osv_symbols_and_modules(
+                symbols, modules, cves, sev, aliases = _extract_osv_symbols_and_modules(
                     raw_json if isinstance(raw_json, str) else "", eco, pkg_name,
                     match["evidence"]["affected_index"],
                 )
                 matched.append({
                     "advisory_id": str(adv_id),
                     "cve_ids": cves,
+                    "aliases": aliases,
                     "package_name": pkg_name,
                     "package_version": version,
                     "purl": purl,
@@ -1724,8 +1743,8 @@ def classify_advisory_reachability(
 
     for imp in imports:
         imp_path = str(imp["path"]).replace("\\", "/")
-        if (imp.get("local_module") or _SOURCE_ECOSYSTEM.get(PurePosixPath(imp_path).suffix.casefold())
-                != advisory.get("ecosystem")):
+        source_ecosystem = _SOURCE_ECOSYSTEM.get(PurePosixPath(imp_path).suffix.casefold())
+        if imp.get("local_module") or source_ecosystem is None or source_ecosystem != advisory.get("ecosystem"):
             continue
         if is_native_adv and (
             imp_path in owned_headers
@@ -1876,6 +1895,7 @@ def evaluate_sca_reachability(
     deps_by_coordinate: dict[tuple[str, str, str, str], list[Mapping[str, Any]]] = {}
     deps_by_v_stripped: dict[tuple[str, str, str, str], list[tuple[tuple[str, str, str, str], Mapping[str, Any]]]] = {}
     deps_by_eco_name: dict[tuple[str, str], list[tuple[tuple[str, str, str, str] | None, Mapping[str, Any]]]] = {}
+    deps_by_id = {dep["dependency_id"]: dep for dep in dependencies if dep.get("dependency_id")}
     unresolved_names_global: set[str] = set()
     unresolved_names_by_eco: dict[str, set[str]] = {}
     for dep in dependencies:
@@ -1904,7 +1924,8 @@ def evaluate_sca_reachability(
 
     merged: dict[tuple[str, ...], dict[str, Any]] = {}
 
-    def _merge_candidate(cand: Mapping[str, Any]) -> None:
+    def _merge_candidate(cand: Mapping[str, Any], dependency: Mapping[str, Any] | None = None) -> None:
+        """``dependency`` is the one the candidate was looked up for, when its coordinate alone cannot find it."""
         adv_id = str(cand.get("advisory_id") or "").strip()
         pkg_name = str(cand.get("package_name") or "").strip()
         pkg_ver = str(cand.get("package_version") or "").strip() or None
@@ -1928,12 +1949,14 @@ def evaluate_sca_reachability(
                          and dep["dependency_id"]]
         if cand.get("_force_unresolved"):
             matching_deps = []
+        elif dependency is not None:
+            matching_deps = [dependency]
         else:
             supplied_ids = cand.get("dependency_ids")
             if supplied_ids:
                 matching_deps = [dep for dep in matching_deps
                                  if dep["dependency_id"] in supplied_ids]
-        resolved = bool(coordinate and matching_deps)
+        resolved = bool(matching_deps)
         if coordinate:
             eco, pkg_name, pkg_ver, _ = coordinate
             key = (adv_id, *coordinate, "resolved" if resolved else "unresolved")
@@ -1941,7 +1964,8 @@ def evaluate_sca_reachability(
             eco = _normalize_declared_ecosystem(cand.get("ecosystem")) or (
                 cand.get("ecosystem") if isinstance(cand.get("ecosystem"), str) else None
             )
-            key = (adv_id, eco or "", pkg_name, pkg_ver or "", str(cand.get("purl") or ""), "unresolved")
+            key = (adv_id, eco or "", pkg_name, pkg_ver or "", str(cand.get("purl") or ""),
+                   "resolved" if resolved else "unresolved")
         if not resolved:
             gaps.append(f"sca_dependency_binding_unresolved:{adv_id}:{pkg_name}")
         competing = [coord for coord in deps_by_coordinate if coordinate and coord[:2] == coordinate[:2]]
@@ -1955,7 +1979,7 @@ def evaluate_sca_reachability(
             resolved and len(competing) == 1 and len(coord_bucket) == 1
             and not has_unresolved
         )
-        if resolved and not symbol_binding_allowed:
+        if resolved and coordinate and not symbol_binding_allowed:
             gaps.append(f"reachability_package_binding_ambiguous:{adv_id}:{pkg_name}")
         default_direct = (
             any(_is_direct_dependency(d) for d in matching_deps)
@@ -1968,12 +1992,12 @@ def evaluate_sca_reachability(
         if _CVE_RE.fullmatch(adv_id):
             cves.add(adv_id.upper())
         if existing is None:
-            if len(merged) >= cfg.max_advisories:
-                gaps.append("sca_advisories_truncated")
-                return
             merged[key] = {
+                "_order": len(merged),
+                "_package": tuple(matched_coord) if matched_coord else key[1:-1],
                 "advisory_id": adv_id,
                 "cve_ids": sorted(cves),
+                "aliases": set(cand.get("aliases") or ()),
                 "package_name": pkg_name,
                 "package_version": pkg_ver,
                 "purl": cand.get("purl") if isinstance(cand.get("purl"), str) else None,
@@ -1990,14 +2014,14 @@ def evaluate_sca_reachability(
             }
         else:
             existing["cve_ids"] = sorted(set(existing["cve_ids"]) | cves)
+            existing["aliases"].update(cand.get("aliases") or ())
             existing["match_sources"].add(str(cand.get("match_source") or "scanner"))
             existing["affected_symbols"].update(cand.get("affected_symbols") or ())
             existing["affected_modules"].update(cand.get("affected_modules") or ())
             existing["_qualified_symbols"].update(_qualified_advisory_symbols(cand))
             existing["dependency_ids"].update(dep_ids)
             existing["direct"] = existing["direct"] or default_direct
-            if not existing["severity"] and isinstance(cand.get("severity"), str):
-                existing["severity"] = cand["severity"]
+            existing["severity"] = best_severity(existing["severity"], cand.get("severity"))
             if not existing["purl"] and isinstance(cand.get("purl"), str):
                 existing["purl"] = cand["purl"]
             if not existing["ecosystem"] and isinstance(cand.get("ecosystem"), str):
@@ -2006,11 +2030,26 @@ def evaluate_sca_reachability(
     for cand in osv_candidates:
         _merge_candidate(cand)
 
+    osv_owners: dict[tuple[str, str], set[str]] = {}
+    for record in merged.values():
+        for name in (record["advisory_id"], *record["cve_ids"], *record["aliases"]):
+            osv_owners.setdefault((_normalize_pkg_token(record["package_name"]), name.upper()), set()).update(
+                record["dependency_ids"])
+
+    def _reported_for(name: str, advisory_names: set[str]) -> list[Mapping[str, Any]]:
+        """The dependencies of this name for which the pinned index has one of these advisories."""
+        token = _normalize_pkg_token(name)
+        found = set().union(*(osv_owners.get((token, item.upper()), ()) for item in advisory_names))
+        return [deps_by_id[dep_id] for dep_id in sorted(found) if dep_id in deps_by_id]
+
     for obs in scanner_advisories:
         purl = obs.get("purl") if isinstance(obs.get("purl"), str) else None
         adv_id = str(obs.get("advisory") or "").strip()
         pkg_name = str(obs.get("package") or "").strip()
         raw_ver = str(obs.get("version") or "").strip() or None
+        named = [str(name).strip() for name in obs.get("aliases") or () if str(name).strip()]
+        obs_cves = [name.upper() for name in named if _CVE_RE.fullmatch(name)]
+        obs_aliases = [name for name in named if not _CVE_RE.fullmatch(name)]
         fixed_list: list[str] = []
         for fkey in ("fixed_version", "fixed"):
             fval = obs.get(fkey)
@@ -2081,6 +2120,8 @@ def evaluate_sca_reachability(
                         "purl": purl,
                         "ecosystem": obs.get("ecosystem"),
                         "severity": obs.get("severity"),
+                        "cve_ids": obs_cves,
+                        "aliases": obs_aliases,
                         "match_source": obs.get("scanner") or "scanner",
                         "affected_symbols": obs.get("affected_symbols") or [],
                         "affected_modules": obs.get("affected_modules") or [],
@@ -2109,6 +2150,8 @@ def evaluate_sca_reachability(
                                 "purl": dep_obj.get("purl") if isinstance(dep_obj.get("purl"), str) else purl,
                                 "ecosystem": obs_eco,
                                 "severity": obs.get("severity"),
+                                "cve_ids": obs_cves,
+                                "aliases": obs_aliases,
                                 "match_source": obs.get("scanner") or "scanner",
                                 "affected_symbols": obs.get("affected_symbols") or [],
                                 "affected_modules": obs.get("affected_modules") or [],
@@ -2126,6 +2169,8 @@ def evaluate_sca_reachability(
                             "purl": purl,
                             "ecosystem": obs_eco,
                             "severity": obs.get("severity"),
+                            "cve_ids": obs_cves,
+                            "aliases": obs_aliases,
                             "match_source": obs.get("scanner") or "scanner",
                             "affected_symbols": obs.get("affected_symbols") or [],
                             "affected_modules": obs.get("affected_modules") or [],
@@ -2133,40 +2178,49 @@ def evaluate_sca_reachability(
                         })
                     continue
 
-        _merge_candidate({
+        candidate = {
             "advisory_id": obs.get("advisory"),
             "package_name": obs.get("package"),
             "package_version": obs.get("version"),
             "purl": purl,
             "ecosystem": obs.get("ecosystem"),
             "severity": obs.get("severity"),
+            "cve_ids": obs_cves,
+            "aliases": obs_aliases,
             "match_source": obs.get("scanner") or "scanner",
             "affected_symbols": obs.get("affected_symbols") or [],
             "affected_modules": obs.get("affected_modules") or [],
-        })
+        }
+        # A scanner that keeps only the package's name reports what the pinned index found if the advisory is the same.
+        owners = _reported_for(pkg_name, {adv_id, *obs_cves, *obs_aliases}) \
+            if raw_ver is None and purl is None and not obs.get("ecosystem") else []
+        for owner in owners:
+            _merge_candidate({**candidate, "package_name": owner.get("name"), "package_version": owner.get("version"),
+                              "purl": owner.get("purl"), "ecosystem": owner.get("ecosystem")}, owner)
+        if not owners:
+            _merge_candidate(candidate)
 
     for nat in native_advisory_matches:
-        if nat.get("ecosystem"):
-            # An archive library is looked up in both sources; one CVE stays one advisory.
-            known = [item for item in merged.values() if item["_binding_resolved"]
-                     and nat.get("cve_id") in item["cve_ids"]
-                     and set(nat.get("dependency_ids") or ()) & set(item["dependency_ids"])]
-            if known:
-                for item in known:
-                    item["match_sources"].add("native-advisory-lookup")
-                continue
-        _merge_candidate({
+        candidate = {
             "advisory_id": nat.get("cve_id"),
             "cve_ids": [str(nat["cve_id"])] if nat.get("cve_id") else [],
             "package_name": nat.get("name"),
             "package_version": nat.get("version"),
             "purl": nat.get("purl"),
-            "ecosystem": nat.get("ecosystem") or "native",
+            "ecosystem": nat.get("ecosystem") or (None if nat.get("archive") else "native"),
             "severity": nat.get("severity"),
             "direct": True,
             "match_source": "native-advisory-lookup",
             "dependency_ids": nat.get("dependency_ids") or [],
-        })
+        }
+        # An archive that only its manifest names has no package coordinate; its dependency id is what binds it.
+        owners = [deps_by_id[dep_id] for dep_id in candidate["dependency_ids"] if dep_id in deps_by_id] \
+            if nat.get("archive") else []
+        for owner in owners:
+            _merge_candidate({**candidate, "package_name": owner.get("name"), "package_version": owner.get("version"),
+                              "purl": owner.get("purl"), "ecosystem": owner.get("ecosystem")}, owner)
+        if not owners:
+            _merge_candidate(candidate)
 
     target_index = (
         scan_target_reachability_index(
@@ -2198,8 +2252,11 @@ def evaluate_sca_reachability(
     unknown_count = 0
     ffi_boundary_matches = 0
 
-    for key in sorted(merged):
-        item = merged[key]
+    rows = unite_aliases(merged.values())
+    if len(rows) > cfg.max_advisories:
+        gaps.append(f"sca_advisories_truncated:omitted={len(rows) - cfg.max_advisories}")
+        rows = sorted(sorted(rows, key=lambda row: row["_order"])[:cfg.max_advisories], key=lambda row: row["advisory_id"])
+    for item in rows:
         prepared = {
             **item,
             "match_sources": sorted(item["match_sources"]),
@@ -2248,6 +2305,7 @@ def evaluate_sca_reachability(
         advisory_records.append({
             "advisory_id": prepared["advisory_id"],
             "cve_ids": prepared["cve_ids"],
+            "aliases": prepared["aliases"],
             "package_name": prepared["package_name"],
             "package_version": prepared["package_version"],
             "purl": prepared["purl"],

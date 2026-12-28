@@ -264,7 +264,7 @@ def _norm_severity(raw: Any, default: str = "medium") -> str:
         return val
     if val in {"error", "severe"}:
         return "high"
-    if val in {"warning", "warn"}:
+    if val in {"warning", "warn", "moderate"}:
         return "medium"
     if val in {"note", "info", "informational"}:
         return "low"

@@ -310,3 +310,19 @@ def test_inventory_identity_binds_sca_result_snapshot_and_settings(tmp_path, cha
         assert second["terminal_status"] == "COMPLETED_WITH_GAPS"
     repeated, _ = _publish(ctx, outputs, snapshot)
     assert repeated["index_identity"] == second["index_identity"]
+
+
+def test_what_the_index_leaves_out_of_a_long_list_is_a_counted_gap(tmp_path):
+    ctx = _context(tmp_path)
+    outputs = {}
+    with _owner_scope(ctx):
+        for unit in build_job().units:
+            if unit.unit_id == "publication.publish_context":
+                break
+            outputs[unit.unit_id] = unit.handler(_unit(ctx, unit.unit_id, outputs))
+    first = outputs["resolution.infer_repositories"]["dependencies"][0]
+    first["observations"] = [{"location": f"lib/{number}.jar"} for number in range(507)]
+    result, _ = _publish(ctx, outputs, None)
+    [gap] = [gap for gap in result["gaps"] if isinstance(gap, dict) and gap["kind"] == "index_rows_truncated"]
+    assert gap["detail"].startswith("index_rows_truncated: 7 item(s) of observations omitted on 1 row(s)")
+    assert any("7 item(s) of observations" in text for text in result["index_identity"]["gaps"])

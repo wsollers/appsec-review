@@ -22,8 +22,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+import lzma
 from pathlib import Path, PurePosixPath
 import re
+import struct
 from typing import TYPE_CHECKING, Any, Callable, Collection, Iterable, Mapping, Sequence
 import zipfile
 import zlib
@@ -49,7 +51,9 @@ _MAX_METADATA_BYTES = 256 * 1024
 _SHOWN_ARCHIVES = 8
 # Evidence, in words, that a ``group:artifact`` is a published package; ``None`` if there is none.
 Published = Callable[[str], "str | None"]
-_READ_ERRORS = (OSError, ValueError, RuntimeError, NotImplementedError, EOFError, zipfile.BadZipFile, zlib.error)
+# What a damaged, encrypted or unsupported archive makes ``zipfile`` and its decoders raise.
+_READ_ERRORS = (OSError, ValueError, RuntimeError, EOFError, OverflowError, MemoryError, struct.error,
+                zipfile.BadZipFile, zlib.error, lzma.LZMAError)
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +93,18 @@ def _properties(text: str) -> dict[str, str]:
     return {key.strip(): value.strip() for key, value in pairs}
 
 
+def read_entry(source: zipfile.ZipFile, item: zipfile.ZipInfo, limit: int) -> bytes:
+    """At most ``limit`` bytes of one entry.
+
+    JAR entries are stored or deflated. ``zipfile`` expands the other ZIP methods in whole blocks before it looks at
+    any size, and a few bytes of bzip2 can hold gigabytes, so those are refused.
+    """
+    if item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise NotImplementedError(f"compression method {item.compress_type} is not part of the JAR format")
+    with source.open(item) as stream:
+        return stream.read(limit)
+
+
 def read_archive(file: Path, path: str) -> Archive:
     """The class names and the identity that one JAR-like file gives itself; a loose ``.class`` holds itself."""
     if path.lower().endswith(".class"):
@@ -104,8 +120,7 @@ def read_archive(file: Path, path: str) -> Archive:
         def text(item: zipfile.ZipInfo) -> str:
             if item.file_size > _MAX_METADATA_BYTES:
                 return ""
-            with source.open(item) as stream:
-                return stream.read(_MAX_METADATA_BYTES).decode("utf-8", "replace")
+            return read_entry(source, item, _MAX_METADATA_BYTES).decode("utf-8", "replace")
 
         poms = [item for item in entries if _POM.match(item.filename)][:_MAX_METADATA_FILES]
         coordinates = {(found["groupId"], found["artifactId"]) for found in map(_properties, map(text, poms))

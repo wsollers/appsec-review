@@ -16,6 +16,7 @@ from appsec_review.jobs.job_dependency_intelligence.native_advisories import Loo
 from appsec_review.jobs.job_dependency_intelligence.reachability import (
     _resolve_osv_source, evaluate_sca_reachability,
 )
+from appsec_review.jobs.job_openvex_export.cve_reachability import construct_purl
 from appsec_review.jobs.job_dependency_intelligence.resolution import normalize_dependencies
 from appsec_review.storage import atomic_bytes, atomic_json, file_sha256
 from tests.unit.job_dependency_intelligence.test_native_advisories import snapshot  # noqa: F401
@@ -131,6 +132,89 @@ def test_manifest_identity_is_weaker_and_labelled(tmp_path, published, identity,
     assert ("archive_coordinate_unresolved" in _kinds(inventory)) is (identity == "manifest")
 
 
+def _zip(entries: dict[str, bytes], method: int) -> bytes:
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", method) as target:
+        for name, value in entries.items():
+            target.writestr(name, value)
+    return stream.getvalue()
+
+
+def _corrupt(data: bytes, name: str) -> bytes:
+    """Damage the stored bytes of one entry and leave the entry list intact."""
+    with zipfile.ZipFile(io.BytesIO(data)) as source:
+        entry = source.getinfo(name)
+    start = entry.header_offset + 30 + len(name)
+    end = start + entry.compress_size
+    # The first nine bytes of an LZMA entry are its settings; the damage must reach the decoder.
+    start += 9 if entry.compress_type == zipfile.ZIP_LZMA else 0
+    return data[:start] + b"\xff" * (end - start) + data[end:]
+
+
+@pytest.mark.parametrize("method", [
+    zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED, zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA], ids=["store", "deflate", "bz2", "lzma"])
+@pytest.mark.parametrize("name,kind", [
+    ("META-INF/MANIFEST.MF", "archive_metadata_unread"),
+    ("META-INF/maven/org.example/codec/pom.properties", "archive_metadata_unread"),
+    ("lib/inner.jar", "archive_unreadable"),
+])
+def test_corrupt_entry_is_a_named_gap_for_every_compression_method(tmp_path, method, name, kind):
+    data = _corrupt(_zip({name: b"content " * 40, "A.class": b"x"}, method), name)
+    inventory, _ = _read(tmp_path, {"lib/a.jar": data})
+    assert name in _kinds(inventory)[kind][0]
+    # The archive itself is still accounted for.
+    assert "lib/a.jar" in _kinds(inventory)["archive_unidentified"][0]
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA], ids=["bz2", "lzma"])
+def test_methods_a_jar_cannot_have_are_not_decompressed(tmp_path, method):
+    """One small bzip2 block can expand to gigabytes before any size check, and Java reads neither method."""
+    inventory, _ = _read(tmp_path, {"lib/a.jar": _zip(_pom("org.example", "codec", "1.6"), method)})
+    assert inventory.packages == []
+    assert f"compression method {method} is not part of the JAR format" in _kinds(inventory)["archive_metadata_unread"][0]
+
+
+def test_encrypted_entry_is_a_named_gap(tmp_path):
+    data = bytearray(_jar(_pom("org.example", "codec", "1.6")))
+    for signature, offset in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
+        data[data.index(signature) + offset] |= 1
+    inventory, _ = _read(tmp_path, {"lib/a.jar": bytes(data)})
+    assert "RuntimeError" in _kinds(inventory)["archive_metadata_unread"][0]
+
+
+def test_decompression_has_one_budget_per_catalogued_archive(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, "MAX_DECOMPRESSED_BYTES", 1_000_000)
+    filler = _jar({"filler.bin": b"\0" * 100})
+    padded = _zip({"pad": b"\0" * 300_000}, zipfile.ZIP_STORED)
+    bomb = _jar({**{f"lib/n{index:02}.jar": padded for index in range(20)},
+                 "lib/small.jar": filler, **_pom("org.example", "bomb", "1")})
+    reads = []
+    original = module.read_entry
+    monkeypatch.setattr(module, "read_entry", lambda source, item, limit: reads.append(item.file_size)
+                        or original(source, item, limit))
+    inventory, _ = _read(tmp_path, {"lib/bomb.jar": bomb, "lib/next.jar": _jar(_pom("org.example", "next", "1"))})
+    assert sum(reads) < 1_100_000
+    [detail] = [item for item in _kinds(inventory)["archive_unreadable"] if "decompressed" in item]
+    assert "lib/bomb.jar" in detail and "17 nested archive(s)" in detail and "lib/n03.jar" in detail
+    skipped = [item for item in inventory.archives if "budget" in str(item.get("reason"))]
+    assert len(skipped) == 17
+    # The next catalogued archive starts with its own budget.
+    assert {item["name"] for item in inventory.packages} == {"org.example:bomb", "org.example:next"}
+
+
+def test_metadata_reads_and_nested_entry_lists_count_against_the_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, "MAX_METADATA_READS", 2)
+    monkeypatch.setattr(module, "MAX_NESTED_ENTRIES", 50)
+    poms = {}
+    for index in range(5):
+        poms.update(_pom("org.example", f"part{index}", "1"))
+    many = _jar({f"{index}.txt": b"" for index in range(60)})
+    inventory, _ = _read(tmp_path, {"lib/app.jar": _jar({**poms, "lib/many.jar": many})})
+    assert len(inventory.packages) == 2
+    text = " ".join(_kinds(inventory)["archive_unreadable"])
+    assert "3 metadata file(s)" in text and "1 nested archive(s)" in text and "part2" in text
+
+
 def test_changed_archive_is_rejected(tmp_path):
     _, rows = _read(tmp_path, {"lib/a.jar": _jar({})})
     atomic_bytes(tmp_path / "objects/0", b"changed")
@@ -165,9 +249,10 @@ def test_archive_components_match_osv_and_nvd_once_with_their_label(tmp_path, sn
         dependencies=dependencies, scanner_advisories=(), native_advisory_matches=native["matches"],
         partition_files=(), partition_gaps=(), osv_snapshot=pin)
     found = {row["advisory_id"]: row for row in document["advisories"]}
-    assert sorted(found) == ["CVE-2020-0003", "CVE-2020-0004", "GHSA-aaaa-aaaa-aaaa", "GHSA-cccc-cccc-cccc"]
-    assert found["GHSA-aaaa-aaaa-aaaa"]["match_sources"] == ["native-advisory-lookup", "osv-index"]
-    assert found["GHSA-aaaa-aaaa-aaaa"]["purl"] == "pkg:maven/org.example/codec@1.6"
+    assert sorted(found) == ["CVE-2020-0001", "CVE-2020-0003", "CVE-2020-0004", "GHSA-cccc-cccc-cccc"]
+    assert found["CVE-2020-0001"]["aliases"] == ["GHSA-aaaa-aaaa-aaaa"]
+    assert found["CVE-2020-0001"]["match_sources"] == ["native-advisory-lookup", "osv-index"]
+    assert found["CVE-2020-0001"]["purl"] == "pkg:maven/org.example/codec@1.6"
     assert found["GHSA-cccc-cccc-cccc"]["match_sources"] == [module.MATCH_CANDIDATE]
     assert found["GHSA-cccc-cccc-cccc"]["purl"] is None
     assert {row["ecosystem"] for row in found.values()} == {"Maven"}
@@ -177,19 +262,52 @@ def test_archive_components_match_osv_and_nvd_once_with_their_label(tmp_path, sn
     assert "com.upstream:wire" in _kinds(inventory)["archive_coordinate_unpublished"][0]
 
 
-def test_run_recorded_osv_snapshot_wins_over_the_current_pointer(tmp_path):
-    root = tmp_path / "data/feeds/osv"
-    run_root = tmp_path / "run"
+def test_manifest_only_library_keeps_its_dependency_and_is_not_native(tmp_path, snapshot):  # noqa: F811
+    inventory, _ = _read(tmp_path, {"lib/driver-java-8.0.12.jar": _jar({"META-INF/MANIFEST.MF": DRIVER})})
+    dependencies = _normalized(inventory)
+    with sqlite3.connect(Path(snapshot["directory"]) / "cve.db") as connection:
+        connection.execute("INSERT INTO cve_range VALUES "
+                           "('CVE-2020-0003', 'bigcorp', 'example_driver\\/j', '*', '', '', '', '8.0.14', 'NVD')")
+        connection.row_factory = sqlite3.Row
+        components, _, _ = select_components(dependencies, LookupBounds(64, 64, 256))
+        native = lookup(connection, components, LookupBounds(64, 64, 256))["matches"]
+    arguments = dict(source_fingerprint=SOURCE, repository_root=tmp_path, run_root=tmp_path, target_root=tmp_path,
+                     dependencies=dependencies, scanner_advisories=(), partition_files=(), partition_gaps=())
+    document = evaluate_sca_reachability(**arguments, native_advisory_matches=native)
+    [row] = document["advisories"]
+    assert row["dependency_ids"] == [dependencies[0]["dependency_id"]]
+    assert (row["advisory_id"], row["ecosystem"], row["purl"]) == ("CVE-2020-0003", None, None)
+    assert construct_purl(row) is None
+    assert not any("binding" in gap for gap in document["gaps"])
+    # An id the run does not know binds nothing, and the library still is not called native.
+    [unknown] = evaluate_sca_reachability(**arguments, native_advisory_matches=[
+        {**native[0], "dependency_ids": ["dep-gone"]}])["advisories"]
+    assert (unknown["dependency_ids"], unknown["ecosystem"]) == ([], None)
+
+
+def _osv_run(tmp_path, count: int) -> list[dict]:
+    """``count`` OSV snapshots below the feed root that the run at ``tmp_path / "run"`` is configured to read."""
     pins = []
-    for index in range(2):
+    for index in range(count):
         database = tmp_path / f"build{index}.sqlite"
         _build_osv_sqlite(database, [_advisory("org.example:codec", "2", f"GHSA-000{index}-0000-0000")])
-        pins.append(_pin(root, database))
-    assert _resolve_osv_source(tmp_path, run_root, None)[2] == "osv_snapshot_not_admitted"
-    resolved = run_root / "data/configuration/resolved.json"
+        pins.append(_pin(tmp_path / "data/feeds/osv", database))
+    resolved = tmp_path / "run/data/configuration/resolved.json"
     atomic_json(resolved, {"jobs": {"job_third_party_data_sync": {"steps": {
         "osv_sync": {"settings": {"feed_root": "data/feeds/osv"}}}}}})
     atomic_json(resolved.parent / "manifest.json", {"resolved_sha256": file_sha256(resolved)})
+    return pins
+
+
+def _receipt(tmp_path, name: str, pin: dict, **changed) -> None:
+    atomic_json(tmp_path / f"run/data/shared/requests/feed-snapshot/{name}.json", {"computation": {
+        **{key: pin[key] for key in ("feed_id", "snapshot_id", "manifest_sha256")}, **changed}})
+
+
+def test_run_recorded_osv_snapshot_wins_over_the_current_pointer(tmp_path):
+    root, run_root = tmp_path / "data/feeds/osv", tmp_path / "run"
+    assert _resolve_osv_source(tmp_path, run_root, None)[2] == "osv_snapshot_not_admitted"
+    pins = _osv_run(tmp_path, 2)
     current = {key: pins[1][key] for key in ("feed_id", "snapshot_id", "manifest_sha256")}
     atomic_json(root / "current.json", current)
     assert _resolve_osv_source(tmp_path, run_root, None)[1]["snapshot_id"] == pins[1]["snapshot_id"]
@@ -220,3 +338,77 @@ def test_job_carries_archives_from_the_accepted_inventory_to_dependencies(tmp_pa
     assert len(named) == 1 and "lib/plain.jar" in named[0]["detail"]
     [inventory] = ctx.run_root.rglob("archive-inventory.json")
     assert json.loads(inventory.read_text())["outcomes"] == {"coordinate": 1, "unidentified": 1}
+
+
+@pytest.mark.parametrize("second", ["snapshot", "manifest"])
+def test_receipts_for_different_osv_snapshots_never_fall_back_to_the_current_one(tmp_path, second):
+    pins = _osv_run(tmp_path, 3)
+    atomic_json(tmp_path / "data/feeds/osv/current.json", {
+        key: pins[2][key] for key in ("feed_id", "snapshot_id", "manifest_sha256")})
+    _receipt(tmp_path, "one", pins[0])
+    _receipt(tmp_path, "two", pins[1] if second == "snapshot" else {**pins[0], "manifest_sha256": "0" * 64})
+    assert _resolve_osv_source(tmp_path, tmp_path / "run", None) == (
+        None, None, "osv_snapshot_unavailable:conflicting_run_receipts")
+
+
+def test_unreadable_osv_selection_is_a_named_gap(tmp_path):
+    pins = _osv_run(tmp_path, 2)
+    run_root, pointer = tmp_path / "run", tmp_path / "data/feeds/osv/current.json"
+    for text in ("{", "[]", '{"feed_id": "osv", "snapshot_id": "latest"}'):
+        pointer.write_text(text, encoding="utf-8")
+        assert _resolve_osv_source(tmp_path, run_root, None) == (
+            None, None, "osv_snapshot_unavailable:unreadable_current_pointer")
+    atomic_json(pointer, {key: pins[1][key] for key in ("feed_id", "snapshot_id", "manifest_sha256")})
+    # Another feed's receipt says nothing about OSV; an OSV receipt that names no snapshot does.
+    _receipt(tmp_path, "nvd", pins[0], feed_id="nvd")
+    assert _resolve_osv_source(tmp_path, run_root, None)[1]["snapshot_id"] == pins[1]["snapshot_id"]
+    _receipt(tmp_path, "osv", pins[0], snapshot_id="")
+    assert _resolve_osv_source(tmp_path, run_root, None)[2] == "osv_snapshot_unavailable:unreadable_run_receipt"
+    (run_root / "data/shared/requests/feed-snapshot/osv.json").write_text("{", encoding="utf-8")
+    assert _resolve_osv_source(tmp_path, run_root, None)[2] == "osv_snapshot_unavailable:unreadable_run_receipt"
+
+
+def test_pruned_osv_snapshot_is_a_named_gap_in_the_document(tmp_path):
+    [pin] = _osv_run(tmp_path, 1)
+    _receipt(tmp_path, "one", pin)
+    directory = Path(pin["directory"])
+
+    def document():
+        return evaluate_sca_reachability(
+            source_fingerprint=SOURCE, repository_root=tmp_path, run_root=tmp_path / "run", target_root=tmp_path,
+            dependencies=(), scanner_advisories=(), native_advisory_matches=(), partition_files=(), partition_gaps=())
+
+    assert document()["osv_matching_mode"] == "index"
+    (directory / "index/osv.sqlite").unlink()
+    assert "osv_snapshot_unavailable:snapshot_file_missing" in document()["gaps"]
+    (directory / "manifest.json").unlink()
+    result = document()
+    assert result["osv_fallback_reason"] == "osv_snapshot_unavailable:snapshot_missing"
+    assert result["osv_fallback_reason"] in result["gaps"]
+
+
+def test_malformed_osv_manifest_is_a_named_gap_and_changed_bytes_stay_an_error(tmp_path):
+    [pin] = _osv_run(tmp_path, 1)
+    manifest = Path(pin["directory"]) / "manifest.json"
+    manifest.chmod(0o644)
+    for text in ("{", "[]", '{"feed_id": "osv", "files": {"index/osv.sqlite": {}}}'):
+        manifest.write_text(text, encoding="utf-8")
+        with pytest.raises(ValueError, match="manifest hash mismatch"):
+            _resolve_osv_source(tmp_path, tmp_path / "run", pin)
+        assert _resolve_osv_source(tmp_path, tmp_path / "run", {**pin, "manifest_sha256": file_sha256(manifest)})[2] \
+            == "osv_snapshot_unavailable:manifest_malformed"
+
+
+def test_archive_left_out_by_a_configured_exclusion_is_named(tmp_path: Path) -> None:
+    from appsec_review.jobs.job_dependency_intelligence.integration import uncatalogued_archives
+
+    inventory, _ = _read(tmp_path, {}, uncatalogued=uncatalogued_archives({
+        "gaps": [{"path": "lib/huge.war", "reason": "file_too_large"}],
+        "configured_exclusions": [{"path": "lib/old.jar", "pattern": "old.jar", "scope": "global"},
+                                  {"path": "vendor/", "pattern": "vendor/", "scope": "global"},
+                                  {"path": "notes.md", "pattern": "*.md", "scope": "global"}],
+        "files": [{"path": "lib/pointer.jar"}, {"path": "src/App.java"}]}))
+    assert [(row["path"], row["outcome"]) for row in inventory.archives] == [
+        ("lib/huge.war", "unreadable"), ("lib/old.jar", "unreadable"), ("lib/pointer.jar", "unreadable")]
+    [excluded] = [gap for gap in inventory.gaps if "lib/old.jar" in gap["detail"]]
+    assert "configured exclusion old.jar" in excluded["detail"]

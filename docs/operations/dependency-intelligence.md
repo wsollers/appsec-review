@@ -104,6 +104,31 @@ existing bounded OSV matcher. Exact mode evaluates explicit-version matches from
 an absent index is a named gap, not permission to walk raw advisory directories. Corrupted pins,
 changed bytes and malformed databases fail without being relabeled as successful fallback.
 
+The current snapshot is read only when the run has no receipt. A snapshot that cannot be chosen or read is the
+gap `osv_snapshot_unavailable:<reason>`, and no package was checked: `conflicting_run_receipts` (receipts for
+different snapshots, or two manifests for one), `unreadable_run_receipt`, `unreadable_feed_sync_output`,
+`unreadable_current_pointer`, `snapshot_missing` (for example pruned), `manifest_unreadable`,
+`manifest_malformed` and `snapshot_file_missing`. A manifest or file whose hash, size or identity differs from
+the pin still fails the job.
+
+Affected ranges are compared in the order of the package's own ecosystem
+(`jobs/job_dependency_intelligence/package_versions.py`): Maven's `ComparableVersion`, where `1.0-rc1` and
+`1.0-SNAPSHOT` come before `1.0`, and `1.0-1`, `1.0-jre` and `1.0-redhat-1` after it; and the orders of NuGet,
+RubyGems, Packagist, CRAN and Hackage. A version or bound the order cannot read is undetermined with
+`version_unparseable:<ecosystem>`, never unaffected. An advisory's own list of affected versions counts besides
+its ranges, so the two can disagree where the published record is incomplete.
+
+One vulnerability of a package is one row in `sca-reachability.json`, whichever ids it was reported under
+(`advisory_aliases.py`). `advisory_id` is the record's own id, or the CVE when several records were united;
+`cve_ids` and `aliases` hold all other ids, `sources` all sources, and `severity` is the highest any of them
+states. Lookups accept every one of these ids. A record without a CVE joins the records it shares an id with. Two
+CVEs share a row only when every record that names one also names the other: a record that lists two CVEs which
+others report separately supports both rows and joins neither, and its severity is used only for a CVE that has no
+other. A record that is related to several CVEs without saying which it is stays its own row.
+A scanner row that states only a package name joins the dependency of that name for which the pinned index has the
+same advisory; any other such row stays unresolved with `sca_dependency_binding_unresolved`.
+`max_advisories` counts these rows; what it leaves out is the gap `sca_advisories_truncated:omitted=<n>`.
+
 Reachability reads only target-domain files named by the accepted catalog partition and verifies
 their SHA-256 before extracting imports, calls and native FFI boundaries. An empty partition never
 triggers a target scan. Missing or truncated coverage is named in `gaps`; positive call sites retain
@@ -189,7 +214,17 @@ version is missing), `archive_coordinate_unresolved`, `archive_coordinate_unpubl
 the artifact only under other groups, such as the origin of a fork; those advisories are listed as not applied),
 `archive_identity_candidate`, `archive_unreadable`, `archive_metadata_unread` and `archive_companion_skipped`
 (`-sources` and `-javadoc` archives without classes; counted and named). An archive that the catalog left out,
-for example because of its size, is `archive_unreadable`.
+for example because of its size or a configured exclusion, is `archive_unreadable`. Excluded folders are not
+searched; one catalog gap counts and names them.
+
+Reading has a budget per catalogued archive, with everything nested in it: 512 MB decompressed, 5,000 metadata
+files and 1,000,000 nested entries. What the budget leaves unread is one `archive_unreadable` gap with a count.
+Only stored and deflated entries are read, the two methods of the JAR format; any other method, an encrypted entry
+and damaged data are the gap of that entry.
+
+An NVD match of a library without a coordinate keeps the ids of the dependencies it was found for, has no
+ecosystem and no Package URL, and is not labelled a native component. Archives that name the same library and
+version are one component with all their dependency ids.
 
 An archive in the tree is not shown to ship: `delivery_status` stays as catalogued, normally `unknown`. These
 components are in the dependency context and in `sca-reachability.json`; the SPDX document covers source

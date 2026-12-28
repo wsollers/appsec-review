@@ -1109,7 +1109,8 @@ class _Builder:
                     (
                         r for r in sca_rows
                         if str(r.get("advisory_id") or "").upper() == rule_up
-                        or rule_up in {str(c).upper() for c in r.get("cve_ids", ())}
+                        or rule_up in {str(name).upper() for field in ("cve_ids", "aliases")
+                                       for name in raw_signals[r["ref"]].get(field) or ()}
                     ),
                     sca_rows[0],
                 )

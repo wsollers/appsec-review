@@ -25,7 +25,7 @@ from urllib.parse import quote
 import zipfile
 
 from appsec_review.indexing.bytecode_origin import (
-    _MAX_ENTRIES, _MAX_METADATA_BYTES, _MAX_METADATA_FILES, _POM, _READ_ERRORS, _properties,
+    _MAX_ENTRIES, _MAX_METADATA_BYTES, _MAX_METADATA_FILES, _POM, _READ_ERRORS, _properties, read_entry,
 )
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
@@ -37,6 +37,11 @@ MATCH_CANDIDATE = "osv-index-identity-candidate"
 MAX_DEPTH = 3
 MAX_NESTED_BYTES = 256 * 1024 * 1024
 MAX_NESTED_ARCHIVES = 2_000
+# Budget of one catalogued archive with everything nested in it: bytes decompressed, metadata files read, and
+# entries listed by nested archives.
+MAX_DECOMPRESSED_BYTES = 512 * 1024 * 1024
+MAX_METADATA_READS = 5_000
+MAX_NESTED_ENTRIES = 1_000_000
 _COMPANIONS = ("-sources", "-javadoc")
 _NAMES_PER_GAP = 20
 _TOKEN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*")
@@ -126,6 +131,11 @@ def _first(values: Mapping[str, str], keys: Iterable[str], pattern: re.Pattern[s
     return None
 
 
+def _reason(error: BaseException) -> str:
+    name = type(error).__name__
+    return f"{name}: {error}"[:200] if isinstance(error, (ValueError, NotImplementedError)) else name
+
+
 def _stem(path: str) -> str:
     return path.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
 
@@ -136,6 +146,10 @@ class _Reader:
         self.row = row
         self.published = published
         self.nested = 0
+        self.bytes_left = MAX_DECOMPRESSED_BYTES
+        self.reads_left = MAX_METADATA_READS
+        self.entries_left = MAX_NESTED_ENTRIES
+        self.skipped: dict[str, list[str]] = {"nested archive": [], "metadata file": []}
 
     def gap(self, kind: str, detail: str) -> None:
         self.inventory.gaps.append({"kind": kind, "detail": detail})
@@ -150,6 +164,24 @@ class _Reader:
         self.gap("archive_unreadable", f"archive {path} was not read ({reason}); its libraries are unknown and "
                                        "were not checked for advisories")
 
+    def over_budget(self, kind: str, path: str, entry: zipfile.ZipInfo) -> bool:
+        """Charge the entry's stated size, which bounds what is read of it, or note that it stays unread."""
+        if entry.file_size > self.bytes_left or kind == "metadata file" and self.reads_left <= 0:
+            self.skipped[kind].append(f"{path}!/{entry.filename}")
+            return True
+        self.bytes_left -= entry.file_size
+        self.reads_left -= kind == "metadata file"
+        return False
+
+    def finish(self) -> None:
+        for kind, names in self.skipped.items():
+            if names:
+                self.gap("archive_unreadable",
+                         f"archive {self.row.get('target_relative_path')}: its budget ({MAX_DECOMPRESSED_BYTES} "
+                         f"decompressed bytes, {MAX_METADATA_READS} metadata files, {MAX_NESTED_ENTRIES} nested "
+                         f"entries) left {len(names)} {kind}(s) unread, from {names[0]}; their libraries are "
+                         "unknown and were not checked for advisories")
+
     def read(self, stream: Path | BinaryIO, path: str, sha256: str, depth: int) -> None:
         try:
             with zipfile.ZipFile(stream) as source:
@@ -159,20 +191,20 @@ class _Reader:
                 self._identify(source, entries, path, sha256)
                 self._nested(source, entries, path, depth)
         except _READ_ERRORS as error:
-            self.unreadable(path, sha256, type(error).__name__ if not isinstance(error, ValueError)
-                            else f"{type(error).__name__}: {error}"[:200])
+            self.unreadable(path, sha256, _reason(error))
 
     def _text(self, source: zipfile.ZipFile, entry: zipfile.ZipInfo, path: str) -> str:
         if entry.file_size > _MAX_METADATA_BYTES:
             self.gap("archive_metadata_unread", f"archive {path}: {entry.filename} exceeds {_MAX_METADATA_BYTES} "
                                                 "bytes and was not read")
             return ""
+        if self.over_budget("metadata file", path, entry):
+            return ""
         try:
-            with source.open(entry) as stream:
-                return stream.read(_MAX_METADATA_BYTES).decode("utf-8", "replace")
+            return read_entry(source, entry, _MAX_METADATA_BYTES).decode("utf-8", "replace")
         except _READ_ERRORS as error:
             self.gap("archive_metadata_unread",
-                     f"archive {path}: {entry.filename} is unreadable: {type(error).__name__}")
+                     f"archive {path}: {entry.filename} is unreadable: {_reason(error)}")
             return ""
 
     def _nested(self, source: zipfile.ZipFile, entries: Sequence[zipfile.ZipInfo], path: str, depth: int) -> None:
@@ -189,12 +221,21 @@ class _Reader:
                                                f"{MAX_NESTED_ARCHIVES}, from {entry.filename}, were not read")
                 return
             if reason is None:
+                if self.over_budget("nested archive", path, entry):
+                    self.record(inner, "", "unreadable", reason="beyond the budget of its catalogued archive")
+                    continue
                 try:
-                    with source.open(entry) as stream:
-                        data = stream.read(MAX_NESTED_BYTES + 1)
+                    data = read_entry(source, entry, MAX_NESTED_BYTES)
                 except _READ_ERRORS as error:
-                    reason = type(error).__name__
+                    reason = _reason(error)
                 else:
+                    # Every listed entry has this signature. Counting them is cheap; listing them is not.
+                    listed = data.count(b"PK\x01\x02")
+                    if listed > self.entries_left:
+                        self.skipped["nested archive"].append(inner)
+                        self.record(inner, "", "unreadable", reason="beyond the budget of its catalogued archive")
+                        continue
+                    self.entries_left -= listed
                     self.read(io.BytesIO(data), inner, hashlib.sha256(data).hexdigest(), depth + 1)
             if reason is not None:
                 self.unreadable(inner, "", reason)
@@ -347,6 +388,7 @@ def read_archives(run_root: Path, rows: Sequence[Mapping[str, Any]], *, publishe
         if file_sha256(file) != sha256:
             raise ValueError(f"catalogued archive differs from its accepted hash: {path}")
         reader.read(file, path, sha256, 0)
+        reader.finish()
     catalogued = {path for path, _ in selected}
     for gap in uncatalogued:
         path = gap.get("path") if isinstance(gap, Mapping) else None

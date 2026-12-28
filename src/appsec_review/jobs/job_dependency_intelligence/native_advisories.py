@@ -109,11 +109,21 @@ class Component:
     version: str | None
     purl: str | None
     dependency_ids: tuple[str, ...]
-    # Set for a library an archive names itself: NVD products to query instead of ``name``, and the vendors
-    # its own coordinate or manifest supports. An artifact name such as ``core`` is too common on its own.
     ecosystem: str | None = None
-    products: tuple[str, ...] = ()
-    vendors: tuple[str, ...] = ()
+    # Set for a library that archives name themselves. Each claim is one archive's NVD products to query instead
+    # of ``name``, with the vendors its own coordinate or manifest supports. An artifact name such as ``core`` is
+    # too common on its own, so an archive that supports no vendor must not lift another one's restriction.
+    archive: bool = False
+    claims: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = ()
+
+    @property
+    def products(self) -> tuple[str, ...]:
+        return tuple(sorted({product for products, _ in self.claims for product in products})) or (self.name,)
+
+    def admits(self, vendor: str, product: str) -> bool:
+        return not self.archive or any(
+            product in (products or (self.name,)) and (not vendors or _vendor_tied(vendor, vendors))
+            for products, vendors in self.claims)
 
     @property
     def subject(self) -> str:
@@ -154,8 +164,9 @@ def select_components(dependencies: Sequence[Mapping[str, Any]], bounds: LookupB
     component: it is never looked up (a CPE range needs a version) and never silently dropped.
 
     A library that a prebuilt archive names itself also enters, whatever its purl type: no scanner covers it.
+    Archives that name the same library and version are one component, apart from a native one of that name.
     """
-    archived: list[Component] = []
+    archived: dict[tuple[str, str | None], dict[str, Any]] = {}
     grouped: dict[tuple[str, str | None], dict[str, Any]] = {}
     gaps: list[dict[str, Any]] = []
     lookup_gaps: list[str] = []
@@ -165,11 +176,14 @@ def select_components(dependencies: Sequence[Mapping[str, Any]], bounds: LookupB
         dependency_id = str(row.get("dependency_id") or "")
         evidence = archive_evidence(row)
         if evidence and not row.get("native_candidates"):
-            archived.append(Component(
-                str(row.get("name") or "")[:_NAME_BOUND], str(row.get("version") or "")[:_VERSION_BOUND] or None,
-                row.get("purl"), (dependency_id,) if dependency_id else (), row.get("ecosystem"),
-                tuple(sorted({name for item in evidence for name in item.get("advisory_products") or ()})),
-                tuple(sorted({name for item in evidence for name in item.get("advisory_vendors") or ()}))))
+            library = archived.setdefault(
+                (str(row.get("name") or "")[:_NAME_BOUND], str(row.get("version") or "")[:_VERSION_BOUND] or None),
+                {"purls": set(), "ids": set(), "ecosystems": set(), "claims": set()})
+            library["ids"].update({dependency_id} - {""})
+            library["purls"].update({row.get("purl")} - {None})
+            library["ecosystems"].update({row.get("ecosystem")} - {None})
+            library["claims"].update((tuple(sorted(item.get("advisory_products") or ())),
+                                      tuple(sorted(item.get("advisory_vendors") or ()))) for item in evidence)
             continue
         parsed = purl_parts(row.get("purl"))
         if parsed is not None and parsed[0] in SCANNER_COVERED_PURL_TYPES:
@@ -200,7 +214,10 @@ def select_components(dependencies: Sequence[Mapping[str, Any]], bounds: LookupB
                                    "did not run for it and reports no advisory (not a clean result)"})
             continue
         components.append(component)
-    for component in sorted(archived, key=lambda item: (item.name, item.version or "", item.dependency_ids)):
+    for name, version in sorted(archived, key=lambda item: (item[0], item[1] or "")):
+        library = archived[name, version]
+        component = Component(name, version, min(library["purls"], default=None), tuple(sorted(library["ids"])),
+                              min(library["ecosystems"], default=None), True, tuple(sorted(library["claims"])))
         if component.version is None:
             gaps.append({"dependency_id": component.dependency_ids[0] if component.dependency_ids else None,
                          "kind": "advisory_version_unresolved", "component": component.name,
@@ -378,9 +395,9 @@ def lookup(connection: sqlite3.Connection, components: Sequence[Component], boun
     query_count = 0
     gaps: list[str] = []
     products: dict[str, list[Component]] = {}
-    cpe_hints: dict[str, set[str]] = {}
+    cpe_hints: dict[Component, set[str]] = {}
     for component in components:
-        for product in component.products or (component.name,):
+        for product in component.products:
             products.setdefault(product, []).append(component)
         if component.purl:
             query_count += 1
@@ -388,7 +405,7 @@ def lookup(connection: sqlite3.Connection, components: Sequence[Component], boun
                 products.setdefault(product, [])
                 if component not in products[product]:
                     products[product].append(component)
-                cpe_hints.setdefault(component.subject, set()).add(f"{vendor}:{product}")
+                cpe_hints.setdefault(component, set()).add(f"{vendor}:{product}")
     rows_by_product: dict[str, list[dict[str, Any]]] = {name: [] for name in products}
     if products:
         names = sorted(products)
@@ -405,11 +422,11 @@ def lookup(connection: sqlite3.Connection, components: Sequence[Component], boun
     for component in components:
         own_products = sorted(name for name, members in products.items() if component in members)
         rows = [row for name in own_products for row in rows_by_product.get(name, ())]
-        other_vendors: set[str] = set()
-        if component.vendors:
-            tied = [row for row in rows if _vendor_tied(str(row["vendor"]), component.vendors)]
-            other_vendors = {str(row["cve_number"]) for row in rows} - {str(row["cve_number"]) for row in tied}
-            rows = tied
+        hinted = cpe_hints.get(component, set())
+        tied = [row for row in rows if component.admits(str(row["vendor"]), normalize_name(row["product"]))
+                or f"{normalize_name(row['vendor'])}:{normalize_name(row['product'])}" in hinted]
+        other_vendors = {str(row["cve_number"]) for row in rows} - {str(row["cve_number"]) for row in tied}
+        rows = tied
         truncated = len(rows) > bounds.rows_per_component
         rows = rows[:bounds.rows_per_component]
         unknown: dict[str, list[str]] = {}
@@ -434,6 +451,7 @@ def lookup(connection: sqlite3.Connection, components: Sequence[Component], boun
                 "matched_row": {column: row[column] or None for column in ("version", *RANGE_COLUMNS)},
                 "data_source": row["data_source"],
                 **({"ecosystem": component.ecosystem} if component.ecosystem else {}),
+                **({"archive": True} if component.archive else {}),
             }
         kept = sorted(affected.values(), key=lambda item: (item["cve_id"], item["confidence"], item["vendor"]))
         if len(matches) + len(kept) > bounds.match_limit:
@@ -455,11 +473,11 @@ def lookup(connection: sqlite3.Connection, components: Sequence[Component], boun
         component_rows.append({
             "name": component.name, "version": component.version, "purl": component.purl,
             "dependency_ids": list(component.dependency_ids), "products_queried": own_products,
-            "purl2cpe": sorted(cpe_hints.get(component.subject, ())),
+            "purl2cpe": sorted(cpe_hints.get(component, ())),
             "row_count": len(rows), "rows_truncated": truncated, "rows_rejected": rejected,
             "match_count": len(kept), "unknown_advisories": sorted(unknown),
             "status": ("matched" if kept else "undetermined" if unknown else "no_match"),
-            "gaps": component_gaps,
+            "gaps": component_gaps, **({"archive": True} if component.archive else {}),
         })
     if truncated_matches:
         gaps.append(f"truncated: {truncated_matches} CPE range match(es) beyond match_limit {bounds.match_limit} "
@@ -526,7 +544,7 @@ def result_fingerprint(components: Sequence[Component], provenance: Mapping[str,
         "schema": RESULT_SCHEMA, "identity": SCANNER_IDENTITY, "bounds": bounds.as_dict(), "provenance": provenance,
         "components": [{"name": item.name, "version": item.version, "purl": item.purl,
                         "dependency_ids": list(item.dependency_ids),
-                        **({"products": list(item.products), "vendors": list(item.vendors)} if item.products else {}),
+                        **({"archive_claims": item.claims} if item.archive else {}),
                         } for item in components]})).hexdigest()
 
 
@@ -562,7 +580,8 @@ def observation_records(result: Mapping[str, Any], provenance: Mapping[str, Any]
         }
         records.append({
             "identity_key": {"lookup": SCANNER_IDENTITY, "component": subject, "cve": match["cve_id"],
-                             "vendor": match["vendor"], "product": match["product"]},
+                             "vendor": match["vendor"], "product": match["product"],
+                             **({"archive": True} if match.get("archive") else {})},
             "native_id": f"{subject}:{match['cve_id']}:{match['vendor']}/{match['product']}"[:512],
             "name": match["cve_id"], "text": payload["message"][:1024], "payload": payload,
             "dependency_ids": list(match["dependency_ids"]),
@@ -582,7 +601,8 @@ def observation_records(result: Mapping[str, Any], provenance: Mapping[str, Any]
             "gaps": list(component["gaps"]),
         }
         records.append({
-            "identity_key": {"lookup": SCANNER_IDENTITY, "component": subject, "summary": True},
+            "identity_key": {"lookup": SCANNER_IDENTITY, "component": subject, "summary": True,
+                             **({"archive": True} if component.get("archive") else {})},
             "native_id": f"{subject}:summary"[:512], "name": CAPABILITY,
             "text": f"{CAPABILITY} of {subject}: {component['status']}, {component['match_count']} match(es)",
             "payload": payload, "dependency_ids": list(component["dependency_ids"]),
