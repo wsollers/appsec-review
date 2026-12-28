@@ -753,7 +753,9 @@ module Program {
       or
       result = overrider+(declared)
       or
-      exists(string c, string name | memberNamed(c, name, declared) and result = unlinkedOverrider(c, name))
+      // A class overrides a function once. If the database has that function, another with this name is an overload.
+      exists(string c, string name | memberNamed(c, name, declared) and result = unlinkedOverrider(c, name)) and
+      not overrider+(declared).getDeclaringType() = result.getDeclaringType()
     )
   }
 

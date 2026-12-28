@@ -279,6 +279,8 @@ def test_live_input_functions_with_a_body_in_a_hardened_header_are_inputs(tmp_pa
 
 
 DISPATCH = {"main.cpp": """\
+#include <algorithm>
+#include <iterator>
 struct Task { virtual ~Task() {} virtual void run() = 0; virtual int size() { return 0; } };
 struct Fast : Task { void run() override {} };
 struct Slow : Task { void run() override {} int size() override { return 1; } };
@@ -302,6 +304,16 @@ void put(Box<int> *b) { b->put(1); }
 void remove(Slow *s) { delete s; }
 Shelf<int> shelf;
 Shelf<char> other_shelf;
+struct Finder { virtual int find(int) { return 0; } };
+struct Quick : Finder { int find(int) override { return 1; } int find(const char *) { return 2; } };
+void find(Finder *f) { f->find(1); }
+struct Part { bool broken() const { return !this; } bool empty() const { return !this; } };
+bool all_whole(Part (&parts)[2]) {
+  return std::none_of(std::begin(parts), std::end(parts), [](const Part &part) { return part.broken(); });
+}
+bool all_full(Part (&parts)[2]) {
+  return std::none_of(std::begin(parts), std::end(parts), [](const auto &part) { return part.empty(); });
+}
 """}
 
 
@@ -313,13 +325,28 @@ def test_live_a_virtual_call_runs_what_the_type_of_its_object_allows(tmp_path: P
     found: dict[str, set[str]] = {}
     for row in results.rows("calls"):
         assert row["kind"] != "unresolved_virtual"
-        if row["kind"] == "virtual":
+        if row["kind"] == "virtual" and row["path"] == "main.cpp":
             found.setdefault(name[row["caller_key"]].partition("(")[0], set()).add(name[row["callee_key"]].partition("(")[0])
     assert found == {
         "any": {"Fast::run", "Slow::run", "Slower::run"}, "slow": {"Slow::run", "Slower::run"}, "slow_size": {"Slow::size"},
         "fast": {"Task::size"}, "cast": {"Slower::run"}, "value": {"Slow::run"}, "across": {"Mixin::mix", "Mixed::mix"},
         "outside": {"Outside::nobody"}, "put": {"Shelf<int>::put"}, "remove": {"Slow::~Slow", "Slower::~Slower", "Mixed::~Mixed"},
-        "Made::Made": {"Made::hook"}}
+        "Made::Made": {"Made::hook"}, "find": {"Finder::find", "Quick::find"}}
+    signatures = {name[row["callee_key"]] for row in results.rows("calls") if row["kind"] == "virtual"}
+    assert "Quick::find(int)" in signatures and "Quick::find(char const*)" not in signatures
+
+    # A call in a lambda that a library's algorithm runs is found behind the function that calls the algorithm.
+    below: dict[str, set[str]] = {}
+    for row in results.rows("calls"):
+        if row["kind"] in ("direct", "lambda"):
+            below.setdefault(name[row["caller_key"]], set()).add(name[row["callee_key"]])
+    for start, end in (("all_whole", "Part::broken() const"), ("all_full", "Part::empty() const")):
+        found_below = {signature for signature in below if signature.startswith(start + "(")}
+        assert len(found_below) == 1
+        while more := set().union(*(below.get(signature, set()) for signature in found_below)) - found_below:
+            found_below |= more
+        assert end in found_below
+
 
 @pytest.mark.time_budget(1500, reason="builds a CodeQL database and compiles six queries of the pack")
 def test_live_every_call_has_its_function_and_no_other(tmp_path: Path) -> None:
