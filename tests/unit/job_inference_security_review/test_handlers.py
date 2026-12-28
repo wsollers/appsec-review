@@ -647,6 +647,7 @@ class _Found:
     state: ClaimState = ClaimState.SUPPORTED
     severity: str = "high"
     reachable: bool = True
+    recorded: bool = True
 
 
 #: The program of the fixture's C files: ``p`` calls ``q``, and nothing connects ``r`` with either.
@@ -654,7 +655,7 @@ _PROGRAM = {"p": ("native/src/parse.c", 2, 4), "q": ("native/src/parse.c", 5, 5)
 
 
 def _composed(template, tmp_path: Path, monkeypatch, found: Mapping[str, _Found], *, store: bool = True,
-              gaps: Sequence[str] = ()) -> tuple[set[frozenset[str]], dict, dict]:
+              gaps: Sequence[str] = (), gate_ran: bool = True) -> tuple[set[frozenset[str]], dict, dict]:
     """Run the job's composition step on ``found``: the pairs the model was asked about, its document and its event."""
     module = "appsec_review.jobs.job_inference_security_review.job"
     config_path, run_root = _clone_workspace(template.base, template.run_id, tmp_path)
@@ -690,7 +691,7 @@ def _composed(template, tmp_path: Path, monkeypatch, found: Mapping[str, _Found]
         return reference(path)
 
     writer = LedgerWriter(job_ctx.attempt_root / "found.jsonl", "lead_review.teams")
-    gate = IssueGateWriter(job_ctx.attempt_root, "lead")
+    gate = IssueGateWriter(job_ctx.attempt_root, "lead") if gate_ran else None
     adjudications, scores = [], []
     for name, finding in found.items():
         cid, adjudication = claim_id(name), "adjudication-" + claim_id(name).removeprefix("claim-")
@@ -709,7 +710,8 @@ def _composed(template, tmp_path: Path, monkeypatch, found: Mapping[str, _Found]
                               "predicates": []})
         scores.append({"score_id": f"score-{name}", "claim_id": cid, "provider": SEVERITY_PROVIDER,
                        "technical_severity": finding.severity})
-        gate.add(gate_record(name, reachability=REACHABLE if finding.reachable else NOT_REACHABLE))
+        if gate is not None and finding.recorded:
+            gate.add(gate_record(name, reachability=REACHABLE if finding.reachable else NOT_REACHABLE))
     writer.seal()
     empty = LedgerWriter(job_ctx.attempt_root / "empty.jsonl", "hunt_review.teams")
     empty.seal()
@@ -775,6 +777,23 @@ def test_a_finding_that_the_gate_set_aside_enters_no_pair(_index_template, tmp_p
     assert asked == {frozenset({"writes", "called"})}
     assert document["links"]["left_out_not_admitted"] == 1 and event["findings"] == 2
     assert any("1 of 3 supported or confirmed findings were set aside" in gap for gap in document["gaps"])
+
+
+@pytest.mark.usefixtures("lookups_in_process")
+def test_a_finding_that_the_gate_has_no_record_of_enters_no_pair(_index_template, tmp_path, monkeypatch) -> None:
+    asked, document, event = _composed(_index_template, tmp_path, monkeypatch, {
+        "writes": _CONFIRMED_IN_P, "called": _Found("codeql_high"),
+        "lost": _Found("codeql_high", ClaimState.CONFIRMED, recorded=False)})
+    assert asked == {frozenset({"writes", "called"})} and event["findings"] == 2
+    assert document["links"]["left_out_without_gate_record"] == [claim_id("lost")]
+    assert any("1 of 3 supported or confirmed findings have no record" in gap for gap in document["gaps"])
+
+
+@pytest.mark.usefixtures("lookups_in_process")
+def test_an_attempt_without_gate_records_composes_no_chain(_index_template, tmp_path, monkeypatch) -> None:
+    with pytest.raises(IntegrityError, match="no records"):
+        _composed(_index_template, tmp_path, monkeypatch, {"writes": _CONFIRMED_IN_P, "called": _Found("codeql_high")},
+                  gate_ran=False)
 
 
 def test_late_synthesis_and_publication_units_execute_directly(_early_units_template, tmp_path, monkeypatch) -> None:

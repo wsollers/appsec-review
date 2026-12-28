@@ -188,6 +188,7 @@ reachability step let through, and how many they set aside. It has the numbers o
 - `lead_scoring`: all leads that were scored without a lead package.
 - `proposals`: rows before issues found several times were joined, and how many of those were set aside although the
   same issue went on elsewhere.
+- `vetted_without_record`: supported or confirmed findings that the filter has no record of. Normally empty.
 
 An issue that was set aside is unexamined, not disproved. Without a published summary the section has
 `available: false` and null values, never zeros.

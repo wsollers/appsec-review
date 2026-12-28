@@ -918,7 +918,8 @@ def _compose_for_links(tmp_path: Path, claims: Mapping[str, Any], **given: Any) 
         (root / "out" / "scores_and_findings" / "scores.json").write_text(json.dumps({"scores": [
             {"claim_id": ids[name], "score_id": f"score-{name}", **row} for name, row in claims["scores"].items()]}))
     if "admitted" in claims:
-        given["admitted_claims"] = {ids[name] for name in claims["admitted"]}
+        given["gate_decisions"] = {claim_id: name in claims["admitted"] for name, claim_id in ids.items()
+                                   if name not in claims.get("without_record", ())}
     try:
         composed = chains.compose(
             ctx, projection, [{**record, "state": states.get(names[record["claim_id"]], "confirmed")}
@@ -955,6 +956,16 @@ def test_only_the_findings_the_filtered_stream_admits_are_chained(tmp_path: Path
     assert composed["links"]["left_out_not_admitted"] == 2 and composed["accounting"]["seeds_rejected"] == 1
     assert ("attack_chain_findings_left_out: 2 of 5 supported or confirmed findings were set aside before they "
             "were vetted") in composed["gaps"]
+
+
+def test_a_finding_without_a_gate_record_is_left_out_with_a_gap(tmp_path: Path) -> None:
+    composed, asked = _compose_for_links(
+        tmp_path, {"admitted": ["leak_a", "corrupt_d", "uaf_e"], "without_record": ["leak_b"]}, links=link_plausible)
+    assert _paired(asked) == {"leak_a", "corrupt_d", "uaf_e"}
+    assert composed["links"]["left_out_not_admitted"] == 1
+    assert len(composed["links"]["left_out_without_gate_record"]) == 1
+    assert any(gap.startswith("attack_chain_findings_left_out: 1 of 5 supported or confirmed findings have no record")
+               for gap in composed["gaps"])
 
 
 def test_a_request_says_why_its_findings_are_paired_and_an_unknown_link_is_only_a_gap(tmp_path: Path) -> None:

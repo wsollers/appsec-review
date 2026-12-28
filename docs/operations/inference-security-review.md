@@ -120,8 +120,9 @@ Two findings are given to the composer as a pair when all of this holds:
 
 - both are supported or confirmed, and the final technical severity of each reaches `vetting.severities` (of a range,
   the upper end counts; a finding without a valid rating is kept);
-- the issue gate set neither of them aside. The job reads that from the gate's records
-  (`issue_stream.claims_that_go_on`); a finding without a record goes on;
+- the issue gate let both of them through. The job reads that from the gate's records in this attempt
+  (`issue_stream.gate_decisions`). A finding without a record stays out, with a named gap. If the attempt has no
+  records at all, the job stops;
 - at least one of them is confirmed;
 - accepted evidence links them, or a chain seed of a review lane names the pair.
 

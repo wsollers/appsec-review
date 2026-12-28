@@ -97,7 +97,7 @@ from appsec_review.review.finding_links import AcceptedLinks
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.issue_gate import IssueGate, ReachStep
 from appsec_review.review.issue_stream import (
-    LANES as ISSUE_LANES, RECORDS_FILE, claims_that_go_on, merge_records, read_records,
+    LANES as ISSUE_LANES, RECORDS_FILE, gate_decisions, merge_records, read_records,
 )
 from appsec_review.review.lead_families import collect_leads, with_triage
 from appsec_review.review.lead_first_check import (
@@ -111,7 +111,7 @@ from appsec_review.review.lead_triage import (
     run_triage,
 )
 from appsec_review.review.ledger import LedgerWriter, project
-from appsec_review.review.models import CellStatus, ChainStatus, IntegrityError, Lane, Predicate
+from appsec_review.review.models import CellStatus, ChainStatus, ClaimState, IntegrityError, Lane, Predicate
 from appsec_review.review.packages import (
     ASSEMBLY_RULE, Assembly, Package, PackageSettings, UnitContext as PackageUnitContext,
     assemble_packages, largest_part, load_unit_context, publish_packages, resolve_package_document,
@@ -1700,6 +1700,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
 
     def chain_compose(unit: UnitContext) -> Mapping[str, Any]:
         started = time.monotonic()
+        vetting = unit.job.config.vetting
+        decisions = gate_decisions(unit.job.attempt_root) if vetting.filters else None
         ctx = chain_context(unit)
         try:
             stores = published_stores(unit.job.run_root, unit.job.metadata_root)
@@ -1712,9 +1714,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                                       out_dir=unit.unit_root / "proposals", ledger_path=ledger_path, stream=unit.unit_id,
                                       links=AcceptedLinks(_scope(unit), core=ctx.core, stores=stores.paths,
                                                           missing=stores.gaps, folder=unit.unit_root),
-                                      vetting=unit.job.config.vetting,
-                                      admitted_claims=claims_that_go_on(unit.job.attempt_root, projection.claims),
-                                      slots=slots)
+                                      vetting=vetting, gate_decisions=decisions, slots=slots)
         finally:
             ctx.core.close()
         unit.job.events.write("INFERENCE_REVIEW_ATTACK_CHAIN_COMPOSITION_COMPLETED",
@@ -2006,11 +2006,24 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 infer=infer or _default_infer(), schemas=schemas, projection=projection,
                 issue_gate=_attempt_issue_gate(unit), open_sources=_open_function_sources(unit, scope))
         # The club verification is the last step that decides about an issue.
-        issue_gate = merge_records(unit.job.attempt_root, unit.job.output_dir(ISSUE_GATE),
-                                   vetting=unit.job.config.vetting)
+        vetting = unit.job.config.vetting
+        propositions = (_read(unit.job.run_root, irc_verification.report_ref)["propositions"]
+                        if irc_verification is not None else ())
+        issue_gate = merge_records(
+            unit.job.attempt_root, unit.job.output_dir(ISSUE_GATE), vetting=vetting,
+            vetted=(row["claim_id"] for row in (*adjudications, *propositions)
+                    if row["state"] in (ClaimState.SUPPORTED.value, ClaimState.CONFIRMED.value)))
+        if issue_gate is None and vetting.filters:
+            raise IntegrityError("the issue gate has no records in this attempt: nothing says which issues were set aside")
         if issue_gate is not None:
+            without_record = len(issue_gate["vetted_without_record"])
+            if without_record:
+                _record_handoff_input_gap(
+                    f"issue_gate_record_missing: {without_record} supported or confirmed findings have no severity and "
+                    "reachability record; they go on, and issue_gate/summary.json lists them as vetted_without_record")
             unit.job.events.write("INFERENCE_REVIEW_ISSUES_FILTERED", total=issue_gate["total"],
                                   reachability_limits=issue_gate["reachability_limits"],
+                                  vetted_without_record=without_record,
                                   **{lane: issue_gate["lanes"][lane] for lane in ISSUE_LANES})
         sast_terminal_doc = build_sast_alert_accounting(
             manifest=_read(unit.job.run_root, lead_packages["package_manifest"]),

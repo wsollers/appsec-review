@@ -13,8 +13,8 @@ import pytest
 from appsec_review.config import VettingSettings, parse_vetting
 from appsec_review.review.issue_stream import (
     KEPT_FOR_TYPE, LEAD_SCOPE, REACHABILITY_STATES, REACHABILITY_UNKNOWN, REACHABLE_BY_MODEL, SEVERITY_NOT_RATED,
-    IssueGateWriter, IssueRecord, Rating, Reachability, claims_that_go_on, filtered_by_id, filtered_issues, frozen_vetting, gate_records,
-    merge_records, set_aside_issues, stream_totals, vetted_issues,
+    IssueGateWriter, IssueRecord, Rating, Reachability, filtered_by_id, filtered_issues, frozen_vetting, gate_decisions,
+    gate_records, merge_records, set_aside_issues, start_records, stream_totals, vetted_issues,
 )
 from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore, in_scope
 from appsec_review.review.models import IntegrityError
@@ -322,11 +322,23 @@ def test_the_running_review_reads_who_goes_on_from_the_same_records(tmp_path) ->
         gate_record("low", rating=LOW), gate_record("unreachable", reachability=NOT_REACHABLE),
         gate_record("unknown", reachability=UNKNOWN), lead_record("low-lead")]
     summary, found = _merge(tmp_path, *records)
-    asked = [claim_id(name) for name in ("one-of-two", "low", "unreachable", "unknown", "no-record")]
-    going = claims_that_go_on(tmp_path, asked)
-    assert going == {claim_id("one-of-two"), claim_id("unknown"), claim_id("no-record")}
-    assert going - {claim_id("no-record")} == {row["issue_id"] for row in found if row["outcome"] == "passed"}
+    decisions = gate_decisions(tmp_path)
+    assert decisions == {claim_id("one-of-two"): True, claim_id("low"): False, claim_id("unreachable"): False,
+                         claim_id("unknown"): True}
+    assert {issue for issue, goes_on in decisions.items() if goes_on} == {
+        row["issue_id"] for row in found if row["outcome"] == "passed"}
     assert summary["total"]["passed"] == 2
+
+
+def test_vetted_findings_without_a_record_are_named(tmp_path) -> None:
+    writer = IssueGateWriter(tmp_path, "lead")
+    for record in (gate_record("passed"), gate_record("set-aside", reachability=NOT_REACHABLE), lead_record("only-a-lead")):
+        writer.add(record)
+    summary = merge_records(tmp_path, tmp_path / "out", vetting=HIGH_AND_ABOVE, vetted=[
+        claim_id(name) for name in ("lost-b", "passed", "set-aside", "lost-a")])
+    assert summary is not None
+    assert summary["vetted_without_record"] == sorted([claim_id("lost-a"), claim_id("lost-b")])
+    assert claim_id("lost-a") not in gate_decisions(tmp_path)
 
 
 def test_a_damaged_row_stops_the_merge_and_the_running_review(tmp_path) -> None:
@@ -336,13 +348,16 @@ def test_a_damaged_row_stops_the_merge_and_the_running_review(tmp_path) -> None:
     with pytest.raises(IntegrityError, match=f"{path.name}:1"):
         merge_records(tmp_path, tmp_path / "out", vetting=HIGH_AND_ABOVE)
     with pytest.raises(IntegrityError, match=f"{path.name}:1"):
-        claims_that_go_on(tmp_path, [claim_id("a")])
+        gate_decisions(tmp_path)
 
 
 def test_a_gate_that_did_not_run_leaves_no_files(tmp_path) -> None:
     assert merge_records(tmp_path, tmp_path / "out", vetting=HIGH_AND_ABOVE) is None
     assert not (tmp_path / "out").exists()
-    IssueGateWriter(tmp_path, "lead")
+    with pytest.raises(IntegrityError, match="no records"):
+        gate_decisions(tmp_path)
+    start_records(tmp_path)
+    assert gate_decisions(tmp_path) == {}
     summary, found = _merge(tmp_path)
     assert (summary["total"]["in"], found) == (0, [])
 

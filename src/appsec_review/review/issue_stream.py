@@ -327,6 +327,11 @@ def _rows_root(attempt_root: Path) -> Path:
     return Path(attempt_root) / "issue-gate" / "rows"
 
 
+def start_records(attempt_root: Path) -> None:
+    """Show that the gate runs in this attempt, also if no issue ever comes."""
+    _rows_root(attempt_root).mkdir(parents=True, exist_ok=True)
+
+
 class IssueGateWriter:
     """Appends the records of one lane, one file per scope, from any number of threads and processes.
 
@@ -338,7 +343,6 @@ class IssueGateWriter:
         if lane not in LANES:
             raise ValueError(f"unknown lane: {lane!r}")
         self.lane = lane
-        # Created here so that a review without a single issue still shows that the gate ran.
         self._root = _rows_root(attempt_root) / lane
         self._root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -439,14 +443,17 @@ def record_reachability_limits(attempt_root: Path, limits: Iterable[str]) -> Non
     atomic_json(_limits_file(attempt_root), list(limits))
 
 
-def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings) -> dict[str, Any] | None:
+def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings,
+                  vetted: Iterable[str] = ()) -> dict[str, Any] | None:
     """Write ``records.jsonl`` (one row per issue, sorted by its id) and ``summary.json``; returns the summary.
 
     A lead without a package has a row only if it was set aside: the claims of the others have their own. If a
     claim names such a lead, both are one issue with the claim's id. ``lead_scoring`` counts all of these leads.
-    None, and no files, if the gate didn't run in this attempt.
+    ``vetted`` are the findings that vetting supported or confirmed; those without a row are in
+    ``vetted_without_record``. None, and no files, if the gate didn't run in this attempt.
     """
     rows = _rows_root(attempt_root)
+    without_record = set(vetted)
     if not rows.is_dir():
         return None
     # The database only sorts and joins; it never holds more than one issue in memory.
@@ -485,6 +492,7 @@ def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings
                 if not found:
                     continue
                 record = _merged(issue_id, found)
+                without_record.discard(issue_id)
                 names = {*record.lanes, "total", *(("sast",) if set(record.lanes) & set(SAST_LANES) else ())}
                 for name in names:
                     counts[name].add(record)
@@ -504,7 +512,8 @@ def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings
         "reachability_limits": json.loads(limits.read_bytes()) if limits.is_file() else [],
         "lanes": {lane: counts[lane].view() for lane in LANES}, "sast": counts["sast"].view(),
         "total": counts["total"].view(), "lead_scoring": counts["lead_scoring"].view()["steps"]["severity"],
-        "proposals": {key: proposals[key] for key in ("in", "set_aside_but_passed_elsewhere")}}
+        "proposals": {key: proposals[key] for key in ("in", "set_aside_but_passed_elsewhere")},
+        "vetted_without_record": sorted(without_record)}
     atomic_json(Path(out_dir) / SUMMARY_FILE, summary)
     return summary
 
@@ -521,19 +530,19 @@ def _written_rows(rows: Path) -> Iterator[tuple[IssueRecord, bytes]]:
                     yield record, line
 
 
-def claims_that_go_on(attempt_root: Path, claim_ids: Iterable[str]) -> frozenset[str]:
-    """Those of ``claim_ids`` that the gate didn't set aside, read while its records aren't merged yet.
+def gate_decisions(attempt_root: Path) -> dict[str, bool]:
+    """Whether each issue goes on, read while the records aren't merged yet.
 
-    An issue goes on when one of its proposals passed. One without a record goes on too, as in the finished stream.
+    An issue goes on when one of its proposals passed. One that isn't in the result has no record in this attempt.
     """
-    passed: set[str] = set()
-    seen: set[str] = set()
-    for record, _line in _written_rows(_rows_root(attempt_root)):
+    rows = _rows_root(attempt_root)
+    if not rows.is_dir():
+        raise IntegrityError(f"the issue gate has no records in {Path(attempt_root).name}: nothing says which issues go on")
+    decisions: dict[str, bool] = {}
+    for record, _line in _written_rows(rows):
         if not record.is_lead:
-            seen.add(record.issue_id)
-            if record.goes_on:
-                passed.add(record.issue_id)
-    return frozenset(claim_ids) - (seen - passed)
+            decisions[record.issue_id] = decisions.get(record.issue_id, False) or record.goes_on
+    return decisions
 
 
 # ------------------------------------------------------------------------------------------------

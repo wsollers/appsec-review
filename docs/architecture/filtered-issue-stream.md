@@ -153,6 +153,10 @@ the issues that go on when the setting changes between them.
 While the lanes run, `IssueGateWriter` appends one row per proposal, in one file per package. `start(scope)`
 drops what an earlier try at the same package wrote. Leads without a package share the scope `lead-triage`.
 
+The rows belong to the attempt. A restarted review is a new attempt that runs all its units again, so the gate
+decides about every issue again, from the stored model answers, and writes every row there. If an active gate has
+no records at all in an attempt, attack chains and publication stop.
+
 When the review is published, `merge_records` joins these rows into the output `issue_gate` of
 `job_inference_security_review`. It sorts on disk and holds one issue in memory at a time.
 
@@ -160,7 +164,9 @@ When the review is published, `merge_records` joins these rows into the output `
   places in the source, `rating`, `reachability`, `outcome`, `marks` and `proposals`. The issues that went on are
   in it too.
 - **`summary.json`** has the totals, and `reachability_limits` if reachability couldn't set anything aside. Reports count
-  from this file and read the rows one at a time.
+  from this file and read the rows one at a time. `vetted_without_record` lists the supported or confirmed findings
+  that the gate has no row for. They enter no attack chain. The later jobs still get them, marked `no_record`, and
+  the review has a named gap.
 
 An issue that several packages or lanes proposed goes on if one of its proposals does. The one row then has the
 best outcome, and `proposals` lists all of them. If a claim names a lead that was set aside, both are one issue

@@ -637,14 +637,15 @@ def compose(
     component_units: Mapping[str, str] | None = None,
     links: Callable[[Sequence[Finding]], FindingLinks] | None = None,
     vetting: VettingSettings = VettingSettings(),
-    admitted_claims: Container[str] | None = None,
+    gate_decisions: Mapping[str, bool] | None = None,
     slots: Slots | None = default_slots,
     batch_pairs: int = DEFAULT_COMPOSE_BATCH_PAIRS,
 ) -> dict[str, Any]:
     """Verify cited per-finding paths and compose multi-finding attack-chain candidates when continuity exists.
 
     A chain is made of supported or confirmed findings whose severity reaches ``vetting`` and, when
-    ``admitted_claims`` is given, that it names. Every pair that ``links`` joins or a seed names is queued, highest
+    ``gate_decisions`` is given, that the issue gate let through. One that the gate has no decision for stays out
+    with a gap: it could have been set aside. Every pair that ``links`` joins or a seed names is queued, highest
     risk first, and composed in batches until the queue is empty. Without ``links`` only the named pairs are.
     ``slots`` decides how many batches run side by side; ``None`` runs them on this thread.
     """
@@ -684,6 +685,7 @@ def compose(
     components: dict[str, policy.Component] = {}
     severities = _load_component_severities(ctx, component_severities)
     reported = below_severity = not_admitted = 0
+    without_record: list[str] = []
     for record in sorted(adjudications, key=lambda item: item["claim_id"]):
         if record["state"] not in {ClaimState.SUPPORTED.value, ClaimState.CONFIRMED.value}:
             continue
@@ -692,7 +694,10 @@ def compose(
         if not vetting.admits(*severities.get(cid, (None, None))):
             below_severity += 1
             continue
-        if admitted_claims is not None and cid not in admitted_claims:
+        if gate_decisions is not None and cid not in gate_decisions:
+            without_record.append(cid)
+            continue
+        if gate_decisions is not None and not gate_decisions[cid]:
             not_admitted += 1
             continue
         state = ClaimState(record["state"])
@@ -714,6 +719,9 @@ def compose(
     if not_admitted:
         gaps.add(f"attack_chain_findings_left_out: {not_admitted} of {reported} supported or confirmed findings were "
                  "set aside before they were vetted")
+    if without_record:
+        gaps.add(f"attack_chain_findings_left_out: {len(without_record)} of {reported} supported or confirmed findings "
+                 "have no record of the issue gate in this attempt; links.left_out_without_gate_record lists them")
 
     hints: list[dict[str, Any]] = []
     seeds_rejected = 0
@@ -757,7 +765,8 @@ def compose(
     }
     writer = LedgerWriter(ledger_path, stream)
     link_record: dict[str, Any] = {"reported": reported, "left_out_below_vetting_severity": below_severity,
-                                   "left_out_not_admitted": not_admitted, "findings": len(components),
+                                   "left_out_not_admitted": not_admitted,
+                                   "left_out_without_gate_record": without_record, "findings": len(components),
                                    "confirmed": sum(part.state is ClaimState.CONFIRMED for part in components.values()),
                                    "pairs": 0}
 

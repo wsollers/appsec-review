@@ -27,6 +27,7 @@ from appsec_review.storage.shared import publication_scope_for_owner
 
 from .issue_stream import (
     REACHABILITY_STATES, IssueGateWriter, IssueRecord, Rating, Reachability, decide, record_reachability_limits,
+    start_records,
 )
 from .lead_first_check import OUTAGE_LEADS, REACHED, UNAVAILABLE, LeadCheckOutageError
 from .lead_triage import OVERLOADED
@@ -144,6 +145,7 @@ class IssueGate:
         self.vetting, self.stores = vetting, stores
         self.limits = reachability_limits(vetting, stores, parsed=parsed)
         self._root = Path(attempt_root)
+        start_records(self._root)
         if self.limits:
             record_reachability_limits(self._root, self.limits)
         self._judge, self._record, self._close, self._pause = judge, record, close, pause
