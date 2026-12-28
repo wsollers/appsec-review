@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import Counter, deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_EXCEPTION, wait
+from contextlib import suppress
 from contextvars import copy_context
 import copy
 from dataclasses import dataclass, field
@@ -713,8 +714,6 @@ def _clone_resolver(resolver: Any) -> Any:
         return resolver
     cloned = copy.copy(resolver)
     cloned.metrics = {key: 0 for key in resolver.metrics}
-    if hasattr(resolver, "_subject_cache"):
-        cloned._subject_cache = dict(resolver._subject_cache)
     if hasattr(resolver, "_entity_cache"):
         cloned._entity_cache = dict(resolver._entity_cache)
     return cloned
@@ -732,6 +731,10 @@ def _warm_resolver(resolver: Any) -> None:
     warm = getattr(core, "warm_shard_digests", None)
     if callable(warm):
         warm(counts=False)  # The assessment never asks for the dataset inventory.
+    prepare = getattr(resolver, "prepare", None)
+    if callable(prepare):
+        with suppress(Exception):  # The first lookup that needs it meets the same error, where it is handled.
+            prepare()
 
 
 def _close_resolver_core(resolver: Any) -> None:

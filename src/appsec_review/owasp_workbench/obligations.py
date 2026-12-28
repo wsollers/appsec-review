@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import ast
 from dataclasses import asdict, dataclass
+from functools import lru_cache
+import json
 from pathlib import PurePosixPath
 import textwrap
 from typing import Any, Mapping, Sequence
@@ -520,7 +522,25 @@ def _c_sites(rule: Procedure, evidence: Mapping[str, Any], ref: Mapping[str, Any
 
 def subjects(rule: Procedure, evidence: Mapping[str, Any]) -> list[str]:
     """Return site-bound IDs only; recognition is not an evidence-acceptance decision."""
+    if rule.evidence_mode != "static_source" or evidence.get("category") != "source":
+        return []
+    excerpt = evidence.get("excerpt")
+    try:
+        stated = json.dumps({key: evidence[key] for key in _SITE_FIELDS if key in evidence})
+        if isinstance(excerpt, str) and isinstance(evidence["reference"]["locator"]["lines"], list):
+            return list(_subject_ids(rule, stated, excerpt))
+    except (KeyError, TypeError, ValueError):
+        pass  # Not plain accepted evidence: ``_sites`` says what is wrong with it.
     return [site["subject_id"] for site in _sites(rule, evidence)[0]]
+
+
+_SITE_FIELDS = ("category", "reference", "limitations", "truncated", "redaction")
+
+
+@lru_cache(maxsize=8192)
+def _subject_ids(rule: Procedure, stated: str, excerpt: str) -> tuple[str, ...]:
+    """The subjects of one record, which every request of its rows asks for again."""
+    return tuple(site["subject_id"] for site in _sites(rule, {**json.loads(stated), "excerpt": excerpt})[0])
 
 
 def instantiate(control: Mapping[str, Any], row: Mapping[str, Any],

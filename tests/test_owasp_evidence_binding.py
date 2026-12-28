@@ -599,3 +599,26 @@ def test_redaction_handles_credentials_and_keeps_canonical_names(text, secret, n
     safe, changed = redact(text)
     assert changed and secret not in safe
     assert name in safe
+
+
+def test_copies_of_a_resolver_parse_and_redact_each_text_once(publication, monkeypatch):
+    from appsec_review.owasp_workbench import evidence as module
+    from appsec_review.owasp_workbench.assessment import _clone_part_resolver
+
+    first = resolver(publication)
+    first.prepare()
+    parsed, redacted = [], []
+    for name, seen in (("parse_subjects", parsed), ("redact_source_text", redacted)):
+        original = getattr(module, name)
+        monkeypatch.setattr(module, name, lambda text, *args, _original=original, _seen=seen, **options: (
+            _seen.append(text), _original(text, *args, **options))[1])
+    for cached in (module._redact_short, module._redact_long):
+        cached.cache_clear()
+    copies = [_clone_part_resolver(first) for _ in range(3)]
+    records = [copy.materialize(publication.ids[PATH], component_id=COMPONENT) for copy in copies]
+    assert records[0] == records[1] == records[2]
+    data = (publication.target / PATH).read_bytes()
+    assert len({id(copy._subjects(data, file_sha256(publication.target / PATH), "Python")) for copy in copies}) == 1
+    assert len({id(copy.project_files()) for copy in copies}) == 1
+    assert len(parsed) == 1
+    assert redacted and len(redacted) == len(set(redacted))

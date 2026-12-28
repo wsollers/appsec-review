@@ -896,8 +896,6 @@ def _clone_part_resolver(resolver: EvidenceResolver) -> EvidenceResolver:
         return resolver
     cloned = copy.copy(resolver)
     cloned.metrics = {key: 0 for key in resolver.metrics}
-    if hasattr(resolver, "_subject_cache"):
-        cloned._subject_cache = dict(resolver._subject_cache)
     if hasattr(resolver, "_entity_cache"):
         cloned._entity_cache = dict(resolver._entity_cache)
     return cloned

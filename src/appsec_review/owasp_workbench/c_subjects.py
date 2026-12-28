@@ -329,6 +329,12 @@ def scan(text: str) -> CScan:
 
 
 @lru_cache(maxsize=1024)
+def blank_excerpt(text: str) -> str:
+    """``blank`` for a bounded excerpt, which is compared with every other excerpt of its rows."""
+    return blank(text)
+
+
+@lru_cache(maxsize=1024)
 def scan_excerpt(text: str) -> CScan:
     """``scan`` for a bounded excerpt: every control row of a component reads the same excerpts."""
     return scan(text)

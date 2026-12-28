@@ -6,6 +6,7 @@ from collections import OrderedDict
 from contextlib import closing
 from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -167,8 +168,21 @@ def workbench_text(data: bytes) -> str:
 
 
 def redact(text: str) -> tuple[str, bool]:
-    """The shared source redaction, also for short literals beside a credential name; taxonomy tags stay."""
-    return redact_source_text(text, named_credentials=True, keep=_is_taxonomy_tag)
+    """The shared source redaction, also for short literals beside a credential name; taxonomy tags stay.
+
+    Every request of a part repeats the texts of the one before, so the latest answers are kept.
+    """
+    return _redact_short(text) if len(text) <= _SHORT_TEXT_CHARS else _redact_long(text)
+
+
+def _redact_once(text: str) -> tuple[str, bool]:
+    clean, changed = redact_source_text(text, named_credentials=True, keep=_is_taxonomy_tag)
+    return (clean, True) if changed else (text, False)
+
+
+_SHORT_TEXT_CHARS = 512
+_redact_short = lru_cache(maxsize=32768)(_redact_once)
+_redact_long = lru_cache(maxsize=2048)(_redact_once)
 
 
 def _redact_window(raw: str, cap: int) -> tuple[str, bool, int]:
@@ -312,6 +326,10 @@ class _ReadAnswers:
 
 # Parts and cells of one process ask for the same few records again and again.
 _READ_ANSWERS = _ReadAnswers(64 * 1024 * 1024)
+
+
+# One file at a time: a parse keeps the interpreter busy anyway, and the scanner remembers only the latest file.
+_PARSING = threading.Lock()
 
 
 class EvidenceResolver:
@@ -511,6 +529,11 @@ class EvidenceResolver:
             found = self._path_owners[path] = _PathOwners(tuple(sorted(owned)) if listed else folder, folder)
         return found
 
+    def prepare(self) -> None:
+        """Build what every copy of this resolver needs, so that the copies share it instead of repeating it."""
+        self.project_files()
+        self._is_first_party(None)
+
     def _is_first_party(self, path: str | None) -> bool:
         files = self.scope.source_files
         if self._first_party is None or self._first_party[0] is not files:
@@ -695,12 +718,15 @@ class EvidenceResolver:
 
     def _subjects(self, data: bytes, sha: str, language: str) -> tuple[SourceSubject, ...]:
         if sha not in self._subject_cache:
-            self._subject_cache[sha] = parse_subjects(workbench_text(data), language=language)
+            with _PARSING:
+                if sha not in self._subject_cache:
+                    self._subject_cache[sha] = parse_subjects(workbench_text(data), language=language)
         return self._subject_cache[sha]
 
     def _parse_gaps(self, text: str, sha: str, language: str) -> tuple[str, ...]:
         if (sha, language) not in self._parse_gap_cache:
-            self._parse_gap_cache[sha, language] = parse_gaps(text, language=language)
+            with _PARSING:
+                self._parse_gap_cache[sha, language] = parse_gaps(text, language=language)
         return self._parse_gap_cache[sha, language]
 
     def materialize(self, identity: str, *, component_id: str,
@@ -889,12 +915,12 @@ def prerequisite_binding(primary: Mapping[str, Any], context: Mapping[str, Any])
         # Scoped/overloaded methods and indirect dispatch need an accepted semantic adapter.
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", callee.name):
             continue
-        callee_text = c_subjects.blank(records[callee_index]["excerpt"])
+        callee_text = c_subjects.blank_excerpt(records[callee_index]["excerpt"])
         head = callee_text[:callee_text.find("{")]
         if (re.search(r"\bstatic\b", head)
                 and first["locator"]["path"] != second["locator"]["path"]):
             continue
-        caller_text = c_subjects.blank(records[caller_index]["excerpt"])
+        caller_text = c_subjects.blank_excerpt(records[caller_index]["excerpt"])
         body_start = caller_text.find("{") + 1
         body = caller_text[body_start:]
         call = re.search(r"(?<![\w.>:])\b" + re.escape(callee.name) + r"\s*\(", body)
