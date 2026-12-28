@@ -361,7 +361,7 @@ The three view bounds live next to the package bounds:
    | `dependency_advisory` | dependency-class observations (OSV, Grype) | the advisory's own CVSS band, else the pinned NVD CVSS band (v4.0, v3.1, v3.0, then v2; basis `nvd-cvss-band`), else its severity label |
    | `ci_rule` | `job_ci_configuration_analysis` observations | native label |
    | `post_build_hardening` | deterministic `build_security` checks with status `FAIL` | native label if published, else `unknown` |
-   | `owasp_control` | assessment-mode `control_evidence` with `not_satisfied`, an eligible anchored hypothesis and re-resolving original evidence | provisional hypothesis label if published, else `unknown`; not final severity |
+   | `owasp_control` | assessment-mode `control_evidence` with `not_satisfied`, or `cannot_verify` with a `dispute` (only the independent reviewer failed it), an eligible anchored hypothesis and re-resolving original evidence | provisional hypothesis label if published, else `unknown`; not final severity |
    | `secret` | secret-scanner observations (`tool-gitleaks`; any observation of class `secret`) | `unknown` (basis `no-native-severity`): the scanner reports none, and an unmapped label stays `unknown`, never low. Rule CWE `CWE-798`. |
    | `config_scanner` | Dockerfile and IaC misconfiguration observations (hadolint, checkov, trivy) | `normalize_reported_severity` (checkov reports none: `unknown`) |
 

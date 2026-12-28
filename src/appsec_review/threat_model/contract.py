@@ -412,7 +412,8 @@ class Fact:
       prefixes ending in ``/`` or ``""`` for the target root), ``built`` (bool). Present only for a
       program of a build CodeQL captured: ``codeql_scope_ids`` (tuple) and, when nothing else lists
       its sources, ``unit_source_paths`` (tuple, every target file its whole build compiled: files it
-      may contain). ``aliases`` (tuple of names) lists other files of the build that are the same
+      may contain). ``symbol_source_paths`` (tuple, part of ``source_paths``) are the files only the
+      debug symbols of the built binary show it to hold. ``aliases`` (tuple of names) lists other files of the build that are the same
       program. ``sources_unknown`` (present and ``True`` only then) says that nothing ties the thing
       to source files, not even its build.
     - link: ``input`` and ``output`` (native identities of a library and of the process or library

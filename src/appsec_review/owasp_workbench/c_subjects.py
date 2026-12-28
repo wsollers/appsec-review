@@ -317,14 +317,24 @@ def _match_backwards(text: str, close: int, opener: str = "(", closer: str = ")"
     return -1
 
 
+@lru_cache(maxsize=1)
 def scan(text: str) -> CScan:
-    """Every complete function and named type definition of a C/C++ translation unit, in line order."""
+    """Every complete function and named type definition of a C/C++ translation unit, in line order.
+
+    The latest result is kept: the subjects and the gaps of one file are asked for one after the other.
+    """
     blanked = _blanked(text)
     functions: list[CFunction] = []
     gaps: list[str] = []
     _scan_region(text, blanked, 0, len(blanked), functions, gaps, nested=False)
     functions.sort(key=lambda item: (item.first, item.last, item.kind, item.name))
     return CScan(tuple(functions), tuple(dict.fromkeys(gaps)))
+
+
+@lru_cache(maxsize=1024)
+def blank_excerpt(text: str) -> str:
+    """``blank`` for a bounded excerpt, which is compared with every other excerpt of its rows."""
+    return blank(text)
 
 
 @lru_cache(maxsize=1024)

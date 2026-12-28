@@ -3,7 +3,8 @@
 It replaces fixed pool sizes. The answer follows what is measured: free memory in the container and
 on the host, processor room, the provider's rate-limit answers and its response time. Every change
 of a limit is written to the pipeline log with its reason. An unconfigured process (unit tests,
-one-off tools) keeps fixed defaults and sends model calls straight through.
+one-off tools) keeps fixed defaults and sends model calls straight through. Processes that do one job's
+work together can keep their call limits in common (``share_calls``).
 """
 from __future__ import annotations
 
@@ -11,14 +12,15 @@ from bisect import bisect_right
 from collections import Counter, deque
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import Future
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from contextvars import Context, copy_context
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from itertools import count
 import json
 from math import log2, sqrt
 import os
 from pathlib import Path
+from secrets import token_hex
 from statistics import median
 import sys
 import threading
@@ -27,6 +29,7 @@ from typing import Any, TypeAlias
 
 from appsec_review.config.capacity import CapacitySettings
 from appsec_review.config.limits import AUTO, CountOrAuto
+from appsec_review.runtime.resources import process_identity
 from appsec_review.stall import provider_refusing
 from appsec_review.start_refusal import start_thread
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
@@ -98,6 +101,9 @@ _REDUCED_SLOTS = 4
 _UNMEASURED_LOOKUP_WORKERS = 4
 _SHARED_READ_SECONDS = 0.25
 _SHARED_STALE_SECONDS = 300.0
+# No other process can wake a waiting call, so it looks more often; all of a process together at most this often.
+_SHARED_POLL_SECONDS = 0.25
+_SHARED_ADMIT_SECONDS = 0.05
 
 
 @dataclass(frozen=True, slots=True)
@@ -428,6 +434,10 @@ class _Lane:
     model: str
     limit: int
     held: int = 0
+    own: int = 0
+    """The calls of this process among ``held``; the rest are of processes that share the limit."""
+    others: dict[str, tuple[int, int]] = field(default_factory=dict)
+    """For each of those processes, its calls and how many more wait there."""
     round: int = 0
     refusals: int = 0
     paused_until: float = 0.0
@@ -474,6 +484,27 @@ class _Lane:
     flat_at: float = 0.0
     trying: bool = False
     """The limit is above ``flat_limit`` to see whether more calls finish more by now."""
+
+    def end_own(self, now: float) -> None:
+        self.note_load(now)
+        self.held -= 1
+        self.own -= 1
+
+    def set_others(self, others: dict[str, tuple[int, int]]) -> None:
+        self.held, self.others = self.own + sum(held for held, _ in others.values()), others
+
+    def share(self) -> int:
+        """How many calls this process may plan for: an equal part, and what the others leave."""
+        busy = 1 + sum(held + waiting > 0 for held, waiting in self.others.values())
+        return max(1, -(-self.limit // busy), self.limit - (self.held - self.own))
+
+    def is_others_turn(self) -> bool:
+        """The free calls are for processes that wait and have less than an equal part; this one has its part."""
+        if not self.others:
+            return False
+        part = -(-self.limit // (1 + sum(held + waiting > 0 for held, waiting in self.others.values())))
+        lacking = sum(min(waiting, part - held) for held, waiting in self.others.values() if held < part)
+        return self.own >= part and lacking > 0 and self.held + lacking >= self.limit
 
     def note_load(self, now: float) -> None:
         """Called before ``held`` changes."""
@@ -543,6 +574,7 @@ class _Lane:
     def note_sent(self, ticket: _Ticket, now: float) -> None:
         self.note_load(now)
         self.held += 1
+        self.own += 1
         ticket.round, ticket.sent_at, ticket.running, ticket.accepted_before = self.round, now, self.held, self.accepted
         self.most = max(self.most, self.held)
         self.calls.append(ticket)
@@ -600,6 +632,110 @@ class _Ticket:
     running: int = 0
     """Calls of the lane that were out when this one was sent, itself included and later refusals taken out."""
     accepted_before: int = 0
+    owner: str = ""
+    """The process that sent it, where several share the lane."""
+    number: int = 0
+    """Counts the calls its process sent."""
+
+
+# What a process keeps to itself, or what is written in another form.
+_NOT_SHARED = frozenset({"provider", "model", "held", "own", "others", "typical", "calls", "earlier"})
+_SHARED_FIELDS = tuple(item.name for item in fields(_Lane) if item.name not in _NOT_SHARED)
+_TICKET_FIELDS = ("owner", "number", "round", "sent_at", "running", "accepted_before")
+
+
+class _SharedLanes:
+    """The lanes of several processes in one file. A lock file orders the changes; the state is replaced whole.
+
+    A process that ends without a word is noticed, and its calls no longer count.
+    """
+
+    def __init__(self, folder: Path, clock: Callable[[], float]) -> None:
+        folder.mkdir(parents=True, exist_ok=True)
+        self.folder = folder
+        self.owner = f"{os.getpid()}:{token_hex(4)}:{process_identity(os.getpid())}"
+        self._file, self._lock_file = folder / "calls.json", folder / "calls.lock"
+        self._clock = clock
+        # The times in the file are of the clock that starts again with the machine.
+        self._boot = (_read_text(Path("/proc/sys/kernel/random/boot_id")) or "").strip()
+        self._seen = b""
+        self._ends: dict[str, tuple[float, bool]] = {}
+
+    @contextmanager
+    def lock(self) -> Iterator[None]:
+        import fcntl
+
+        descriptor = os.open(self._lock_file, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            # Closing alone keeps the lock while a child process that was just forked has the file open too.
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+            os.close(descriptor)
+
+    def load(self, lanes: dict[tuple[str, str], _Lane], out: Mapping[int, _Ticket]) -> None:
+        """Bring ``lanes`` up to date; ``out`` has this process's calls that are out, by their number."""
+        now = self._clock()
+        try:
+            found = self._file.read_bytes()
+        except FileNotFoundError:
+            return
+        if found != self._seen:
+            state = json.loads(found)
+            for entry in state["lanes"] if state["boot"] == self._boot else ():
+                name = (entry["provider"], entry["model"])
+                lane = lanes.get(name) or lanes.setdefault(name, _Lane(*name, 1))
+                for item in _SHARED_FIELDS:
+                    value = entry[item]
+                    if isinstance(getattr(lane, item), deque):
+                        value = deque(value, maxlen=getattr(lane, item).maxlen)
+                    setattr(lane, item, value)
+                for item in ("calls", "earlier"):
+                    setattr(lane, item, deque(self._ticket(lane, values, out) for values in entry[item]))
+                lane.set_others({owner: (held, waiting) for owner, (held, waiting) in entry["owners"].items()
+                                 if owner != self.owner})
+            self._seen = found
+        for lane in lanes.values():
+            if gone := {owner for owner in lane.others if self._has_ended(owner, now)}:
+                lane.note_load(now)
+                lane.set_others({owner: item for owner, item in lane.others.items() if owner not in gone})
+                for calls in (lane.calls, lane.earlier):
+                    for ticket in [item for item in calls if item.owner in gone]:
+                        calls.remove(ticket)
+
+    def _ticket(self, lane: _Lane, values: list[Any], out: Mapping[int, _Ticket]) -> _Ticket:
+        entry = dict(zip(_TICKET_FIELDS, values, strict=True))
+        ticket = out.get(entry["number"]) if entry["owner"] == self.owner else None
+        ticket = ticket or _Ticket(lane, 0, granted=True)
+        for name, value in entry.items():
+            setattr(ticket, name, value)
+        return ticket
+
+    def _has_ended(self, owner: str, now: float) -> bool:
+        checked = self._ends.get(owner)
+        if checked is None or not (checked[1] or _is_recent(checked[0], now, _READING_SECONDS)):
+            pid, _, identity = owner.split(":", 2)
+            running = None
+            with suppress(ProcessLookupError):
+                running = process_identity(int(pid))
+            checked = self._ends[owner] = now, running != identity
+        return checked[1]
+
+    def store(self, lanes: Mapping[tuple[str, str], _Lane], waiting: Mapping[int, int]) -> None:
+        """``waiting`` has the number of this process's waiting calls by the ``id`` of their lane."""
+        state = {"boot": self._boot, "lanes": [{
+            "provider": lane.provider, "model": lane.model,
+            **{name: list(value) if isinstance(value := getattr(lane, name), deque) else value
+               for name in _SHARED_FIELDS},
+            "owners": {**lane.others, self.owner: (lane.own, waiting.get(id(lane), 0))},
+            **{name: [[getattr(ticket, item) for item in _TICKET_FIELDS] for ticket in getattr(lane, name)]
+               for name in ("calls", "earlier")},
+        } for lane in lanes.values()]}
+        draft, content = self._file.with_suffix(".new"), json.dumps(state, separators=(",", ":")).encode("ascii")
+        draft.write_bytes(content)
+        os.replace(draft, self._file)
+        self._seen = content
 
 
 @dataclass(frozen=True, slots=True)
@@ -629,6 +765,10 @@ class Dispatcher:
         self._cond = threading.Condition()
         self._lanes: dict[tuple[str, str], _Lane] = {}
         self._waiting: list[_Ticket] = []
+        self._sent = 0
+        self._out: dict[int, _Ticket] = {}
+        self._shared_lanes: _SharedLanes | None = None
+        self._admitted_at: float | None = None
         self._order = 0
         self._promises = _Promises(shared)
         self._pid = os.getpid()
@@ -643,6 +783,66 @@ class Dispatcher:
         self._sending = threading.local()
         self._requeued = 0
         self._peak_held = 0
+        self._later: list[dict[str, Any]] = []
+
+    # Limits for several processes together
+
+    def share_calls(self, folder: Path) -> None:
+        """Keep the call limits together with the other processes that name this folder.
+
+        The first folder stays. Every process then sees all calls of a lane, whoever sent them, and grows, cuts
+        and pauses the one limit; the memory of a retry that starts with fewer calls stays its own.
+        """
+        try:
+            import fcntl  # noqa: F401
+        except ImportError:
+            return
+        with self._cond:
+            if self._shared_lanes is None:
+                self._shared_lanes = _SharedLanes(folder, self._clock)
+        with self._locked():
+            pass
+
+    @contextmanager
+    def _locked(self, *, change: bool = True) -> Iterator[None]:
+        """The lanes for this thread alone; shared ones are read first, and written afterwards on a ``change``."""
+        with self._cond, ExitStack() as held:
+            if (shared := self._shared_lanes) is not None:
+                try:
+                    if change:
+                        held.enter_context(shared.lock())
+                    shared.load(self._lanes, self._out)
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    self._stop_sharing_locked(error)
+            try:
+                yield
+            finally:
+                if change and (shared := self._shared_lanes) is not None:
+                    try:
+                        shared.store(self._lanes, self._waiting_locked())
+                    except (OSError, ValueError) as error:
+                        self._stop_sharing_locked(error)
+
+    def _waiting_locked(self) -> dict[int, int]:
+        """How many calls of each lane would start here if it had room."""
+        room = None if self._ceiling is None else max(0, self._ceiling - self._own_locked())
+        waiting = Counter(id(ticket.lane) for ticket in self._waiting)
+        return {lane: number if room is None else min(number, room) for lane, number in waiting.items()}
+
+    def _stop_sharing_locked(self, error: BaseException) -> None:
+        """Without the file each process goes on with its part of the limit, so together they stay within it."""
+        self._shared_lanes = None
+        for lane in self._lanes.values():
+            lane.limit = max(1, lane.limit // (1 + len(lane.others)))
+            lane.aim = lane.flat_limit = 0
+            lane.flat_rate = 0.0
+            lane.note_load(self._clock())
+            lane.set_others({})
+        self._later.append({"kind": "model_calls", "reason": "limit_no_longer_shared",
+                            "error_class": type(error).__name__})
+
+    def _own_locked(self) -> int:
+        return sum(lane.own for lane in self._lanes.values())
 
     # Model calls
 
@@ -709,14 +909,14 @@ class Dispatcher:
         with provider_refusing() if provider else nullcontext():
             while True:
                 check_running()
-                with self._cond:
+                with self._locked(change=False):
                     pause = lane.paused_until - self._clock()
                     if pause <= 0:
                         return
                     self._cond.wait(timeout=min(_POLL_SECONDS, pause))
 
     def _lane(self, provider: str, model: str) -> _Lane:
-        with self._cond:
+        with self._locked():
             lane = self._lanes.get((provider, model))
             if lane is None:
                 now = self._clock()
@@ -731,22 +931,25 @@ class Dispatcher:
             self._waiting.append(ticket)
             self._waiting.sort(key=lambda item: item.order)
         try:
+            again = False
             while True:
                 check_running()
-                self._admit()
+                self._admit(again=again)
+                again = True
                 with self._cond:
                     if ticket.granted:
                         return ticket
                     now = self._clock()
                     pause = lane.paused_until - now
-                    self._cond.wait(timeout=min(_POLL_SECONDS, pause) if pause > 0 else _POLL_SECONDS)
+                    poll = _POLL_SECONDS if self._shared_lanes is None else _SHARED_POLL_SECONDS
+                    self._cond.wait(timeout=min(poll, pause) if pause > 0 else poll)
                     if ticket.granted:
                         return ticket
         except BaseException:
-            with self._cond:
+            with self._locked():
                 if ticket.granted:
-                    lane.note_load(self._clock())
-                    lane.held -= 1
+                    self._out.pop(ticket.number, None)
+                    lane.end_own(self._clock())
                     if ticket in lane.calls:
                         lane.calls.remove(ticket)
                 elif ticket in self._waiting:
@@ -754,15 +957,19 @@ class Dispatcher:
                 self._cond.notify_all()
             raise
 
-    def _admit(self) -> None:
-        """Grant every waiting call there is room for, oldest first."""
+    def _admit(self, *, again: bool = False) -> None:
+        """Grant every waiting call there is room for, oldest first. ``again`` is a waiting call that looks again."""
+        if again and self._shared_lanes is not None:
+            with self._cond:
+                if _is_recent(self._admitted_at, self._clock(), _SHARED_ADMIT_SECONDS):
+                    return
         copilot_bytes = self._machine.copilot_worker_bytes()
         copilot_tasks = _copilot_worker_tasks(self._machine)
         live_daemons = _live_daemons()
         reduced = _reduced_call_ceiling(self.settings.start_model_calls)
         events: list[dict[str, Any]] = []
-        with self._cond:
-            now = self._clock()
+        with self._locked():
+            now = self._admitted_at = self._clock()
             room = self._read_locked(now)
             free = self._free_locked(room, now)
             self._ceiling_locked(reduced, now)
@@ -781,6 +988,9 @@ class Dispatcher:
                 lane = ticket.lane
                 if now < lane.paused_until or id(lane) in full:
                     continue
+                if lane.is_others_turn():
+                    full.add(id(lane))
+                    continue
                 worker = _WorkerCost(copilot_bytes, copilot_tasks,
                                      max(0, live_daemons - self._copilot_held_locked()))
                 if lane.held >= lane.limit and not lane.may_test():
@@ -792,7 +1002,7 @@ class Dispatcher:
                         full.add(id(lane))
                         continue
                 total = sum(item.held for item in self._lanes.values())
-                if self._ceiling is not None and total >= self._ceiling:
+                if self._ceiling is not None and self._own_locked() >= self._ceiling:
                     if worker.calls_that_fit(free) == 0:
                         blocked_by_tasks = True
                         break
@@ -811,6 +1021,10 @@ class Dispatcher:
                     break
                 self._waiting.remove(ticket)
                 ticket.granted = True
+                self._sent += 1
+                ticket.number, self._out[self._sent] = self._sent, ticket
+                if self._shared_lanes is not None:
+                    ticket.owner = self._shared_lanes.owner
                 lane.note_sent(ticket, now)
                 self._peak_held = max(self._peak_held, total + 1)
                 granted = True
@@ -836,7 +1050,7 @@ class Dispatcher:
         self._emit(events)
 
     def _copilot_held_locked(self) -> int:
-        return sum(lane.held for lane in self._lanes.values() if _is_copilot(lane.provider))
+        return sum(lane.own for lane in self._lanes.values() if _is_copilot(lane.provider))
 
     def _read_locked(self, now: float) -> Room:
         """A reading that has everything the current promises no longer count."""
@@ -1018,7 +1232,7 @@ class Dispatcher:
         lane = ticket.lane
         events: list[dict[str, Any] | None] = []
         slow_floor = max(1, self.settings.start_model_calls // 4)
-        with self._cond:
+        with self._locked():
             now = self._clock()
             lane.note_load(now)
             if refused or error is None:
@@ -1063,7 +1277,8 @@ class Dispatcher:
                     lane.timeouts.clear()
                     if lane.limit > slow_floor:
                         events.append(self._cut_locked(lane, "calls_timed_out", now, slow_floor))
-            lane.held -= 1
+            lane.end_own(now)
+            self._out.pop(ticket.number, None)
             self._cond.notify_all()
         self._emit([item for item in events if item is not None])
         self._admit()
@@ -1074,13 +1289,13 @@ class Dispatcher:
         """Threads for work that mostly waits for a model: the call limit plus what keeps it busy."""
         reduced = _reduced_call_ceiling(self.settings.start_model_calls)
         events: list[dict[str, Any]] = []
-        with self._cond:
+        with self._locked(change=False):
             now = self._clock()
             room = self._read_locked(now)
             free = self._free_locked(room, now)
             self._ceiling_locked(reduced, now)
-            base = max((lane.limit for lane in self._lanes.values() if lane.held or self._waits_locked(lane)),
-                       default=max((lane.limit for lane in self._lanes.values()),
+            base = max((lane.share() for lane in self._lanes.values() if lane.own or self._waits_locked(lane)),
+                       default=max((lane.share() for lane in self._lanes.values()),
                                    default=self.settings.start_model_calls))
             if self._ceiling is not None and self._ceiling < base:
                 self._extra = 0
@@ -1153,13 +1368,13 @@ class Dispatcher:
 
     def daemons(self) -> int:
         """Copilot daemons to keep: one per call that may run, idle ones only while memory allows."""
-        with self._cond:
+        with self._locked(change=False):
             now = self._clock()
             held = self._copilot_held_locked()
             free = self._free_locked(self._read_locked(now), now)
             if (free.memory_bytes is not None and free.memory_bytes < 0) or (free.tasks is not None and free.tasks < 0):
                 return max(1, held)
-            wanted = sum(lane.limit for lane in self._lanes.values() if _is_copilot(lane.provider))
+            wanted = sum(lane.share() for lane in self._lanes.values() if _is_copilot(lane.provider))
             wanted = wanted or self.settings.start_model_calls
             if self._ceiling is not None:
                 wanted = min(wanted, self._ceiling)
@@ -1169,7 +1384,7 @@ class Dispatcher:
 
     def snapshot(self) -> dict[str, Any]:
         """Current limits and totals for a stage's metrics."""
-        with self._cond:
+        with self._locked(change=False):
             return {
                 "model_calls": [{"provider": lane.provider, "model": lane.model, "limit": lane.limit,
                                  "held": lane.held} for _, lane in sorted(self._lanes.items())],
@@ -1192,6 +1407,9 @@ class Dispatcher:
 
     def _emit(self, events: list[dict[str, Any]]) -> None:
         # Outside the lock: the pipeline log waits for other processes.
+        while self._later:
+            with suppress(IndexError):
+                events.append(self._later.pop())
         for event in events:
             with suppress(Exception):
                 self._log(event)
@@ -1284,6 +1502,13 @@ def active(settings: CapacitySettings | None, **options: Any) -> Iterator[Dispat
 
 def dispatcher() -> Dispatcher | None:
     return _DISPATCHER
+
+
+def share_calls(folder: Path) -> None:
+    """Keep this process's call limits together with the processes that name the same folder."""
+    current = _DISPATCHER
+    if current is not None:
+        current.share_calls(folder)
 
 
 def _after_fork() -> None:

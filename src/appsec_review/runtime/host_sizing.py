@@ -64,6 +64,9 @@ PYTHON_THREADS = Kind("python_threads", 1.0, 512 * MIB, 4, 4)
 # Measured: a parser container used at most one core. The cap is the number used before; how many containers
 # run together is decided by the review's resource budget. The memory is an assumption.
 TOOL_CONTAINERS = Kind("tool_containers", 1.0, 512 * MIB, 4, 4)
+# Processes that work through the OWASP batches together, at most one per cell of that step. In a simulated run a
+# working one held up to 765 MiB; twice that leaves room for larger indexes. Without a reading only one works.
+ASSESSMENT_PROCESSES = Kind("assessment_processes", 1.0, 1536 * MIB, 4, 1)
 
 
 @dataclass(frozen=True, slots=True)

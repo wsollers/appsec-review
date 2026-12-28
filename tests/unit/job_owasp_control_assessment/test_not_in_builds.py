@@ -10,7 +10,7 @@ from appsec_review.inference.wire_codec import WireCodec, _encode_owasp_prompt
 from appsec_review.jobs.job_owasp_control_assessment.build_files import accepted_build_files
 from appsec_review.owasp_workbench import evidence
 from appsec_review.owasp_workbench.build_files import BuildFiles
-from appsec_review.owasp_workbench.obligations import PROCEDURES, instantiate
+from appsec_review.owasp_workbench.obligations import PROCEDURES, instantiate, subjects
 from appsec_review.owasp_workbench.preprocessor import Build, Compilation, ReadFile, SwitchedOff, pack
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from tests.fixtures.graph.job.builder import SYNTHETIC, SYNTHETIC_PATH, stage_run
@@ -122,6 +122,7 @@ def test_what_is_recognised_only_on_switched_off_lines_is_no_question(collect):
     lost = [rule for rule in rules if _asks(rule, whole) and not _asks(rule, off)]
     assert lost and any(_asks(rule, off) for rule in rules)
     assert all(_asks(rule, off) <= _asks(rule, whole) for rule in rules)
+    assert not any(subjects(rule, off[0]) for rule in lost) and all(subjects(rule, whole[0]) for rule in lost)
 
 
 def test_the_request_marks_switched_off_lines_and_is_unchanged_without_them(collect):

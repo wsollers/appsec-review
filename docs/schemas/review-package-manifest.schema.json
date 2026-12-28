@@ -160,13 +160,14 @@
             ]
           },
           "exclusion": {
-            "description": "Only for a lead outside the review scope: its non-first-party disposition (T-165) or stylistic (T-167); or a lead under an active risk exception (accepted_risk).",
+            "description": "Only for a lead outside the review scope: its non-first-party disposition (T-165) or stylistic (T-167); a secret scanner hit that shows an ordinary code name (ordinary_code); or a lead under an active risk exception (accepted_risk).",
             "enum": [
               "vendored",
               "sdk",
               "generated",
               "test",
               "stylistic",
+              "ordinary_code",
               "accepted_risk"
             ]
           },

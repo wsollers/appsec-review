@@ -3011,6 +3011,14 @@ max_tag_records = 500000
 max_subjects_per_control = 8
 max_batches = 10000
 max_turns = 4
+# Direct flow only: the assessor's rounds (requests answered with a read or a verdict) before it is stopped without one.
+max_assessor_rounds = 2
+# Share (0-1) of the assessor's cannot_verify answers that the independent reviewer also answers.
+cannot_verify_review_share = 0.0
+# Name of a models profile that first says which questions have nothing to look at in their function; those are
+# recorded as not assessed and are not sent to the assessor. Empty = off. Its miss rate has not been measured.
+# To use it, add settings.models.quick with the same keys as models.reviewer (the preflight then requires that model).
+first_pass_profile = ""
 max_queries = 12
 asvs_level = 2
 masvs_profile = "L2"
@@ -3037,6 +3045,26 @@ max_input_tokens = 24000
 max_output_tokens = 6000
 timeout_seconds = 120
 retries = 1
+
+# Controls by the worst result a failure could realistically have, judged from the text of each control. A control in
+# neither list is in the high group, so a new or unknown one is always asked in full.
+[jobs.job_owasp_control_assessment.settings.control_groups]
+# A trace is missing, incomplete, unreadable or forged: an attack is harder to notice or investigate, but no easier.
+low = [
+    "V16.1.1", "V16.2.1", "V16.2.2", "V16.2.3", "V16.2.4", "V16.3.1", "V16.3.2", "V16.3.3", "V16.3.4", "V16.4.1",
+    "V16.4.3",
+]
+# Internal details or logs are exposed (V16.4.2, V16.5.1), the process stops (V16.5.4), or a stolen session lives longer
+# (V7.3.1, V7.3.2). Not here on purpose: V16.2.5 (secrets written to logs), V16.5.2 and V16.5.3 (failing open).
+medium = ["V16.4.2", "V16.5.1", "V16.5.4", "V7.3.1", "V7.3.2"]
+# How a group is assessed: "full"; "sample" (asks sample_share of its questions, always the same ones); "model" (asks
+# model_profile instead of the assessor); "off". What is not asked is recorded and counted as not assessed.
+low_effort = "full"
+medium_effort = "full"
+high_effort = "full"
+sample_share = 0.1
+# A models profile, for example settings.models.quick (see first_pass_profile). Needed when an effort is "model".
+model_profile = ""
 
 [jobs.job_owasp_control_assessment.settings.models.reviewer]
 enabled = true

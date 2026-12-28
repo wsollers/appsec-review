@@ -26,7 +26,8 @@ def case(accepted, settings):
     boundary.resolver.max_source_lines = 800
     package = assessment_package(boundary.resolver.materialize(boundary.files[0].identity, component_id="api"))
     package["expansion_identities"] += [item.identity for item in boundary.files[1:]]
-    limits = replace(settings, max_source_lines=800, max_queries=60, max_requests_per_turn=FILES, max_turns=4)
+    limits = replace(settings, max_source_lines=800, max_queries=60, max_requests_per_turn=FILES, max_turns=4,
+                     max_assessor_rounds=3, cannot_verify_review_share=1.0)
     return boundary, package, limits
 
 
@@ -86,7 +87,7 @@ def test_a_greedy_turn_leaves_room_and_the_missing_reads_can_be_asked_again(case
     part, = result["worker"]["parts"]
     assert part["unread_sources"]
     [obligation] = [item for item in result["results"][0]["obligations"] if item["obligation"]["supported"]]
-    assert any("was not returned because the request was full: big_" in note for note in obligation["limitations"])
+    assert any("was not given in full, for lack of room: big_" in note for note in obligation["limitations"])
 
 
 def test_reads_without_room_for_a_useful_excerpt_are_named_and_not_counted(case, tmp_path):

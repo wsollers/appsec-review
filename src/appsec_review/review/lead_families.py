@@ -18,8 +18,9 @@ scanner is neither mapped nor listed as a deliberate non-lead is a named ``unmap
 Review scope (T-165, T-167): after normalization, a lead located in a source file whose disposition is not
 ``first_party`` (``review.dispositions``), or whose observation matches a configured stylistic rule class
 (``review.lead_filters``), leaves ``LeadCollection.leads`` and is kept in ``LeadCollection.excluded`` with its
-reason. Exclusion is a scope decision recorded as ``not_admitted``; it is never a coverage gap, and the
-observation stays in the index and in scanner coverage.
+reason. So does a ``generic-api-key`` hit that shows an ordinary code name and no literal value
+(``generic_key_hits``). Exclusion is a scope decision recorded as ``not_admitted``; it is never a coverage gap, and
+the observation stays in the index and in scanner coverage.
 """
 from __future__ import annotations
 
@@ -31,6 +32,7 @@ from pathlib import PurePosixPath
 import re
 from typing import TYPE_CHECKING, Any
 
+from appsec_review.generic_key_hits import GENERIC_KEY_RULE, ORDINARY_CODE_REASON, KeyHit, key_hit, native_results
 from appsec_review.indexing.products_base import AcceptedShards
 from appsec_review.indexing.sast import (
     RULE_VERSION as CORRELATION_RULE, LeadAuditError, build_scanner_correlation,
@@ -407,12 +409,13 @@ class ExcludedLead:
     """A normalized lead the review lanes do not reason over, and why; a scope decision, never a gap."""
 
     lead: Lead
-    # A non-first-party disposition (vendored, sdk, generated, test), ``stylistic`` or ``accepted_risk``.
+    # A non-first-party disposition (vendored, sdk, generated, test), ``stylistic``, ``ordinary_code`` or
+    # ``accepted_risk``.
     reason: str
     detail: str                 # the matching disposition glob, stylistic rule class or risk exception
 
     def __post_init__(self) -> None:
-        if self.reason not in (*EXCLUSION_REASONS, ACCEPTED_RISK):
+        if self.reason not in (*EXCLUSION_REASONS, *_REASONS_IF_FOUND):
             raise ValueError(f"unknown lead exclusion reason: {self.reason}")
 
     def record(self) -> dict[str, Any]:
@@ -421,7 +424,9 @@ class ExcludedLead:
 
 
 ACCEPTED_RISK = "accepted_risk"           # an active entry of the operator's risk exceptions list
+ORDINARY_CODE = KeyHit.ORDINARY_CODE.value
 EXCLUSION_REASONS = (*EXCLUDED_DISPOSITIONS, STYLISTIC)
+_REASONS_IF_FOUND = (ORDINARY_CODE, ACCEPTED_RISK)      # counted only where one occurs
 
 
 @dataclass(frozen=True, slots=True)
@@ -441,8 +446,8 @@ class LeadCollection:
 
     def exclusion_counts(self) -> dict[str, int]:
         found = Counter(item.reason for item in self.excluded)
-        return {reason: found[reason] for reason in (*EXCLUSION_REASONS, ACCEPTED_RISK)
-                if reason != ACCEPTED_RISK or found[reason]}
+        return {reason: found[reason] for reason in (*EXCLUSION_REASONS, *_REASONS_IF_FOUND)
+                if reason in EXCLUSION_REASONS or found[reason]}
 
     def counts(self) -> dict[str, dict[str, int]]:
         found: dict[str, Counter[str]] = {family: Counter() for family in FAMILIES}
@@ -1048,6 +1053,8 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
     sast_classified: dict[str, str] = {}
     locations: dict[str, Mapping[str, Any]] = {}
     cert_named: dict[str, tuple[str, ...]] = {}   # leads whose scanner names a CERT rule and no CWE
+    ordinary_code: set[str] = set()
+    native_report: dict[str, Any] = {}
     traced: set[str] = set()          # leads that carry evidence of their own and so never join a repeated pattern
     for shard in observation_shards:
         for row in scope.store.entities((shard,), kinds=("tool_observation",)):
@@ -1088,6 +1095,9 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                 # The sanitized index blanks rule ids that name a key ("generic-api-key"); the entity name keeps it.
                 if rule_id in {"unknown", "<redacted>"} and row.get("name"):
                     rule_id = str(row["name"])[:128]
+                if rule_id == GENERIC_KEY_RULE and key_hit(
+                        path, native_results(scope.run_root, payload, native_report)) is KeyHit.ORDINARY_CODE:
+                    ordinary_code.add(row["identity"])
                 rule_id, message = redact_message(rule_id, bound=128) or "unknown", redact_message(message)
                 rule_cwe = tuple(sorted({*rule_cwe, SECRET_CWE}, key=lambda item: int(item[4:])))
             state = states.get(row["identity"], {}) if family in {"source_sast", "codeql"} else {}
@@ -1247,6 +1257,11 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
     if audit is not None:
         _compare_correlation_audit(audit, sast_classified)
     ordered, excluded = scope_leads(scope, (leads[key] for key in sorted(leads)), filters or LeadFilters())
+    if ordinary_code:
+        excluded = tuple(sorted((*excluded, *(ExcludedLead(lead, ORDINARY_CODE, ORDINARY_CODE_REASON)
+                                              for lead in ordered if lead.observation_id in ordinary_code)),
+                                key=lambda item: item.lead.observation_id))
+        ordered = tuple(lead for lead in ordered if lead.observation_id not in ordinary_code)
     if exceptions is not None:
         from appsec_review.review.risk_exceptions import partition_leads
         ordered, excluded = partition_leads(scope, ordered, excluded, exceptions)

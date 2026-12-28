@@ -463,6 +463,44 @@ def test_tag_cloud_priorities_and_graph_are_bounded_routing_not_proof(publicatio
     )
 
 
+def test_loading_opens_each_shard_once_and_builds_the_shard_set_once_per_read(publication, monkeypatch):
+    """A record without an own index is checked in every shard, on each use; the load must not reopen them all."""
+    from appsec_review.indexing import store
+    from appsec_review.retrieval import core as retrieval_core
+    from appsec_review.storage.validation import validation_scope
+
+    records = [record(publication, EntityKind.EVIDENCE_ARTIFACT, f"check-{number}",
+                      {"component_id": COMPONENT, "checks": [{"check_id": f"check-{number}", "status": "PASS"}]})
+               for number in range(3)]
+    publish(publication, "evidence", "checks", records)
+    opened, built, read = {}, [], []
+    keep, build, entities = (
+        retrieval_core.RetrievalCore._keep_pooled, store.ShardSet.__init__, store.ShardSet.entities)
+
+    def count_open(self, pool, key, *args):
+        opened[key] = opened.get(key, 0) + 1
+        return keep(self, pool, key, *args)
+
+    def count_build(*args, **kwargs):
+        built.append(1)
+        build(*args, **kwargs)
+
+    def count_read(*args, **kwargs):
+        read.append(1)
+        return entities(*args, **kwargs)
+
+    monkeypatch.setattr(retrieval_core, "MAX_POOLED_SHARDS_PER_THREAD", 2)
+    monkeypatch.setattr(retrieval_core.RetrievalCore, "_keep_pooled", count_open)
+    monkeypatch.setattr(store.ShardSet, "__init__", count_build)
+    monkeypatch.setattr(store.ShardSet, "entities", count_read)
+    with validation_scope(publication.run_root):
+        result = inputs(publication)
+    assert {item.identity.value for item in records} <= {
+        item["reference"]["source_identity"] for item in result["evidence"]}
+    assert len(opened) > 2 and set(opened.values()) == {1}
+    assert len(built) < len(read) / 2
+
+
 def test_unlocated_graph_scope_is_routing_context_and_not_static_proof(publication):
     graph = record(publication, EntityKind.ENTRY_POINT, "entry",
                    {"scope": {"component_id": COMPONENT, "build_unit_id": "py-svc"},
@@ -561,3 +599,26 @@ def test_redaction_handles_credentials_and_keeps_canonical_names(text, secret, n
     safe, changed = redact(text)
     assert changed and secret not in safe
     assert name in safe
+
+
+def test_copies_of_a_resolver_parse_and_redact_each_text_once(publication, monkeypatch):
+    from appsec_review.owasp_workbench import evidence as module
+    from appsec_review.owasp_workbench.assessment import _clone_part_resolver
+
+    first = resolver(publication)
+    first.prepare()
+    parsed, redacted = [], []
+    for name, seen in (("parse_subjects", parsed), ("redact_source_text", redacted)):
+        original = getattr(module, name)
+        monkeypatch.setattr(module, name, lambda text, *args, _original=original, _seen=seen, **options: (
+            _seen.append(text), _original(text, *args, **options))[1])
+    for cached in (module._redact_short, module._redact_long):
+        cached.cache_clear()
+    copies = [_clone_part_resolver(first) for _ in range(3)]
+    records = [copy.materialize(publication.ids[PATH], component_id=COMPONENT) for copy in copies]
+    assert records[0] == records[1] == records[2]
+    data = (publication.target / PATH).read_bytes()
+    assert len({id(copy._subjects(data, file_sha256(publication.target / PATH), "Python")) for copy in copies}) == 1
+    assert len({id(copy.project_files()) for copy in copies}) == 1
+    assert len(parsed) == 1
+    assert redacted and len(redacted) == len(set(redacted))

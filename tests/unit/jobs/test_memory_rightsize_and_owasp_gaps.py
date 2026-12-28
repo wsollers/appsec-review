@@ -376,7 +376,7 @@ def test_rdi_reserializes_owasp_and_indexes_all_verified_not_satisfied_gaps(tmp_
         base,
         run_root=run_root,
         snapshot=snap,
-        version="control-evidence/5",
+        version="control-evidence/6",
         max_facts=100,
         store=store,
         owasp_doc={"status": "unavailable"},

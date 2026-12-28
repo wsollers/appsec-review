@@ -352,6 +352,8 @@ class Assembly:
     assumptions: tuple[Assumption, ...] = ()
     pieces: tuple[SystemPiece, ...] = ()
     supplied_documents: tuple[str, ...] = ()
+    # Every file behind a flow or asset whose bounded evidence list does not show them all.
+    evidence_files: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -586,6 +588,11 @@ _SENSITIVE = frozenset({AssetSensitivity.RESTRICTED_SECRET, AssetSensitivity.CON
 
 def _evidence_path(ev: EvidenceRef) -> str | None:
     return ev.locator.split(":", 1)[0] if ev.kind == "index_entity" and ev.locator else None
+
+
+def evidence_files(evidence: Iterable[EvidenceRef]) -> frozenset[str]:
+    """The source files the evidence points into, with ``/`` separators."""
+    return frozenset(path.replace("\\", "/") for path in map(_evidence_path, evidence) if path)
 
 
 def _runtime_family(path: str | None) -> str | None:
@@ -1269,14 +1276,15 @@ def _asset_label(asset: Asset) -> str:
     return f"{asset.asset_kind.value} ({asset.sensitivity.value})"
 
 
-def _merged_assets(assets: Iterable[Asset], limit: int) -> dict[str, Asset]:
+def _merged_assets(assets: Iterable[Asset], limit: int, files: dict[str, frozenset[str]]) -> dict[str, Asset]:
     """One asset per name, kind and holders; assets without a holder must also come from the same files."""
     groups: dict[tuple[Any, ...], list[Asset]] = {}
     for asset in sorted(assets, key=lambda item: item.id):
-        files = () if asset.held_by else tuple(sorted({str(_evidence_path(ref)) for ref in asset.evidence}))
-        groups.setdefault((asset.name, asset.asset_kind, asset.held_by, files), []).append(asset)
+        apart = () if asset.held_by else tuple(sorted({str(_evidence_path(ref)) for ref in asset.evidence}))
+        groups.setdefault((asset.name, asset.asset_kind, asset.held_by, apart), []).append(asset)
     merged: dict[str, Asset] = {}
     for same in groups.values():
+        files[same[0].id] = frozenset().union(*(files[asset.id] for asset in same))
         merged[same[0].id] = same[0] if len(same) == 1 else replace(
             same[0],
             evidence=bounded_evidence((ref for asset in same for ref in asset.evidence), limit),
@@ -1297,7 +1305,9 @@ def _build_assets(
     limits: Limits,
     unit_id: str,
     gaps: list[Mapping[str, Any]],
+    files: dict[str, frozenset[str]],
 ) -> tuple[Asset, ...]:
+    """The assets of the model. ``files`` holds the files behind each flow and receives those of each asset."""
     if not elements_by_id:
         return ()
     limit = limits.max_evidence_refs_per_element
@@ -1323,12 +1333,13 @@ def _build_assets(
         )
         basis = _basis_preserving_declared(group)
         aid = element_id("asset", {"hint": lead.native_identity})
+        files[aid] = evidence_files(ev for fact in group for ev in fact.evidence)
         candidates[aid] = Asset(
             aid, name, holders, basis,
             bounded_evidence((ev for fact in group for ev in fact.evidence), limit),
             asset_kind, sensitivity, cia,
         )
-    candidates = _merged_assets(candidates.values(), limit)
+    candidates = _merged_assets(candidates.values(), limit, files)
     hinted = frozenset(candidates)
     unplaced = [asset for asset in candidates.values() if not asset.held_by]
     if unplaced:
@@ -1351,6 +1362,7 @@ def _build_assets(
         is_secret = Interaction.SECRET_READ in interactions or st in {"secret_store", "vault", "kms", "secrets"}
         if is_secret:
             aid = element_id("asset", {"derived": "secret_store", "store": store.id})
+            files[aid] = evidence_files(store.evidence).union(*(files[f.id] for f in touching))
             candidates.setdefault(
                 aid,
                 Asset(
@@ -1369,6 +1381,7 @@ def _build_assets(
                 else AssetSensitivity.UNCLASSIFIED
             )
             aid = element_id("asset", {"derived": "store_data", "store": store.id})
+            files[aid] = evidence_files(store.evidence).union(*(files[f.id] for f in touching))
             candidates.setdefault(
                 aid,
                 Asset(
@@ -1385,6 +1398,7 @@ def _build_assets(
         auth_flows = [f for f in touching if f.interaction in {Interaction.AUTH_VERIFY, Interaction.SECRET_READ}]
         if auth_flows:
             aid = element_id("asset", {"derived": "credentials", "process": proc.id})
+            files[aid] = frozenset().union(*(files[f.id] for f in auth_flows))
             candidates.setdefault(
                 aid,
                 Asset(
@@ -1400,6 +1414,7 @@ def _build_assets(
         ]
         if exec_flows:
             aid = element_id("asset", {"derived": "execution_integrity", "process": proc.id})
+            files[aid] = frozenset().union(*(files[f.id] for f in exec_flows))
             candidates.setdefault(
                 aid,
                 Asset(
@@ -2359,9 +2374,11 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
     sorted_eps = _by_id(entry_points)
     sorted_actors = _by_id(actors)
 
+    files = {flow.id: evidence_files(flow.evidence).union(
+        site.path.replace("\\", "/") for site in by_flow[flow.id][1].sites if site.path) for flow in sorted_flows}
     assets = _build_assets(
         facts, elements_by_id, sorted_flows, kept_named_store_ids, owners,
-        {key: elem.id for key, elem in elements.items()}, limits, unit_id, gaps,
+        {key: elem.id for key, elem in elements.items()}, limits, unit_id, gaps, files,
     )
     roles = _build_roles(
         facts, elements_by_id, sorted_flows, sorted_boundaries, sorted_eps, sorted_actors,
@@ -2385,4 +2402,6 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
         assumptions=assumptions,
         pieces=(),
         supplied_documents=supplied_documents,
+        evidence_files={item.id: tuple(sorted(files[item.id])) for item in (*sorted_flows, *assets)
+                        if files[item.id] - evidence_files(item.evidence)},
     )

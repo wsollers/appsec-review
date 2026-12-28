@@ -38,7 +38,7 @@ What the evidence supports today, by DFD element:
 
 | Element | Evidence on `main` today | Kind | Not available |
 | --- | --- | --- | --- |
-| Processes | Declared executable and library build points (`job_target_catalog` `build_units`); built executables and libraries (`job_artifact_indexing` `artifact_catalog`, `job_language_build` `build_actions`); link composition (`artifact_relationships` `LINKS_INTO`, `job_cpp_compiled_analysis` `cpp_build_graph`, the import tables of the built files in `job_post_build_security_assessment` `build_security`); what a build compiled (the source archive of its accepted CodeQL database); the source files and project references of MSBuild projects (`job_target_catalog` `catalog_documents`) | deterministic | Runtime role (daemon, command-line tool, test helper) |
+| Processes | Declared executable and library build points (`job_target_catalog` `build_units`); built executables and libraries (`job_artifact_indexing` `artifact_catalog`, `job_language_build` `build_actions`); link composition (`artifact_relationships` `LINKS_INTO`, `job_cpp_compiled_analysis` `cpp_build_graph`, the import tables of the built files in `job_post_build_security_assessment` `build_security`); what a build compiled (the source archive of its accepted CodeQL database); which built binary holds a file (`job_debug_symbol_indexing` `normalized_symbols`); the source files and project references of MSBuild projects (`job_target_catalog` `catalog_documents`) | deterministic | Runtime role (daemon, command-line tool, test helper) |
 | Entry points | Code graph `entry_point` facts with `source_class` remote, local_user, argv, environment, file, ipc, database (`job_code_graph_index`); functions that the operator listed as receiving outside data (`alternate_cpg_index`); tree-sitter call sites by written callee name (`job_tree_sitter_ast`, no build needed); prioritization `ingress` signals (`job_review_prioritization`) | deterministic | Graph facts exist only where CodeQL built a database and, by default, only near seeded finding locations. `accept`, `listen`, `bind`, `connect` and script loading are in no catalog. No job emits `surface:entry:*` tags (T-086) |
 | Declared interfaces | OpenAPI, AsyncAPI, protobuf and GraphQL operations with method, route and security state (`target_documents`, authority `declared`) | deterministic | Only when the target ships such a specification |
 | Data stores | Graph sink facts (`sql_query`, `path_access`), database source facts, dependency names (`job_dependency_intelligence` `dependency_context`) | deterministic | No functional category for a dependency (database, TLS, compression, scripting); no persistent-file inventory |
@@ -145,6 +145,7 @@ through `runtime.consume.accepted_upstream`, `indexing.store.open_shard` and
 | `job_artifact_security_analysis` | `artifact_security_observations` | optional | producer_evidence |
 | `job_cpp_compiled_analysis` | `cpp_build_graph` | optional | producer_evidence |
 | `job_post_build_security_assessment` | `build_security` | optional | producer_evidence |
+| `job_debug_symbol_indexing` | `normalized_symbols` | optional | producer_evidence |
 | `job_code_graph_index` | `code_graph_facts` | optional | producer_evidence |
 | `job_review_prioritization` | `priority_items` | optional | routing_context |
 | `job_dependency_intelligence` | `dependency_context` | optional | producer_evidence |
@@ -427,8 +428,18 @@ How elements are established:
   nothing and are counted in one gap (`structure.project_references`). Not read: references in
   imported property files and libraries named only in linker settings. Code in a file that a
   linked library lists belongs to the programs that contain the library. Code whose file no
-  project lists belongs to the program of the build when only one could contain it. When several
-  could, it belongs to none of them and is counted once (`assembly.build_wide_interactions`).
+  project lists and no debug symbols place belongs to the program of the build when only one could
+  contain it. When several could, it belongs to none of them and is counted once
+  (`assembly.build_wide_interactions`).
+- A compiled file that no project or build point lists belongs to the one program or library whose
+  debug symbols (PDB or DWARF) name it. Its path is in `symbol_source_paths` as well as in
+  `source_paths`. The binary is matched by its recorded artifact identity, not by name. Object files
+  and test programs that are left out don't count. A file that several binaries hold stays undecided.
+  So does a file held by a binary that the model doesn't know. Both are counted in
+  `structure.debug_symbols`. When the symbols are not available, that is a gap with the same scope
+  and such files stay without a program. Limit: a binary without debug symbols can't object, nor can
+  one whose symbols the index left out as a copy of another binary's. A file it shares with one
+  indexed binary goes to that one.
 - The name of an MSBuild project's product comes from `TargetName` or `AssemblyName`, and for a
   Makefile project from the file name in `NMakeOutput`, with or without an extension. Properties
   the project itself sets are resolved for each configuration. If the file name still depends on
@@ -481,6 +492,11 @@ How elements are established:
   gives, a program that lists the asset's file or the other half of its module, or the only program
   its build, source root or component can mean. Otherwise it is empty, the asset raises no threat's
   priority, and a `location_unresolved` gap (`assembly.assets_without_holder`) counts such assets.
+  A `generic-api-key` hit is an asset only when its value is literal: a hit whose own retained scanner
+  result shows a name without quotes in program source (an identifier, enum constant or macro) is not.
+  Values in configuration, shell and unknown files stay, quoted or not. The scanner finding is kept and
+  the gap `declarations.generic_key.ordinary_code` counts what was set aside
+  ([`generic_key_hits.py`](../../src/appsec_review/generic_key_hits.py), shared with the inference review).
 - `actors[]`: one per external entity, with the attacker-position candidates the crosswalk gives
   for its crossings.
 - `entry_points[]`: `{id, process, interaction, source_class, enclosing_symbol, basis,
@@ -495,6 +511,10 @@ How elements are established:
   citation does not resolve, the assessment loses credit rather than keeping a surviving half
   of the proof. The threat-level mitigation summarizes the scoped assessments; no assessment
   status is a job status or a finding. Historical `/1` artifacts contain no such decisions.
+  The sensitivity of an asset raises the priority of a threat only when the threat is tied to it: a
+  secret and a threat about secrets (a secret read, an authentication check, a secret in arguments or
+  the environment), an asset with evidence in a file of the threat's flow, or an asset in the data
+  store the threat is about. Other assets of the program are listed after those and change nothing.
 - `obligations[]`: what a reviewer would need to establish to answer a threat's question, in the
   form the review protocol's proof obligations use.
 - `supplied_documents[]`: ids of any target-supplied `dfd` or `threat_model` records, listed for

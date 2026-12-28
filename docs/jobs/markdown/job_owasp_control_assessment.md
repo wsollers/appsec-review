@@ -386,6 +386,8 @@ flowchart LR
 The [assessment flow](../../operations/owasp-control-assessment.md#assessment-flow) is `staged` by default:
 consider, elaborate, gather evidence, assess, conclude. Set `review_flow = "direct"` for
 the previous retrieve/final protocol. The verifier uses the same configured flow from scratch.
+In the direct flow the assessor gets `max_assessor_rounds` rounds per part (2 by default). A part that still asks
+for source in its last round ends as `round_limit`: its rows stay `cannot_verify` with a named gap.
 Both staged roles use `settings.max_text_chars` for questions, criteria and assessment bases.
 Conclusions must cite assessed references in `supporting` for `satisfied` and
 `contradictory` for `not_satisfied`, or narrow to `cannot_verify`. A malformed turn
@@ -404,7 +406,9 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 1. In `verification.cell_01` to `verification.cell_04`, and then in `verification.independent_review`,
    start a fresh reviewer context with original evidence and obligations, not the worker's answer or
    transcript. Each verification cell takes the batches of the validation cell with the same number,
-   and only those that need an independent review.
+   and only those that need an independent review. Every `satisfied` or `not_satisfied` answer is reviewed;
+   of the obligations without a verdict, only the share `cannot_verify_review_share` (0 by default) is. The
+   others stay `cannot_verify`, and `coverage.unreviewed_cannot_verify_obligations` counts them.
 2. Resolve and validate both sets of proof obligations. A satisfied proposal requires agreeing
    independent assessment; otherwise downgrade it to `cannot_verify`.
 3. Preserve disagreements and adverse hypotheses separately. Observation state is provisional/
@@ -582,6 +586,10 @@ and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_
 | Source lines outside the subject, excerpt/character caps, structured metadata and routing-only evidence notices | The evidence establishes only its stated scope; tags/priority/graph context are not control proof. |
 | Worker failed; `batch not launched: max_batches cap; row remains accounted and unresolved` | Failed/capped batch still needs terminal rows. |
 | `worker: <status>`, `reviewer: <status>` | Missing evidence, transport, timeout, invalid answer or bounded protocol failure; inspect the retained model receipt. |
+| `worker: round_limit, it still asked for source after N round(s) and gave no verdict` | The assessor used its `max_assessor_rounds`; the affected obligations stay `cannot_verify`. |
+| `reviewer: N obligation(s) that the assessor could not verify were not selected for independent review` | `cannot_verify_review_share` left them out; they stay `cannot_verify`. |
+| `not assessed: the first pass found nothing here that the control applies to` | `first_pass_profile` names a cheaper model and it set the question aside; the obligation's `not_asked` has its reason. Nothing was assessed; this is not a clean result. |
+| `not assessed: the settings do not ask controls of the ? group`, `not assessed: outside the ? share that is asked of the ? group` | `control_groups` leaves the question out; the obligation's `not_asked` names the group. Nothing was assessed; this is not a clean result. |
 | `not assessed: no function to assess` | The component has no function this control's procedure can judge. Nothing was assessed; this is not a clean result. |
 | `component target class is unresolved: collation assigned no target tag, and ...` | No program with a class is known to contain the component; the text names the programs that contain it without having a class. |
 | `model did not return this obligation` or the unsupported obligation's own reason | Exact obligation remains unassessed. |

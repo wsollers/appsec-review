@@ -81,7 +81,8 @@ ORIGIN = Origin("2026-11-12-0001", "attempt_0001", "target-sha256:" + "7" * 64,
 ELABORATED_ORIGIN = Origin("r", "a", "s", {}, {"provider": "p", "model": "m", "guidance_bundle_sha256": SHA_B})
 LANE = LaneResult((FACT, INTERACTION, LINK), (GAP,), (ROW,), (UNKNOWN,))
 ASSEMBLY = Assembly((ELEMENT, EXTERNAL), (FLOW_RECORD,), (BOUNDARY_RECORD,), (ENTRY,), (ACTOR,), (UNKNOWN,), (GAP,),
-                    (ASSET,), (ROLE,), (ASSUMPTION,), (PIECE,), ("doc:architecture.md",))
+                    (ASSET,), (ROLE,), (ASSUMPTION,), (PIECE,), ("doc:architecture.md",),
+                    {FLOW_RECORD.id: ("src/a.c", "src/b.c")})
 
 RECORDS: dict[str, tuple[Any, Callable[[Any], Any]]] = {
     "actor": (ACTOR, codec.actor_from_plain),

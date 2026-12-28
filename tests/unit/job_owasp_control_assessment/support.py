@@ -163,6 +163,7 @@ def context_for(
     attempt: int = 1,
     asvs_level: int | None = None,
     max_batch_size: int | None = None,
+    changes: Mapping[str, Any] | None = None,
 ) -> JobContext:
     app_cfg = _base_app_config()
     base_job_cfg = app_cfg.job("job_owasp_control_assessment")
@@ -173,6 +174,8 @@ def context_for(
         settings["asvs_level"] = asvs_level
     if max_batch_size is not None:
         settings["max_batch_size"] = max_batch_size
+    if changes:
+        settings.update({**changes, "models": {**dict(settings["models"]), **changes.get("models", {})}})
     if mode == "assessment":
         settings["asvs_level"] = asvs_level if asvs_level is not None else 1
         settings["model"] = {**dict(settings["model"]), "enabled": True}
@@ -420,8 +423,10 @@ def execute(
     publish_handoff: bool = False,
     asvs_level: int | None = None,
     max_batch_size: int | None = None,
+    changes: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    ctx = context_for(fixture, asvs_level=asvs_level, max_batch_size=max_batch_size)
+    """Run the job; ``changes`` are laid over its settings, with ``models`` added to the configured ones."""
+    ctx = context_for(fixture, asvs_level=asvs_level, max_batch_size=max_batch_size, changes=changes)
     built = build_job(infer=transport)
     with publication_scope(ctx):
         for validator in built.input_validators:

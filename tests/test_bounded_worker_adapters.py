@@ -513,7 +513,8 @@ def test_owasp_no_evidence_stays_unknown_with_independent_usage_and_blind_inputs
         return ModelResult(result, input_tokens=None if independent else 3,
                            output_tokens=None if independent else 2)
     result = assessment.run_batch(repository_root=ROOT, run_root=tmp_path,
-        batch={**args["batch"], "fingerprint": "b" * 64}, packages=[package], settings=args["settings"],
+        batch={**args["batch"], "fingerprint": "b" * 64}, packages=[package],
+        settings=replace(args["settings"], cannot_verify_review_share=1.0),
         worker_profile=args["profile"], reviewer_profile=args["profile"], resolver=args["resolver"], infer=infer)
     assert len(calls) == 2 and result["results"][0]["status"] == "cannot_verify"
     assert result["results"][0]["verification_status"] == "unresolved"

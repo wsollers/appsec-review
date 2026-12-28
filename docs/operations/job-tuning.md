@@ -296,11 +296,13 @@ always runs:
 | Hashing, in threads | 32 MiB | 8 | validation snapshot |
 | Reader processes | 512 MiB | 8 | alternate CPG shard readers, node records, edge records, edge groups, security tagging shard readers |
 | Python code, in threads | 512 MiB | 4 | binary inspection |
+| OWASP assessment processes | 1536 MiB | 4 | the cells of `validation` that work through the batches |
 | Tool processes and containers | 512 MiB | 4 | Git readers, debug symbols, dossier and final report PDFs |
 
 Measured, in 36 runs on 16-processor and 24-processor machines: SQLite and hashing workers use up to one
 core each (up to 3.6 cores with 4 threads); 8 threads of Python parsing together use one core; a parser
-container uses at most one core. **Assumed:** all memory figures, and that the kinds with a cap of 8
+container uses at most one core. An OWASP assessment process held up to 765 MiB in a simulated run; a cell
+that gets no process of its own asks again every 2 seconds. **Assumed:** all other memory figures, and that the kinds with a cap of 8
 still gain between 4 and 8 workers. The caps of 4 are the numbers used before.
 
 Shard checks, binary inspection and PDF rendering ask again before each item and every second, so they

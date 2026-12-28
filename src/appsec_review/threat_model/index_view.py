@@ -54,6 +54,7 @@ import sqlite3
 from types import MappingProxyType
 from typing import Any, Iterable, Iterator, Mapping
 
+from appsec_review.generic_key_hits import native_results
 from appsec_review.indexing.inventory import compile_glob
 from appsec_review.indexing.matrix import canonical_language
 from appsec_review.indexing.store import accepted_handoff_outline, handoff_manifests, open_shard
@@ -63,7 +64,9 @@ from appsec_review.runtime.selection import resolved_job_is_enabled
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import observed_digest, validation_scope
-from appsec_review.threat_model.contract import EvidenceRecord, EvidenceRef, InputState, Publication, SourceSpan
+from appsec_review.threat_model.contract import (
+    EvidenceRecord, EvidenceRef, InputState, Publication, SourceSpan, canonical,
+)
 from appsec_review.threat_model.msbuild_projects import read_build_projects
 from appsec_review.threat_model.view import (
     BuildProject, CallArgument, CapturedBuild, CapturedText, InputStatus, Page,
@@ -79,6 +82,7 @@ CODEQL_DATABASE_INPUT = ("job_codeql_analysis", "codeql_database")
 CATALOG_DOCUMENTS_INPUT = ("job_target_catalog", "catalog_documents")
 CAPTURE_INPUTS = (BUILD_RECEIPTS_INPUT, CODEQL_DATABASE_INPUT, CODEQL_PLAN_INPUT)
 BINARY_INSPECTION_INPUT = ("job_post_build_security_assessment", "build_security")
+DEBUG_SYMBOL_INPUT = ("job_debug_symbol_indexing", "normalized_symbols")
 BASE_DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_target_catalog", "build_units"),
     ("job_target_catalog", "components"),
@@ -98,6 +102,7 @@ BASE_DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
     # Security tags point at these observations, so the merged index is not closed without them.
     ("job_artifact_security_analysis", "artifact_security_observations"),
     BINARY_INSPECTION_INPUT,
+    DEBUG_SYMBOL_INPUT,
     *CAPTURE_INPUTS,
 )
 OWASP_STANDALONE_INPUTS: tuple[tuple[str, str], ...] = (
@@ -140,6 +145,11 @@ _CALLS_FTS = (f"SELECT {_ENTITY_COLUMNS} FROM search_fts JOIN entities e ON e.id
 _CALLS_SCAN = f"{_ENTITIES} WHERE {_CALL} ORDER BY e.identity LIMIT ?"
 _ARGUMENT_BATCH = 400
 # One row per child of a call's argument list, or one row without a child when the list is empty.
+# The join order is fixed: a few paths first, then the primary key of their records.
+_SYMBOL_BINARIES = """
+SELECT DISTINCT l.path, r.artifact_identity FROM locations AS l
+CROSS JOIN debug_symbol_records AS r ON r.identity = l.entity_id WHERE l.path IN ({})
+"""
 _CALL_ARGUMENTS = """
 SELECT listed.source_id AS call, json_extract(item.payload_json, '$.child_index') AS position,
        json_extract(a.payload_json, '$.grammar_native_type') AS node_type,
@@ -216,6 +226,7 @@ _DEFAULT_SQLITE_INDEX_BY_ARTIFACT: Mapping[tuple[str, str], str] = MappingProxyT
     ("job_binary_evidence_indexing", "binary_functions"): "compiled",
     ("job_artifact_security_analysis", "artifact_security_observations"): "observations",
     BINARY_INSPECTION_INPUT: "build_security",
+    DEBUG_SYMBOL_INPUT: "debug_symbols",
     ("job_dependency_intelligence", "dependency_context"): "inventory",
     ("job_dependency_intelligence", "native_advisory_observations"): "observations",
     ("job_security_tagging", "tag_assignments"): "tags",
@@ -384,6 +395,7 @@ class IndexEvidenceView:
         self._producers: dict[str, _Producer | None] = {}
         self._control_rows_cache: tuple[str, list[Any]] | None = None
         self._disabled_jobs: frozenset[str] | None = None
+        self._native_report: dict[str, Any] = {}
         self._resolved_config_sha256 = resolved_config_sha256
 
     # -- admission -------------------------------------------------------------------------------
@@ -870,6 +882,10 @@ class IndexEvidenceView:
         payload["gaps"] = normalized_gaps
         return payload
 
+    def native_results(self, record: EvidenceRecord) -> tuple[Any, ...] | None:
+        # Records are frozen; the metadata parser takes plain JSON.
+        return native_results(self.run_root, json.loads(canonical(record.payload)), self._native_report)
+
     def artifacts(self, producer: str, output_kind: str, *, limit: int) -> Page:
         """Artifact-level JSON records owned by ``(producer, output_kind)`` in ``entity_id`` order."""
         self._declared(producer, output_kind)
@@ -967,6 +983,19 @@ class IndexEvidenceView:
         catalog = self._producer(CATALOG_DOCUMENTS_INPUT[0])
         found = None if catalog is None else self._document(catalog, CATALOG_DOCUMENTS_INPUT, "build-targets.json")
         return () if found is None else read_build_projects(*found)
+
+    def symbol_binaries(self, paths: tuple[str, ...]) -> dict[str, frozenset[str]]:
+        """The binaries whose PDB or DWARF records are bound to these files, from every accepted shard."""
+        self._declared(*DEBUG_SYMBOL_INPUT)
+        found = self._producer(DEBUG_SYMBOL_INPUT[0]) if paths else None
+        binaries: dict[str, set[str]] = {}
+        for shard in () if found is None else found.owned.get(DEBUG_SYMBOL_INPUT[1], ()):
+            with closing(self._open(found, shard)) as database:
+                for start in range(0, len(paths), _ARGUMENT_BATCH):
+                    batch = paths[start:start + _ARGUMENT_BATCH]
+                    for path, binary in database.execute(_SYMBOL_BINARIES.format(",".join("?" * len(batch))), batch):
+                        binaries.setdefault(str(path), set()).add(str(binary))
+        return {path: frozenset(found_in) for path, found_in in sorted(binaries.items())}
 
     def captured_sources(self, scope_id: str, paths: tuple[str, ...]) -> CapturedText:
         """The text of these target files in the scope's database.

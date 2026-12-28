@@ -138,11 +138,13 @@ part for the ordered `stage_products` and final proposal; a failed staged dispat
 retains its completed products on the part. Neither a plan nor an intermediate outcome
 is a verified control result.
 
-Reads are fitted to the model's input limit. If a turn asks for more than fits, the answers are shortened to whole
+Reads are fitted to the model's input limit. A file that is too long is given as the lines the questions are
+about, not as its first lines. If a turn asks for more than fits, the answers are shortened to whole
 lines or left out, and the model is told which. In the direct flow it can ask again; the staged flow has one read
 batch. Source that was asked for and never delivered is a limitation on the affected obligations, and
 `parts[].unread_sources` counts it. In `pipeline.jsonl`, such an `OWASP_RETRIEVAL_COMPLETED` event has
-`returned` (`shortened` or `not_returned`) and, for a shortened read, `returned_lines`. If you see many of these,
+`returned` (`chosen_lines`, `shortened` or `not_returned`) and the lines given: `chosen_lines` (a list of ranges)
+or, for a shortened read, `returned_lines`. If you see many of these,
 use a model with a larger `max_input_tokens`, or lower `max_source_lines`.
 
 For comparison, set `review_flow = "direct"` in the OWASP settings of the base config or
@@ -157,8 +159,8 @@ The closed typed settings parser rejects missing required keys, unknown keys and
 values. `max_discovery_files`, `max_discovery_bytes`, `max_tag_records`,
 `min_requests_per_turn`, `max_requests_per_turn`, `max_text_chars`, `max_list_items`,
 `max_citations`, `max_hypotheses`, `max_obligations_per_batch`,
-`high_reasoning_tokens_per_subject`, `standard_tokens_per_subject`, and
-`source_dispositions` are optional and receive their typed defaults (`min_requests_per_turn`
+`high_reasoning_tokens_per_subject`, `standard_tokens_per_subject`, `max_assessor_rounds`,
+`cannot_verify_review_share`, `first_pass_profile`, `control_groups` and `source_dispositions` are optional and receive their typed defaults (`min_requests_per_turn`
 and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the job section).
 
 | Key | Default | Allowed | Meaning |
@@ -181,6 +183,10 @@ and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the j
 | (derived) package evidence budget | `model.max_input_tokens` × 4 ÷ 2 ÷ rows in the batch | bytes | Linked caller/callee excerpts carried per package beside the records its questions cite, which are always carried; the rest through expansion |
 | `max_batches` | 10000 | 1–100000 | Admitted validation batches (dispatched via dynamic `deque` work-stealing across `validation.cell_01..cell_04` with parallel request-part execution, one more try of a timed-out or failed worker part with the reviewer profile's model when that is a different one, opposing-polarity dissent gating, and as many calls at once as the [shared capacity](job-tuning.md#pools-for-model-calls) allows); excluded work remains gaps |
 | `max_turns` | 4 | 4–16 staged assessment; 1–16 otherwise | Model-turn ceiling per role and part, excluding bounded same-turn retries |
+| `max_assessor_rounds` | 2 | 1?16 | Rounds the assessor of the direct flow gets for a part (an answer, or a request for more source); a repair or retry is not a round. The effective limit is the smaller of this and `max_turns`. The model is still told `max_turns`, so the first rounds send the same requests whatever this limit is and recorded answers are reused. A part that asks for source in its last round ends as `round_limit` without a verdict: its rows stay `cannot_verify`, no other model is tried, and the row gap says so. No effect on the reviewer or on the staged flow, whose four turns are its stages. A run resolved before this setting existed counts as 16 |
+| `cannot_verify_review_share` | 0.0 | 0?1 | Share of the obligations without a verdict (the assessor answered `cannot_verify` or gave no answer) that the independent reviewer answers too. `satisfied` and `not_satisfied` are always reviewed. The sample is drawn from the row and obligation identity, so it does not depend on order, batch or host. An obligation left out stays `cannot_verify`; the row gap, the `unreviewed_cannot_verify` batch metric and the published `coverage.unreviewed_cannot_verify_obligations` count them. A run resolved before this setting existed counts as 1 |
+| `first_pass_profile` | empty (off) | empty or a configured `models` key | A cheaper model that says first which questions have nothing the control applies to; those are recorded as not assessed and are not sent to the assessor. Any doubt or failure asks the assessor. The base configuration has no such profile: add `settings.models.quick` with the keys of `models.reviewer`. An enabled profile is checked by the preflight like every other one. `coverage.questions_set_aside_by_first_pass` counts what was set aside, and `worker.first_pass` of a batch names the questions and reasons. Its miss rate is unmeasured |
+| `control_groups` | every group `full` | `low` and `medium` list controls once; efforts `full`, `sample`, `model`, `off`; `sample_share` 0?1; `model_profile` empty or a configured `models` key | How much to spend by the worst result a failure of the control could realistically have. An unlisted control is `high`; a listed name that no catalogue has changes nothing. `sample` asks a fixed share of the questions, the same ones in every run and component; `model` asks `model_profile` instead of the assessor, which takes over what that model cannot answer, and verdicts are still reviewed; `off` asks nothing. Questions that are not asked become `not assessed` gaps, are never satisfied, and are counted in `coverage.questions_left_out_by_control_group` and `coverage.questions_left_out_by_control` |
 | `max_queries` | 12 (`24` in `copilot-prod-hybrid`) | 1–100 | Model-requested retrieval budget per investigation |
 | `min_requests_per_turn` | 1 (`[turn_limits]`) | 1–100 (`<= max_requests_per_turn`) | Minimum retrieval requests required on a `retrieve` turn (clamped to `min(min_requests_per_turn, remaining_queries)` when remaining queries are smaller); disclosed in `contract`, `capability_limits`, and `Capability & Artifact Cards` |
 | `max_requests_per_turn` | 24 (`[turn_limits]`) | 1–100 (`>= min_requests_per_turn`) | Maximum retrieval requests accepted on a `retrieve` turn; disclosed in `contract`, `capability_limits`, `remaining_budget`, and `Capability & Artifact Cards` |
@@ -239,6 +245,10 @@ even if authorization is enabled. Inspect the architecture's procedure tables be
 results.
 
 ## Outputs and interpretation
+
+`coverage.repeated_questions` counts the questions that were not sent because another component holds the same
+function with the same evidence; its answer is recorded with both. `repeated_questions_without_an_answer` counts
+those whose answer never came: they are unresolved, not clean.
 
 Inspect these run-owned paths after a run:
 
@@ -334,7 +344,14 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | --- | --- | --- | --- |
 | `[global] turn_limits.max_requests_per_turn` | `24` | coverage | 1..100; >=min_requests_per_turn |
 | `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
+| `settings.cannot_verify_review_share` | `0.0` | coverage | 0..1 |
+| `settings.first_pass_profile` | `""` | coverage | empty or a configured `settings.models` key; `settings.models.quick` may be added with it |
+| `settings.control_groups.low`, `.medium` | control lists of the base configuration | coverage | lists of control ids; without the table both are empty |
+| `settings.control_groups.low_effort`, `.medium_effort`, `.high_effort` | `"full"` | coverage | `full`, `sample`, `model` or `off` |
+| `settings.control_groups.sample_share` | `0.1` | coverage | 0 to 1 |
+| `settings.control_groups.model_profile` | `""` | coverage | empty or a configured `settings.models` key; needed for the effort `model` |
 | `settings.high_reasoning_tokens_per_subject` | `1250` | coverage | 50..20000; exact parser/cross-field bounds† |
+| `settings.max_assessor_rounds` | `2` | coverage | 1..16 |
 | `settings.max_batch_size` | `12` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_batches` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_citations` | `24` | coverage | 1..100; exact parser/cross-field bounds† |

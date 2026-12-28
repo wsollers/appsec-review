@@ -288,6 +288,19 @@ def test_real_job_calls_worker_and_blinded_reviewer_over_accepted_tagged_evidenc
     assert_adverse_downstream(fixture, row)
 
 
+def test_answers_without_a_verdict_are_published_as_not_reviewed(tmp_path):
+    fixture = accepted_fixture(tmp_path)
+    transport = ScriptedAssessment(outcome="cannot_verify")
+    outputs = execute(fixture, transport, publish_handoff=True)
+    assert {request.role for request in transport.calls} == {"control_assessor"}
+    asked = {item["obligation_id"] for request in transport.calls for package in request.task_input["packages"]
+             for item in package["proof_obligations"] if item.get("supported")}
+    report = json.loads((fixture.run_root / outputs["publication.publish_handoff"]["artifact"]["path"]).read_text())
+    assert report["coverage"]["unreviewed_cannot_verify_obligations"] == len(asked) > 0
+    assert report["coverage"]["independent_review_attempted_rows"] == 0
+    assert sql_row(outputs)["control_status"] == "cannot_verify"
+
+
 def assert_adverse_downstream(fixture, row, *, check_roles: bool = False):
     from appsec_review.retrieval import EntityKind
     from appsec_review.review.evidence import classify

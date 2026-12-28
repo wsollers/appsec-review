@@ -897,10 +897,15 @@ def _encode_owasp_packages(
             crow["procedure"] = cproc
         if exp_aliases:
             crow["expansion_identities"] = exp_aliases[:24]
-        if row_links:
+        if row.get("call_context"):
             crow["call_context"] = {**row["call_context"], "links": [
                 {**link, **{key: codec.ev_to_alias.get(link[key], link[key])
                             for key in ("evidence_id", "primary_evidence_id")}} for link in row_links]}
+            if unknown := row["call_context"].get("unknown"):
+                crow["call_context"]["unknown"] = [
+                    {**item, "primary_evidence_ids": [codec.ev_to_alias.get(identity, identity)
+                                                      for identity in item["primary_evidence_ids"]]}
+                    for item in unknown]
         compact_rows.append(crow)
     return compact_rows
 

@@ -670,6 +670,24 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_obligations_per_batch'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'high_reasoning_tokens_per_subject'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'standard_tokens_per_subject'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'max_assessor_rounds'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'cannot_verify_review_share'), category='coverage', value_type='share'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'first_pass_profile'), category='coverage', value_type='identifier_or_empty'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'low'), category='coverage', value_type='control_list'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'medium'), category='coverage', value_type='control_list'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'low_effort'), category='coverage', value_type='group_effort'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'medium_effort'), category='coverage', value_type='group_effort'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'high_effort'), category='coverage', value_type='group_effort'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'sample_share'), category='coverage', value_type='share'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'control_groups', 'model_profile'), category='coverage', value_type='identifier_or_empty'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'enabled'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'max_input_tokens'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'max_output_tokens'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'model'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'provider'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'reasoning'), category='coverage', value_type='identifier'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'retries'), category='coverage', value_type='nonnegative_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'models', 'quick', 'timeout_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'min_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'max_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'budgets', 'max_window_lines'), category='coverage', value_type='positive_integer'),
@@ -831,6 +849,9 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str] = {
     ('jobs', 'job_owasp_control_assessment', 'settings', 'max_obligations_per_batch'): 48,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'high_reasoning_tokens_per_subject'): 1250,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'standard_tokens_per_subject'): 250,
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'max_assessor_rounds'): 16,
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'cannot_verify_review_share'): 1.0,
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'first_pass_profile'): '',
     # 0: a run frozen before the stall limit had only the total cap.
     ('jobs', 'job_independent_review_club', 'settings', 'deadlines', 'stage_stall_seconds'): 0,
     ('jobs', 'job_inference_security_review', 'settings', 'budgets', 'stage_stall_seconds'): 0,
@@ -983,6 +1004,22 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "timeout_seconds": TimeoutSettings().quick_model_seconds,
             "thinking_min_output_tokens": 4096,
         },
+        # A run without control groups asked every control in full.
+        ("jobs", "job_owasp_control_assessment", "settings", "control_groups"): {
+            "low": [], "medium": [], "low_effort": "full", "medium_effort": "full", "high_effort": "full",
+            "sample_share": 0.1, "model_profile": "",
+        },
+        # The optional cheaper model of the OWASP workbench; a run without it has none.
+        ("jobs", "job_owasp_control_assessment", "settings", "models", "quick"): {
+            "enabled": False,
+            "provider": "claude-cli",
+            "model": "claude-haiku-5-5",
+            "reasoning": "low",
+            "max_input_tokens": 100_000,
+            "max_output_tokens": 8_000,
+            "timeout_seconds": 120,
+            "retries": 1,
+        },
         # A run frozen before this job existed: the same as the job switched off.
         ("jobs", "job_library_reachability"): {
             "name": "library_reachability",
@@ -1015,6 +1052,11 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
     if setting.value_type == "first_check_admitted":
         from appsec_review.review.lead_triage_settings import CHECK_ADMITTED
         return isinstance(value, str) and value in CHECK_ADMITTED
+    if setting.value_type == "control_list":
+        return isinstance(value, (list, tuple)) and all(isinstance(item, str) and item for item in value)
+    if setting.value_type == "group_effort":
+        from .owasp import GroupEffort
+        return isinstance(value, str) and value in {item.value for item in GroupEffort}
     if setting.value_type == "identifier_or_empty" and value == "":
         return True
     if setting.value_type in {"identifier", "identifier_or_empty"}:
@@ -1030,6 +1072,8 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
         return value == "all" or (type(value) is int and value > 0)
     if setting.value_type == "positive_integer_or_auto":
         return value == "auto" or (type(value) is int and value > 0)
+    if setting.value_type == "share":
+        return type(value) in (int, float) and 0 <= value <= 1
     integral = setting.value_type.endswith("integer")
     numeric = type(value) is int if integral else type(value) in (int, float)
     return numeric and (type(value) is int or math.isfinite(value)) and (
