@@ -104,9 +104,12 @@ reused; a new copy of the same evidence is unnecessary.
 ### Input-source and retrieval matrix
 
 The downstream `threat_boundaries` product joins accepted behavior assignments to the accepted
-DFD, never the other way around. A process lists its modeled modules from `source_modules`;
-an inherited behavior points back to the member module and its direct observation. A process
-can have no observed behavior, and an operation outside the DFD remains a searchable site.
+DFD, never the other way around. A process lists its modeled modules from `source_modules`, and a
+native program lists its files in `source_files`; a behavior in a file that several programs contain
+is counted for each of them and names them all in `shared_with_processes`. When no observation is in
+a file that a process lists, a gap says so. An inherited behavior points back to the member module
+and its direct observation. A process can have no observed behavior, and an operation outside the
+DFD remains a searchable site.
 An exact shared publication and entity citation links a modeled flow; the same file or
 component does not. For a PII path, the classified source alone cannot attach the behavior to
 a DFD flow. Summaries count primary sites and linked function, component and path identities,

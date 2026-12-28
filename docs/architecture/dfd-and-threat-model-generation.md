@@ -38,7 +38,7 @@ What the evidence supports today, by DFD element:
 
 | Element | Evidence on `main` today | Kind | Not available |
 | --- | --- | --- | --- |
-| Processes | Declared executable and library build points (`job_target_catalog` `build_units`); built executables and libraries (`job_artifact_indexing` `artifact_catalog`, `job_language_build` `build_actions`); link composition (`artifact_relationships` `LINKS_INTO`, `job_cpp_compiled_analysis` `cpp_build_graph`); what a build compiled (the source archive of its accepted CodeQL database) | deterministic | Runtime role (daemon, command-line tool, test helper) |
+| Processes | Declared executable and library build points (`job_target_catalog` `build_units`); built executables and libraries (`job_artifact_indexing` `artifact_catalog`, `job_language_build` `build_actions`); link composition (`artifact_relationships` `LINKS_INTO`, `job_cpp_compiled_analysis` `cpp_build_graph`); what a build compiled (the source archive of its accepted CodeQL database); the source files and project references of MSBuild projects (`job_target_catalog` `catalog_documents`) | deterministic | Runtime role (daemon, command-line tool, test helper) |
 | Entry points | Code graph `entry_point` facts with `source_class` remote, local_user, argv, environment, file, ipc, database (`job_code_graph_index`); functions that the operator listed as receiving outside data (`alternate_cpg_index`); tree-sitter call sites by written callee name (`job_tree_sitter_ast`, no build needed); prioritization `ingress` signals (`job_review_prioritization`) | deterministic | Graph facts exist only where CodeQL built a database and, by default, only near seeded finding locations. `accept`, `listen`, `bind`, `connect` and script loading are in no catalog. No job emits `surface:entry:*` tags (T-086) |
 | Declared interfaces | OpenAPI, AsyncAPI, protobuf and GraphQL operations with method, route and security state (`target_documents`, authority `declared`) | deterministic | Only when the target ships such a specification |
 | Data stores | Graph sink facts (`sql_query`, `path_access`), database source facts, dependency names (`job_dependency_intelligence` `dependency_context`) | deterministic | No functional category for a dependency (database, TLS, compression, scripting); no persistent-file inventory |
@@ -137,7 +137,7 @@ through `runtime.consume.accepted_upstream`, `indexing.store.open_shard` and
 
 | Producer | Output kinds read | Availability | Authority |
 | --- | --- | --- | --- |
-| `job_target_catalog` | `handoff`, `components`, `build_units`, `target_documents`, `source_files`, `declaration_symbols` | envelope required, outputs optional (open question 1) | producer_evidence |
+| `job_target_catalog` | `handoff`, `components`, `build_units`, `target_documents`, `source_files`, `declaration_symbols`, `catalog_documents` (`build-targets.json`) | envelope required, outputs optional (open question 1) | producer_evidence |
 | `job_tree_sitter_ast` | `tree_sitter_ast`, `tree_sitter_coverage` | optional | producer_evidence |
 | `job_artifact_indexing` | `artifact_catalog`, `artifact_relationships` | optional | producer_evidence |
 | `job_language_build` | `build_actions`, `language_build_receipts` | optional | producer_evidence |
@@ -417,9 +417,22 @@ How elements are established:
 
 - A **process** is a built executable, or a declared executable build point when nothing was
   built. A built program that no other evidence gives sources takes the source list of the MSBuild
-  project of its name, if there is only one such list; the code of its libraries stays with every
-  program of the build until link evidence says more. Libraries fold into the processes they link into (`LINKS_INTO`); a library with no
+  project of its name, if there is only one such list. Libraries fold into the processes they link
+  into (`LINKS_INTO`, or a project reference to a library project); a library with no
   established link is listed as a component of an `unknown` of kind `runtime_role_unknown`.
+  A project reference counts only when it holds for every configuration and is not marked as
+  not linked. References that depend on a build setting, or whose project cannot be found, link
+  nothing and are counted in one gap (`structure.project_references`). Not read: references in
+  imported property files, libraries named only in linker settings, and libraries loaded by name at
+  run time. Code in a file that a linked library lists belongs to the programs that contain the
+  library; code whose file no project lists stays with every program of the build.
+- A native program names its files in the attributes `source_files`, `source_file_count` and
+  `shared_source_file_count` (files that other programs contain too). They are the files its own
+  project lists and those of its libraries, or all files of the build when it made just one program.
+  Files of a build that belong to no known program are counted in a gap
+  (`assembly.files_without_program`). The lists together may take a quarter of
+  `max_core_bundle_kb`; files with a known interaction are kept first and a gap counts the rest
+  (`assembly.source_files`).
   Deployment services become processes with `basis: declared`, joined to a built artifact only
   when the descriptor names it.
 - An **external entity** is derived from an entry point or outbound call: a remote network peer,

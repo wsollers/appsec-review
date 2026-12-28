@@ -634,7 +634,7 @@ def test_handlers_named_by_the_operator_are_found_in_the_published_code_graph(tm
 
 
 def test_declared_inputs_preserve_base_order_and_append_declaration_inputs() -> None:
-    assert len(BASE_DECLARED_INPUTS) == 18
+    assert len(BASE_DECLARED_INPUTS) == 19
     assert len(DECLARATION_INPUTS) == 13
     assert DECLARED_INPUTS == BASE_DECLARED_INPUTS + DECLARATION_INPUTS
     assert DECLARATION_INPUTS == (
@@ -880,6 +880,22 @@ def test_a_captured_build_lists_the_scope_files_its_database_archived(tmp_path: 
     assert [item.name for item in build.evidence] == ["plan.json", "summary.json", "accepted-language-builds.json"]
     for item in build.evidence:
         assert view.resolves(cite_artifact(item, Basis.DECLARED, "structure.captured_sources"))
+
+
+def test_build_projects_are_read_from_the_accepted_catalog_document(tmp_path: Path) -> None:
+    root = tmp_path / "run"
+    documents = _publish_instance(root, "job_target_catalog", "default") / "catalog_documents"
+    documents.mkdir()
+    atomic_json(documents / "build-targets.json", {"targets": [
+        {"build_unit_id": "msbuild-1", "build_system": "msbuild", "build_points": [
+            {"kind": "project", "name": "Client", "evidence": "client/Client.vcxproj:1", "sources": ["client/a.cpp"]}]},
+        {"build_unit_id": "cmake-1", "build_system": "cmake", "build_points": [
+            {"kind": "project", "name": "Other", "sources": ["other/b.cpp"]}]}]})
+    view = IndexEvidenceView(root)
+    (project,) = view.build_projects()
+    assert (project.name, project.path, project.sources) == ("Client", "client/Client.vcxproj", ("client/a.cpp",))
+    assert view.resolves(cite_artifact(project.evidence, Basis.DECLARED, "structure.project_sources"))
+    assert IndexEvidenceView(_captured_run(tmp_path / "other")).build_projects() == ()
 
 
 def test_a_capture_that_differs_from_its_accepted_summary_lists_nothing_and_says_so(tmp_path: Path) -> None:

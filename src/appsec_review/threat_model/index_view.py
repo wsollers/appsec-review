@@ -64,7 +64,8 @@ from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
 from appsec_review.storage.validation import observed_digest, validation_scope
 from appsec_review.threat_model.contract import EvidenceRecord, EvidenceRef, InputState, Publication, SourceSpan
-from appsec_review.threat_model.view import CallArgument, CapturedBuild, InputStatus, Page
+from appsec_review.threat_model.msbuild_projects import read_build_projects
+from appsec_review.threat_model.view import BuildProject, CallArgument, CapturedBuild, InputStatus, Page
 
 
 class UpstreamIntegrityError(ValueError):
@@ -73,11 +74,13 @@ class UpstreamIntegrityError(ValueError):
 BUILD_RECEIPTS_INPUT = ("job_language_build", "language_build_receipts")
 CODEQL_PLAN_INPUT = ("job_codeql_analysis", "codeql_plan_and_summary")
 CODEQL_DATABASE_INPUT = ("job_codeql_analysis", "codeql_database")
+CATALOG_DOCUMENTS_INPUT = ("job_target_catalog", "catalog_documents")
 CAPTURE_INPUTS = (BUILD_RECEIPTS_INPUT, CODEQL_DATABASE_INPUT, CODEQL_PLAN_INPUT)
 BASE_DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_target_catalog", "build_units"),
     ("job_target_catalog", "components"),
     ("job_target_catalog", "source_files"),
+    CATALOG_DOCUMENTS_INPUT,
     ("job_artifact_indexing", "artifact_catalog"),
     ("job_artifact_indexing", "artifact_relationships"),
     ("job_language_build", "build_actions"),
@@ -952,6 +955,13 @@ class IndexEvidenceView:
             captures.append(CapturedBuild(unit, None, evidence=(receipts[1],),
                                           problem="no CodeQL scope read the sources its build captured"))
         return tuple(sorted(captures, key=lambda item: (item.build_unit_id, item.scope_id or "")))
+
+    def build_projects(self) -> tuple[BuildProject, ...]:
+        """The MSBuild projects in the catalog's digest-checked ``build-targets.json``."""
+        self._declared(*CATALOG_DOCUMENTS_INPUT)
+        catalog = self._producer(CATALOG_DOCUMENTS_INPUT[0])
+        found = None if catalog is None else self._document(catalog, CATALOG_DOCUMENTS_INPUT, "build-targets.json")
+        return () if found is None else read_build_projects(*found)
 
     @staticmethod
     def _captured_paths(codeql: _Producer, scope: Mapping[str, Any],

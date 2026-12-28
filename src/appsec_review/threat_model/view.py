@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Iterator, Mapping, Protocol
 
 from appsec_review.interchange import GapCode, producer_gap
-from appsec_review.threat_model.contract import EvidenceRecord, InputLedgerRow, InputState
+from appsec_review.threat_model.contract import EvidenceRecord, FactKind, InputLedgerRow, InputState
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +53,26 @@ class CapturedBuild:
     problem: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class BuildProject:
+    """One project file of a build description, with its complete source list.
+
+    ``path`` is unknown when the catalog does not say which file the project is. ``products`` are the
+    names its output can have, ``builds`` is ``None`` when the file does not settle the kind.
+    References are paths of other projects whose output it links.
+    """
+    build_unit_id: str
+    name: str
+    path: str | None
+    sources: tuple[str, ...]
+    evidence: EvidenceRecord
+    products: tuple[str, ...] = ()
+    builds: FactKind | None = None
+    references: tuple[str, ...] = ()
+    conditional_references: tuple[str, ...] = ()
+    unused_references: int = 0
+
+
 class EvidenceView(Protocol):
     def input_status(self, producer: str, output_kind: str) -> InputStatus:
         """State of a declared input; never raises for an absent optional producer."""
@@ -84,6 +104,9 @@ class EvidenceView(Protocol):
 
     def captured_builds(self) -> tuple[CapturedBuild, ...]:
         """The accepted builds whose compiled sources CodeQL captured, in build-unit order."""
+
+    def build_projects(self) -> tuple[BuildProject, ...]:
+        """The MSBuild projects of the target catalog; none when it holds none or was not read."""
 
 
 @dataclass(frozen=True, slots=True)

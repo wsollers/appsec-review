@@ -53,7 +53,7 @@ network. Every read is a bounded query of an artifact or index shard bound in an
 
 | Producer | Output kinds | Required |
 | --- | --- | --- |
-| `job_target_catalog` | `build_units`, `components`, `source_files`, `declaration_symbols`, `target_documents` | envelope required; outputs optional |
+| `job_target_catalog` | `build_units`, `components`, `source_files`, `declaration_symbols`, `target_documents`, `catalog_documents` (`build-targets.json`: project files and their references) | envelope required; outputs optional |
 | `job_artifact_indexing` | `artifact_catalog`, `artifact_relationships` | optional |
 | `job_language_build` | `build_actions`, `language_build_receipts` | optional |
 | `job_codeql_analysis` | `codeql_observations`, `codeql_plan_and_summary`, `codeql_database` (source archive file list) | optional |

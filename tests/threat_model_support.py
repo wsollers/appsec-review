@@ -7,7 +7,7 @@ from appsec_review.retrieval import EntityKind, EntityRecord, LogicalIdentity, R
 from appsec_review.threat_model.contract import EvidenceRecord, InputState, Publication, SourceSpan
 from appsec_review.threat_model.lanes.interactions import SOCKET_CALL_ARGUMENTS
 from appsec_review.threat_model.reference import language_matches
-from appsec_review.threat_model.view import CallArgument, CapturedBuild, InputStatus, Page
+from appsec_review.threat_model.view import BuildProject, CallArgument, CapturedBuild, InputStatus, Page
 
 SHA_A = "a" * 64
 SHA_B = "b" * 64
@@ -58,6 +58,7 @@ class FakeEvidenceView:
         self._owasp: dict[str, list[EvidenceRecord]] = {}
         self._artifacts: dict[tuple[str, str], list[EvidenceRecord]] = {}
         self._builds: tuple[CapturedBuild, ...] = ()
+        self._projects: tuple[BuildProject, ...] = ()
         self.queries: list[tuple[Any, ...]] = []
 
     def add(self, *records: EvidenceRecord) -> "FakeEvidenceView":
@@ -135,6 +136,14 @@ class FakeEvidenceView:
 
     def captured_builds(self) -> tuple[CapturedBuild, ...]:
         return self._builds
+
+    def add_build_project(self, *projects: BuildProject) -> "FakeEvidenceView":
+        self._projects += projects
+        self.set_status("job_target_catalog", "catalog_documents", InputState.READ)
+        return self
+
+    def build_projects(self) -> tuple[BuildProject, ...]:
+        return self._projects
 
     def entity_batches(self, producer: str, output_kind: str, kind: str, *, batch: int,
                        containing: str | None = None) -> Iterator[tuple[EvidenceRecord, ...]]:

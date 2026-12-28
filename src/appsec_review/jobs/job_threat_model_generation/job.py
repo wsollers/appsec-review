@@ -35,6 +35,7 @@ from appsec_review.jobs.artifacts import (
     BINARY_FUNCTIONS,
     BUILD_ACTIONS,
     BUILD_UNITS,
+    CATALOG_DOCUMENTS,
     CI_FINDINGS,
     CI_OBSERVATIONS,
     CLANG_STATIC_OBSERVATIONS,
@@ -104,7 +105,7 @@ from appsec_review.threat_model.lanes.interactions import (
     INTERACTION_INPUTS, interactions as run_interactions,
 )
 from appsec_review.threat_model.lanes.structure import (
-    CAPTURE_INPUTS, INPUTS as STRUCTURE_INPUTS, structure as run_structure,
+    CAPTURE_INPUTS, INPUTS as STRUCTURE_INPUTS, PROJECT_INPUT, structure as run_structure,
 )
 from appsec_review.threat_model.otm import render_otm
 from appsec_review.threat_model.pieces import assign_pieces, link_piece_threats, project_piece_bundle
@@ -136,6 +137,7 @@ CONSUMES = (
     BUILD_UNITS,
     COMPONENTS,
     SOURCE_FILES,
+    CATALOG_DOCUMENTS,
     DECLARATION_SYMBOLS,
     TARGET_DOCUMENTS,
     ARTIFACT_CATALOG,
@@ -202,6 +204,7 @@ RENDER_BOUND = "publication.max_render_nodes"
 LANE_INPUTS = frozenset((
     *STRUCTURE_INPUTS,
     *CAPTURE_INPUTS,
+    PROJECT_INPUT,
     *INTERACTION_INPUTS,
     *DECLARATION_INPUTS,
 ))

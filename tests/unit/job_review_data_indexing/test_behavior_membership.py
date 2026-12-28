@@ -155,6 +155,26 @@ def test_published_two_way_navigation_preserves_sites_membership_and_flow_proven
         "threat_boundary"]
 
 
+def test_long_file_lists_roll_behaviors_up_and_name_shared_files(tmp_path):
+    shards, _, _, _ = _observations(tmp_path)
+
+    def build(*files):
+        return _build(tmp_path, shards, {"status": "accepted", "handoff_sha256": "a" * 64, "dfd": {"elements": [
+            {"id": f"proc-{number}", "kind": "process", "attributes": {"source_files": list(paths)}}
+            for number, paths in enumerate(files)]}})
+
+    result = build(("src/member.c", "src/quiet.c"), ("src/member.c",))
+    facts = {kind: [r.payload["result"] for r in result.entities if r.payload["fact_type"] == kind]
+             for kind in ("modeled_module", "inherited_behavior", "modeled_subsystem")}
+    assert len(facts["modeled_module"]) == 2, "no fact for a listed file without a behavior"
+    assert [r["process_id"] for r in facts["inherited_behavior"]] == ["proc-0", "proc-1"]
+    assert all(r["shared_with_processes"] == ["proc-0", "proc-1"] for r in facts["inherited_behavior"])
+    assert [r["declared_module_count"] for r in facts["modeled_subsystem"]] == [2, 1]
+    assert "behavior observations without an indexed DFD module membership: 1" in result.gaps
+    assert not any("nothing mapped" in gap for gap in result.gaps)
+    assert any(gap.startswith("nothing mapped: 0 of 2 behavior") for gap in build(("src/quiet.c",)).gaps)
+
+
 @pytest.mark.parametrize("model", [
     {"status": "unavailable"},
     {"status": "accepted", "handoff_sha256": "c" * 64, "dfd": {"elements": [], "flows": []}},

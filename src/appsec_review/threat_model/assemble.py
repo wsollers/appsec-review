@@ -69,6 +69,9 @@ ROLE_BOUND = "assembly.max_roles"
 ASSUMPTION_BOUND = "assembly.max_assumptions"
 UNOWNED_SCOPE = "assembly.unowned_interactions"
 SHARED_BUILD_SCOPE = "assembly.build_wide_interactions"
+SOURCE_FILES_BOUND = "assembly.source_files"
+FILES_WITHOUT_PROGRAM_SCOPE = "assembly.files_without_program"
+SOURCE_FILES_SHARE = 4  # the programs' file lists take at most this part of ``max_core_bundle_kb``
 INBOUND, OUTBOUND = "inbound", "outbound"
 # How an interaction site was attributed to its processes, strongest first. A flow records the
 # weakest rule among its sites in ``attributes["ownership"]``.
@@ -632,6 +635,7 @@ class _Owners:
                     for value in values:
                         index.setdefault(value, set()).add(candidate)
         self._roots = sorted(self._by_root, key=lambda root: (-len(root), root))
+        self._listing = frozenset(candidate for found in self._by_path.values() for candidate in found)
         self._by_module: dict[str, set[tuple[str, bytes]]] = {}
         for path, candidates in self._by_path.items():
             self._by_module.setdefault(_module_stem(path), set()).update(candidates)
@@ -691,9 +695,18 @@ class _Owners:
     def _processes(self, candidates: Iterable[tuple[str, bytes]]) -> frozenset[bytes]:
         return frozenset().union(*(self._reach[candidate] for candidate in candidates))
 
+    def _undecided(self, built: set[tuple[str, bytes]], listing: set[tuple[str, bytes]]) -> set[tuple[str, bytes]]:
+        """The candidates known by their build that may contain a file some program is shown to contain.
+
+        A program with a file list of its own, or with a library that lists the file, is settled.
+        """
+        shown = self._processes(listing)
+        return {item for item in built if item not in self._listing and not self._reach[item] <= shown} \
+            if shown else built
+
     def _of_path(self, path: str) -> tuple[frozenset[bytes], str]:
         listing = self._by_path.get(path, set())
-        built = self._by_unit_path.get(path, set()) - listing
+        built = self._undecided(self._by_unit_path.get(path, set()) - listing, listing)
         if built:  # known per build, not per program: every program of the build is named, and so is the weaker rule
             return self._processes(listing | self._narrow_primary(built)), BUILD_UNIT
         if listing:
@@ -714,6 +727,9 @@ class _Owners:
             narrowed = matched & listing  # a unit with several artifacts: prefer those that list the file
             if narrowed:
                 return self._processes(narrowed), SOURCE_PATH
+            contained = self._processes(matched) & self._processes(listing)
+            if contained and not self._undecided(matched, listing):
+                return contained, SOURCE_PATH  # through a library that lists the file
             compat_unit = self._compatible(matched, site.path)
             if compat_unit:
                 return self._processes(self._narrow_primary(compat_unit)), BUILD_UNIT
@@ -945,7 +961,71 @@ def _decompose_multi_module_processes(
     return out_procs, out_folds, tuple(groups), frozenset(non_primary)
 
 
-def _process(thing: _Thing, libraries: Sequence[str], limits: Limits) -> Element:
+def _code(paths: Iterable[str]) -> set[str]:
+    return {path for path in paths if _runtime_family(path) is not None}
+
+
+def _source_files(processes: Mapping[bytes, _Thing], libraries: Mapping[bytes, _Thing],
+                  folds: Mapping[bytes, frozenset[bytes]], sites: Sequence[_Site], limits: Limits, unit_id: str,
+                  gaps: list[Mapping[str, Any]]) -> dict[bytes, dict[str, Any]]:
+    """The attributes that name each program's source files; a file in several programs is in each.
+
+    A program contains the files its own list or a library linked into it names. When a build made
+    one program and all its libraries go into it, the program contains all files of the build.
+    Files no program is shown to contain are counted in a gap.
+    """
+    members = {key: _code(thing.paths) for key, thing in processes.items()}
+    for key, library in libraries.items():
+        for process in folds[key]:
+            members[process] |= _code(library.paths)
+    of_unit: dict[str, set[bytes]] = {}
+    for things in (processes, libraries):
+        for key, thing in things.items():
+            for unit in thing.units:
+                of_unit.setdefault(unit, set()).update({key} if thing.kind is FactKind.PROCESS else folds[key] or {b""})
+    for key, thing in processes.items():
+        if thing.unit_paths and all(of_unit[unit] == {key} for unit in thing.units):
+            members[key] |= _code(thing.unit_paths)
+    known = frozenset().union(*members.values())
+    unlinked = frozenset().union(*(_code(thing.paths) for key, thing in libraries.items() if not folds[key])) - known
+    built = frozenset().union(*(
+        _code(thing.unit_paths) for things in (processes, libraries) for thing in things.values())) - known - unlinked
+    if unlinked or built:
+        gaps.append(producer_gap(
+            GapCode.LOCATION_UNRESOLVED,
+            f"{len(unlinked) + len(built)} source files are in no known program: {len(unlinked)} are in libraries no "
+            f"program is shown to link, {len(built)} are known only by the build that compiled them",
+            unit_id=unit_id, scope_id=FILES_WITHOUT_PROGRAM_SCOPE))
+
+    # Subsystems and runtime processes name their files in ``source_modules``.
+    listed = {key: paths for key, paths in members.items()
+              if paths and not any(fact.attributes.get("source_modules") for fact in processes[key].facts)}
+    times = Counter(path for paths in listed.values() for path in paths)
+    seen = {site.path for site in sites}
+    room, dropped = limits.max_core_bundle_kb * 1024 // SOURCE_FILES_SHARE, 0
+    attributes: dict[bytes, dict[str, Any]] = {}
+    for left, key in zip(range(len(listed), 0, -1), sorted(listed, key=lambda item: (len(listed[item]), item))):
+        share, kept = room // left, []
+        for path in sorted(listed[key], key=lambda item: (item not in seen, item)):
+            size = len(canonical(path)) + 1
+            if size > share:
+                break
+            share, room = share - size, room - size
+            kept.append(path)
+        dropped += len(listed[key]) - len(kept)
+        attributes[key] = {"source_files": tuple(sorted(kept)), "source_file_count": len(listed[key]),
+                           "shared_source_file_count": sum(times[path] > 1 for path in listed[key])}
+    if dropped:
+        gaps.append(producer_gap(
+            GapCode.TRUNCATED,
+            f"the file lists of the programs leave out {dropped} of {sum(map(len, listed.values()))} entries to keep "
+            "the model within its size limit; files with a known interaction are kept first",
+            unit_id=unit_id, scope_id=SOURCE_FILES_BOUND))
+    return attributes
+
+
+def _process(thing: _Thing, libraries: Sequence[str], limits: Limits,
+             source_files: Mapping[str, Any] = {}) -> Element:
     facts = thing.facts
     built = any(fact.attributes.get("built") is True for fact in facts)
     synthetic_runtimes = sorted(
@@ -957,6 +1037,7 @@ def _process(thing: _Thing, libraries: Sequence[str], limits: Limits) -> Element
         "artifact_path": min((path for fact in facts if isinstance(path := fact.attributes.get("artifact_path"), str)),
                              default=None),
         "libraries": tuple(sorted(set(libraries))),
+        **source_files,
     }
     if synthetic_runtimes:
         attributes["runtime"] = synthetic_runtimes[0]
@@ -1384,7 +1465,8 @@ def _build_roles(
         if role_paths and len(matched_procs) > 1:
             narrowed_procs = [
                 pid for pid in matched_procs
-                if role_paths & set(_texts(elements_by_id[pid].attributes.get("source_modules")))
+                if any(role_paths & set(_texts(elements_by_id[pid].attributes.get(name)))
+                       for name in ("source_modules", "source_files"))
             ]
             if narrowed_procs:
                 matched_procs = narrowed_procs
@@ -1788,7 +1870,9 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             unknowns.append(unknown(UnknownKind.RUNTIME_ROLE_UNKNOWN,
                                     f"library {library.name} is not shown to link into any process",
                                     would_resolve=RESOLVE_LINKS))
-    raw_processes = {key: _process(thing, folded.get(key, ()), limits) for key, thing in processes.items()}
+    source_files = _source_files(processes, libraries, folds, sites, limits, unit_id, gaps)
+    raw_processes = {key: _process(thing, folded.get(key, ()), limits, source_files.get(key, {}))
+                     for key, thing in processes.items()}
     kept_proc_list = _bounded(list(raw_processes.values()), limits.max_processes, PROCESS_BOUND, unit_id, gaps)
     kept_proc_ids = {elem.id for elem in kept_proc_list}
     elements = {key: elem for key, elem in raw_processes.items() if elem.id in kept_proc_ids}
