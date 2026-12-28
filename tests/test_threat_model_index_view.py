@@ -934,8 +934,10 @@ def test_each_captured_build_says_whether_its_settings_keep_the_lines(tmp_path: 
     plan_path = codeql / "default" / "current" / "out" / "codeql_plan_and_summary" / "plan.json"
     summary_path, receipts = plan_path.with_name("summary.json"), next(base.rglob("accepted-language-builds.json"))
     text = ("int always();\n#ifdef SERVER_BUILD\nint served();\n#else\nint shown();\n#endif\n"
-            "#if VENDOR_SWITCH(2)\nint maybe();\n#endif\n")
-    plan, summary, rows, held = json.loads(plan_path.read_text()), [], [], {"src/net.cpp": text, "src/net.h": "int n;\n"}
+            "#if VENDOR_SWITCH(2)\nint maybe();\n#endif\n#define SET_ELSEWHERE\n")
+    header = ("#ifndef NET_H\n#define NET_H\nint n;\n#endif\n#ifndef SET_ELSEWHERE\nint m;\n#endif\n"
+              "#define SET_HERE\n#ifndef SET_HERE\nint k;\n#endif\n")
+    plan, summary, rows, held = json.loads(plan_path.read_text()), [], [], {"src/net.cpp": text, "src/net.h": header}
     first = plan["scopes"][0]
     for item in first["files"]:
         item["sha256"] = hashlib.sha256(held.get(item["path"].lower(), "").encode()).hexdigest()
@@ -969,6 +971,12 @@ def test_each_captured_build_says_whether_its_settings_keep_the_lines(tmp_path: 
     assert (found[lines["server"]].contained, found[lines["server"]].excluded) == (("scope-cpp",), ("scope-two",))
     assert (found[lines["client"]].contained, found[lines["client"]].excluded) == (("scope-two",), ("scope-cpp",))
     assert set(found[lines["open"]].unknown) == {"scope-cpp", "scope-two"} and not found[lines["open"]].contained
+
+    # A guard only this file defines lets the first read in; a macro set before or elsewhere stays open.
+    guarded, elsewhere, earlier = (("src/net.h", line, line) for line in (3, 6, 10))
+    found = IndexEvidenceView(root).build_presence((guarded, elsewhere, earlier))
+    assert found[guarded].contained == ("scope-cpp", "scope-two")
+    assert not found[elsewhere].contained and not found[earlier].contained
 
     # Compiler logs that are not all there prove nothing about either build.
     summary[0]["source_coverage"]["extraction"]["logs_read"] = 2

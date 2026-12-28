@@ -4,13 +4,15 @@ A file several builds compile can hold code only one of them keeps: the preproce
 lines of a condition that build's settings make false. ``arms`` evaluates the conditions of one file
 with what one build recorded (its command lines and the files they read), and ``state`` says what
 that means for a range. A condition the records do not settle stays open; it is never guessed.
+An include guard is settled: it lets every build in the first time that build reads the file.
 """
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 
 from appsec_review.owasp_workbench import preprocessor
-from appsec_review.owasp_workbench.preprocessor import Build
+from appsec_review.owasp_workbench.preprocessor import Branch, Build, Directive
 from appsec_review.threat_model.view import BuildPresence
 
 IN, OUT = "in", "out"  # the build compiled the range; the build did not
@@ -22,6 +24,7 @@ STARTS_LEFT_OUT = "the range starts in lines the build left out and ends after t
 NOT_SETTLED = "the build's records do not settle a preprocessor condition around the code"
 CONFLICT = "the build's CodeQL facts and its compiler settings disagree"
 
+_NOT_DEFINED = re.compile(r"!\s*defined\s*(?:\(\s*(\w+)\s*\)|(\w+))")
 Arm = tuple[tuple[int, int], str]  # the lines of one branch, and ``IN``, ``OUT`` or ``NOT_SETTLED``
 
 
@@ -33,7 +36,8 @@ def arms(build: Build, path: str, text: str) -> tuple[Arm, ...] | str:
     text = text.replace("\r\n", "\n")
     if "\r" in text:
         return LINE_ENDINGS
-    nested = preprocessor.branches(preprocessor.directives(text), text.count("\n") + 1)
+    directives = preprocessor.directives(text)
+    nested = preprocessor.branches(directives, text.count("\n") + 1)
     if nested is None:
         return BROKEN_NESTING
     build._learn(preprocessor._names(item for branch in nested[0] for item in (branch.condition, *branch.earlier)))
@@ -49,11 +53,25 @@ def arms(build: Build, path: str, text: str) -> tuple[Arm, ...] | str:
             verdict = OUT
         else:
             condition = values(branch.condition)
-            holds = (condition is not None and 0 not in condition
+            holds = ((condition is not None and 0 not in condition
+                      or _holds_at_first_read(build, number, directives, branch))
                      and all(values(item) == {0} for item in branch.earlier))
             verdict = IN if around == IN and holds else NOT_SETTLED
         found.append((branch.lines, verdict))
     return tuple(found)
+
+
+def _holds_at_first_read(build: Build, number: int, directives: Sequence[Directive], branch: Branch) -> bool:
+    """Whether the branch asks for a macro to be undefined that only later lines of this same file define."""
+    name = _NOT_DEFINED.fullmatch(branch.condition.strip())
+    if name is None:
+        return False
+    macro = name[1] or name[2]
+    here = build._files[number].path
+    return (all(build._files[site].path == here for site in build._sites.get(macro, ()))
+            and all(compilation.value(macro) == preprocessor._ABSENT for compilation in build._compilations)
+            and not any(item.kind == "define" and item.line < branch.lines[0]
+                        and re.match(rf"{macro}\b", item.text) for item in directives))
 
 
 def state(found: tuple[Arm, ...] | str, first: int, last: int) -> str:

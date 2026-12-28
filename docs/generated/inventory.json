@@ -50443,7 +50443,7 @@
     "src/appsec_review/target_acquisition/safety.py": "0f17c434d95aeb9af6b00847c6c9961aa42ec670c4930b80760235d69baafdbd",
     "src/appsec_review/threat_model/__init__.py": "4018d10e59da68ca00cfd8c2510a01ceb8bf59669258b20ef15bcb126b751eee",
     "src/appsec_review/threat_model/assemble.py": "ac0d6dd498bf085d15af0e47fa7f5535069a8c4d9e8243b9da8afadac1d1417b",
-    "src/appsec_review/threat_model/build_presence.py": "d5e3098f6d5cf91d6f4caeb723f77fd9d76de5a942c2b551c1f5944f2498c712",
+    "src/appsec_review/threat_model/build_presence.py": "ce1fcc780fa3d7f8b665d05eff987c64f4a4f697610019a8146b0f014d80a753",
     "src/appsec_review/threat_model/codec.py": "1f47f8a91fc7c9932e74bf92a6663b24340673686ede43f84af44da97d56f0da",
     "src/appsec_review/threat_model/contract.py": "c5004a8c31df787c82b4a383ed63253e537280db7734fd1d617ea6c32e9af829",
     "src/appsec_review/threat_model/documents.py": "bb6f3d29f15b06fea848e4d42a43b2c677cb3fef6a90525b6252a7aee3378d95",
