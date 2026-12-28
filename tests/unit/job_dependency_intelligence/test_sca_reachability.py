@@ -1266,13 +1266,18 @@ def test_scanner_row_that_states_a_group_joins_only_the_package_of_that_group(tm
                                  "advisory": "GHSA-aaaa-aaaa-aaaa"}],
             osv_snapshot=_pin(tmp_path / root / "feed", database))
 
-    for index, stated in enumerate((owned, short)):
+    path = owned.replace(":", "/")
+    same = [owned, short, owned.upper(), f"pkg:{kind}/{path.upper()}", f"pkg:{kind}/{path}@1.0?type=x"]
+    for index, stated in enumerate([*same, path]):
         [row] = evaluate(stated, f"joined{index}")["advisories"]
         assert row["package_name"] == owned and row["match_sources"] == ["osv-index", "scan"]
-    document = evaluate(fork, "apart")
-    assert {(row["package_name"], tuple(row["dependency_ids"])) for row in document["advisories"]} == {
-        (owned, ("dep-1",)), (fork, ())}
-    assert f"sca_dependency_binding_unresolved:GHSA-aaaa-aaaa-aaaa:{fork}" in document["gaps"]
+    other = "pypi" if kind != "pypi" else "npm"
+    for index, stated in enumerate([fork, fork.upper(), f"pkg:{kind}/{fork.replace(':', '/')}@1.0",
+                                    f"pkg:{kind}/{path}@2.0", f"pkg:{other}/{path}@1.0"]):
+        document = evaluate(stated, f"apart{index}")
+        assert {(row["package_name"], tuple(row["dependency_ids"])) for row in document["advisories"]} == {
+            (owned, ("dep-1",)), (stated, ())}
+        assert f"sca_dependency_binding_unresolved:GHSA-aaaa-aaaa-aaaa:{stated}" in document["gaps"]
 
 
 def test_record_listing_two_cves_supports_both_and_joins_neither(tmp_path):

@@ -25,7 +25,7 @@ from urllib.parse import quote
 import zipfile
 
 from appsec_review.indexing.bytecode_origin import (
-    _MAX_ENTRIES, _MAX_METADATA_BYTES, _MAX_METADATA_FILES, _POM, _READ_ERRORS, _properties, read_entry,
+    _MAX_METADATA_BYTES, _MAX_METADATA_FILES, _POM, _READ_ERRORS, _properties, open_archive, read_entry, work_of,
 )
 from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import safe_path
@@ -37,14 +37,19 @@ MATCH_CANDIDATE = "osv-index-identity-candidate"
 MAX_DEPTH = 3
 MAX_NESTED_BYTES = 256 * 1024 * 1024
 MAX_NESTED_ARCHIVES = 2_000
-# Budget of one catalogued archive with everything nested in it: bytes decompressed, metadata files read, and
-# entries listed by nested archives.
-MAX_DECOMPRESSED_BYTES = 512 * 1024 * 1024
+# Budget of one catalogued archive with everything nested in it: bytes read and expanded, the share of metadata in
+# them, whose text costs far more to parse, metadata files, and entries listed by nested archives. A small file gets
+# a smaller budget: nested in one another, a few hundred KB can turn into hundreds of MB of slow compressed data.
+MAX_WORK_BYTES = 512 * 1024 * 1024
+BASE_WORK_BYTES = 64 * 1024 * 1024
+WORK_PER_FILE_BYTE = 8
+MAX_METADATA_WORK_BYTES = 32 * 1024 * 1024
 MAX_METADATA_READS = 5_000
 MAX_NESTED_ENTRIES = 1_000_000
 _COMPANIONS = ("-sources", "-javadoc")
 _NAMES_PER_GAP = 20
-_TOKEN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*")
+_SHOWN_NAME = 512
+_TOKEN = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]{0,255}")
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z_.+\-]{0,127}")
 _MANIFEST = "META-INF/MANIFEST.MF"
 # ``artifactId`` -> every published Maven ``group:artifact`` in the pinned advisory data with that artifact.
@@ -72,15 +77,20 @@ def is_archive(path: object) -> bool:
 
 def published_names(database: Path) -> PublishedNames:
     """Published Maven names per ``artifactId`` from the pinned OSV index; malware reports name no library."""
+    by_artifact: dict[str, list[str]] | None = None
+
     def names(artifact: str) -> Sequence[str]:
-        connection = sqlite3.connect(f"{database.as_uri()}?mode=ro&immutable=1", uri=True)
-        try:
-            return [str(row[0]) for row in connection.execute(
-                "SELECT DISTINCT name FROM package WHERE ecosystem = 'Maven' "
-                "AND substr(name, instr(name, ':') + 1) = ? AND advisory_id NOT LIKE 'MAL-%' ORDER BY name",
-                (artifact,))]
-        finally:
-            connection.close()
+        nonlocal by_artifact
+        if by_artifact is None:
+            by_artifact = {}
+            connection = sqlite3.connect(f"{database.as_uri()}?mode=ro&immutable=1", uri=True)
+            try:
+                for (name,) in connection.execute("SELECT DISTINCT name FROM package WHERE ecosystem = 'Maven' "
+                                                  "AND advisory_id NOT LIKE 'MAL-%' ORDER BY name"):
+                    by_artifact.setdefault(str(name).split(":", 1)[-1], []).append(str(name))
+            finally:
+                connection.close()
+        return by_artifact.get(artifact, [])
     return names
 
 
@@ -108,19 +118,19 @@ def _organisation(name: str) -> list[str]:
 
 def _manifest(text: str) -> dict[str, str]:
     """The main section of a manifest; a line that starts with a space continues the line before it."""
-    values: dict[str, str] = {}
+    values: dict[str, list[str]] = {}
     last = None
     for line in text.splitlines():
         if not line.strip():
             break
         if line.startswith(" ") and last is not None:
-            values[last] += line[1:]
+            values[last].append(line[1:])
             continue
         key, separator, value = line.partition(":")
         last = key.strip().casefold() if separator else None
         if last is not None:
-            values[last] = value.strip()
-    return values
+            values[last] = [value.strip()]
+    return {key: "".join(parts) for key, parts in values.items()}
 
 
 def _first(values: Mapping[str, str], keys: Iterable[str], pattern: re.Pattern[str] | None = None) -> str | None:
@@ -136,6 +146,11 @@ def _reason(error: BaseException) -> str:
     return f"{name}: {error}"[:200] if isinstance(error, (ValueError, NotImplementedError)) else name
 
 
+def _name(entry: zipfile.ZipInfo) -> str:
+    """The name for reports; an archive can give an entry a name of 64 KB."""
+    return entry.filename if len(entry.filename) <= _SHOWN_NAME else entry.filename[:_SHOWN_NAME] + "..."
+
+
 def _stem(path: str) -> str:
     return path.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
 
@@ -146,10 +161,11 @@ class _Reader:
         self.row = row
         self.published = published
         self.nested = 0
-        self.bytes_left = MAX_DECOMPRESSED_BYTES
+        self.budget = self.bytes_left = MAX_WORK_BYTES
+        self.metadata_left = MAX_METADATA_WORK_BYTES
         self.reads_left = MAX_METADATA_READS
         self.entries_left = MAX_NESTED_ENTRIES
-        self.skipped: dict[str, list[str]] = {"nested archive": [], "metadata file": []}
+        self.skipped: dict[str, tuple[int, str]] = {}       # what stays unread: how many, and the first
 
     def gap(self, kind: str, detail: str) -> None:
         self.inventory.gaps.append({"kind": kind, "detail": detail})
@@ -164,63 +180,73 @@ class _Reader:
         self.gap("archive_unreadable", f"archive {path} was not read ({reason}); its libraries are unknown and "
                                        "were not checked for advisories")
 
+    def limit_to(self, file_bytes: int) -> None:
+        self.budget = self.bytes_left = min(MAX_WORK_BYTES, BASE_WORK_BYTES + WORK_PER_FILE_BYTE * file_bytes)
+
+    def skip(self, kind: str, name: str) -> None:
+        count, first = self.skipped.get(kind, (0, name))
+        self.skipped[kind] = (count + 1, first)
+
     def over_budget(self, kind: str, path: str, entry: zipfile.ZipInfo) -> bool:
-        """Whether what is left cannot pay for the entry, which then stays unread. ``spend`` charges real bytes."""
-        if entry.file_size > self.bytes_left or kind == "metadata file" and self.reads_left <= 0:
-            self.skipped[kind].append(f"{path}!/{entry.filename}")
+        """Whether what is left cannot pay for the entry, which then stays unread."""
+        metadata = kind == "metadata file"
+        work = work_of(entry)
+        if work > self.bytes_left or metadata and (self.reads_left <= 0 or work > self.metadata_left):
+            self.skip(kind, f"{path}!/{_name(entry)}")
             return True
-        self.reads_left -= kind == "metadata file"
         return False
 
     def spend(self, count: int) -> None:
         self.bytes_left -= count
 
+    def spend_metadata(self, count: int) -> None:
+        self.bytes_left -= count
+        self.metadata_left -= count
+
     def finish(self) -> None:
-        for kind, names in self.skipped.items():
-            if names:
-                self.gap("archive_unreadable",
-                         f"archive {self.row.get('target_relative_path')}: its budget ({MAX_DECOMPRESSED_BYTES} "
-                         f"decompressed bytes, {MAX_METADATA_READS} metadata files, {MAX_NESTED_ENTRIES} nested "
-                         f"entries) left {len(names)} {kind}(s) unread, from {names[0]}; their libraries are "
-                         "unknown and were not checked for advisories")
+        for kind, (count, first) in self.skipped.items():
+            self.gap("archive_unreadable",
+                     f"archive {self.row.get('target_relative_path')}: its budget ({self.budget} bytes read and "
+                     f"expanded, {MAX_METADATA_WORK_BYTES} of them in {MAX_METADATA_READS} metadata files, "
+                     f"{MAX_NESTED_ENTRIES} nested entries) left {count} {kind}(s) unread, from {first}; their "
+                     "libraries are unknown and were not checked for advisories")
 
     def read(self, stream: Path | BinaryIO, path: str, sha256: str, depth: int) -> None:
         try:
-            with zipfile.ZipFile(stream) as source:
-                entries = source.infolist()
-                if len(entries) > _MAX_ENTRIES:
-                    raise ValueError(f"more than {_MAX_ENTRIES} entries")
+            with open_archive(stream) as (source, entries):
                 self._identify(source, entries, path, sha256)
                 self._nested(source, entries, path, depth)
         except _READ_ERRORS as error:
             self.unreadable(path, sha256, _reason(error))
 
     def _text(self, source: zipfile.ZipFile, entry: zipfile.ZipInfo, path: str) -> str:
-        if entry.file_size > _MAX_METADATA_BYTES:
-            self.gap("archive_metadata_unread", f"archive {path}: {entry.filename} exceeds {_MAX_METADATA_BYTES} "
+        if self.reads_left > 0 and entry.file_size > _MAX_METADATA_BYTES:
+            self.reads_left -= 1
+            self.gap("archive_metadata_unread", f"archive {path}: {_name(entry)} exceeds {_MAX_METADATA_BYTES} "
                                                 "bytes and was not read")
             return ""
         if self.over_budget("metadata file", path, entry):
             return ""
+        self.reads_left -= 1
         try:
-            return read_entry(source, entry, _MAX_METADATA_BYTES, self.spend).decode("utf-8", "replace")
+            return read_entry(source, entry, _MAX_METADATA_BYTES, self.spend_metadata).decode("utf-8", "replace")
         except _READ_ERRORS as error:
             self.gap("archive_metadata_unread",
-                     f"archive {path}: {entry.filename} is unreadable: {_reason(error)}")
+                     f"archive {path}: {_name(entry)} is unreadable: {_reason(error)}")
             return ""
 
     def _nested(self, source: zipfile.ZipFile, entries: Sequence[zipfile.ZipInfo], path: str, depth: int) -> None:
         for entry in entries:
             if entry.is_dir() or not is_archive(entry.filename):
                 continue
-            inner = f"{path}!/{entry.filename}"
+            inner = f"{path}!/{_name(entry)}"
             self.nested += 1
             reason = (f"nested deeper than {MAX_DEPTH} levels" if depth >= MAX_DEPTH else
                       f"larger than {MAX_NESTED_BYTES} bytes" if entry.file_size > MAX_NESTED_BYTES else None)
             if self.nested > MAX_NESTED_ARCHIVES:
                 left = sum(1 for item in entries if is_archive(item.filename)) - MAX_NESTED_ARCHIVES
                 self.gap("archive_unreadable", f"archive {path}: about {max(1, left)} nested archives beyond "
-                                               f"{MAX_NESTED_ARCHIVES}, from {entry.filename}, were not read")
+                                               f"{MAX_NESTED_ARCHIVES}, from {_name(entry)}, were not read")
                 return
             if reason is None:
                 if self.over_budget("nested archive", path, entry):
@@ -234,7 +260,7 @@ class _Reader:
                     # Every listed entry has this signature. Counting them is cheap; listing them is not.
                     listed = data.count(b"PK\x01\x02")
                     if listed > self.entries_left:
-                        self.skipped["nested archive"].append(inner)
+                        self.skip("nested archive", inner)
                         self.record(inner, "", "unreadable", reason="beyond the budget of its catalogued archive")
                         continue
                     self.entries_left -= listed
@@ -279,12 +305,12 @@ class _Reader:
             found = _properties(self._text(source, entry, path))
             group, artifact = found.get("groupId", ""), found.get("artifactId", "")
             if not _TOKEN.fullmatch(group) or not _TOKEN.fullmatch(artifact):
-                self.gap("archive_identity_incomplete", f"archive {path}: {entry.filename} states no usable "
+                self.gap("archive_identity_incomplete", f"archive {path}: {_name(entry)} states no usable "
                                                         "groupId and artifactId")
                 continue
             version = found.get("version", "")
             coordinates.setdefault((group, artifact, version if _VERSION.fullmatch(version) else None),
-                                   entry.filename)
+                                   _name(entry))
         own = None
         for (group, artifact, version), member in sorted(coordinates.items(), key=lambda item: str(item[0])):
             is_own = (re.match(re.escape(artifact) + r"(?:[-_.]?v?\d.*)?$", stem, re.IGNORECASE) is not None
@@ -313,7 +339,7 @@ class _Reader:
                      "but not itself; its own code was not checked for advisories")
             return
         self.record(path, sha256, "unidentified")
-        hint = re.fullmatch(r"(.+?)[-_]v?(\d[\w.+\-]*)", stem)
+        hint = re.fullmatch(r"(.+?)[-_]v?(\d[\w.+\-]*)", stem) if len(stem) <= 256 else None
         self.gap("archive_unidentified",
                  f"archive {path} has no usable pom.properties or manifest name and version; it is not checked for "
                  "advisories (not a clean result)" + (
@@ -389,6 +415,7 @@ def read_archives(run_root: Path, rows: Sequence[Mapping[str, Any]], *, publishe
             continue
         if file_sha256(file) != sha256:
             raise ValueError(f"catalogued archive differs from its accepted hash: {path}")
+        reader.limit_to(file.stat().st_size)
         reader.read(file, path, sha256, 0)
         reader.finish()
     catalogued = {path for path, _ in selected}

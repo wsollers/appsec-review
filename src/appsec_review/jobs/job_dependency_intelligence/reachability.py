@@ -1307,6 +1307,30 @@ def _package_coordinate(dep: Mapping[str, Any]) -> tuple[str, str, str, str] | N
     return eco, _coordinate_name(eco, name), version, instance
 
 
+def _index_case(name: str) -> str:
+    """The name as the OSV index compares it: ``COLLATE NOCASE`` folds the ASCII letters only."""
+    return name.encode().lower().decode()
+
+
+def _names_package(reported: str, package: str, ecosystem: str | None, dep: Mapping[str, Any]) -> bool:
+    """Whether the name a scanner reports is the package that this dependency was matched as.
+
+    A name with a Maven group, npm scope, vendor or module path must match in full. One advisory often covers a
+    library and its forks, which differ in nothing else. A Package URL must also have the ecosystem of the dependency
+    and, if it states a version, that version.
+    """
+    if reported.startswith("pkg:"):
+        named = _package_coordinate({"purl": reported, "version": dep.get("version")})
+        owner = _package_coordinate({**dep, "name": package, "ecosystem": ecosystem, "purl": None})
+        return bool(named and owner and (named[0], _index_case(named[1]), named[2])
+                    == (owner[0], _index_case(owner[1]), owner[2]))
+    if not re.search(r"[/:]", reported):
+        return _normalize_pkg_token(reported) == _normalize_pkg_token(package)
+    if ecosystem == "Maven" and ":" not in reported and reported.count("/") == 1:
+        reported = reported.replace("/", ":")
+    return _index_case(reported) == _index_case(package)
+
+
 def _dependency_ecosystem_and_name(dep: Mapping[str, Any]) -> tuple[str | None, str, str | None, str | None]:
     coordinate = _package_coordinate(dep)
     purl = dep.get("purl") if isinstance(dep.get("purl"), str) else None
@@ -2030,21 +2054,17 @@ def evaluate_sca_reachability(
     for cand in osv_candidates:
         _merge_candidate(cand)
 
-    osv_owners: dict[tuple[str, str], set[str]] = {}
+    osv_owners: dict[str, list[Mapping[str, Any]]] = {}
     for record in merged.values():
-        for name in (record["advisory_id"], *record["cve_ids"], *record["aliases"]):
-            for package in {record["package_name"], _normalize_pkg_token(record["package_name"])}:
-                osv_owners.setdefault((package, name.upper()), set()).update(record["dependency_ids"])
+        for name in {item.upper() for item in (record["advisory_id"], *record["cve_ids"], *record["aliases"])}:
+            osv_owners.setdefault(name, []).append(record)
 
     def _reported_for(name: str, advisory_names: set[str]) -> list[Mapping[str, Any]]:
-        """The dependencies of this name for which the pinned index has one of these advisories.
-
-        A name with a Maven group, npm scope, vendor or module path must match in full. One advisory often covers a
-        library and its forks, which differ in nothing else.
-        """
-        package = name if re.search(r"[/:]", name) else _normalize_pkg_token(name)
-        found = set().union(*(osv_owners.get((package, item.upper()), ()) for item in advisory_names))
-        return [deps_by_id[dep_id] for dep_id in sorted(found) if dep_id in deps_by_id]
+        """The dependencies of this name for which the pinned index has one of these advisories."""
+        found = {dep_id: deps_by_id[dep_id] for item in advisory_names for record in osv_owners.get(item.upper(), ())
+                 for dep_id in record["dependency_ids"] if dep_id in deps_by_id
+                 and _names_package(name, record["package_name"], record["ecosystem"], deps_by_id[dep_id])}
+        return [found[dep_id] for dep_id in sorted(found)]
 
     for obs in scanner_advisories:
         purl = obs.get("purl") if isinstance(obs.get("purl"), str) else None

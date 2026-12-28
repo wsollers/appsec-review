@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import io
 from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ import zlib
 import pytest
 
 from appsec_review.indexing import products
-from appsec_review.indexing.bytecode_origin import EntrySizeError, NativeOrigins, project_sources, read_archive
+from appsec_review.indexing.bytecode_origin import NativeOrigins, project_sources, read_archive
 from appsec_review.indexing.products_base import Row
 from appsec_review.indexing.sast import build_scanner_correlation
 from appsec_review.jobs.job_evidence_collection.adapters import adapter_registry
@@ -83,9 +84,14 @@ def _correlate(root: Path, monkeypatch: pytest.MonkeyPatch, archives=ARCHIVES, *
     owner = make_owner(root)
     monkeypatch.setattr(shared, "current", lambda: owner)
     inputs = []
-    for path, (entries, coordinates, manifest) in archives.items():
+    for path, content in archives.items():
         file = root / "objects" / path.replace("/", "_")
         file.parent.mkdir(exist_ok=True)
+        inputs.append({"path": file.relative_to(root).as_posix(), "target_relative_path": path})
+        if isinstance(content, bytes):
+            file.write_bytes(content)
+            continue
+        entries, coordinates, manifest = content
         with zipfile.ZipFile(file, "w") as jar:
             jar.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\n" + manifest)
             for name in entries:
@@ -93,8 +99,8 @@ def _correlate(root: Path, monkeypatch: pytest.MonkeyPatch, archives=ARCHIVES, *
             for group, artifact in coordinates:
                 jar.writestr(f"META-INF/maven/{group}/{artifact}/pom.properties",
                              f"#made\nversion=1\ngroupId={group}\nartifactId={artifact}\n")
-        inputs.append({"path": file.relative_to(root).as_posix(), "sha256": file_sha256(file),
-                       "target_relative_path": path})
+    for item in inputs:
+        item["sha256"] = file_sha256(root / item["path"])
     bugs = "".join(f'<BugInstance type="T" priority="1" category="SECURITY"><Class classname="{name}"><SourceLine '
                    f'{f"""sourcefile="{source}" """ if source else ""}/></Class></BugInstance>'
                    for name, source in classes)
@@ -159,14 +165,15 @@ def test_missing_archives_leave_a_finding_undecided_and_named(tmp_path, monkeypa
     assert gaps == ("bytecode origin: the catalog's list of target archives is unavailable",)
 
 
-@pytest.mark.parametrize("stated,problem", [(60, "holds more"), (500, "holds 1")])
-def test_an_archive_that_misstates_the_size_of_its_identity_is_unreadable(tmp_path, stated, problem) -> None:
+@pytest.mark.parametrize("stated", [60, 500])
+def test_an_archive_that_misstates_the_size_of_its_identity_keeps_only_its_classes(tmp_path, stated) -> None:
     """The visible part has a matching checksum and names another library than the whole."""
     name = "META-INF/maven/g/a/pom.properties"
     text = b"groupId=io.quince\nartifactId=quince-driver" + b" " * 18 + b"-fork" * 8
     file = tmp_path / "a.jar"
     with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED) as jar:
         jar.writestr(name, text)
+        jar.writestr("io/quince/Driver.class", b"")
     data = bytearray(file.read_bytes())
     entry = data.index(b"PK\x01\x02")
     checksum, size = zlib.crc32(text[:stated]).to_bytes(4, "little"), stated.to_bytes(4, "little")
@@ -174,8 +181,41 @@ def test_an_archive_that_misstates_the_size_of_its_identity_is_unreadable(tmp_pa
     file.write_bytes(data)
     with zipfile.ZipFile(file) as jar:
         assert jar.read(name) == text[:stated]                  # what the standard reader makes of it
-    with pytest.raises(EntrySizeError, match=problem):
-        read_archive(file, "lib/a.jar")
+    archive = read_archive(file, "lib/a.jar")
+    assert archive.classes == {"io.quince.Driver"} and archive.coordinates == ()
+    assert name in archive.problem and "EntrySizeError" in archive.problem
+
+
+def _with_oversized_pom(classes: list[str]) -> bytes:
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as jar:
+        for name in classes:
+            jar.writestr(f"{name}.class", b"")
+        for artifact, padding in (("app", 0), ("big", 300_000)):
+            jar.writestr(f"META-INF/maven/dev.plum/{artifact}/pom.properties",
+                         f"groupId=dev.plum\nartifactId={artifact}\n" + "#" * padding)
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("other,blob,quince,gap", [
+    # Another archive holds the class as well: its class list must survive an unreadable coordinate.
+    (("dist/app.jar", _with_oversized_pom(["odd/Blob"])), ("undecided", "no_decisive_evidence"),
+     ("vendored", "archive_identity"), "names are unknown: META-INF/maven/dev.plum/big/pom.properties"),
+    # Nobody knows what this one holds, and it is not in a place recorded as vendored.
+    (("dist/app.jar", b"damaged"), ("undecided", "unread_archive"), ("undecided", "unread_archive"),
+     "archive dist/app.jar is unreadable"),
+    (("thirdparty/app.jar", b"damaged"), ("vendored", "archive_path"), ("vendored", "archive_identity"),
+     "archive thirdparty/app.jar is unreadable"),
+], ids=["oversized-pom", "unread", "unread-vendored"])
+def test_a_class_that_another_archive_may_hold_is_not_vendored(tmp_path, monkeypatch, other, blob, quince, gap) -> None:
+    archives = {name: ARCHIVES[name] for name in ("thirdparty/blob.jar", "lib/quince-driver-8.1.jar")}
+    classes = [("odd.Blob", "Blob.java"), ("io.quince.Driver", "Driver.java"),
+               ("org.orchard.picker.Basket", "Basket.java")]
+    _product, leads, gaps = _correlate(tmp_path, monkeypatch, {**archives, other[0]: other[1]}, classes=classes)
+    assert _kinds(leads) == {"odd.Blob": blob, "io.quince.Driver": quince,
+                             "org.orchard.picker.Basket": ("first_party", "class_source")}
+    [named] = gaps
+    assert gap in named
 
 
 def _kinds(leads) -> dict[str, tuple[str, str]]:

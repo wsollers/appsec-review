@@ -5,7 +5,9 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+import random
 import sqlite3
+import struct
 import tracemalloc
 import zipfile
 import zlib
@@ -221,7 +223,7 @@ def test_overstated_entry_is_a_named_gap(tmp_path):
 
 
 def test_budget_is_charged_with_what_is_expanded_not_with_what_is_stated(tmp_path, monkeypatch):
-    monkeypatch.setattr(module, "MAX_DECOMPRESSED_BYTES", 1_000_000)
+    monkeypatch.setattr(module, "MAX_WORK_BYTES", 1_000_000)
     # Few enough compressed bytes to pass for an entry of one byte.
     bomb = _stating(_jar({f"lib/n{index:02}.jar": b"\0" * 900_000 for index in range(40)}), 1, b"\0")
     inventory, _ = _read(tmp_path, {"lib/bomb.jar": bomb})
@@ -229,6 +231,65 @@ def test_budget_is_charged_with_what_is_expanded_not_with_what_is_stated(tmp_pat
     refused = [reason for reason in outcomes if "but holds more" in reason]
     assert 10 <= len(refused) <= 20
     assert len(refused) + sum("budget" in reason for reason in outcomes) == len(outcomes) == 40
+
+
+def _of_empty_blocks(names: list[str], *, size: int, stated: int, shared: bool) -> bytes:
+    """An archive of deflated entries that expand to nothing, however many compressed bytes they have."""
+    content = b"\0\0\0\xff\xff" * (size // 5) + b"\1\0\0\xff\xff"
+    body, listing = b"", b""
+    for name in names:
+        fields = struct.pack("<HHHHHIIIHH", 20, 0, zipfile.ZIP_DEFLATED, 0, 0, 0, len(content), stated, len(name), 0)
+        offset = 0 if shared else len(body)
+        if not body or not shared:
+            body += b"PK\3\4" + fields + name.encode() + content
+        listing += b"PK\1\2" + struct.pack("<H", 20) + fields + struct.pack("<HHHII", 0, 0, 0, 0, offset)
+        listing += name.encode()
+    return body + listing + b"PK\5\6" + struct.pack("<HHHHIIH", 0, 0, len(names), len(names), len(listing),
+                                                    len(body), 0)
+
+
+def test_entries_that_expand_to_nothing_cost_the_budget_their_compressed_bytes(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, "MAX_WORK_BYTES", 2_000_000)
+    names = [f"lib/n{index:02}.jar" for index in range(20)]
+    inventory, _ = _read(tmp_path, {"lib/a.jar": _of_empty_blocks(names, size=300_000, stated=200_000, shared=False)})
+    outcomes = [str(item.get("reason")) for item in inventory.archives if "!/" in item["path"]]
+    assert sum("holds 0" in reason for reason in outcomes) == 3
+    assert sum("budget" in reason for reason in outcomes) == 17
+
+
+def test_a_small_file_has_a_small_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, "BASE_WORK_BYTES", 100_000)
+    files = {"lib/in.jar": _zip({"pad": b"\0" * 500_000}, zipfile.ZIP_STORED)}
+    small = _jar(files)
+    large = _jar({**files, "data.bin": random.Random(7).randbytes(100_000)})
+    assert len(small) < 5_000
+    inventory, _ = _read(tmp_path, {"lib/a.jar": small, "lib/b.jar": large})
+    assert {item["path"] for item in inventory.archives if "budget" in str(item.get("reason"))} == {
+        "lib/a.jar!/lib/in.jar"}
+    [gap] = [item for item in _kinds(inventory)["archive_unreadable"] if "its budget" in item]
+    assert f"({100_000 + 8 * len(small)} bytes" in gap
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_entries_that_share_their_bytes_make_an_archive_unreadable(tmp_path, monkeypatch, nested):
+    monkeypatch.setattr(module, "read_entry", lambda source, item, *rest: source.read(item) if nested and
+                        item.filename == "lib/in.jar" else pytest.fail("an entry was read"))
+    # ``zipfile`` finds these in order: they have one place and one name.
+    data = _of_empty_blocks(["lib/n.jar"] * 5, size=1_000, stated=1_000, shared=True)
+    inventory, _ = _read(tmp_path, {"lib/a.jar": _jar({"lib/in.jar": data}) if nested else data})
+    [gap] = _kinds(inventory)["archive_unreadable"]
+    assert "shares its bytes with another: lib/n.jar" in gap
+
+
+def test_metadata_has_a_smaller_share_of_the_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(module, "MAX_METADATA_WORK_BYTES", 1_000)
+    poms = {}
+    for index in range(20):
+        poms.update(_pom("org.example", f"part{index:02}", "1"))
+    inventory, _ = _read(tmp_path, {"lib/a.jar": _jar({**poms, "lib/in.jar": b"x" * 5_000})})
+    assert 0 < len(inventory.packages) < 10
+    text = " ".join(_kinds(inventory)["archive_unreadable"])
+    assert "metadata file(s) unread" in text and "nested archive(s) unread" not in text
 
 
 def test_encrypted_entry_is_a_named_gap(tmp_path):
@@ -240,7 +301,7 @@ def test_encrypted_entry_is_a_named_gap(tmp_path):
 
 
 def test_decompression_has_one_budget_per_catalogued_archive(tmp_path, monkeypatch):
-    monkeypatch.setattr(module, "MAX_DECOMPRESSED_BYTES", 1_000_000)
+    monkeypatch.setattr(module, "MAX_WORK_BYTES", 1_000_000)
     filler = _jar({"filler.bin": b"\0" * 100})
     padded = _zip({"pad": b"\0" * 300_000}, zipfile.ZIP_STORED)
     bomb = _jar({**{f"lib/n{index:02}.jar": padded for index in range(20)},
@@ -251,7 +312,7 @@ def test_decompression_has_one_budget_per_catalogued_archive(tmp_path, monkeypat
         source, item, limit, lambda count: (reads.append(count), spend(count))))
     inventory, _ = _read(tmp_path, {"lib/bomb.jar": bomb, "lib/next.jar": _jar(_pom("org.example", "next", "1"))})
     assert sum(reads) < 1_100_000
-    [detail] = [item for item in _kinds(inventory)["archive_unreadable"] if "decompressed" in item]
+    [detail] = [item for item in _kinds(inventory)["archive_unreadable"] if "its budget" in item]
     assert "lib/bomb.jar" in detail and "17 nested archive(s)" in detail and "lib/n03.jar" in detail
     skipped = [item for item in inventory.archives if "budget" in str(item.get("reason"))]
     assert len(skipped) == 17
