@@ -498,3 +498,24 @@ def test_member_lines_join_the_slice_and_members_outside_the_span_get_a_window()
     assert slice_row["reasons"] == {"4": "def_use", "5": "lead", "7": "lead"}
     [window] = [row for row in rows if row["role"] == "member"]
     assert window["ref"] == far and window["lines"] == "18-40" and gaps == []
+
+
+@pytest.mark.parametrize("function", [None, {"symbol": "asr:symbol:" + "d" * 64, "name": "before", "path": "src/a.cpp",
+                                             "start_line": 1}], ids=["no-function", "preceding-function"])
+def test_a_lead_in_a_macro_style_function_shows_the_whole_body(function) -> None:
+    from appsec_review.review.package_view import _Builder
+    lines = ["int before(int a) { return a; }", "COMMAND( Show, 0 )", "{", *[f"  use({number});" for number in range(60)], "}"]
+    ref = "asr:tool_observation:" + "a" * 64
+    location = {"path": "src/a.cpp", "start_line": 30, "end_line": 30, "file_sha256": "f" * 64}
+
+    class Core:
+        def find(self, **_kwargs):
+            return {"results": []}
+
+        def read_source_lines(self, *, identity):
+            return {"location": location, "lines": lines}, None
+
+    package = {"kind": "finding_lead", "lead_menu": [], "neighborhood": {"function": function}}
+    [row], [gap] = _Builder(package, Core(), LIMITS).source_rows([{"ref": ref, "where": {"path": "src/a.cpp", "line": 30}}])
+    assert (row["ref"], row["role"], row["lines"]) == (ref, "function", "2-64")
+    assert "COMMAND(Show)" in gap and "less certain" in gap

@@ -37,6 +37,7 @@ innermost enclosing function wins. Lambdas, closures and blocks stay inside it. 
 or in a language no layer resolves, gets no span. Its anchors are dropped with a
 ``slice_function_unresolved`` gap that names the language and the layers tried; the slicer never invents a
 window. A fallback past damaged or incomplete tree-sitter rows adds a ``slice_function_fallback`` gap.
+The same gap marks a C or C++ function whose header is a macro call, which only a text rule can find.
 Overlapping extents in one file are merged into one ``FunctionSpan``, whose ``basis`` is the least precise
 of the bases merged into it.
 

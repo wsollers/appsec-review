@@ -59,6 +59,7 @@ from appsec_review.review.schemas import VIEW_SCHEMA_FILE, validate as validate_
 from appsec_review.review.scope import ScopeGap
 from appsec_review.review.secret_redaction import redact_source_line
 from appsec_review.review.slicing.contract import GAP_PATH_UNAVAILABLE, SLICE_PRODUCER
+from appsec_review.review.slicing.spans import macro_extent
 from appsec_review.review.tool_paths import GAP_PREFIX as TOOL_PATH_GAP_PREFIX, MAX_PATHS, MAX_STEPS, reduce_tool_path
 
 VIEW_SCHEMA = "appsec-review/review-package-view/1"
@@ -360,16 +361,17 @@ class _Builder:
         if function and function.get("path") == path:
             first, last, truncated = function_extent(lines, int(function["start_line"]), path,
                                                      max_lines=self.limits.max_source_lines)
-            ref = str(function["symbol"])
+            ref, extent = str(function["symbol"]), f"{first}-{last}"
             if not first <= line <= last:
-                gaps.append(f"the lead's line {line} lies outside the {function['name']} extent {first}-{last}; "
-                            "a window around the line is shown")
-                first, last, truncated, ref = max(1, line - WINDOW_LINES), min(len(lines), line + WINDOW_LINES), False, lead["ref"]
+                first, last, truncated, shown = self._outside_function(lines, line, path)
+                gaps.append(f"the lead's line {line} lies outside the {function['name']} extent {extent}; {shown}")
+                ref = lead["ref"]
             elif truncated:
                 gaps.append(f"the {function['name']} extent was cut at {self.limits.max_source_lines} lines")
         else:
-            first, last, truncated, ref = max(1, line - WINDOW_LINES), min(len(lines), line + WINDOW_LINES), False, lead["ref"]
-            gaps.append("no graph symbol places the lead in a known function; a window around the lead line is shown")
+            first, last, truncated, shown = self._outside_function(lines, line, path)
+            gaps.append(f"no graph symbol places the lead in a known function; {shown}")
+            ref = lead["ref"]
         rows = [self._span(ref, path, location["file_sha256"], lines, first, last, "function", truncated)]
         self.locator_paths.add(path)
         for name in type_names(lines, first, last, limit=self.limits.max_type_declarations):
@@ -380,6 +382,16 @@ class _Builder:
                 gaps.append(gap)
         rows.extend(self.member_rows(members, path, list(range(first, last + 1)), gaps))
         return rows, gaps
+
+    def _outside_function(self, lines: Sequence[str], line: int, path: str) -> tuple[int, int, bool, str]:
+        """What to show of a line that no graph function holds, and the words that say so."""
+        macro = macro_extent(lines, line, path, max_lines=self.limits.max_source_lines)
+        if macro is None:
+            return (max(1, line - WINDOW_LINES), min(len(lines), line + WINDOW_LINES), False,
+                    "a window around the lead line is shown")
+        cut = f", cut at {self.limits.max_source_lines} lines" if macro.truncated else ""
+        return (macro.first, macro.last, macro.truncated,
+                f"the macro-style definition {macro.name} is shown, found by text and therefore less certain{cut}")
 
     def member_rows(self, members: Sequence[Mapping[str, Any]], anchor_path: str, shown: Sequence[int],
                     gaps: list[str]) -> list[dict[str, Any]]:
