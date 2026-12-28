@@ -410,8 +410,14 @@ The three view bounds live next to the package bounds:
    (`review/credential_context.py`): a value that a credential word presents (`pw = "..."`, `The password is ...`,
    `login("root", "...")`, `--pass ...`, a name and its value on two lines) is hidden, and in doubt it stays hidden.
    Only a path to a known kind of file stays readable there. The user information of a URL (`scheme://user:value@`,
-   `scheme://value@`) is always hidden, except a pure template such as `{password}`. Residual: a word-like value
-   with no credential word near it, for example a one-letter option of an unknown tool, reads as a symbol.
+   `scheme://value@`) is always hidden, except a pure template such as `{password}`. So is the password that a
+   well-known command takes on its command line, matched on the command name and the option together
+   (`review/command_secrets.py`: `net use`, `schtasks /rp`, `openssl -k` and `-passin pass:`, `mysql -pVALUE`,
+   `sshpass -p`, `curl -u user:VALUE`, `psexec -p`, `cmdkey /pass:` and similar); a variable or a source path stays
+   readable there. In prose, a snake_case word with a digit is hidden only right after a credential word
+   (`The password is ...`), because prose names functions and fields that way. Residual: a word-like value with no
+   credential word near it, for example an option of an unknown tool, reads as a symbol; a snake_case value in
+   backticks or without a digit reads as code.
    Without an accepted `scanner_correlation` shard, duplicate state is recomputed with
    `build_scanner_correlation`, suppression is `unknown`, and a `partial` gap is recorded. When
    the shard is present, its lead facts must cover exactly the accepted source-SAST

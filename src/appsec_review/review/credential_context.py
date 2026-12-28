@@ -90,6 +90,13 @@ _PIPED = re.compile(r"[\"'`]*\s*\|\s*(?:sudo\s+)?[\w./-]*pass")
 _COMMENTED = re.compile(r"[\"'`)\]};,\s]*(?://|#|/\*|<!--)[\s*]*(?:[\w'-]+\s+){0,3}[\w-]*$")
 _PHRASE_END = re.compile(r"\w*[\"'`]*\s*(?:$|[.,;:)\]!?*|/-]|(?:for|of|in|on|to|and|used|that|which|here)\b)")
 
+# Only the joining words, a short "of the admin user" and an opening quote between the credential word and the value.
+_RIGHT_AFTER = re.compile(
+    rf"(?:'s)?[\"')\]*]*(?:\s+(?:of|for)(?:\s+[\w-]+){{1,4}}?)?\s*(?:{_JOIN}\s*)?{_FILLER}(?:[\w.-]{{1,32}}\s+/\s+)?{_LISTED}{_OPENING}"
+)
+_USED_AS_CODE = re.compile(r"\(|\[|->|::|\.\w")
+_SUBSCRIPT = re.compile(r"[\w)\]]\[[\"']$")
+
 
 def names_credential(text: str) -> bool:
     """Whether an identifier or option name such as ``dbPw`` or ``--admin-pass`` names a credential."""
@@ -170,4 +177,24 @@ def presented_as_credential(text: str, start: int, end: int) -> bool:
     return False
 
 
-__all__ = ["names_credential", "presented_as_credential"]
+def follows_credential_word(text: str, start: int, end: int) -> bool:
+    """Whether ``text[start:end]`` comes right after a credential word, as in ``The password is <value>``.
+
+    Stricter than :func:`presented_as_credential`, for a snake_case word: prose is full of those as names of
+    functions and fields, so a value in backticks, one that is called or indexed, or a subscript is read as code.
+    """
+    before = text[max(0, start - _REACH):start]
+    if before.endswith("`") or _SUBSCRIPT.search(before) or _USED_AS_CODE.match(text, end):
+        return False
+    for match in _CREDENTIAL.finditer(before):
+        between = before[match.end():]
+        if _is_other_pass(before, match) or _SENTENCE_END.search(between):
+            continue
+        if _VERB_PASS.search(before[:match.end()]) and between[:1].isspace() and _VERB_OBJECT.match(text[end:end + _REACH]):
+            continue
+        if _RIGHT_AFTER.fullmatch(between):
+            return True
+    return False
+
+
+__all__ = ["follows_credential_word", "names_credential", "presented_as_credential"]

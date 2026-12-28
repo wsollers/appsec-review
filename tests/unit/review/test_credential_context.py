@@ -61,7 +61,53 @@ OTHER_CONTEXTS = (
     'The string "{}" is used as the password.',
     "| password | {} |",
 )
+COMMANDS = (
+    r"net use Z: \\files.example\share {} /user:admin",
+    r'net use \\files.example\share /user:admin "{}"',
+    "net user bob {} /add",
+    "schtasks /create /tn job /ru admin /rp {} /sc daily",
+    "openssl enc -aes-256-cbc -k {} -in a",
+    "openssl enc -aes-256-cbc -K {} -in a",
+    "openssl pkcs12 -in a -passin pass:{} -nodes",
+    "openssl genrsa -aes256 -passout pass:{} 4096",
+    "mysql -u root -p{} app",
+    "sshpass -p {} ssh -p 2222 host",
+    "curl -s -u admin:{} https://host.example/x",
+    'curl -X POST \\\n  -u "admin:{}" https://host.example/x',
+    r"psexec \\host -u admin -p {} cmd",
+    "cmdkey /add:host /user:admin /pass:{}",
+    "runas /user:admin /pass:{} cmd",
+    "docker login -u bot -p {} registry.example",
+    'run(["sshpass", "-p", "{}", "ssh", "host"])',
+)
+NO_COMMAND_SECRET = (
+    "tool -p Winter_24 -k Winter_24 /rp Winter_24",
+    "ssh -p 2222 host and docker run --name mysql -p 3306:3306 mysql:8",
+    "sshpass -e ssh -p 2222 host",
+    "sshpass -p $PASS ssh host; mysql -u root -p app",
+    "openssl req -key certs/a.pem -passin env:KEY_2 -passout file:out2.txt",
+    "gcc -o mysql main.c -pthread",
+    r"Use net use Z: \\files.example\share to map the drive.",
+    "The sshpass -p option shows the value to every user.",
+    'cmd = "sshpass -p " + value2 + " ssh"',
+    "curl -k https://host.example/v2 -u admin",
+)
+SNAKE_CONTEXTS = (
+    "The password is {}.",
+    'The password is "{}".',
+    "password: {}",
+    "The password of the admin user is set to {}, which is weak.",
+    "Default password ({}) is never changed.",
+    "The credentials are root / {}.",
+)
 READABLE = (
+    "The password is checked by check_login_attempt_v2 first.",
+    "The password is wiped; check_login_attempt_v2 returns.",
+    "The password is check_login_attempt_v2(user).",
+    "The password is read from `check_login_attempt_v2`.",
+    'The password record["build_result_sha256"] is compared first.',
+    'password = record["build_result_sha256"]',
+    "Callers pass check_login_attempt_v2 to the loader.",
     "ValidateLogin2ForWin32 reads the password at src/net/win32/login_v2.cpp:88",
     "Foo2BarHandlerForWin32 checks the password before use",
     "The password is checked by Foo2BarHandlerForWin32 first.",
@@ -90,6 +136,30 @@ def test_word_like_passphrase_is_hidden_where_it_is_presented_as_a_credential(co
 def test_word_like_passphrase_is_hidden_in_code(context):
     for passphrase in IN_CODE:
         assert passphrase not in redact_code_secrets(context.format(passphrase))
+
+
+@pytest.mark.parametrize("command", COMMANDS, ids=lambda text: ascii(text)[1:29])
+def test_password_option_of_a_known_command_is_hidden(command):
+    for value in PASSPHRASES + WITH_UNDERSCORES + ("Winter_24", "correct_horse_battery_staple42"):
+        text = command.replace("{}", value)
+        for redact in (redact_prose_secrets, redact_code_secrets):
+            redacted = redact(text)
+            assert value not in redacted
+            assert redacted.count("<redacted:") == 1
+        assert value not in redact_source_line(text, assignments=False)
+
+
+@pytest.mark.parametrize("text", NO_COMMAND_SECRET, ids=lambda text: ascii(text)[1:29])
+def test_same_option_without_a_password_stays_readable(text):
+    assert redact_prose_secrets(text) == text
+    assert redact_code_secrets(text) == text
+
+
+@pytest.mark.parametrize("context", SNAKE_CONTEXTS, ids=lambda text: ascii(text)[1:29])
+def test_snake_case_passphrase_right_after_a_credential_word_is_hidden_in_prose(context):
+    for value in ("correct_horse_battery_staple42", "winter_server_backup_24", "Golden_Eagle_Flies_2_High"):
+        assert value not in redact_prose_secrets(context.format(value))
+        assert value not in redact_source_line(context.format(value), assignments=False)
 
 
 @pytest.mark.parametrize("url", [

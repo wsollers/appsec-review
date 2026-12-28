@@ -19,7 +19,8 @@ readable. The rules of a scanner-flagged secret line (``assignments=True``) do n
 
 A passphrase made of words has the shape of a symbol, so the text around a value goes first
 (:mod:`.credential_context`): a value presented as a credential is hidden, and only a path to a known kind of file
-without anything to hide stays readable there. The user information of a URL is hidden whatever it looks like.
+without anything to hide stays readable there. The user information of a URL is hidden whatever it looks like, and so
+is the password that a well-known command takes as an option (:mod:`.command_secrets`).
 """
 from __future__ import annotations
 
@@ -28,7 +29,12 @@ from dataclasses import dataclass
 import math
 import re
 
-from appsec_review.review.credential_context import names_credential, presented_as_credential
+from appsec_review.review.command_secrets import command_secret_spans
+from appsec_review.review.credential_context import (
+    follows_credential_word,
+    names_credential,
+    presented_as_credential,
+)
 from appsec_review.review.readable_names import reads_as_name, reads_as_symbol, split_known_suffix
 
 REDACTION_RULE = "appsec-review/secret-redaction/1"
@@ -97,6 +103,7 @@ _CONTEXT_REACH = 128
 _CONTEXT_VALUE = 1024
 _LINES_ABOVE = 12
 _LIST_ENTRY = re.compile(r"\s*[-*]\s+[^\s:]+\s*$")
+_SNAKE_WORDS = re.compile(r"(?=[^0-9]*[0-9])[A-Za-z0-9]+(?:_+[A-Za-z0-9]+)+")
 _PATH_SEPARATORS = re.compile(r"([/\\]+)")
 _PATH_OPTION = re.compile(r"(?P<key>-{0,2}[A-Za-z_][A-Za-z0-9_.-]{0,63})=(?P<path>[^=]+)")
 _PATH_SEGMENT = re.compile(r"@?[A-Za-z0-9._~-]+(?:\+\+[A-Za-z0-9._-]*)?")
@@ -231,6 +238,20 @@ def _redact_url_logins(text: str) -> str:
     return _URL_LOGIN.sub(_sub, basic) if "@" in basic else basic
 
 
+def _redact_command_options(text: str, secrets: tuple[str, ...] = ()) -> str:
+    """Runs on the whole text, because a command line can be continued on the next line."""
+    pieces: list[str] = []
+    cursor = 0
+    for start, end in command_secret_spans(text):
+        value = text[start:end]
+        # A longer literal that a scanner reported is hidden as a whole later.
+        if _already(value) or _is_plain_source_path(value) or any(value != one and value in one for one in secrets):
+            continue
+        pieces += (text[cursor:start], placeholder(end - start))
+        cursor = end
+    return "".join((*pieces, text[cursor:])) if pieces else text
+
+
 def _is_readable_segment(segment: str, *, strict: bool = False) -> bool:
     if _KNOWN_SECRET_TOKEN.search(segment) and _valid_known_secret_match(segment):
         return False
@@ -290,6 +311,10 @@ def _is_readable_symbol(core: str, text: str, start: int) -> bool:
         and reads_as_symbol(core)
         and not presented_as_credential(text, start, start + len(core))
     )
+
+
+def _is_snake_passphrase(core: str, text: str, start: int) -> bool:
+    return bool(_SNAKE_WORDS.fullmatch(core)) and follows_credential_word(text, start, start + len(core))
 
 
 def _is_plain_source_path(value: str) -> bool:
@@ -635,6 +660,8 @@ def _redact_single_source_line(
         mixed = any(char.isdigit() for char in core) and not core.isdigit()
         if not mixed:
             return value
+        if not assignments and _is_snake_passphrase(core, *around.place(line, start)):
+            return placeholder(len(core)) + trailing
         if _is_safe_code_identifier(core) or _is_charset_table(core):
             return value
         if not assignments and _is_readable_symbol(core, *around.place(line, start)):
@@ -684,6 +711,8 @@ def redact_source_line(
     if not text:
         return text
     secrets = _normalize_scanner_secrets(scanner_secrets)
+    if not whole_line:
+        text = _redact_command_options(text, secrets)
     if "\n" in text or "\r" in text:
         lines = text.splitlines(keepends=True)
         return "".join(
@@ -843,7 +872,7 @@ def redact_source_text(
         )
         return redacted, redacted != text
     secrets = _normalize_scanner_secrets(scanner_secrets)
-    raw_lines = text.splitlines(keepends=True)
+    raw_lines = _redact_command_options(text, secrets).splitlines(keepends=True)
     out_lines: list[str] = []
     in_private_key = False
     for index, raw_line in enumerate(raw_lines):
@@ -987,7 +1016,10 @@ def _redact_prose_segment(segment: str, around: _Around) -> str:
                 and has_alpha
                 and not _is_charset_table(inner)
                 and not _preserve_non_secret_token(inner, 0, len(inner), inner)
-                and not _is_safe_prose_snake_identifier(inner)
+                and (
+                    not _is_safe_prose_snake_identifier(inner)
+                    or _is_snake_passphrase(inner, *around.place(match.string, match.start() + 1))
+                )
                 and not _is_readable_symbol(inner, *around.place(match.string, match.start() + 1))
                 and not _is_readable_path_at(inner, *around.place(match.string, match.start() + 1))
             ):
@@ -1009,6 +1041,8 @@ def _redact_prose_segment(segment: str, around: _Around) -> str:
             line, offset + match.start(), offset + match.end(), value
         ):
             return value
+        if _is_snake_passphrase(core, *around.place(line, offset + match.start())):
+            return placeholder(len(core)) + trailing
         if _is_safe_prose_snake_identifier(core) or _is_readable_symbol(
             core, *around.place(line, offset + match.start())
         ):
@@ -1022,7 +1056,7 @@ def redact_prose_secrets(text: str, *, secret_context: bool = False) -> str:
     """Redact credential literals in narrative prose without corrupting apostrophes, char literals, or IDs."""
     if not text:
         return text
-    raw_lines = text.splitlines(keepends=True)
+    raw_lines = _redact_command_options(text).splitlines(keepends=True)
     out_lines: list[str] = []
     in_private_key = False
     for index, raw_line in enumerate(raw_lines):
