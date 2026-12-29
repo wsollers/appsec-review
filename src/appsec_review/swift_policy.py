@@ -10,7 +10,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import json
+import os
 from pathlib import Path, PurePosixPath
+import stat
+import time
 from typing import Any
 
 from appsec_review.storage import file_sha256
@@ -42,16 +45,46 @@ def is_swift_path(value: object) -> bool:
     return PurePosixPath(value.replace("\\", "/")).suffix.lower() == ".swift"
 
 
+_KEPT = ("swift-enabled", "snapshot", "stamps")
+
+
+def _stamps(run_root: Path) -> tuple[tuple[int, ...], ...] | None:
+    """What changes when one of the files does. None if a file is missing or no plain file at this place."""
+    from appsec_review.storage.validation_snapshot import _full_stamp
+
+    try:
+        found = [os.lstat(f"{run_root}/data/configuration/{name}") for name in ("manifest.json", "resolved.json")]
+    except OSError:
+        return None
+    return tuple(map(_full_stamp, found)) if all(stat.S_ISREG(item.st_mode) for item in found) else None
+
+
+def _settled(stamps: Sequence[Sequence[int]]) -> bool:
+    """Whether a later change must show in the stamps. Right after a write the clock may be too coarse for that."""
+    from appsec_review.storage.validation_snapshot import _SETTLED_NS
+
+    return time.time_ns() - max(max(stamp[3], stamp[4]) for stamp in stamps) > _SETTLED_NS
+
+
 def swift_enabled_from_run(run_root: Path) -> bool:
-    """Read the hash-verified immutable run setting; fail closed if it is malformed."""
+    """Read the hash-verified immutable run setting; fail closed if it is malformed.
+
+    With a validation snapshot both files are verified on first use, and again once one isn't the same file any
+    more. Only their stamps are compared on each call: a retrieval step can ask close to a million times.
+    """
     from appsec_review.storage.validation import _alias_key, current_validation
 
+    validation = current_validation(Path(run_root))
+    stamps = None
+    if validation is not None and validation.snapshot is not None:
+        stamps = _stamps(run_root)
+        if stamps is not None and validation.records.get(_KEPT) == (validation.snapshot.snapshot_sha256, stamps):
+            return validation.snapshot.swift_enabled
     configuration = Path(run_root) / "data" / "configuration"
     manifest_path = configuration / "manifest.json"
     resolved_path = configuration / "resolved.json"
     if not manifest_path.exists() and not resolved_path.exists():
         return False
-    validation = current_validation(Path(run_root))
     if validation is not None and validation.snapshot is not None:
         snap = validation.snapshot
         if (
@@ -61,9 +94,13 @@ def swift_enabled_from_run(run_root: Path) -> bool:
             try:
                 snap.verify_run_file("data/configuration/manifest.json")
                 snap.verify_run_file("data/configuration/resolved.json")
-                return snap.swift_enabled
             except (FileNotFoundError, ValueError) as exc:
                 raise ValueError("run-owned Swift execution policy is unavailable") from exc
+            # Taken before the check, so a file changed during it doesn't match next time.
+            if stamps is not None and _settled(stamps):
+                with validation.lock:
+                    validation.records[_KEPT] = (snap.snapshot_sha256, stamps)
+            return snap.swift_enabled
     cache_key: tuple[str, str, str] | None = None
     if validation is not None:
         try:

@@ -47,9 +47,11 @@ from appsec_review.runtime.artifacts import (
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256, verify_run_artifact
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from appsec_review.storage.validation import current_validation, validation_scope
+from appsec_review.swift_policy import swift_enabled_from_run
 from appsec_review.storage import shard_receipts, validation_snapshot
 from appsec_review.storage.validation_snapshot import (
     SNAPSHOT_SCHEMA,
+    ValidationSnapshot,
     build_validation_snapshot,
     extend_validation_snapshot,
     load_validation_snapshot_copy,
@@ -720,3 +722,65 @@ def test_projection_counts_only_located_ast_rows_with_a_block() -> None:
                 database.execute("INSERT INTO locations VALUES (?)", (str(number),))
         shard = {"name": "analysis", "producer": {"job": "job_tree_sitter_ast"}}
         assert projection_counts(database, shard) == (("cfg_function", 2), ("syntax", 2))
+
+
+@pytest.fixture
+def setting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A run whose setting is in the snapshot, and the files that were verified while it was asked for."""
+    run_root = _seed_gather_point_run(tmp_path)[0] / RUN_ID
+    snapshot, *_ = _build(run_root, tmp_path / "snapshot.json", ())
+    verified: list[str] = []
+    verify = ValidationSnapshot.verify_run_file
+
+    def counting(self, path, **expected):
+        verified.append(Path(path).name)
+        return verify(self, path, **expected)
+
+    monkeypatch.setattr(ValidationSnapshot, "verify_run_file", counting)
+    monkeypatch.setattr("appsec_review.swift_policy._settled", lambda stamps: True)
+    with validation_scope(run_root, snapshot=snapshot):
+        yield run_root, run_root / "data" / "configuration", verified
+
+
+def test_the_run_setting_is_verified_once_while_its_files_stay_the_same(setting) -> None:
+    run_root, _, verified = setting
+    assert len({swift_enabled_from_run(run_root) for _ in range(5)}) == 1
+    assert verified == ["manifest.json", "resolved.json"]
+
+
+@pytest.mark.parametrize("name", ["manifest.json", "resolved.json"])
+@pytest.mark.parametrize("how", ["same size and time", "other file", "link", "missing"])
+def test_a_change_to_the_run_setting_is_noticed_on_the_next_use(setting, name: str, how: str) -> None:
+    run_root, folder, _ = setting
+    swift_enabled_from_run(run_root)
+    path = folder / name
+    before, content = path.stat(), path.read_bytes()
+    changed = content[:-2] + bytes([content[-2] ^ 1]) + content[-1:]
+    folder.chmod(0o755)
+    if how == "same size and time":
+        path.chmod(0o644)
+        path.write_bytes(changed)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    else:
+        path.unlink()
+        other = folder.parent / "other.json"
+        other.write_bytes(changed)
+        if how == "other file":
+            other.rename(path)
+        elif how == "link":
+            path.symlink_to(other)
+    with pytest.raises(ValueError, match="policy is unavailable"):
+        swift_enabled_from_run(run_root)
+
+
+def test_a_setting_written_a_moment_ago_is_verified_each_time(setting, monkeypatch: pytest.MonkeyPatch) -> None:
+    run_root, folder, verified = setting
+    monkeypatch.undo()
+    calls: list[int] = []
+    verify = ValidationSnapshot.verify_run_file
+    monkeypatch.setattr(ValidationSnapshot, "verify_run_file",
+                        lambda self, path, **expected: (calls.append(1), verify(self, path, **expected))[1])
+    os.utime(folder / "resolved.json")
+    for _ in range(3):
+        swift_enabled_from_run(run_root)
+    assert len(calls) == 6 and not verified

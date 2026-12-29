@@ -51128,7 +51128,7 @@
     "src/appsec_review/storage/validation.py": "bffc6a4fee69e95bb1550a4e8a3575bcb215d8d96c649029871c3c185efb7350",
     "src/appsec_review/storage/validation_snapshot.py": "b8adf1c912a512bcfee86c971269753954eec4774eea659651884c06eb5da5b7",
     "src/appsec_review/storage/verify.py": "370e722bab590e869d66444c8faabb8b3dc8d994e14aa2015c5e60f982d91606",
-    "src/appsec_review/swift_policy.py": "67616976fe54d7c612610ec70437f221e91ec3788845e065bcdae8f726b14d12",
+    "src/appsec_review/swift_policy.py": "28b99e9d423b6565a8f51338ae4a5cd185aa1014786a220d78a4f3a9c72c66bc",
     "src/appsec_review/tag_subjects.py": "047a75660c0de06df1d3a0bdf8f1eafc8ad65a823c8888003b3a2dd2c1578dde",
     "src/appsec_review/target_acquisition/__init__.py": "09e0d8e6aea8518a08a9b6b900f12de2173bf676d319a4c20c14ef21839d4d10",
     "src/appsec_review/target_acquisition/acquire.py": "8ddaf86d22b73ee64e17b7fd3fdcc740b837edc5675869f121050c1f8a9b1386",
