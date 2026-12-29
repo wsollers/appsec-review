@@ -34,6 +34,10 @@ arrive unchanged**, that no check stops them, or that the finding is right. `bas
 
 Being reachable from `main` alone never counts as reachable. A gap never improves an answer.
 
+**A build with compile errors usually has no `not_reachable` at all.** Lost code can use any macro, so one file or one compiler
+argument that can't be read leaves every caller open. "What a clean build needs" under [Whole-program export](#whole-program-export)
+has the remedy.
+
 ## Method
 
 Nothing is searched per finding. One pass over the program visits every function once, in the order below, and
@@ -416,7 +420,18 @@ one such argument has the same effect as an unread file, and so has any other fo
 `--define-macro` and `-Wp,`. Arguments from environment variables of the compiler, such as `CL`, aren't in the database at
 all, and nothing tells that they are missing.
 
-The remedy is to fix the errors of the build. Without errors, none of this matters.
+**What a clean build needs.** The remedy is a new database without compile errors, not a wider reader:
+
+- No compile error in any file that the build compiles, including the headers of libraries. What counts is what CodeQL's own
+  compiler front end reports: a build can succeed and still have errors in the database.
+- All of them have to go. Fixing some makes fewer places lose code, but as long as one is left, one unread file or argument
+  file keeps the gap for the whole program.
+- No type whose size the program computes in `sizeof`, a cast or `va_arg`: such a place counts like an error (see the table above).
+
+The export then has `places_of_errors`, `files_with_errors_that_count_whole` and `files_with_unknown_macros` at 0 in
+`manifest.json`, and files and arguments that can't be read don't matter any more. This is necessary, but not sufficient: the
+export must also be `complete`, have every file of the compile list, and have a root that shows where the program starts. Any other
+gap still keeps its own functions `unknown`, for example those that a prebuilt library may call.
 
 Only the lost statement needs classes, operators and templates. The other statements around it are in the database with their
 calls, because the compiler goes on after the statement with the error; for these the names are enough. A statement ends at `;` or at
