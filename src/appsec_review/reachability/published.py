@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from appsec_review.reachability.identity import difference
 from appsec_review.reachability.store import Program, StoreError, publish
 from appsec_review.storage import atomic_json, file_sha256
 
@@ -64,8 +65,12 @@ def cpp_databases(run_root: Path) -> tuple[dict[str, str], tuple[str, ...]]:
                             for scope, identity in sorted(scopes.items()) if identity is None)
 
 
-def publish_stores(stores: Iterable[Path], *, database_identity: str, metadata_root: Path) -> dict[str, Any]:
-    """Checks the stores of one database and makes them available to every run that uses this database."""
+def publish_stores(stores: Iterable[Path], *, database_identity: str, metadata_root: Path,
+                   producer: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Checks the stores of one database and makes them available to every run that uses this database.
+
+    ``producer`` says what they were made from (``identity.producer``). Without it the job builds its own store.
+    """
     if _IDENTITY.fullmatch(database_identity) is None:
         raise StoreError("the database identity must be the 64 hexadecimal digits from the CodeQL job's summary.json")
     folder = Path(metadata_root) / FOLDER / database_identity
@@ -89,6 +94,8 @@ def publish_stores(stores: Iterable[Path], *, database_identity: str, metadata_r
         raise StoreError("no store to publish")
     document = {"schema": SCHEMA, "database_identity": database_identity,
                 "stores": sorted(rows, key=lambda row: row["build"])}
+    if producer is not None:
+        document["producer"] = dict(producer)
     atomic_json(folder / MANIFEST, document)
     return document
 
@@ -118,6 +125,15 @@ def published_stores(run_root: Path, metadata_root: Path) -> PublishedStores:
     return PublishedStores(tuple(paths), tuple(rows), tuple(gaps))
 
 
+def matching_stores(folder: Path, database_identity: str, producer: Mapping[str, Any]) -> list[Path]:
+    """The unchanged stores of a published folder, if they were made from exactly this. Otherwise ``ValueError`` says why not."""
+    found = _read(folder, database_identity)
+    document = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+    if reason := difference(document.get("producer"), producer):
+        raise ValueError(reason)
+    return [path for path, _row in found]
+
+
 def _read(folder: Path, identity: str) -> list[tuple[Path, dict[str, Any]]]:
     document = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
     if not isinstance(document, dict) or (document.get("schema"), document.get("database_identity")) != (SCHEMA, identity):
@@ -136,4 +152,4 @@ def _read(folder: Path, identity: str) -> list[tuple[Path, dict[str, Any]]]:
     return found
 
 
-__all__ = ["FOLDER", "MANIFEST", "SCHEMA", "PublishedStores", "cpp_databases", "publish_stores", "published_stores"]
+__all__ = ["FOLDER", "MANIFEST", "SCHEMA", "PublishedStores", "cpp_databases", "matching_stores", "publish_stores", "published_stores"]
