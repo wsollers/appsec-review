@@ -541,14 +541,17 @@ How elements are established:
   items file whose text is not at hand, damaged text) is kept as a pattern. A project that names a file
   has it, whatever such an entry of another project may mean, so the known holders stay. The entry only
   takes away the claim that nobody else has the file, and one that could name anything does so for every
-  file: `holders_incomplete` is then `project_file_list_open`. Imported
+  file: `holders_incomplete` is then `project_file_list_open`. That includes program source that no project
+  names, such as a header, when a further project could have it: one besides those that name the other half
+  of its module or, without any, besides the project of the asset's component. Imported
   `.props` and `.targets` files are read too, with the nearest `Directory.Build.props` and
   `Directory.Build.targets`; one that is imported but not in the reviewed source could name anything,
   unless its import, or the `ImportGroup` around it, asks whether that file exists. Imports of the
   installed build tools, kits and package folders, such as `$(VCTargetsPath)` or `$(WindowsSdkDir)`, add
-  no project sources and are skipped; an import by any other macro stays open. File ownership of the
-  tagging and review jobs takes the sources a read settings file names, and reports a missing one as a
-  gap without calling the project's own list incomplete. A source file that such an entry could
+  no project sources and are skipped, unless a settings file in the reviewed source fits the fixed part of
+  the import, as in a checked-in copy of the tools; an import by any other macro stays open. File ownership of the
+  tagging and review jobs takes the sources a read settings file names, and reports a missing one, or
+  those beyond 256 per project, as a gap without calling the project's own list incomplete. A source file that such an entry could
   name is likewise not ruled out for the program of that project. When the run has no `build-targets.json`, the
   project text is missing and such entries are not seen. An asset of code that two programs compiled is held by both
   and counts for both. Otherwise `held_by` is empty, the asset raises no threat's priority, and a

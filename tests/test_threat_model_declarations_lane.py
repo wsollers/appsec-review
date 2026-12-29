@@ -564,6 +564,30 @@ def test_an_asset_in_a_file_another_project_may_have_too_says_so() -> None:
     assert open_paths() is open_paths("b.cpp") is None
 
 
+@pytest.mark.parametrize("path, component, projects, expected", [
+    ("one/a.h", None, {"one": (("one/a.cpp",), ()), "two": ((), ("a.h",))}, True),
+    ("one/a.h", None, {"one": (("one/a.cpp",), ("one/*",)), "two": ((), ("b.h",))}, False),
+    ("one/a.h", None, {"one": (("one/b.cpp",), ("one/*",))}, True),
+    ("one/a.cs", "one", {"one": ((), ("one/*.cs",))}, False),
+    ("one/a.cs", "one", {"one": ((), ("one/*.cs",)), "two": ((), ("one/*.cs",))}, True),
+    ("one/a.py", None, {"two": ((), ("*",))}, False),
+    ("one/a.md", None, {"two": ((), ("*",))}, False),
+], ids=["header", "header-of-the-only-one", "header-of-nobody", "own-folder", "own-folder-and-another", "script", "document"])
+def test_a_source_file_no_project_names_is_open_to_a_further_project_that_could(
+        path: str, component: str | None, projects: dict[str, tuple[tuple[str, ...], tuple[str, ...]]],
+        expected: bool) -> None:
+    view = FakeEvidenceView().add(
+        record("job_target_catalog", "declaration_symbols", "symbol", "sym:1", {
+            "symbol": "UserPiiRepository", **({"component_id": component} if component else {})}, at=span(path, 3)),
+        *(record("job_target_catalog", "components", EntityKind.COMPONENT.value, f"ent:{name}", {
+            "component_id": name, "manifest": f"{name}/{name}.proj"}) for name in projects))
+    view.add_build_project(*(BuildProject("unit-a", name, f"{name}/{name}.proj", files, record(
+        "job_target_catalog", "catalog_documents", "build_target", f"ent:{name}"), open_names=names)
+        for name, (files, names) in projects.items()))
+    (fact,) = [item for item in extract_declarations(view, REF, Limits()).facts if item.kind is FactKind.ASSET_HINT]
+    assert fact.attributes.get("open_paths") == ((path,) if expected else None)
+
+
 def test_a_component_nobody_assessed_is_not_said_to_satisfy_its_controls() -> None:
     unassessed = {"assessment_mode": "not_assessed", "control_status": "not_assessed"}
     for rows in ((), (unassessed, unassessed)):

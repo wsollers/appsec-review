@@ -604,6 +604,10 @@ def _group(condition: str, after: str = "", *, end: str = "></ImportGroup>") -> 
     (_import(r"$(ProgramFiles(x86))\Kit\kit.props"), None, set(), ()),
     (_import(r"$(TargetPlatformSdkPath)\DesignTime\x.props"), None, set(), ()),
     (_import(r"$(NuGetPackageRootOfOurs)\x.props"), None, set(), ("*",)),
+    (_import(r"$(VCTargetsPath)\Kit\Net.props"), {"tools/v1/kit/net.props": _NET_SETTINGS}, set(), ("net/net.cpp",)),
+    (_import(r"$(VCTargetsPath)\Kit\Net.props"), {"tools/v1/net.props": _NET_SETTINGS}, set(), ()),
+    (_import(r"$(VCTargetsPath)\$(Kit).props"), {"build/net.props": _NET_SETTINGS}, set(), ()),
+    (_import(r"$(NuGetPropsFile)"), {"build/net.props": _NET_SETTINGS}, set(), ()),
     (_group("exists('../build/net.props')"), {}, set(), ()),
     (_group(r"'$(P)' != 'x' and (Exists('..\Build\net.props'))"), {}, set(), ()),
     (_group(r"'$(P)' == 'x' or exists('..\Build\net.props')"), {}, set(), ("*",)),
@@ -613,7 +617,8 @@ def _group(condition: str, after: str = "", *, end: str = "></ImportGroup>") -> 
     (_group(r"exists('..\Build\net.props')", "after", end=" />"), {}, set(), ("*",)),
 ], ids=["read", "nested", "folder", "macro", "macro-no-sources", "absent", "undecoded", "unknown", "outside", "guarded",
         "guarded-inventory-unknown", "guard-of-another", "toolchain", "toolchain-version", "extensions", "user",
-        "program-files", "kit", "macro-like-a-known-one", "group-guarded", "group-guarded-and", "group-or",
+        "program-files", "kit", "macro-like-a-known-one", "toolchain-copy",
+        "toolchain-other-folder", "toolchain-no-fixed-part", "toolchain-bare", "group-guarded", "group-guarded-and", "group-or",
         "group-negated", "group-of-a-platform", "group-ended", "group-empty"])
 def test_a_project_that_imports_settings_has_their_files_or_stays_open(
         client: str, settings: dict[str, str] | None, files: set[str], names: tuple[str, ...]) -> None:

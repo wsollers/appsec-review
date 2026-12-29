@@ -13,6 +13,7 @@ from appsec_review.jobs.job_security_tagging.collation import collect_facets
 from appsec_review.jobs.job_security_tagging.crosswalk import evaluate
 from appsec_review.jobs.job_security_tagging.producers import Row, collect_graph_facts, collect_observation_facts
 from appsec_review.jobs.job_security_tagging.taxonomy import assignment
+from appsec_review.jobs import project_sources
 from appsec_review.jobs.project_sources import ProjectListing
 from appsec_review.retrieval import EntityKind, LogicalIdentity
 from appsec_review.review.dispositions import SourceDispositions
@@ -169,7 +170,8 @@ def _importing(path):
     ("$(SolutionDir)build\\gen.props", (), "1 source-list entries use build macros"),
     ("..\\build\\none.props", (), "1 imported settings files are not in the reviewed source"),
     ("$(VCTargetsPath)\\Microsoft.Cpp.props", (), ""),
-], ids=["read", "macro", "absent", "toolchain"])
+    ("$(VCTargetsPath)\\Gen.props", (), "1 source-list entries use build macros"),
+], ids=["read", "macro", "absent", "toolchain", "toolchain-copy"])
 def test_sources_of_an_imported_settings_file_are_the_projects_or_a_named_gap(path, owners, reason):
     _, scoped, gaps = product({"game/client.vcxproj": _importing(path), "game/main.cpp": PLAIN, "gen/x.cpp": PLAIN,
                                "build/gen.props": msbuild("..\\gen\\x.cpp")}, {"client": "game/client.vcxproj"})
@@ -179,6 +181,27 @@ def test_sources_of_an_imported_settings_file_are_the_projects_or_a_named_gap(pa
     # The project still states its own sources, so file ownership and paid answers built on it do not change.
     assert scoped.listing.explicit == {"client"}
     assert (scoped.listing.unfollowed_entries, scoped.listing.unfollowed_manifests) == (0, 0)
+
+
+def test_only_too_many_shared_items_make_a_projects_own_list_incomplete(monkeypatch):
+    monkeypatch.setattr(project_sources, "_MAX_IMPORTS", 3)
+
+    def listing(*imports):
+        files = {"game/client.vcxproj": msbuild("main.cpp").replace("</Project>", "".join(
+            f'<Import Project="{path}" />' for path in imports) + "</Project>"), "game/main.cpp": PLAIN}
+        for number in range(6):
+            files |= {f"s/s{number}.vcxitems": msbuild(f"s{number}.cpp"), f"s/s{number}.cpp": PLAIN,
+                      f"build/x{number}.props": "<Project />"}
+        return product(files, {"client": "game/client.vcxproj"})[1].listing
+
+    many = listing("$(SolutionDir)build\\x*.props", *(f"..\\build\\x{number}.props" for number in range(6)),
+                   *(f"..\\s\\s{number}.vcxitems" for number in range(3)))
+    assert many.explicit == {"client"} and (many.unfollowed_entries, many.unfollowed_manifests) == (0, 0)
+    assert set(many.owners) == {"game/main.cpp", "s/s0.cpp", "s/s1.cpp", "s/s2.cpp"}
+    assert any("imported settings files are beyond the limit of 3" in gap for gap in many.gaps())
+
+    shared = listing(*(f"..\\s\\s{number}.vcxitems" for number in range(6)))
+    assert shared.explicit == frozenset() and (shared.unfollowed_entries, shared.unfollowed_manifests) == (3, 1)
 
 
 def test_each_project_file_is_read_once():
