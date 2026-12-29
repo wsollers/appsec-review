@@ -13,6 +13,9 @@
       "$ref": "#/$defs/document_document_hunt"
     },
     {
+      "$ref": "#/$defs/document_threat_model_hunt"
+    },
+    {
       "$ref": "#/$defs/inference_finding_lead"
     },
     {
@@ -230,6 +233,44 @@
         },
         "flow_ids": {
           "$ref": "#/$defs/document_identities"
+        },
+        "origin": {
+          "description": "Whose code a lead without a source path is in, for example a class of a scanned archive.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "basis",
+            "archives",
+            "archives_total"
+          ],
+          "properties": {
+            "state": {
+              "description": "Source disposition of the lead; undecided means that no evidence settles whether the code is the target's own.",
+              "type": "string",
+              "minLength": 1
+            },
+            "basis": {
+              "type": "string",
+              "minLength": 1
+            },
+            "class_name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "archives": {
+              "type": "array",
+              "maxItems": 3,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "archives_total": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
         }
       }
     },
@@ -270,6 +311,65 @@
         },
         "artifact_ids": {
           "$ref": "#/$defs/document_identities"
+        },
+        "trust_boundaries": {
+          "description": "Trust boundaries that hold files of the package; absent when no boundary is indexed. trust_boundary_id is set only when state is unique.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "package_files",
+            "total",
+            "candidates"
+          ],
+          "properties": {
+            "state": {
+              "description": "unique: one boundary holds every file. partial: one holds only some. ambiguous: several hold files. none: no boundary holds any. unknown: the package has no source file, or the index cut the file list of a boundary that may hold one of its files (a truncated threat_boundaries gap names the boundary).",
+              "enum": [
+                "unique",
+                "partial",
+                "ambiguous",
+                "none",
+                "unknown"
+              ]
+            },
+            "package_files": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "candidates": {
+              "type": "array",
+              "maxItems": 8,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "boundary_id",
+                  "files",
+                  "evidence_files"
+                ],
+                "properties": {
+                  "boundary_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "files": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "evidence_files": {
+                    "description": "Files that evidence about the boundary itself names.",
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -629,6 +729,24 @@
           "line": {
             "type": "integer",
             "minimum": 1
+          },
+          "source": {
+            "description": "Absent for a Clang declaration. codeql_database: a function that the accepted CodeQL database of the build places at this line.",
+            "const": "codeql_database"
+          },
+          "unit_ids": {
+            "description": "CodeQL analysis units that recorded a codeql_database entry, at most 8.",
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "records": {
+            "description": "CodeQL records that a codeql_database entry stands for: one for each build and template instance of the function at this line.",
+            "type": "integer",
+            "minimum": 1
           }
         }
       }
@@ -666,7 +784,8 @@
           "enum": [
             "finding_lead",
             "hunt",
-            "document_hunt"
+            "document_hunt",
+            "threat_model_hunt"
           ]
         },
         "package_id": {
@@ -688,7 +807,7 @@
           "$ref": "#/$defs/document_sha"
         },
         "assembly_rule": {
-          "const": "appsec-review/assemble-review-packages/3"
+          "const": "appsec-review/assemble-review-packages/4"
         },
         "scope": {
           "$ref": "#/$defs/document_scope"
@@ -764,8 +883,145 @@
               ]
             }
           }
+        },
+        "model_checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/document_model_check"
+          }
         }
       }
+    },
+    "document_model_check": {
+      "description": "A source location that the accepted generated threat model cites for an authentication or key-material step; a place to look, not evidence that the check is right or wrong.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entity_id",
+        "source_path",
+        "file_sha256",
+        "start_line",
+        "end_line",
+        "interactions",
+        "proves",
+        "flow_ids",
+        "entry_point_ids",
+        "boundary_ids",
+        "enclosing_symbols"
+      ],
+      "properties": {
+        "entity_id": {
+          "$ref": "#/$defs/document_identity"
+        },
+        "component_ids": {
+          "description": "Every component that lists the file, primary first; present only for a shared file. The hunt is filed under the first.",
+          "type": "array",
+          "minItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "source_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "file_sha256": {
+          "$ref": "#/$defs/document_sha"
+        },
+        "start_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "interactions": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "auth_verify",
+              "secret_read"
+            ]
+          }
+        },
+        "proves": {
+          "description": "What the model says that the check proves about the caller; a flow without a statement counts as identity.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "flow_ids": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "entry_point_ids": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "boundary_ids": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "enclosing_symbols": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "document_threat_model_hunt": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/document_base"
+        },
+        {
+          "required": [
+            "model_checks"
+          ],
+          "properties": {
+            "kind": {
+              "const": "threat_model_hunt"
+            },
+            "lead_menu": {
+              "maxItems": 0
+            },
+            "evidence": {
+              "minItems": 1
+            },
+            "context_ids": {
+              "minItems": 1
+            }
+          }
+        }
+      ]
     },
     "document_finding_lead": {
       "allOf": [
@@ -780,7 +1036,8 @@
             "lead_menu": {
               "minItems": 1,
               "maxItems": 1
-            }
+            },
+            "model_checks": false
           }
         }
       ]
@@ -794,7 +1051,8 @@
           "properties": {
             "kind": {
               "const": "hunt"
-            }
+            },
+            "model_checks": false
           }
         }
       ]
@@ -817,7 +1075,8 @@
             },
             "context_ids": {
               "minItems": 1
-            }
+            },
+            "model_checks": false
           }
         }
       ]
