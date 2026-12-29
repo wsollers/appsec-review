@@ -1069,7 +1069,7 @@ which reassembles hunt packages. `review-unit-rank/5` weighs high leads and brea
 unit's own weight; `/4` replaced raw tag counting: language, gap,
 reported and derived tags do not add operation points; multiple labels/producers at one physical
 site count once. Missing or partial evidence remains unknown rather than proving absence.
-Fresh packages use `assemble-review-packages/17` and the model-facing `package-view/7`.
+Fresh packages use `assemble-review-packages/19` and the model-facing `package-view/9`.
 Preceding publications remain readable without being reused as the new semantic output.
 Generated-map bytes remain bound through final certification. Role counts, verifier independence,
 judge policy and execution authority are unchanged; see the

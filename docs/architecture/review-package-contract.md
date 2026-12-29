@@ -9,7 +9,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 # Review package and finding-lead contract
 
 Status: implementation contract. Inference review packages are schema version 7
-(`appsec-review/review-package/7`, assembly rule `assemble-review-packages/18`); the catalog-derived
+(`appsec-review/review-package/7`, assembly rule `assemble-review-packages/19`); the catalog-derived
 document packages below stay at version 3. Accepted-manifest scope assembly, lane A
 finding-lead packages for every lead family, lane B review-unit ranking and hunt packages,
 membership audits and the package manifest are implemented in `src/appsec_review/review/`
@@ -43,7 +43,7 @@ packages. Inference does not consume those document hunts directly. Its `threat_
 has no scanner lead either: `model_checks` holds source locations that the generated threat model cites for
 an authentication or key-material step (`model_check` facts of `threat_boundaries`). Its packages name every
 candidate trust boundary in `scope.trust_boundaries` and set `trust_boundary_id` only when there is exactly
-one; the inference producer described below still leaves it `null`. A declared route, test assertion, or
+one; the inference producer described below follows the same rule (`review/threat_links.py`). A declared route, test assertion, or
 exact route registration is not proof of control enforcement.
 
 For this separate catalog-derived producer (`src/appsec_review/review_packages.py`), the
@@ -80,7 +80,7 @@ fact and are counted in `omitted_tokens`. When a file has both kinds of fact, it
 | Contract field | Accepted source and current query |
 |---|---|
 | `run_id`, `manifest_sha256`, `target_snapshot` | `resolve_accepted_manifest` and `load_verified_manifest` in `retrieval/core.py` and `retrieval/index.py`; verify each shard and the source snapshot before assembly. |
-| `scope`, `source_ids`, `artifact_ids` | Catalog component, source, build-unit and artifact entities; `find`, `query_artifacts`. No synthetic trust boundary: use `null` until an accepted producer provides it. On a hunt package (v7) `scope` has no `source_ids`: the unit's source identities are in the referenced unit context document. |
+| `scope`, `source_ids`, `artifact_ids` | Catalog component, source, build-unit and artifact entities; `find`, `query_artifacts`. `trust_boundary_id` is set only when every file of the package is in one accepted trust boundary and in no other (`trust_boundaries.basis: member_files`), or when the data flows of a hunted operation cross one (`data_flow`); otherwise it is `null` and `trust_boundaries.reason` says why. `trust_boundaries` (since `assemble-review-packages/19`) also gives the `state`, how many boundaries hold the files (`total`) and up to eight of them (`candidates`). Their facts are `context` entries of role `trust_boundary`. A boundary whose file list the index cut leaves the answer open and is a gap of the package. These links are routing context, not evidence. On a hunt package (v7) `scope` has no `source_ids`: the unit's source identities are in the referenced unit context document. |
 | `unit_context` (v7) | `{schema, path, sha256, size_bytes, counts}`: the hash-pinned reference to the unit's context document (`package-unit-context/2`, `unit-context/<sha256>.json` beside the packages), published once per hunted unit and listed in the manifest under `unit_contexts`. It holds the unit's `context` entries, `scope.source_ids`, unit-wide `entity_ids` and, from `/2`, the unit's collation `facets` ([collation-pass.md](collation-pass.md)); the body's `context` is empty and its `retrieval.entity_ids` are the partition's own. The document also lists every coverage gap of the unit, every neighborhood row, every scanner lead with the partition that shows its source, and every function and entry point of its campaign area. A finding-lead package has such a document as soon as `max_context_entries` or `max_package_bytes` cuts anything from it: written before the first cut, it lists every context entry (tags by name), evidence gap and granted identity. `null` on a finding-lead package that is shown whole. Consumers read the body through `resolve_package_document`, which verifies and merges the document back ([dataflow-bounded-slices.md](dataflow-bounded-slices.md), "Package, view and manifest"). |
 | `lead_menu` | `review/lead_families.py`: one versioned rule per lead family (see gate 3). Source-SAST and CodeQL reuse `normalize_reported_severity` and the accepted `scanner_correlation` lead facts of `indexing/sast.py` for suppression, duplicate and flow identities. Each lead keeps its accepted identity, scanner, rule, bounded `message`, `rule_cwe` (from the scanner's CWE fields or its SARIF rule and result tags, else from the CERT rule; `retrieval/rule_tags.py`, `review/cert_weaknesses.py`), native severity, reported severity, `severity_rule` and `severity_basis`. `severity_record` preserves the original values, any audited assessment and reason, the effective value, and any unresolved triage gap. |
 | `lead_menu[].advisory_context` (lane A only) | `review/advisories.py` over the accepted `dependency_advisories` facts that cite the lead's observation: up to three advisories, each with the OSV summary, fixed versions and aliases; CVE ids; NVD records (status, dates, bounded description, CWEs, up to six CVSS metrics with family, version, vector, base score and severity); KEV entries (listed, date added, due date, ransomware use, name); EPSS entries (score, percentile, score date); per-join status; the snapshot id and staleness of each feed; and the fact's gaps. `null` when no accepted fact cites the lead. Reference context only (R3: indirect for every predicate). |
@@ -317,7 +317,7 @@ required keys, validated at load:
 | `max_slice_lines` | slice lines per package | 1–2000 |
 | `max_slice_lines_per_function` | slice lines per function | 1–`max_slice_lines` |
 
-**The model-facing view (`package-view/8`, `review/package_view.py`).** A cell is shown a view built at cell time
+**The model-facing view (`package-view/9`, `review/package_view.py`).** A cell is shown a view built at cell time
 from the stored package, never stored as an identity and never part of a reuse basis (the basis stays the hash of the
 stored package). Labels are assigned in a fixed order so one package always yields the same labels: `L` lead, `S`
 source, `K` sink, `R` range, `G` guard, `F` call site (chain hops first, then callers, then callees), `P` flow, `E`

@@ -62,7 +62,7 @@ def test_central_bounds_reach_the_real_package_settings():
     assert PackageSettings.from_review_settings(parsed).max_operation_records == "all"
     assert PackageSettings.from_review_settings(parsed).max_behavior_artifact_bytes == "all"
     assert RANK_RULE == "appsec-review/review-unit-rank/5"
-    assert ASSEMBLY_RULE == "appsec-review/assemble-review-packages/18"
+    assert ASSEMBLY_RULE == "appsec-review/assemble-review-packages/19"
 
 
 @pytest.mark.parametrize("key,value", [
