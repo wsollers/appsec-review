@@ -254,7 +254,9 @@ class Scratch:
         monkeypatch.setattr(pack_runner, "_POLL_SECONDS", 0.01)
         monkeypatch.setattr(pack_runner, "_DISK_SECONDS", 0.05)
         monkeypatch.setattr(batch_export, "_terminate_process_group", lambda process, **_options: process.kill())
-        self.tools, self.limits = tools, {"ram_mb": 8192, "threads": 4, "query_seconds": 60, "growth_mb": 1, "free_disk_mb": 1, **limits}
+        self.tools, self.limits = tools, {"ram_mb": 8192, "threads": 4, "query_seconds": 60, "growth_mb": 1, "free_disk_mb": 1,
+                                          "host_memory_mb": 0, "enough_ram_mb": 8192, "memory_wait_seconds": 0,
+                                          "memory_overhead_mb": 0, **limits}
 
     def run(self, *names: str, seconds: float = 60) -> dict[str, dict]:
         (self.folder / "export").mkdir(exist_ok=True)

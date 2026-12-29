@@ -7,11 +7,15 @@ under the name that the graph export's runner has there, so the container starts
 
 A query is finished once ``QUERY.json`` exists. The exit code is 0 even if a query failed: on Windows the host copies the
 results only then. ``QUERY.json`` says what happened to each query that was started.
+
+Other work runs on a Windows container host, and nothing reserves memory there. So a query starts with what the host has free
+at that moment, and waits if that is too little.
 """
 
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
 import re
@@ -37,6 +41,13 @@ _POLL_SECONDS = 0.5
 _DISK_SECONDS = 15.0
 # What a query ran out of. Then more memory, or a smaller part of the program, can help.
 TIME, DISK, MEMORY = "time", "disk", "memory"
+# The host had no memory for it. Smaller parts don't change that.
+HOST_MEMORY = "host memory"
+_MEMORY_SECONDS = 30.0
+# After the waiting time, a query also starts with less than the ordinary amount, but not with less than this.
+_LEAST_MB = 4096
+# This much of the free memory is left to the others.
+_HOST_FREE_MB = 2048
 # CodeQL ran out of memory; an internal error, which too little memory causes as well; killed (from a shell or directly); and
 # Windows: not enough memory.
 _MEMORY_CODES = frozenset((99, 100, 137, -9, 0xC0000017))
@@ -52,6 +63,48 @@ def _size(folder: Path) -> int:
             except OSError:
                 pass  # CodeQL removed the file in the meantime.
     return total
+
+
+class _MemoryStatus(ctypes.Structure):
+    _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32), ("total", ctypes.c_uint64), ("available", ctypes.c_uint64),
+                ("others", ctypes.c_uint64 * 5)]
+
+
+def _windows_memory() -> tuple[int, int] | None:
+    """All memory and the free memory in MB, as this Windows sees them."""
+    if os.name != "nt":
+        return None
+    status = _MemoryStatus(length=ctypes.sizeof(_MemoryStatus))
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):  # type: ignore[attr-defined]
+        return None
+    return status.total // MIB, status.available // MIB
+
+
+class _HostMemory:
+    """How much memory the next query gets. All queries share the waiting time."""
+
+    def __init__(self, request: dict[str, Any]) -> None:
+        self.request, self.left = request, request["memory_wait_seconds"]
+
+    def grant(self) -> dict[str, Any]:
+        """``ram_mb`` is 0 if the host has too little. ``free_mb`` is None if that isn't known."""
+        wanted, enough, host = (self.request[key] for key in ("ram_mb", "enough_ram_mb", "host_memory_mb"))
+        beside, waited = self.request["memory_overhead_mb"] + _HOST_FREE_MB, 0.0
+        while True:
+            found = _windows_memory() if host else None
+            # A container with a memory of its own doesn't see the host's.
+            if found is None or found[0] < host * 9 // 10:
+                return {"ram_mb": wanted, "total_mb": found and found[0], "free_mb": None, "waited_seconds": round(waited, 1)}
+            usable = found[1] - beside
+            if usable >= enough or self.left <= 0:
+                least = min(enough, _LEAST_MB)
+                return {"ram_mb": min(wanted, usable) if usable >= least else 0, "total_mb": found[0], "free_mb": found[1],
+                        "least_free_mb": least + beside, "waited_seconds": round(waited, 1)}
+            if not waited:
+                print(f"waiting: the host has {found[1]} MB of free memory", flush=True)
+            pause = min(_MEMORY_SECONDS, self.left)
+            time.sleep(pause)
+            waited, self.left = waited + pause, self.left - pause
 
 
 class _Guard:
@@ -149,14 +202,21 @@ def run(scratch: Path, database: Path, output: Path, *, seconds: float) -> int:
     staging = scratch / "export"
     request = json.loads((staging / REQUEST_NAME).read_text(encoding="utf-8"))
     output.mkdir(parents=True, exist_ok=True)
-    environment = batch_export._environment(scratch)
+    environment, memory = batch_export._environment(scratch), _HostMemory(request)
     end = time.monotonic() + seconds
     for query in request["queries"]:
-        limit = min(request["query_seconds"], end - time.monotonic())
-        print(f"{query['name']}: started", flush=True)
-        record = run_query(query, request, scratch=scratch, staging=staging, database=database, output=output,
-                           environment=environment, seconds=limit)
-        _write(output / f"{query['name']}.json", record)
+        granted = memory.grant()
+        if granted["ram_mb"]:
+            limit = min(request["query_seconds"], end - time.monotonic())
+            print(f"{query['name']}: started with {granted['ram_mb']} MB", flush=True)
+            record = run_query(query, {**request, "ram_mb": granted["ram_mb"]}, scratch=scratch, staging=staging,
+                               database=database, output=output, environment=environment, seconds=limit)
+        else:
+            record = {"query": query["name"], "query_sha256": query["sha256"], "page": request["page"], "exit_code": 1,
+                      "limit": HOST_MEMORY, "result_sets": {}, "seconds": 0.0, "ram_mb": 0, "threads": request["threads"],
+                      "reason": f"the Windows container host has {granted['free_mb']} MB of free memory, but a query needs "
+                                f"{granted['least_free_mb']} MB, and the time to wait for it is over (memory_wait_seconds)"}
+        _write(output / f"{query['name']}.json", {**record, "host_memory": granted})
         print(f"{query['name']}: exit code {record['exit_code']} after {record['seconds']} s {record['reason']}", flush=True)
     return 0
 

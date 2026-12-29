@@ -63,6 +63,7 @@ class Settings:
     max_memory_mb: int
     query_timeout_seconds: int
     query_total_timeout_seconds: int
+    memory_wait_seconds: int
     build_memory_mb: int
     build_timeout_seconds: int
     free_disk_mb: int
@@ -219,7 +220,8 @@ def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, 
         def execute(queries: Any, page: Page, ram_mb: int, seconds: int, output: Path) -> str:
             return database.execute(pack, queries, page, scratch=work, threads=min(codeql.threads, job.review_policy.resources.cpu),
                                     ram_mb=ram_mb, query_seconds=seconds,
-                                    growth_mb=settings.database_growth_mb, free_disk_mb=settings.free_disk_mb // 2, output=output)
+                                    growth_mb=settings.database_growth_mb, free_disk_mb=settings.free_disk_mb // 2,
+                                    memory_wait_seconds=settings.memory_wait_seconds, output=output)
 
         def event(name: str, **fields: Any) -> None:
             job.events.write(name, unit_id=unit.unit_id, scope_id=scope_id, **fields)

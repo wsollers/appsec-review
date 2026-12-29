@@ -25,7 +25,7 @@ from typing import Any
 from appsec_review.reachability.pack import ORDER, Pack, Query
 from appsec_review.storage import file_sha256
 
-from .pack_runner import MEMORY, TIME
+from .pack_runner import HOST_MEMORY, MEMORY, TIME
 
 FOLDER = "program-results"
 # These share the slow stages that CodeQL keeps in its working copy, so one container runs them all. Each of the others gets
@@ -60,6 +60,7 @@ class Outcome:
     reason: str = ""
     parts: int = 1
     partial: Path | None = None     # what the finished parts of an unfinished query found
+    limit: str = ""                 # what it ran out of, if that ended all tries
 
 
 # Runs these queries for one part of the program, with this much memory and time for each, and writes their results into the
@@ -218,7 +219,7 @@ def _try(queries: Sequence[Query], page: Page, ram_mb: int, seconds: int, execut
         tries[query.name, page] += 1
         event("PROGRAM_QUERY_FINISHED", query=query.name, part=None if page == WHOLE else f"{page[0]} of {page[1]}",
               exit_code=(record or {}).get("exit_code"), seconds=tried.seconds, ram_mb=ram_mb, limit_seconds=seconds,
-              attempt=tries[query.name, page], reason=tried.reason)
+              attempt=tries[query.name, page], reason=tried.reason, host_memory=(record or {}).get("host_memory"))
         if record is None:
             break
     return found
@@ -237,8 +238,8 @@ def _run_together(waiting: list[Query], cache: ResultCache, execute: Execute, li
             alone = alone or not tried.answered
             if not tried.reason:
                 done[query.name] = Outcome(query, cache.keep(query, output), False, tried.seconds, count)
-            elif count >= limits.attempts:
-                done[query.name] = Outcome(query, None, False, tried.seconds, count, tried.reason)
+            elif count >= limits.attempts or tried.limit == HOST_MEMORY:
+                done[query.name] = Outcome(query, None, False, tried.seconds, count, tried.reason, limit=tried.limit)
             else:
                 ram, seconds = grants[query.name]
                 grants[query.name] = (ram, 2 * seconds) if tried.limit == TIME else (limits.max_ram_mb, seconds)
@@ -257,7 +258,7 @@ def _run_alone(query: Query, cache: ResultCache, execute: Execute, limits: Limit
     count = max((page[1] for page in finished), default=1)
     waiting = [(number, count) for number in range(count) if not any(number % many == one for one, many in finished)]
     output, seconds, start = scratch / "results", 0.0, time.monotonic()
-    crashes, stopped = 0, ""
+    crashes, stopped, limit = 0, "", ""
     while waiting:
         # One part that was split can lose its container _SPLIT times without anything being wrong with the others.
         if len(lost) >= limits.attempts and (not finished or crashes > _SPLIT):
@@ -269,6 +270,9 @@ def _run_alone(query: Query, cache: ResultCache, execute: Execute, limits: Limit
         ram = limits.ram_mb if page == WHOLE and not tries[query.name, page] else limits.max_ram_mb
         [tried] = _try([query], page, ram, limits.seconds * 2 ** timeouts[page], execute, output, event, tries)
         seconds += tried.seconds
+        if tried.limit == HOST_MEMORY:
+            stopped, limit = tried.reason, HOST_MEMORY
+            break
         last = tries[query.name, page] >= limits.attempts
         if not tried.reason and page == WHOLE:
             return Outcome(query, cache.keep(query, output), False, seconds, sum(tries.values()))
@@ -294,11 +298,11 @@ def _run_alone(query: Query, cache: ResultCache, execute: Execute, limits: Limit
         return Outcome(query, folder, False, seconds, attempts, parts=len(finished))
     reason = "; ".join(filter(None, (stopped, next(iter(lost.values()), ""))))
     if not finished:
-        return Outcome(query, None, False, seconds, attempts, reason)
+        return Outcome(query, None, False, seconds, attempts, reason, limit=limit)
     parts = len(finished) + len(waiting) + len(lost)
     reason = f"{parts - len(finished)} of {parts} parts have no result: {reason}"
     _merge(query, finished, merged, reason)
-    return Outcome(query, None, False, seconds, attempts, reason, parts, merged)
+    return Outcome(query, None, False, seconds, attempts, reason, parts, merged, limit)
 
 
 def run_pack(pack: Pack, cache: ResultCache, execute: Execute, limits: Limits, scratch: Path, event: Event) -> dict[str, Outcome]:
@@ -308,6 +312,10 @@ def run_pack(pack: Pack, cache: ResultCache, execute: Execute, limits: Limits, s
     if any(outcome.folder is None and outcome.query.required for outcome in done.values()):
         return done     # Nothing can be made of the rest.
     for query in waiting:
-        if query.name not in _TOGETHER:
-            done[query.name] = _run_alone(query, cache, execute, limits, scratch, event)
+        if query.name in _TOGETHER:
+            continue
+        # The others would wait as long for the same memory.
+        short = next((outcome for outcome in done.values() if outcome.limit == HOST_MEMORY), None)
+        done[query.name] = Outcome(query, None, False, reason=f"it wasn't started: {short.reason}", limit=HOST_MEMORY) if short else (
+            _run_alone(query, cache, execute, limits, scratch, event))
     return done

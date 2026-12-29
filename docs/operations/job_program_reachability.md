@@ -39,8 +39,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L285) |
-| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L258) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L287) |
+| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L260) |
 
 ### Accepted input declarations
 
@@ -189,6 +189,7 @@ are meant for small programs and for programs with more than a million functions
 | `max_memory_mb` | 16384 | The most memory for CodeQL. It also has to fit into `[review_policy.resources]` on Linux and into the memory of the container host on Windows. If that leaves less, the job writes the event `PROGRAM_MEMORY_LIMITED`. |
 | `query_timeout_seconds` | 7200 | Time for the first try of a query or part. |
 | `query_total_timeout_seconds` | 86400 | Time for all tries and parts of one query together. After that no further part starts. What the finished parts found is kept. |
+| `memory_wait_seconds` | 3600 | Windows only: how long the queries of one database wait, together, for [free memory on the container host](#free-memory-on-a-windows-host). |
 | `wait_timeout_seconds` | 86400 | How long the job waits for another run that is making the store of the same database. |
 | `build_memory_mb`, `build_timeout_seconds` | 8192, 14400 | Limits of the process that makes the store. |
 | `free_disk_mb` | 20480 | The job starts only with this much free space plus twice the size of the database. A query is stopped when half of it is left. |
@@ -231,6 +232,7 @@ was lost in them are not missing queries: they are gaps of the program, make fun
 | `no binary evidence` | Nothing, if there is none. Otherwise see [below](#binary-evidence). |
 | `no compile list` | The build recorded no list of the files it compiled, so a file that the database lacks can hide a caller. |
 | `the query NAME has no result` | The reason is behind it. Give it more memory or time and restart the run. |
+| `the Windows container host has N MB of free memory` | Restart the run when the host is less busy, or raise `memory_wait_seconds`. |
 | `the query NAME is incomplete` | Some of its parts have no result. Restart the run to try the missing parts again. |
 | `the query NAME has an empty result` | Every program has rows in that table, so the result can't be right. A restart runs the query again. If it stays empty, look at the database. |
 | `no function is known where the program starts or gets input`, `no function is known that gets input` | The store holds no finding back, and a restart doesn't change that. For a library, or a program whose input CodeQL doesn't recognise, [declare its entry points](../architecture/reachability-core.md#functions-that-the-operator-listed). |
@@ -238,6 +240,21 @@ was lost in them are not missing queries: they are gaps of the program, make fun
 | `another process is making the store` | The wait was longer than `wait_timeout_seconds`. |
 | `the C++ database of SCOPE did not finish` | Its functions have no answer. See `job_codeql_analysis`. |
 | Not enough disk space | The message says how much is needed and where. |
+
+### Free memory on a Windows host
+
+On Linux the review reserves the memory of a container. On a Windows container host nothing does, and other work can use it up. So
+before each query the container looks at the free memory of the host. It keeps `memory_overhead_mb` of the CodeQL job and another
+2048 MB apart, and the query gets what is left, up to the amount it asked for.
+
+- If that is less than the ordinary `ram_mb`, the query waits. After `memory_wait_seconds` it starts with less, but not with less
+  than 4096 MB.
+- If there is still not that much, the query has no result, and the others that are left aren't started. It isn't run in
+  parts, since smaller parts don't free any memory.
+- A container with Hyper-V isolation doesn't see the host's memory. Then the queries start without this check.
+
+The event `PROGRAM_QUERY_FINISHED` says under `host_memory` what was free, what the query got and how long it waited. Work that
+starts after a query did can still take the memory away from it.
 
 ## Restart and reuse
 

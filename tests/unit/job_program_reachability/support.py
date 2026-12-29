@@ -64,6 +64,7 @@ class Containers:
     runs: list[tuple[str, list[str], int]] = field(default_factory=list)
     commands: list[tuple[str, ...]] = field(default_factory=list)
     host_memory_mb: int = 65_536
+    memory: Callable[[], tuple[int, int] | None] = lambda: None     # total and free, as a Windows container sees them
     pages: list[tuple[int, int]] = field(default_factory=list)
     kill: set[str] = field(default_factory=set)     # the container ends while it works on this query
     too_much: Callable[[str, int, int], bool] = lambda _name, _number, _count: False    # this part of the query needs too much
@@ -258,6 +259,8 @@ class Run:
                     (self.containers.folder / f"fail-{query['name']}").unlink()
         monkeypatch.setattr(pack_runner, "run_query", run_query)
         monkeypatch.setattr(pack_runner, "_POLL_SECONDS", 0.002)
+        monkeypatch.setattr(pack_runner, "_MEMORY_SECONDS", 0.01)
+        monkeypatch.setattr(pack_runner, "_windows_memory", lambda: self.containers.memory())
         monkeypatch.setattr(batch_export, "CODEQL", str(tools / "codeql"))
         if windows:
             _on_windows(self.containers, monkeypatch)

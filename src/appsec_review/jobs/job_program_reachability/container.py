@@ -86,6 +86,8 @@ class Database:
     receipts: Mapping[str, Mapping[str, Any]]
     folder: Path
     image: CodeQLImage | None = None
+    host_memory_mb: int = 0      # of the Windows container host, once it is known
+    waited_seconds: float = 0    # for free memory on it
 
     @property
     def release(self) -> str:
@@ -107,7 +109,8 @@ class Database:
         # A Windows container takes nothing from the review's own budget, but its host has to have the memory.
         windows = self.settings.windows_analysis
         total = _WindowsDockerClient(windows, time.monotonic() + 120).checked("info", "--format", "{{.MemTotal}}")
-        return int(total) // 1024 ** 2 - windows.memory_overhead_mb - HOST_RESERVE_MB
+        self.host_memory_mb = int(total) // 1024 ** 2
+        return self.host_memory_mb - windows.memory_overhead_mb - HOST_RESERVE_MB
 
     def compiled_files(self) -> list[str] | None:
         """The files that the build's own compile database lists. Only a scope that replayed the build has one."""
@@ -127,7 +130,7 @@ class Database:
         return self.image
 
     def execute(self, pack: Pack, queries: Sequence[Query], page: Page, *, scratch: Path, threads: int, ram_mb: int,
-                query_seconds: int, growth_mb: int, free_disk_mb: int, output: Path, runner: Any = None) -> str:
+                query_seconds: int, growth_mb: int, free_disk_mb: int, memory_wait_seconds: int, output: Path, runner: Any = None) -> str:
         """Runs the queries for one part of the program in one container and moves their results to ``output``. Returns why the
         container failed, or ""."""
         image, job = self.resolved_image(), self.unit.job
@@ -141,15 +144,18 @@ class Database:
             (staging / pack_runner.PACK_NAME / PAGE).write_text(page_library(pack.folder, *page), encoding="utf-8")
         shutil.copyfile(pack_runner.__file__, staging / codeql_job._BATCH_EXPORT_SCRIPT_NAME)
         shutil.copyfile(batch_export.__file__, staging / "batch_export.py")
+        # The rest is for what CodeQL needs besides its heap.
+        heap = min(ram_mb, (ram_mb + _CONTAINER_MB) * 85 // 100)
+        waiting = max(0, int(memory_wait_seconds - self.waited_seconds)) if self.host_memory_mb else 0
         (staging / pack_runner.REQUEST_NAME).write_text(json.dumps({
             "queries": [{"name": query.name, "sha256": query.sha256, "result_sets": query.result_sets} for query in queries],
-            "page": page,
-            # The rest is for what CodeQL needs besides its heap.
-            "ram_mb": min(ram_mb, (ram_mb + _CONTAINER_MB) * 85 // 100), "threads": threads, "query_seconds": query_seconds,
-            "growth_mb": growth_mb, "free_disk_mb": free_disk_mb}), encoding="utf-8")
+            "page": page, "ram_mb": heap, "threads": threads, "query_seconds": query_seconds,
+            "growth_mb": growth_mb, "free_disk_mb": free_disk_mb, "host_memory_mb": self.host_memory_mb,
+            "enough_ram_mb": min(heap, self.settings.ram_mb), "memory_wait_seconds": waiting,
+            "memory_overhead_mb": self.settings.windows_analysis.memory_overhead_mb if self.host_memory_mb else 0}), encoding="utf-8")
         grant_runtime_user(staging, user, recursive=True)
         # The runner gets nine tenths of the container's time, so every query can use its whole limit.
-        seconds = (query_seconds * len(queries) + _TRANSFER_SECONDS) * 10 // 9 + 1
+        seconds = (query_seconds * len(queries) + _TRANSFER_SECONDS + waiting) * 10 // 9 + 1
         settings = _Settings(self.settings, threads=threads, ram_mb=ram_mb, seconds=seconds)
         budget = job.review_policy.resources
         cpu, memory = (1, 0) if image.platform == "windows" else (threads, ram_mb)
@@ -165,6 +171,9 @@ class Database:
             for path in sorted(produced.iterdir()) if produced.is_dir() else ():
                 if path.is_file() and not path.is_symlink() and path.suffix in {".csv", ".json"}:
                     shutil.move(path, output / path.name)
+            for query in queries:
+                if (record := output / f"{query.name}.json").is_file():
+                    self.waited_seconds += json.loads(record.read_text(encoding="utf-8")).get("host_memory", {}).get("waited_seconds", 0)
             if result.timed_out:
                 return CONTAINER_TIME
             if result.exit_code != 0:

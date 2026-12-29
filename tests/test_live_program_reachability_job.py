@@ -114,6 +114,11 @@ def test_live_the_job_builds_the_store_of_a_finished_database(tmp_path: Path, mo
         assert states == {"parse": "reachable", "take": "reachable", "unused": "not_reachable",
                           "hooked": "reachable"}
         print(json.dumps({entry["query"]: entry["seconds"] for entry in row["queries"]}))
+        seen = {event["query"]: event["host_memory"] for event in run.events("PROGRAM_QUERY_FINISHED")}
+        print(json.dumps(seen))
+        # Without process isolation the container has a memory of its own, and the host's isn't known.
+        if windows and settings.get("isolation", "process") == "process":
+            assert all(memory["free_mb"] for memory in seen.values())
     finally:
         unseal_tree(tmp_path)
 

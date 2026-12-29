@@ -155,6 +155,57 @@ def test_less_memory_than_the_setting_allows_is_said(tmp_path, monkeypatch, wind
     assert max(ram for *_, ram in run.containers.runs) <= event["used_mb"]
 
 
+# A query asks for 7833 MB at first. It needs 3072 MB besides that, and 2048 MB are left to the host.
+@pytest.mark.parametrize("windows, total, free, used, known", [
+    (True, 65_536, 12_953, 7833, True), (True, 65_536, 12_952, 7832, True), (True, 65_536, 9216, 4096, True),
+    (True, 11_264, 1000, 7833, False), (False, 65_536, 1000, 7833, False)],
+    ids=["enough", "less", "least", "own-memory", "linux"])
+def test_a_query_takes_only_what_the_windows_host_has_free(tmp_path, monkeypatch, windows, total, free, used, known):
+    run = Run(tmp_path, monkeypatch, windows=windows, memory_wait_seconds=1)
+    run.containers.memory = lambda: (total, free)
+    assert run.go()["databases"][0]["producer"]["missing"] == []
+    seen = [event["host_memory"] for event in run.events("PROGRAM_QUERY_FINISHED")]
+    assert len(seen) == len(ORDER)
+    assert {row["ram_mb"] for row in seen} == {used}
+    assert {row["free_mb"] for row in seen} == {free if known else None}
+    # The queries share one second of waiting, also across containers.
+    assert sum(row["waited_seconds"] for row in seen) == pytest.approx(1 if known and used < 7833 else 0, abs=0.1)
+
+
+def test_a_query_waits_until_the_windows_host_has_free_memory(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch, windows=True, memory_wait_seconds=1)
+    free = iter([1000, 1000, *[60_000] * 100])
+    run.containers.memory = lambda: (65_536, next(free))
+    assert run.go()["databases"][0]["producer"]["missing"] == []
+    first, *others = [event["host_memory"] for event in run.events("PROGRAM_QUERY_FINISHED")]
+    assert (first["ram_mb"], first["free_mb"]) == (7833, 60_000)
+    assert [row["waited_seconds"] for row in others] == [0] * len(others)
+
+
+def test_no_free_memory_on_the_windows_host_is_a_named_gap_and_a_restart_goes_on(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch, windows=True, memory_wait_seconds=1)
+    run.containers.memory = lambda: (65_536, 1000 if "pointer_calls" in run.containers.queries() else 60_000)
+    late = ORDER[ORDER.index("pointer_calls"):]
+    assert run.go()["databases"][0]["producer"]["missing"] == sorted(late)
+    assert run.containers.queries() == [*ORDER[:5], *ORDER[5:ORDER.index("pointer_calls") + 1]], "no parts, no other queries"
+    message = "has 1000 MB of free memory, but a query needs 9216 MB, and the time to wait for it is over (memory_wait_seconds)"
+    assert [message in gap for gap in run.gaps() if "has no result" in gap] == [True] * len(late)
+    assert published_stores(run.root, run.metadata).gaps, "the store holds no finding back"
+
+    run.containers.memory = lambda: (65_536, 60_000)
+    run.containers.runs.clear()
+    assert run.go()["databases"][0]["producer"]["missing"] == []
+    assert run.containers.queries() == list(late)
+
+
+def test_no_free_memory_for_a_required_query_fails_the_job_with_the_reason(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch, windows=True, memory_wait_seconds=1)
+    run.containers.memory = lambda: (65_536, 1000)
+    with pytest.raises(Exception, match="the Windows container host has 1000 MB of free memory"):
+        run.go()
+    assert len(run.containers.runs) == 1
+
+
 def test_a_run_keeps_its_own_store_when_another_run_declares_other_entry_points(tmp_path, monkeypatch):
     place, metadata = "src/parse.cpp:22", tmp_path / "metadata"
     first = Run(tmp_path / "first", monkeypatch, metadata=metadata, declared="src/parse.cpp:plugin_init")
