@@ -169,6 +169,7 @@ leaves it open, a range:
 | `not_scored` | the lead would get a package, but has no valid rating after all tries, for whatever cause | `not_admitted`, `residual_coverage: first_check_not_scored`; the row keeps its earlier state as `first_check_state` and the cause in its `gap` or `score` |
 | `no_route_found` | the lead would get a package, but the reachability analysis found no route to its place in the program. This doesn't rule one out | `not_admitted`, `residual_coverage: first_check_no_route_found`; the row keeps its earlier state as `first_check_state` |
 | `missing_fact` | the lead would get a package, but every path to its place lacks a fact that the analysis can name | `not_admitted`, `residual_coverage: first_check_missing_fact`; the row's `reachability.reasons` has the names of the facts |
+| `file_not_built` | the lead would get a package, but no analysed build has its C or C++ file | `not_admitted`, `residual_coverage: first_check_file_not_built` |
 | `file_not_parsed` | the lead would get a package, but tree-sitter has no usable output for its file, so nothing confirms its line | `not_admitted`, `residual_coverage: first_check_file_not_parsed` |
 | `set_aside_by_model` | the lead would get a package, but a model closed every way in | `not_admitted`, `residual_coverage: first_check_no_input_path` |
 | `not_reachable` | only with `[vetting] not_reachable_is_proof = true`: takes the place of `no_route_found` | `not_admitted`, `residual_coverage: first_check_not_reachable` |
@@ -189,9 +190,10 @@ While `[vetting] severities` leaves a level out, only leads with a valid rating 
 `not_scored`. That includes KEV-listed leads and the exploration reserve.
 
 **Held leads.** `not_scored` means that nobody could say how bad the lead is. It waits with its tool's severity on record, and
-a restart asks again. `no_route_found`, `missing_fact` and `file_not_parsed` are not verdicts. The lead keeps its score, is
-listed in the reports, and waits: it gets no package, and no model is asked about the missing fact or the file.
-[`[vetting] not_reachable_is_proof`](job-tuning.md#which-issues-are-vetted) switches the first two.
+a restart asks again. `no_route_found`, `missing_fact`, `file_not_built` and `file_not_parsed` are not verdicts. The lead keeps
+its score, is listed in the reports, and waits: it gets no package, and no model is asked about the missing fact or the file.
+[`[vetting] not_reachable_is_proof`](job-tuning.md#which-issues-are-vetted) switches the first two, and
+`allow_files_not_built` the third.
 [Held issues](../architecture/filtered-issue-stream.md#held-issues) says which leads are held and which go on.
 
 If a program store or tree-sitter's output is missing, the job

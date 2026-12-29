@@ -288,7 +288,7 @@ def test_an_item_goes_on_when_the_noes_that_rule_it_out_are_not_known(tmp_path, 
         assert states(decisions)[item] == KEPT and decisions[item]["reasons"] == [UNPROVED]
         assert "ruled_out_by" not in decisions[item] and decisions[item]["judgments"]
     assert summary["states"] == {"reachable": 1, "model_judged": 0, "unknown": 2, "set_aside_by_model": 0, "not_reachable": 0,
-                                 "file_not_parsed": 0}
+                                 "file_not_parsed": 0, "file_not_built": 0}
     assert summary["kept_in_by_reason"][UNPROVED] == 2 and summary["items_settled"] == 0
 
 
@@ -621,7 +621,10 @@ def test_an_unresolved_call_by_name_is_a_step_that_can_be_judged(tmp_path):
     assert model.requests[0].task_input["findings"][0]["line"] == 4
 
 
-def test_items_in_no_build_are_counted_apart_and_never_called_safe(tmp_path):
+@pytest.mark.parametrize("allowed", [False, True])
+def test_items_in_no_build_are_counted_apart_and_never_called_safe(tmp_path, allowed):
+    """"library" is only declared in what was built. The build knows the file, so only "file" waits."""
+    waits = KEPT if allowed else ("held", "file_not_built", None)
     edges = [*CALLS, ("main", "outside", "direct_call"), ("dead", "library", "direct_call")]
     store = build(tmp_path / "a.sqlite", edges, bodyless=("library",), gaps=[Gap("source_file_not_compiled", path="other.cpp")])
     other = build(tmp_path / "b.sqlite", edges, name="client")
@@ -631,11 +634,11 @@ def test_items_in_no_build_are_counted_apart_and_never_called_safe(tmp_path):
         model = Model(lambda *_: "no")
         summary = judge_reachability(stores, items, tmp_path / "out.jsonl", settings=ReachJudgmentSettings(enabled=True), profile=PROFILE,
                                      infer=model, guidance=GUIDANCE, schemas=SCHEMAS, sources=Sources(), slots=lambda *_: 1,
-                                     not_reachable_is_proof=True)
+                                     not_reachable_is_proof=True, allow_files_not_built=allowed)
         return {line["item"]: line for line in map(json.loads, (tmp_path / "out.jsonl").read_text().splitlines())}, summary, model
 
     decisions, summary, model = run([store])
-    assert states(decisions) == {"file": KEPT, "library": KEPT, "parse0": ASIDE}
+    assert states(decisions) == {"file": waits, "library": KEPT, "parse0": ASIDE}
     assert [decisions[item]["in_no_build"] for item in ("file", "library", "parse0")] == [True, True, False]
     assert decisions["file"]["reasons"] == ["source_file_not_compiled"] and "safe" in decisions["file"]["answer"]["meaning"]
     assert summary["items_in_no_build"] == summary["estimate"]["items_in_no_build"] == 2
@@ -644,6 +647,22 @@ def test_items_in_no_build_are_counted_apart_and_never_called_safe(tmp_path):
 
     decisions, summary, _ = run([store, other])     # the other build has the library, and nothing leads to it there
     assert states(decisions)["library"] == ("set_aside", "not_reachable", None) and summary["items_in_no_build"] == 1
+
+
+@pytest.mark.parametrize(("item", "state"), [
+    ({"path": "src/gone.CPP", "line": 4}, "file_not_built"), ({"path": "src/gone.h", "line": 1}, "file_not_built"),
+    ({"path": "src/gone.cpp", "line": 4, "weaknesses": ["CWE-295"]}, "file_not_built"),
+    ({"path": "src/gone.h"}, "unknown"),                                # without a line the core doesn't look the file up
+    ({"path": "src/gone.py", "line": 4}, "unknown"),                    # these builds have C and C++ only
+    ({"path": "serve.cpp", "line": 70}, "unknown"),                     # outside the functions of a built file
+    ({"path": "macro.cpp", "line": 4}, "unknown"),                      # built, but its functions couldn't be read
+    ({}, "unknown"),
+])
+def test_only_a_cpp_file_that_no_build_knows_makes_an_issue_wait_for_a_build(tmp_path, item, state):
+    store = build(tmp_path / "a.sqlite", gaps=[Gap("callers_not_recorded", path="macro.cpp", line=4)])
+    model = Model(lambda *_: "no")
+    decisions, _ = judge(store, model, {"item": "a", **item}, not_reachable_is_proof=False)
+    assert decisions["a"]["state"] == state and model.asked == []
 
 
 def test_without_a_program_root_nothing_is_ruled_out_unasked(tmp_path):
@@ -938,7 +957,7 @@ def test_only_the_estimate_is_made_without_a_model(tmp_path):
                                      "reader": ("goes_on", "reachable", "call_path")}
         estimate = json.loads((tmp_path / "decisions.estimate.json").read_text())
         assert summary["estimate"] == estimate and summary["calls"] == 0
-        assert estimate["states"] == {"reachable": 1, "not_reachable": 1, "unknown": 4, "file_not_parsed": 0}
+        assert estimate["states"] == {"reachable": 1, "not_reachable": 1, "unknown": 4, "file_not_parsed": 0, "file_not_built": 0}
         assert estimate["items_kept_in_by_gaps"] == 1 and estimate["item_questions_at_most"] == 3
         assert estimate["level_1_questions"] == {"hand_back": 1, "call": 0} and estimate["level_1_calls"] == 1
         assert decisions["parse0"]["open"][0]["status"] == "not_asked"

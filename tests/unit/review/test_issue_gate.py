@@ -203,9 +203,10 @@ def test_the_real_core_rules_out_only_what_nothing_calls(tmp_path) -> None:
     records = gate(tmp_path / "attempt", judge, stores=PublishedStores((store,), ({"build": "server"},))).settle(
         "hunt", "p", [ScoredIssue(name, (), name, ({"path": f"{name}.cpp", "start_line": 3},), HIGH)
                       for name in ("parse", "dead2", "absent")])
-    assert outcomes(records) == {"parse": "passed", "dead2": "not_reachable", "absent": "passed"}
+    assert outcomes(records) == {"parse": "passed", "dead2": "not_reachable", "absent": "file_not_built"}
     assert reach_totals(tmp_path / "attempt")["states"] == {
-        "file_not_parsed": 0, "model_judged": 0, "not_reachable": 1, "reachable": 1, "set_aside_by_model": 0, "unknown": 1}
+        "file_not_built": 1, "file_not_parsed": 0, "model_judged": 0, "not_reachable": 1, "reachable": 1, "set_aside_by_model": 0,
+        "unknown": 0}
 
 
 @pytest.mark.parametrize("questions", [True, False])
@@ -225,12 +226,29 @@ def test_an_issue_in_a_file_that_was_not_parsed_is_held_unless_a_path_to_it_is_p
             ScoredIssue(name, (), name, ({"path": f"{name}.cpp", "start_line": 3},), HIGH) for name in ("parse", "fork", "dead2", "absent")])
 
     records = settle("attempt")
-    assert outcomes(records) == {"parse": "passed", "fork": "file_not_parsed", "dead2": "file_not_parsed", "absent": "passed"}
+    assert outcomes(records) == {"parse": "passed", "fork": "file_not_parsed", "dead2": "file_not_parsed", "absent": "file_not_built"}
     assert records["dead2"].reachability.reasons[0] == "line_check_file_not_parsed" and not records["dead2"].goes_on
 
-    # The review was told to go on without any tree-sitter output: then no file is an exception.
+    # The review was told to go on without any tree-sitter output: then no file is an exception. That a build has the file or
+    # not doesn't depend on tree-sitter, and has a switch of its own.
     records = settle("without", parsed=False, vetting=WITHOUT_REACHABILITY)
-    assert set(outcomes(records).values()) == {"passed"} and records["dead2"].reachability.reasons == (NOTHING_PARSED,)
+    assert outcomes(records) == {"parse": "passed", "fork": "passed", "dead2": "passed", "absent": "file_not_built"}
+    assert records["dead2"].reachability.reasons == (NOTHING_PARSED,)
+
+
+@pytest.mark.parametrize(("allowed", "outcome"), [(False, "file_not_built"), (True, "passed")])
+def test_an_issue_in_a_cpp_file_of_no_build_is_held_without_a_question_unless_the_setting_admits_it(tmp_path, allowed, outcome) -> None:
+    model = Model(lambda *_: "yes")
+    given = Step(tmp_path, model, not_reachable_is_proof=False, allow_files_not_built=allowed)
+    records = gate(tmp_path / "attempt", given.step, stores=given.stores).settle("hunt", "p", [scored(NOT_BUILT), scored(SCRIPT_READ)])
+    assert outcomes(records) == {"not_built": outcome, "script": "passed"}
+    assert (NOT_BUILT["statement"] in model.asked) is allowed and SCRIPT_READ["statement"] in model.asked
+    assert records["not_built"].goes_on is allowed and records["not_built"].rating == HIGH
+
+    # A database whose program store is missing may have the file.
+    stores = replace(given.stores, gaps=("reachability: no program store for the C++ database b",))
+    records = gate(tmp_path / "partial", given.step, stores=stores, vetting=WITHOUT_REACHABILITY).settle("hunt", "p", [scored(NOT_BUILT)])
+    assert outcomes(records) == {"not_built": "passed"}
 
 
 def test_issues_that_the_real_core_holds_do_not_go_on(tmp_path) -> None:
@@ -511,5 +529,5 @@ def test_an_issue_that_is_ruled_out_without_proof_goes_on_and_the_review_too(tmp
     assert (records["script"].reachability.state, records["script"].reachability.reasons) == ("unknown", (UNPROVED,))
     event, = events
     assert event["kept_in_by_reason"] == reach_totals(tmp_path / "attempt")["kept_in_by_reason"] == {UNPROVED: 1}
-    assert event["states"] == {"reachable": 1, "model_judged": 0, "unknown": 1, "file_not_parsed": 0, "set_aside_by_model": 0,
-                               "not_reachable": 0}
+    assert event["states"] == {"reachable": 1, "model_judged": 0, "unknown": 1, "file_not_parsed": 0, "file_not_built": 0,
+                               "set_aside_by_model": 0, "not_reachable": 0}

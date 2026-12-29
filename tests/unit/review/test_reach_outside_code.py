@@ -155,13 +155,13 @@ def store(tmp_path):
     return path
 
 
-def decide(tmp_path, model, *items, folder=None, sources=None, name="outside", **options):
-    """The rows and the summary of both steps, over the source in ``folder``."""
+def decide(tmp_path, model, *items, folder=None, sources=None, name="outside", allow_files_not_built=True, **options):
+    """The rows and the summary of both steps, over the source in ``folder``. C++ files in no build are asked about, too."""
     folder = folder or source_folder(tmp_path)
     core = tmp_path / f"{name}-core.jsonl"
     given = {"profile": PROFILE, "schemas": SCHEMAS, "sources": sources or FolderSources(folder), "not_reachable_is_proof": True}
     judge_reachability([store(tmp_path)], items, core, infer=None, estimate_only=True, settings=ReachJudgmentSettings(),
-                       guidance=load_reach_judgment_guidance(ROOT), **given)
+                       guidance=load_reach_judgment_guidance(ROOT), allow_files_not_built=allow_files_not_built, **given)
     summary = judge_outside_code(core, items, tmp_path / f"{name}.jsonl", infer=model, guidance=load_outside_code_guidance(ROOT),
                                  **{"settings": ReachJudgmentSettings(enabled=True), "slots": lambda _live, _waiting: 1,
                                     **given, **options})
@@ -275,6 +275,19 @@ def test_a_cpp_file_with_an_incomplete_export_is_left_to_the_other_step(tmp_path
     assert ["callers_not_recorded" in row["answer"]["builds"][0]["reasons"] for row in decisions.values()] == [True, True]
     assert states(decisions) == {"src/packet.cpp": KEPT, "service/src/main.rs": JUDGED}
     assert "outside" not in decisions["src/packet.cpp"]
+
+
+def test_what_waits_for_a_build_is_not_asked_about(tmp_path):
+    """The member is in a header that a build has, but in no function. The other files are no C++."""
+    header = {"item": "header", "path": "src/only_here.h", "line": 1, "statement": "A limit is too high."}
+    model = always("yes")
+    decisions, summary = decide(tmp_path, model, *ASKED, header, allow_files_not_built=False,
+                                folder=source_folder(tmp_path, {**FILES, "src/only_here.h": "#define LIMIT 9\n"}))
+    held = ("held", "file_not_built", None)
+    assert states(decisions) == {**{item["item"]: JUDGED for item in ASKED}, "not_built": held, "header": held}
+    assert sorted(model.asked) == sorted(item["statement"] for item in ASKED if item is not NOT_BUILT)
+    core = {row["item"]: row for row in rows(tmp_path / "outside-core.jsonl")}
+    assert all(decisions[name] == core[name] for name in ("not_built", "header")) and summary["items_without_a_function"] == 5
 
 
 def test_a_package_is_looked_for_in_its_own_project_only(tmp_path):
@@ -512,7 +525,8 @@ def test_the_estimate_command_also_covers_the_issues_outside_functions(tmp_path,
     assert reach_judgment_estimate.main(arguments) == 0
     lines = capsys.readouterr().out
     estimate = json.loads(lines[lines.index("}\n{") + 2:])
-    assert (estimate["items_without_a_function"], estimate["movable_references"], estimate["questions"]) == (7, 1, 6)
+    # All but the one in a function and the one in a C++ file that no build has.
+    assert (estimate["items_without_a_function"], estimate["movable_references"], estimate["questions"]) == (6, 1, 5)
     assert len(rows(tmp_path / "outside.jsonl")) == 8
 
 

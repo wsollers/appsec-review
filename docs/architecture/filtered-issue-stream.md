@@ -48,6 +48,7 @@ doesn't know.
 | Reachability is neither shown nor ruled out | Yes | "reachability unknown" |
 | The analysis found no route from untrusted input to the issue | No, it is held | "no route found, not ruled out" |
 | Reachability isn't known, and a named fact is missing on every path to the issue | No, it is held | "no route found, not ruled out (missing fact: class of the object)", for example |
+| The issue is in a C or C++ file that no analysed build has | No, it is held | "route not checked, the file is in no analysed build" |
 | A model closed every way in, each with cited source lines and twice independently | No | "no input path found (model-judged)" |
 
 The setting is `[vetting] severities`, by default critical and high.
@@ -98,6 +99,7 @@ are counted separately.
 | `set_aside_by_model` | set aside | A model answered no for every way in, twice and with cited lines |
 | `no_route_found` | held | The analysis found nothing in the analysed builds that leads to the function |
 | `missing_fact` | held | Every path to the function lacks a fact that the analysis can name. `reasons` has the names |
+| `file_not_built` | held | No analysed build has the issue's C or C++ file, so nothing shows whether a program contains its code |
 | `file_not_parsed` | held | tree-sitter has no usable output for the file, so nothing confirms which function the line is in |
 | `not_reachable` | set aside | The same as `no_route_found`, but only with `not_reachable_is_proof = true` |
 
@@ -155,6 +157,19 @@ another version of it. Nothing confirms its line then, so no model is asked abou
 says how many issues this holds. Only a proven path lets such an issue go on (`reachable`). An issue on a line that no
 function of the program contains isn't affected.
 
+An issue in a C or C++ file that no analysed build has, source or header, is held as `file_not_built`, and no model is asked
+about it. `reachability_limits` says how many these are. `[vetting] allow_files_not_built = true` lets them have
+[a question of their own](reachability-core.md#issues-outside-functions) instead, and they go on unless a model rules
+every way in out. Three things to know about it:
+
+- A build that includes a header without any function, only with types or macros, leaves no trace of it in the program store.
+  So an issue in such a header is held, too.
+- A function that a built file only declares, a file that was compiled but is missing in its database, and an incomplete
+  program store aren't meant: these issues go on.
+- This setting and `allow_missing_reachability` don't depend on each other. If the review goes on without tree-sitter's
+  output, these issues are still held. If it goes on without one of the program stores, they aren't, because the missing build
+  may have the file.
+
 A held issue is scored and listed, isn't vetted, and reaches no later stage. The totals say how many issues are held for
 each reason, how many of them are critical or high, and how often each fact is missing. So the reports show what a better
 analysis could still bring into vetting.
@@ -168,7 +183,7 @@ An issue is only held as `missing_fact` if the program store itself is complete 
 
 - untrusted input possibly reaches the function, or the function that starts the path is only possibly an entry point;
 - a path to the function exists that lacks no named fact;
-- the function's code is in no analysed build, for example code that is only in a header or a file that wasn't built;
+- a built file only declares the function, and no analysed build has its body;
 - no function was found for the issue, or a second parser puts the line in another function;
 - another build could reach the place, and its gaps don't name a fact;
 - a C++ database has no program store, and `allow_missing_reachability` lets the review go on.
@@ -251,10 +266,11 @@ with the claim's id.
 For each lane (`lead`, `hunt`, `club`), for SAST together (`sast`) and for all (`total`):
 
 ```text
-in = passed + below_severity + not_scored + set_aside_by_model + no_route_found + missing_fact + file_not_parsed
+in = passed + below_severity + not_scored + set_aside_by_model + no_route_found + missing_fact + file_not_built + file_not_parsed
 ```
 
-With `not_reachable_is_proof = true`, `not_reachable` takes the place of `no_route_found` and `missing_fact`.
+With `not_reachable_is_proof = true`, `not_reachable` takes the place of `no_route_found` and `missing_fact`. With
+`allow_files_not_built = true`, there is no `file_not_built`.
 
 An issue that two lanes found counts in the column of each lane, but only once in `sast` and in `total`. So the
 columns don't add up to the total.
@@ -284,7 +300,7 @@ The view has:
 
 - the totals for SAST leads, SAST hunt, SAST together, the club, and all issues once;
 - a list for each group: not vetted, not scored, no input path found (model-judged), no route found (not ruled out), a fact is
-  missing, file not parsed, severity not rated, rated below the setting but kept for its weakness type, reachable by model judgement,
+  missing, file in no build, file not parsed, severity not rated, rated below the setting but kept for its weakness type, reachable by model judgement,
   reachability unknown, vetted without a record of the filter, and severity after vetting below the setting;
 - for each reason to hold an issue, how many are held and how many of them are critical or high;
 - how many issues were not vetted although their weakness type is usually critical, by type, for the SAST leads and

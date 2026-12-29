@@ -667,6 +667,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting(None, ('vetting', 'reachable_only'), category='coverage', value_type='boolean'),
     OperationalSetting(None, ('vetting', 'not_reachable_is_proof'), category='coverage', value_type='boolean'),
     OperationalSetting(None, ('vetting', 'allow_missing_reachability'), category='coverage', value_type='boolean'),
+    OperationalSetting(None, ('vetting', 'allow_files_not_built'), category='coverage', value_type='boolean'),
     OperationalSetting(None, ('timeouts', 'quick_model_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('timeouts', 'detailed_model_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('timeouts', 'lookup_seconds'), category='execution', value_type='positive_integer'),
@@ -947,6 +948,7 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[s
     ('vetting', 'reachable_only'): False,
     ('vetting', 'not_reachable_is_proof'): True,
     ('vetting', 'allow_missing_reachability'): True,
+    ('vetting', 'allow_files_not_built'): True,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'admit_true_but_harmless'): True,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'admit_not_real'): False,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'outage_fallback_model'): "",
@@ -971,7 +973,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
         ("timeouts",): TimeoutSettings().view(),
         # A run frozen before the table existed vetted every issue.
         ("vetting",): {"severities": list(SEVERITY_LEVELS), "reachable_only": False, "not_reachable_is_proof": True,
-                       "allow_missing_reachability": True},
+                       "allow_missing_reachability": True, "allow_files_not_built": True},
         ("turn_limits",): {
             "min_requests_per_turn": 1,
             "max_requests_per_turn": 12,

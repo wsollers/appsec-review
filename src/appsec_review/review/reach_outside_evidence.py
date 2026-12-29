@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 import re
 from typing import Any, NamedTuple, Protocol
 
+from appsec_review.review.line_owners import C_FAMILY
 from appsec_review.review.reach_judgments import FunctionSources, Read, _Evidence
 from appsec_review.review.secret_redaction import redact_message
 from appsec_review.review.without_input import reason_without_input
@@ -36,7 +37,6 @@ NOT_INPUT = "not_about_input"
 NOT_FOLLOWED = "uses_not_followed"
 SHORTENED = "evidence_shortened"
 
-C_FAMILY = frozenset((".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".m", ".mm"))
 COMPILED = C_FAMILY | {".rs", ".java", ".kt", ".go", ".swift", ".cs", ".scala"}
 SCRIPTS = frozenset((".py", ".sh", ".bash", ".bat", ".cmd", ".ps1", ".pl", ".rb", ".js", ".mjs", ".cjs", ".ts", ".lua", ".php"))
 _WORKFLOW_FILE = re.compile(

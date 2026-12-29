@@ -6,7 +6,8 @@ can lead to. A tool's lead that has no valid score after all tries is held. Unti
 an issue to which the analysis found no route, or for which it lacks a named fact, is held: it isn't vetted, and
 nothing says that input can't get there. Where reachability can't be decided at all, because a C++ database has no
 program store or nothing is parsed, the review stops before it pays for vetting; ``allow_missing_reachability`` lets
-every issue that is severe enough go on instead. A configuration without the table, like that of a run frozen before
+every issue that is severe enough go on instead. An issue in a C or C++ file that no analysed build has is held, too,
+unless ``allow_files_not_built`` is set. A configuration without the table, like that of a run frozen before
 it existed, isn't ``configured``: the review stops before it pays for anything.
 """
 
@@ -34,13 +35,12 @@ class VettingSettings:
     reachable_only: bool = True
     not_reachable_is_proof: bool = False
     allow_missing_reachability: bool = False
+    allow_files_not_built: bool = False
     #: Whether the configuration has the table at all. The review job doesn't pay for anything without it.
     configured: bool = field(default=True, compare=False)
 
     def view(self) -> dict[str, Any]:
-        return {"severities": list(self.severities), "reachable_only": self.reachable_only,
-                "not_reachable_is_proof": self.not_reachable_is_proof,
-                "allow_missing_reachability": self.allow_missing_reachability}
+        return {"severities": list(self.severities), **{name: getattr(self, name) for name in _SWITCHES}}
 
     @property
     def rates(self) -> bool:
@@ -67,7 +67,7 @@ def valid_severities(value: Any) -> bool:
     return isinstance(value, (list, tuple)) and bool(value) and tuple(value) == SEVERITY_LEVELS[:len(value)]
 
 
-_SWITCHES = ("reachable_only", "not_reachable_is_proof", "allow_missing_reachability")
+_SWITCHES = ("reachable_only", "not_reachable_is_proof", "allow_missing_reachability", "allow_files_not_built")
 
 
 def parse_vetting(raw: Any) -> VettingSettings:

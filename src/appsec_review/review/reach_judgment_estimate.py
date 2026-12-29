@@ -129,6 +129,7 @@ def main(arguments: list[str] | None = None) -> int:
             "schemas": SchemaSet(root / SCHEMA_DIRECTORY),
             "sources": FolderSources(options.source_root, options.syntax), "log": lambda line: print(line, file=sys.stderr)}
         summaries = [judge_reachability(options.store, items, options.output, cache=options.cache,
+                                        allow_files_not_built=config.vetting.allow_files_not_built,
                                         guidance=load_reach_judgment_guidance(root), **asking)]
         if options.outside is not None:
             summaries.append(judge_outside_code(options.output, items, options.outside,

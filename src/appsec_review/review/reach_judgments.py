@@ -7,14 +7,16 @@ Its answers go back into the core as judgments (``reachability.Judgments``), the
 steps are asked about, until no item depends on a step without an answer. There is no limit on rounds or questions. Then
 come the places where a caller may be missing (``gap``), if they are fewer than the items that only they keep in. Items that
 are still unknown after that get one question about their function (``item``). Only these go on without a question: an item
-about which the export really knows too little, one that is in no build, one whose weakness does harm without any input
-(``without_input``), and one whose line isn't confirmed as a line of the function in the store (``line_owners``).
+about which the export really knows too little, one whose weakness does harm without any input (``without_input``), one whose
+line isn't confirmed as a line of the function in the store (``line_owners``), and one in no function of a C++ build, about
+which ``reach_outside_code`` asks.
 
 An item neither goes on nor is ruled out (decision ``held``) if tree-sitter has no usable output for its file, so that nothing
-confirms its line: ``file_not_parsed``. Only a proven path lets it go on. Unless ``not_reachable_is_proof`` is set, two more
-kinds are held. One to which nothing leads is ``no_route_found``. One whose functions all lack a named fact
-(``reachability.unknowns``) is ``missing_fact``, its reasons are the facts. No question is asked for a held item, and its type
-of weakness makes no difference. A line that the output contradicts lets it go on.
+confirms its line: ``file_not_parsed``. Only a proven path lets it go on. One in a C or C++ file that no analysed build has is
+``file_not_built``, unless ``allow_files_not_built`` is set. Unless ``not_reachable_is_proof`` is set, two more kinds are held.
+One to which nothing leads is ``no_route_found``. One whose functions all lack a named fact (``reachability.unknowns``) is
+``missing_fact``, its reasons are the facts. No question is asked for a held item, and its type of weakness makes no
+difference. A line that the output contradicts lets it go on.
 
 A yes keeps an item in scope with the basis ``model_judged``. A no counts only when the evidence was shown whole, a second
 request that doesn't mention the first answer says no as well, and both cite lines that were shown. Everything else, also
@@ -36,7 +38,7 @@ from itertools import chain, pairwise
 import json
 import logging
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import tempfile
 import threading
 import time
@@ -56,7 +58,7 @@ from appsec_review.review.lead_first_check import _Check, _Entry, read_items
 from appsec_review.review.lead_first_check_sources import Look, SourceBlock
 from appsec_review.review.lead_triage import (ROLE, UNTRUSTED_NOTICE, TriageGuidance, _TriageCallAccounting,
                                               estimated_tokens, load_triage_guidance, run_queue)
-from appsec_review.review.line_owners import FILE_NOT_PARSED, Function, ParsedFile
+from appsec_review.review.line_owners import C_FAMILY, FILE_NOT_PARSED, Function, ParsedFile
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.reach_missing_facts import GOES_ON, MissingFacts
 from appsec_review.review.without_input import reason_without_input
@@ -74,10 +76,10 @@ TASK = "judge_reachability_step"
 YES, NO, CANNOT_TELL = ANSWERS = ("yes", "no", "cannot_tell")
 HAND_BACK, CALL, GAP, ITEM = "hand_back", "call", "gap", "item"
 ONLY_WHOLE = (GAP, ITEM)                    # only a no helps here, so they aren't asked if a no couldn't count
-NO_ROUTE_FOUND, MISSING_FACT, UNPARSED = "no_route_found", "missing_fact", "file_not_parsed"
-STATES = ("reachable", "model_judged", "unknown", "set_aside_by_model", "not_reachable", NO_ROUTE_FOUND, MISSING_FACT, UNPARSED)
-DECISIONS = {"set_aside_by_model": "set_aside", "not_reachable": "set_aside",
-             **dict.fromkeys((NO_ROUTE_FOUND, MISSING_FACT, UNPARSED), "held")}
+NO_ROUTE_FOUND, MISSING_FACT, UNPARSED, UNBUILT = HELD = ("no_route_found", "missing_fact", "file_not_parsed", "file_not_built")
+STATES = ("reachable", "model_judged", "unknown", "set_aside_by_model", "not_reachable", *HELD)
+DECISIONS = {"set_aside_by_model": "set_aside", "not_reachable": "set_aside", **dict.fromkeys(HELD, "held")}
+FILE_IN_NO_BUILD = frozenset(("source_file_not_compiled", "file_not_in_program"))    # what each build says about such a file
 NO_ROUTE_MEANING = "No route from untrusted input was found in the analysed builds. This doesn't rule one out."
 UNPROVED = "ruled_out_without_proof"         # a fault: the answers that count as noes aren't all known, so the item goes on
 ASKED_REASON_CHARS = 240
@@ -404,7 +406,8 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
                        response_remediation_attempts: int | None = None, cache: Path | str | None = None,
                        progress: Progress | None = None, log: Callable[[str], None] | None = None,
                        estimate_only: bool = False, graphs: VerifiedGraphs | None = None,
-                       not_reachable_is_proof: bool = False, facts: MissingFacts | None = None) -> dict[str, Any]:
+                       not_reachable_is_proof: bool = False, allow_files_not_built: bool = False,
+                       facts: MissingFacts | None = None) -> dict[str, Any]:
     """Decide for each item whether it goes on, is held or is set aside, and write one line per item to ``output``.
 
     ``stores`` and ``items`` are those of ``reachability.query``. An item can also have ``weaknesses``, its CWE names. The
@@ -416,7 +419,8 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
     and stops. It makes no call, so ``infer`` can be ``None``. Give it an ``output`` of its own.
 
     With the same ``graphs``, several calls verify each store and build its graph only once. With the same ``facts``, they
-    look for the missing facts of a store only once.
+    look for the missing facts of a store only once. ``not_reachable_is_proof`` and ``allow_files_not_built`` are those of
+    ``[vetting]``.
     """
     if estimate_only:
         infer, budget = _no_call, None
@@ -446,7 +450,7 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
                 if facts is not None:
                     facts.add(graph.program, found)
             asks = settings.enabled or estimate_only
-            step.place(answer_items(views, items), asks, facts)
+            step.place(answer_items(views, items), asks, facts, allow_files_not_built)
             if estimate_only or asks and "unknown" in step.results:
                 views.clear()
                 step.judge(Meter(progress), estimate_only)
@@ -464,6 +468,13 @@ class _Held(NamedTuple):
 
     state: str
     reasons: tuple[str, ...]
+
+
+def _in_a_file_not_built(item: Mapping[str, Any], answer: Mapping[str, Any]) -> bool:
+    """Whether the item is in a C or C++ file of which no analysed build has any function. Code of another language isn't
+    in these builds anyway, and a build that knows the file but not all of it may lack the function."""
+    return (answer["in_no_build"] and set(answer["reasons"]) <= FILE_IN_NO_BUILD
+            and PurePosixPath(item.get("path") or "").suffix.casefold() in C_FAMILY)
 
 
 class _Step:
@@ -497,11 +508,14 @@ class _Step:
         self.rounds = 0
         self.base = 0                                       # tokens of a request without questions
 
-    def place(self, answers: Iterable[Mapping[str, Any]], asks: bool, facts: MissingFacts | None = None) -> None:
+    def place(self, answers: Iterable[Mapping[str, Any]], asks: bool, facts: MissingFacts | None = None,
+              allow_files_not_built: bool = False) -> None:
         """Take the core's answers, and check what a no may be about: the core's own, and a model's if one is asked.
         ``facts``: those missing in each program, unless the core's answers are proof."""
         self.proof = facts is None
-        for item, answer in zip(self.items, answers, strict=True):
+        for number, (item, answer) in enumerate(zip(self.items, answers, strict=True)):
+            if not allow_files_not_built and _in_a_file_not_built(item, answer):
+                self.held[number] = _Held(UNBUILT, tuple(answer["reasons"]))
             found = [locate(program, item) for program in self.programs]
             self.results.append(answer["result"])
             self.nowhere.append(answer["in_no_build"])
@@ -1072,7 +1086,7 @@ class _Step:
         waiting = [number for number, result in enumerate(self.results)
                    if result == "unknown" and not self._reached(number) and not self.held[number]]
         judgeable = [number for number in waiting if not self._gaps(number)]
-        nowhere = sum(self.nowhere)
+        nowhere = sum(self.nowhere[number] for number in waiting)
         own = sum(bool(self.own[number]) and not self.nowhere[number] and not self._incomplete(number) for number in waiting)
         gaps = len(waiting) - len(judgeable) - nowhere - own
         own += sum(result == "not_reachable" and bool(why) for result, why in zip(self.results, self.own, strict=True))
@@ -1084,7 +1098,7 @@ class _Step:
             "states": {state: states[state] for state in states_of(self.proof)
                        if state not in ("model_judged", "set_aside_by_model")},     # what only an answer gives
             "items_not_reached": sum(not self._reached(number) for number in range(len(self.items))),
-            "items_in_no_build": nowhere, "items_kept_in_by_gaps": gaps, "items_kept_in_by_type_or_line": own,
+            "items_in_no_build": sum(self.nowhere), "items_kept_in_by_gaps": gaps, "items_kept_in_by_type_or_line": own,
             "kept_in_by_reason": self._kept_in(), "steps_only_for_items_with_gaps": len(self.gap_steps),
             "level_1_questions": {kind: sum(question.kind == kind for question in questions) for kind in (HAND_BACK, CALL)},
             "level_1_without_source": len(questions) - len(asked),

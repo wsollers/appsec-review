@@ -34,7 +34,8 @@ from .lead_first_check import (
     OUTAGE_LEADS, UNAVAILABLE, LeadCheckOutageError, ReachabilityMissingError, VettingNotConfiguredError, unreached,
 )
 from .lead_triage import BUSY
-from .reach_outside_evidence import C_FAMILY, NOT_INPUT
+from .line_owners import C_FAMILY
+from .reach_outside_evidence import NOT_INPUT
 from .without_input import is_secret, types_without_input
 
 #: ``judge(stores, items, output)`` decides one line per item in ``output`` and returns the step's summary.
@@ -50,8 +51,8 @@ STORE_MISSING = "program_store_missing"
 NOTHING_PARSED = "no_tree_sitter_output"
 SWITCHED_OFF = "reachability_not_required"
 #: An issue with several places is as reachable as the best of them.
-BEST = ("reachable", "model_judged", "unknown", "file_not_parsed", "missing_fact", "no_route_found", "set_aside_by_model",
-        "not_reachable")
+BEST = ("reachable", "model_judged", "unknown", "file_not_parsed", "file_not_built", "missing_fact", "no_route_found",
+        "set_aside_by_model", "not_reachable")
 #: Seconds to wait before a pass that got no answer at all is tried again.
 PAUSES = (10, 60)
 #: So many questions in a row without an answer are no outage yet: one that no model can answer must not stop the job.
@@ -301,6 +302,8 @@ class IssueGate:
         reason = STORE_MISSING if self.stores.gaps else NOTHING_PARSED if not self._parsed else None
         if reason is None or REACHABILITY_STATES[found.state] == "goes_on":
             return found
+        if reason == NOTHING_PARSED and found.state == "file_not_built":
+            return found                    # the builds say so, whatever tree-sitter knows
         if row.get("outside") and PurePosixPath(asked.get("path", "")).suffix.casefold() not in C_FAMILY:
             return found                    # a missing C++ program says nothing about a workflow or a script
         return replace(found, state="unknown", reasons=(reason,))
@@ -391,12 +394,14 @@ class ReachStep:
     """Both reachability steps with the review's settings: the calls of the program, then what is in no C++ function.
 
     ``open_sources`` runs before the first pass. With ``calls_settle=False`` no model is asked about calls, because a C++
-    program is missing and no answer could set anything aside. ``not_reachable_is_proof`` is that of ``[vetting]``.
+    program is missing and no answer could set anything aside. ``not_reachable_is_proof`` and ``allow_files_not_built``
+    are those of ``[vetting]``.
     """
 
     def __init__(self, *, settings: Any, infer: Callable[..., Any], repository_root: Path, schemas: Any, shared: Any,
                  slots: Any, cache: Path, open_sources: Callable[[], tuple[Any, Callable[[], None]]],
-                 pin: Callable[[Any], Any], calls_settle: bool = True, not_reachable_is_proof: bool = False) -> None:
+                 pin: Callable[[Any], Any], calls_settle: bool = True, not_reachable_is_proof: bool = False,
+                 allow_files_not_built: bool = False) -> None:
         from .reach_judgments import load_reach_judgment_guidance
         from .reach_missing_facts import MissingFacts
         from .reach_outside_code import load_outside_code_guidance
@@ -404,7 +409,7 @@ class ReachStep:
         self._shared, self._open, self._cache = shared, open_sources, cache
         judging, retry = settings.reach_judgments, settings.retry
         self._calls = {"settings": replace(judging, enabled=judging.enabled and calls_settle),
-                       "guidance": load_reach_judgment_guidance(repository_root)}
+                       "guidance": load_reach_judgment_guidance(repository_root), "allow_files_not_built": allow_files_not_built}
         self._outside = {"settings": judging, "guidance": load_outside_code_guidance(repository_root)}
         for step in (self._calls, self._outside):
             pin(step["guidance"])

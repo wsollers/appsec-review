@@ -629,8 +629,9 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
     assert limits == ["reachability can't set any C++ finding aside: the run has no tree-sitter output to check the lines with"]
 
     _parse_output(run_root, monkeypatch)
-    lead, packaged, limits = admitted(main, attempt="attempt-other")
-    assert lead["status"] == "admitted" and packaged and limits == []
+    lead, packaged, limits = admitted(main, attempt="attempt-other")            # no build has the lead's C file
+    assert (lead["status"], lead["residual_coverage"]) == ("not_admitted", "first_check_file_not_built") and not packaged
+    assert limits == []
 
     lead, packaged, limits = admitted(main, unused, attempt="attempt-unused")
     assert (lead["status"], lead["residual_coverage"]) == ("not_admitted", "first_check_no_route_found") and not packaged

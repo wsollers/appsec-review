@@ -334,12 +334,15 @@ stage_stall_seconds = 7200       # a review stage ends when none of its work has
 # allow_missing_reachability = false: when a C++ database of the run has no usable program store, or the run has no
 # tree-sitter output, the review stops after the scoring, before it pays for vetting, and names what is missing. With
 # true, every C++ issue that is severe enough is vetted instead.
+# allow_files_not_built = false: an issue in a C or C++ file, source or header, that no analysed build has is held with that
+# reason, and no model is asked about it. With true, it gets one question and may go on.
 # Without this table the review stops before its first model call: a run that was frozen before it existed would vet everything.
 [vetting]
 severities = ["critical", "high"]
 reachable_only = true
 not_reachable_is_proof = false
 allow_missing_reachability = false
+allow_files_not_built = false
 
 # A request that a Copilot model refuses goes unchanged to these models, one call each, in this
 # order, until one answers. The model that refused is skipped. An empty list switches this off,

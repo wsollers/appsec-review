@@ -873,7 +873,8 @@ per item, in the order of the input. No item is ever left out.
   makes the answer `unknown`. A build that doesn't have the code (`source_file_not_compiled`, `function_without_body`,
   `file_not_in_program`), or has no function at that line (`line_not_in_a_function`), doesn't count if another build has it.
 - **Code that no build has**: the answer is `unknown` with `in_no_build: true`, and `meaning` says that nothing was checked
-  and that this doesn't make the place safe. The metrics count these items as `in_no_build`.
+  and that this doesn't make the place safe. The metrics count these items as `in_no_build`. The review holds those in C and C++
+  files (`file_not_built`, below).
 - **A line outside every function**, such as a macro or a table: the file is in the build, so `in_no_build` isn't set. The
   answer is `unknown` with `line_not_in_a_function`, and `meaning` says that this doesn't make the place safe either.
 - **The line of a type**: the compiler writes constructors, destructors and assignments that carry the line of their class.
@@ -911,7 +912,8 @@ rounds:
    call happen?". It shows the functions' source and where the input comes from. Steps that most items wait for go first.
    An item that an incomplete export keeps in, that no build has, or that is outside every function stays in scope whatever
    the answer, so a step that only such items wait for isn't asked about; `steps_only_for_items_with_gaps` counts these
-   steps. The last two kinds get a question of their own afterwards (see "Issues outside functions"). An item of a type that
+   steps. The last two kinds get a question of their own afterwards (see "Issues outside functions"), except for an item in a
+   C or C++ file that no build has: that one is held (`file_not_built`, below). An item of a type that
    input doesn't decide, or on a line that isn't confirmed, stays in scope in the same way (see "Items that no answer is
    about").
 2. Give the answers to the core as judgments and sweep again. A yes about a function makes its callers the next step.
@@ -944,6 +946,7 @@ asked (`source_unreadable`) and its items stay in scope.
 | `set_aside_by_model` | `set_aside` | confirmed noes closed every way in, or the item's own question got one. Never for an item that an incomplete export keeps in, or that no answer is about. An item that no build has, or that is outside every function, can only get it from its question in "Issues outside functions". |
 | `no_route_found` | `held` | the core's `not_reachable`, for a line that a second parser puts in the same function, while `[vetting] not_reachable_is_proof` is `false` |
 | `missing_fact` | `held` | with the same setting: the core's `unknown` whose every path lacks a named fact; `reasons` has the names |
+| `file_not_built` | `held` | the item's C or C++ file is in no analysed build: every store says `source_file_not_compiled` or `file_not_in_program`. With either value of the setting, but not with `[vetting] allow_files_not_built = true` |
 | `file_not_parsed` | `held` | tree-sitter has no usable output for the item's file (`line_check_file_not_parsed`), and no path to it is proven. With either value of the setting, and also if questions are switched off |
 | `not_reachable` | `set_aside` | the same as `no_route_found`, with `not_reachable_is_proof = true` |
 
@@ -1033,7 +1036,9 @@ leaves an issue there `unknown`. `appsec_review.review.reach_outside_code.judge_
 items and decides these. "Reachable" means here that somebody outside the project can influence it. A row is taken if it is
 `unknown`, no build found a function for it, and its only reasons are `file_not_in_program`, `source_file_not_compiled`,
 `function_without_body`, `line_not_in_a_function` and `item_has_no_location`. In a file that isn't C or C++,
-`callers_not_recorded` is accepted too, because its calls are never recorded. All other rows are copied as they are.
+`callers_not_recorded` is accepted too, because its calls are never recorded. All other rows are copied as they are. So C and
+C++ files that no build has only get a question with `[vetting] allow_files_not_built = true`; otherwise their issues are
+held (`file_not_built`), and their rows are copied, too.
 
 **Without a model:** if the issue's line names a GitHub action, a reusable workflow or a container image by a tag, a branch
 or a short commit hash, the issue is `reachable` with the basis `movable_reference`: the owner can point the name at other

@@ -517,6 +517,7 @@ def test_check_admitted_names_the_leads_that_are_checked_before_their_review(lea
     ("not_scored", [], "first_check_not_scored"),
     ("no_route_found", [], "first_check_no_route_found"),
     ("missing_fact", [], "first_check_missing_fact"),
+    ("file_not_built", [], "first_check_file_not_built"),
     ("file_not_parsed", [], "first_check_file_not_parsed"),
 ])
 def test_the_first_check_decides_about_a_lead_that_only_its_assessed_severity_admits(

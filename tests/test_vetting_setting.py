@@ -62,7 +62,7 @@ def test_reachability_can_be_switched_off_and_on_in_a_continued_run() -> None:
         parse_vetting({"reachable_only": "yes"})
 
 
-@pytest.mark.parametrize("name", ["not_reachable_is_proof", "allow_missing_reachability"])
+@pytest.mark.parametrize("name", ["not_reachable_is_proof", "allow_missing_reachability", "allow_files_not_built"])
 def test_what_lets_more_issues_be_set_aside_or_go_on_is_a_switch_that_is_off(name) -> None:
     config = load_config(ROOT / "appsec-review.toml")
     assert getattr(config.vetting, name) is getattr(parse_vetting(None), name) is False
@@ -122,17 +122,18 @@ def test_a_run_frozen_before_the_table_existed_vetted_everything() -> None:
     frozen = {key: value for key, value in now.items() if key != "vetting"}
     assert {change["path"][1]: (change["before"], change["after"]) for change in operational_changes(frozen, now)} == {
         "severities": (["critical", "high", "medium", "low", "info"], ["critical", "high"]), "reachable_only": (False, True),
-        "not_reachable_is_proof": (True, False), "allow_missing_reachability": (True, False)}
+        "not_reachable_is_proof": (True, False), "allow_missing_reachability": (True, False), "allow_files_not_built": (True, False)}
 
 
 def test_a_run_frozen_before_reachability_was_part_of_the_table_was_not_filtered_by_it() -> None:
     now = json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
     frozen = {**now, "vetting": {"severities": now["vetting"]["severities"]}}
     assert {change["path"][1]: (change["before"], change["after"]) for change in operational_changes(frozen, now)} == {
-        "reachable_only": (False, True), "not_reachable_is_proof": (True, False), "allow_missing_reachability": (True, False)}
+        "reachable_only": (False, True), "not_reachable_is_proof": (True, False), "allow_missing_reachability": (True, False),
+        "allow_files_not_built": (True, False)}
 
 
-@pytest.mark.parametrize("name", ["not_reachable_is_proof", "allow_missing_reachability"])
+@pytest.mark.parametrize("name", ["not_reachable_is_proof", "allow_missing_reachability", "allow_files_not_built"])
 def test_a_review_finished_before_a_switch_existed_is_read_as_it_was_made(name) -> None:
     now = json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
     frozen = {**now, "vetting": {key: value for key, value in now["vetting"].items() if key != name}}

@@ -163,6 +163,7 @@
               "first_check_no_input_path",
               "first_check_no_route_found",
               "first_check_missing_fact",
+              "first_check_file_not_built",
               "first_check_file_not_parsed",
               "outside_review_scope"
             ]

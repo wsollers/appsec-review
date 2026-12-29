@@ -97,7 +97,7 @@ from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.finding_links import AcceptedLinks
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.issue_gate import IssueGate, ReachStep, require_configured
-from appsec_review.review.reach_outside_evidence import C_FAMILY
+from appsec_review.review.line_owners import C_FAMILY
 from appsec_review.review.issue_stream import (
     LANES as ISSUE_LANES, RECORDS_FILE, gate_decisions, merge_records, read_records,
 )
@@ -705,7 +705,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             schemas=SchemaSet(repo(unit) / SCHEMA_DIRECTORY), shared=SharedArtifacts.for_job(unit.job), slots=slots,
             cache=Path(unit.job.attempt_root) / "issue-gate" / "sweeps", open_sources=_open_function_sources(unit, scope),
             pin=lambda guidance: pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text}),
-            calls_settle=not stores.gaps, not_reachable_is_proof=vetting.not_reachable_is_proof)
+            calls_settle=not stores.gaps, not_reachable_is_proof=vetting.not_reachable_is_proof,
+            allow_files_not_built=vetting.allow_files_not_built)
         parsed = bool(scope.select(lambda shard: shard.get("producer", {}).get("job") == SYNTAX_JOB))
         return IssueGate(unit.job.attempt_root, vetting=vetting, stores=stores, judge=step, parsed=parsed,
                          record=unit.job.events.write, close=step.close)

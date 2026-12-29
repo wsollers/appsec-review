@@ -5,9 +5,9 @@ reaches ``[vetting] severities`` and code that handles untrusted input can reach
 rule and :func:`filtered_issues` is the only source of work for the stages after it. An issue that doesn't go
 on is set aside: it keeps its score and place in the reports, and nothing says that it is false or safe. A lead of a
 tool that has no valid score after all tries is held, because nobody knows whether it is worth its price. The
-reachability step only holds an issue whose file tree-sitter has no usable output for and, while ``[vetting]
-not_reachable_is_proof`` is off, one to which it found no route or for which it lacks a named fact: that issue doesn't
-go on either, and nothing says that input can't get there.
+reachability step only holds an issue whose file tree-sitter has no usable output for, one in a C or C++ file that no
+analysed build has and, while ``[vetting] not_reachable_is_proof`` is off, one to which it found no route or for which it
+lacks a named fact: that issue doesn't go on either, and nothing says that input can't get there.
 ``docs/architecture/filtered-issue-stream.md`` describes the whole path.
 """
 
@@ -53,7 +53,7 @@ LEAD_SCOPE = "lead-triage"
 REACHABILITY_STATES: Mapping[str, str] = {
     "reachable": "goes_on", "model_judged": "goes_on", "unknown": "goes_on",
     "not_reachable": "set_aside", "set_aside_by_model": "set_aside",
-    "no_route_found": "held", "missing_fact": "held", "file_not_parsed": "held"}
+    "no_route_found": "held", "missing_fact": "held", "file_not_built": "held", "file_not_parsed": "held"}
 REACHABILITY_DECISION_SCHEMA = "appsec-review/reachability-decision/1"
 REACHABILITY_ANSWER_SCHEMA = "appsec-review/reachability-answer/1"
 #: What :attr:`FilteredIssue.gate` says.
@@ -71,6 +71,7 @@ class Outcome(StrEnum):
     NO_INPUT_PATH = "set_aside_by_model"
     NO_ROUTE_FOUND = "no_route_found"
     MISSING_FACT = "missing_fact"
+    FILE_NOT_BUILT = "file_not_built"
     FILE_NOT_PARSED = "file_not_parsed"
 
 
@@ -82,19 +83,22 @@ LABELS: Mapping[Outcome, str] = {
     Outcome.NO_INPUT_PATH: "no input path found (model-judged)",
     Outcome.NO_ROUTE_FOUND: "no route found, not ruled out",
     Outcome.MISSING_FACT: "no route found, not ruled out (missing fact)",
+    Outcome.FILE_NOT_BUILT: "route not checked, the file is in no analysed build",
     Outcome.FILE_NOT_PARSED: "route not checked, tree-sitter has no usable output for the file",
 }
 #: What the reachability step only holds. It says nothing against the issue. ``NOT_SCORED`` is held before that step.
-HELD = (Outcome.NO_ROUTE_FOUND, Outcome.MISSING_FACT, Outcome.FILE_NOT_PARSED)
+HELD = (Outcome.NO_ROUTE_FOUND, Outcome.MISSING_FACT, Outcome.FILE_NOT_BUILT, Outcome.FILE_NOT_PARSED)
 #: How far an issue got before it was set aside.
 PROGRESS = {Outcome.BELOW_SEVERITY: 0, Outcome.NOT_SCORED: 1, Outcome.NOT_REACHABLE: 2, Outcome.NO_INPUT_PATH: 3,
-            Outcome.NO_ROUTE_FOUND: 4, Outcome.MISSING_FACT: 5, Outcome.FILE_NOT_PARSED: 6, Outcome.PASSED: 7}
+            Outcome.NO_ROUTE_FOUND: 4, Outcome.MISSING_FACT: 5, Outcome.FILE_NOT_BUILT: 6, Outcome.FILE_NOT_PARSED: 7,
+            Outcome.PASSED: 8}
 
 
 def without_use(vetting: VettingSettings) -> frozenset[str]:
     """The outcomes that can't come up with this setting."""
     return frozenset((*((Outcome.NO_ROUTE_FOUND, Outcome.MISSING_FACT) if vetting.not_reachable_is_proof else
-                        (Outcome.NOT_REACHABLE,)), *(() if vetting.rates else (Outcome.NOT_SCORED,))))
+                        (Outcome.NOT_REACHABLE,)), *(() if vetting.rates else (Outcome.NOT_SCORED,)),
+                      *((Outcome.FILE_NOT_BUILT,) if vetting.allow_files_not_built else ())))
 
 
 # ------------------------------------------------------------------------------------------------
@@ -589,10 +593,14 @@ def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings
 
 def _limits(attempt_root: Path, total: _Counts) -> list[str]:
     limits = _limits_file(attempt_root)
-    unparsed = total.outcomes[Outcome.FILE_NOT_PARSED]
-    return [*(json.loads(limits.read_bytes()) if limits.is_file() else ()), *([
-        f"{unparsed} {'issue is' if unparsed == 1 else 'issues are'} held because tree-sitter has no usable output for "
-        f"{'its file' if unparsed == 1 else 'their files'}"] if unparsed else ())]
+    found = json.loads(limits.read_bytes()) if limits.is_file() else []
+    for outcome, one, more in (
+            (Outcome.FILE_NOT_BUILT, "its file is in no analysed build", "their files are in no analysed build"),
+            (Outcome.FILE_NOT_PARSED, "tree-sitter has no usable output for its file",
+             "tree-sitter has no usable output for their files")):
+        if count := total.outcomes[outcome]:
+            found.append(f"{count} issue is held because {one}" if count == 1 else f"{count} issues are held because {more}")
+    return found
 
 
 def _written_rows(rows: Path) -> Iterator[tuple[IssueRecord, bytes]]:
@@ -688,7 +696,7 @@ def frozen_vetting(run_root: Path) -> VettingSettings:
     revision = json.loads(claim.read_bytes()).get("resolved_config_sha256") if claim and claim.is_file() else None
     document = run_configuration(Path(run_root), revision) or {}
     return parse_vetting({"severities": SEVERITY_LEVELS, "reachable_only": False, "not_reachable_is_proof": True,
-                          "allow_missing_reachability": True, **document.get("vetting", {})})
+                          "allow_missing_reachability": True, "allow_files_not_built": True, **document.get("vetting", {})})
 
 
 def artifact_files(source: Any, artifact: Artifact) -> dict[str, Path]:

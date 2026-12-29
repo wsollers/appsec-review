@@ -22,8 +22,8 @@ from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore,
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from tests.issue_stream_support import (
-    FILE_NOT_PARSED, HIGH_AND_ABOVE, KEPT, MISSING_FACT, MODEL_JUDGED, NO_PATH_BY_MODEL, NO_ROUTE_FOUND, NOT_REACHABLE, REACHABLE, UNKNOWN,
-    USUALLY_CRITICAL, AcceptedReview, claim_id, gate_record, lead_id, lead_record, rows,
+    FILE_NOT_BUILT, FILE_NOT_PARSED, HIGH_AND_ABOVE, KEPT, MISSING_FACT, MODEL_JUDGED, NO_PATH_BY_MODEL, NO_ROUTE_FOUND, NOT_REACHABLE,
+    REACHABLE, UNKNOWN, USUALLY_CRITICAL, AcceptedReview, claim_id, gate_record, lead_id, lead_record, rows,
 )
 
 LOW, MEDIUM_TO_HIGH, UNRATED = Rating("low", "medium"), Rating("medium", "high"), Rating("serious", None)
@@ -103,7 +103,7 @@ def _decision(state: str, *builds: dict, **changes) -> dict:
         state, "unknown")
     return {"schema": "appsec-review/reachability-decision/1", "item": "a", "state": state,
             "decision": {"not_reachable": "set_aside", "set_aside_by_model": "set_aside", "no_route_found": "held",
-                         "missing_fact": "held", "file_not_parsed": "held"}.get(state, "goes_on"),
+                         "missing_fact": "held", "file_not_built": "held", "file_not_parsed": "held"}.get(state, "goes_on"),
             "basis": None, "reasons": [], "judgments": [], "open": [],
             "answer": _core_answer(result, *(builds or [_core_build("server", result)])), **changes}
 
@@ -116,6 +116,7 @@ def _decision(state: str, *builds: dict, **changes) -> dict:
     ("not_reachable", "not_reachable", ()),
     ("no_route_found", "no_route_found", ()),
     ("missing_fact", "missing_fact", ()),
+    ("file_not_built", "file_not_built", ()),
     ("file_not_parsed", "file_not_parsed", ()),
 ])
 def test_every_state_of_a_decision_row(state, outcome, marks) -> None:
@@ -196,23 +197,24 @@ def test_every_total_adds_up_and_names_its_reasons(tmp_path) -> None:
         gate_record("e", lane="hunt", rating=UNRATED, reachability=UNKNOWN),
         gate_record("f", lane="club", rating=LOW), gate_record("g", lane="club", reachability=MODEL_JUDGED),
         gate_record("h", reachability=NO_ROUTE_FOUND), gate_record("i", lane="club", reachability=MISSING_FACT),
-        gate_record("j", lane="club", reachability=FILE_NOT_PARSED), lead_record("k", rating=UNRATED))
-    assert [row["issue_id"] for row in found] == sorted((*(claim_id(name) for name in "abcdefghij"), lead_id("k")))
+        gate_record("j", lane="club", reachability=FILE_NOT_PARSED), lead_record("k", rating=UNRATED),
+        gate_record("l", lane="hunt", reachability=FILE_NOT_BUILT))
+    assert [row["issue_id"] for row in found] == sorted((*(claim_id(name) for name in "abcdefghijl"), lead_id("k")))
     for counts in (*summary["lanes"].values(), summary["sast"], summary["total"]):
         assert counts["in"] == sum(counts[outcome.value] for outcome in Outcome)
         steps = counts["steps"]
         assert steps["severity"]["passed"] == steps["reachability"]["in"]
         assert steps["reachability"]["in"] == sum(steps["reachability"][state] for state in REACHABILITY_STATES)
     total = summary["total"]
-    assert (total["in"], total["passed"], total["below_severity"], total["not_scored"]) == (11, 3, 2, 1)
+    assert (total["in"], total["passed"], total["below_severity"], total["not_scored"]) == (12, 3, 2, 1)
     reached = total["steps"]["reachability"]
-    assert [reached[state] for state in REACHABILITY_STATES] == [1] * 8
+    assert [reached[state] for state in REACHABILITY_STATES] == [1] * 9
     assert reached["basis"] == {"call_path": 1, "model_judged": 2}
     assert reached["unknown_because"] == {"unresolved_calls": 1}
     assert total["marks"] == {
         SEVERITY_NOT_RATED: 1, KEPT_FOR_TYPE: 0, REACHABLE_BY_MODEL: 1, REACHABILITY_UNKNOWN: 1}
     assert total["steps"]["severity"]["usually_critical"] == {}
-    assert summary["sast"]["in"] == 7
+    assert summary["sast"]["in"] == 8
 
 
 def test_held_issues_are_counted_by_reason_severity_and_step(tmp_path) -> None:
@@ -227,7 +229,7 @@ def test_held_issues_are_counted_by_reason_severity_and_step(tmp_path) -> None:
 
     def held(name: str) -> dict:
         held = _counts(summary, name)["steps"]["reachability"]["held"]
-        assert not any(held.pop("file_not_parsed").values())
+        assert not any(held.pop("file_not_parsed").values()) and not any(held.pop("file_not_built").values())
         return {reason: {level: count for level, count in levels.items() if count} for reason, levels in held.items()}
 
     without_a_route = {"critical": 1, "high": 1, "not_rated": 1}
@@ -258,15 +260,20 @@ def test_a_review_names_only_the_outcomes_that_its_setting_allows(tmp_path, proo
 
 
 @pytest.mark.parametrize("proof", [False, True])
-def test_the_limits_of_a_review_say_how_many_issues_wait_for_a_parsed_file(tmp_path, proof) -> None:
+@pytest.mark.parametrize(("state", "one", "several"), [
+    (FILE_NOT_PARSED, "1 issue is held because tree-sitter has no usable output for its file",
+     "2 issues are held because tree-sitter has no usable output for their files"),
+    (FILE_NOT_BUILT, "1 issue is held because its file is in no analysed build",
+     "2 issues are held because their files are in no analysed build"),
+], ids=["not-parsed", "not-built"])
+def test_the_limits_of_a_review_say_how_many_issues_wait_for_a_file(tmp_path, proof, state, one, several) -> None:
     vetting = VettingSettings(not_reachable_is_proof=proof)
-    for name, lane, reached in (("a", "lead", FILE_NOT_PARSED), ("a", "hunt", FILE_NOT_PARSED), ("b", "club", FILE_NOT_PARSED),
-                                ("c", "hunt", REACHABLE)):
+    for name, lane, reached in (("a", "lead", state), ("a", "hunt", state), ("c", "hunt", REACHABLE), ("b", "club", state)):
         IssueGateWriter(tmp_path, lane).add(gate_record(name, lane=lane, reachability=reached, vetting=vetting))
-    summary = merge_records(tmp_path, tmp_path / "out", vetting=vetting)
-    assert summary["reachability_limits"] == ["2 issues are held because tree-sitter has no usable output for their files"]
-    assert (summary["total"]["passed"], summary["total"]["file_not_parsed"]) == (1, 2)
-    held = summary["total"]["steps"]["reachability"]["held"]["file_not_parsed"]
+        summary = merge_records(tmp_path, tmp_path / "out" / f"{name}-{lane}", vetting=vetting)
+        assert summary["reachability_limits"] == [several if name == "b" else one]
+    assert (summary["total"]["passed"], summary["total"][state.state]) == (1, 2)
+    held = summary["total"]["steps"]["reachability"]["held"][state.state]
     assert (held["high"], sum(held.values())) == (2, 2)
 
 
@@ -514,7 +521,7 @@ def test_an_older_review_stays_readable_with_its_own_setting(tmp_path) -> None:
     root = review.publish()
     assert frozen_vetting(root) == parse_vetting(
         {"severities": ["critical", "high", "medium", "low", "info"], "reachable_only": False, "not_reachable_is_proof": True,
-         "allow_missing_reachability": True})
+         "allow_missing_reachability": True, "allow_files_not_built": True})
     assert [(issue.gate, issue.source) for issue in filtered_issues(root)] == [
         ("not_in_this_run", "sast"), ("not_in_this_run", "sast"), ("not_in_this_run", "club")]
     assert {issue.issue_id for issue in filtered_issues(root, vetting=HIGH_AND_ABOVE)} == {

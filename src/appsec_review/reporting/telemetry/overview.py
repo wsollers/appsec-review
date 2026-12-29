@@ -586,6 +586,9 @@ _GATE_ROWS = (
     ("– held: no route found, not ruled out (missing fact)", ("steps", "reachability", "missing_fact")),
     ("– – missing fact, critical", ("steps", "reachability", "held", "missing_fact", "critical")),
     ("– – missing fact, high", ("steps", "reachability", "held", "missing_fact", "high")),
+    ("– held: route not checked, file in no build", ("steps", "reachability", "file_not_built")),
+    ("– – file in no build, critical", ("steps", "reachability", "held", "file_not_built", "critical")),
+    ("– – file in no build, high", ("steps", "reachability", "held", "file_not_built", "high")),
     ("– held: route not checked, file not parsed", ("steps", "reachability", "file_not_parsed")),
     ("– – file not parsed, critical", ("steps", "reachability", "held", "file_not_parsed", "critical")),
     ("– – file not parsed, high", ("steps", "reachability", "held", "file_not_parsed", "high")),
@@ -596,7 +599,7 @@ _GATE_ROWS = (
 #: Reachability states that the setting of a run may rule out. Its numbers don't name those.
 _GATE_BY_SETTING = {"not_reachable", "no_route_found", "missing_fact"}
 #: Outcomes that few runs have.
-_GATE_IF_ANY = {"not_scored", "not_scored_by_reported", "file_not_parsed"}
+_GATE_IF_ANY = {"not_scored", "not_scored_by_reported", "file_not_built", "file_not_parsed"}
 CLUB_TITLE = "Independent Review Club"
 _CLUB_LIFECYCLE_ORDER = (
     "unstarted",

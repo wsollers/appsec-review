@@ -53,6 +53,8 @@ MEASURES = (
     (f"{Outcome.NO_ROUTE_FOUND}_severe", "– no route found, critical or high"),
     (Outcome.MISSING_FACT.value, "Held: no route found, not ruled out (missing fact)"),
     (f"{Outcome.MISSING_FACT}_severe", "– missing fact, critical or high"),
+    (Outcome.FILE_NOT_BUILT.value, "Held: route not checked, file in no build"),
+    (f"{Outcome.FILE_NOT_BUILT}_severe", "– file in no build, critical or high"),
     (Outcome.FILE_NOT_PARSED.value, "Held: route not checked, file not parsed"),
     (f"{Outcome.FILE_NOT_PARSED}_severe", "– file not parsed, critical or high"),
     (Outcome.PASSED.value, "Went on to vetting"),
@@ -67,6 +69,7 @@ MEASURES = (
     ("goes_on", "Handed to the later stages"),
 )
 ONLY_IF_ANY = (FROM_CVSS, USUALLY_CRITICAL, Outcome.NOT_SCORED.value, f"{Outcome.NOT_SCORED}_severe",
+               Outcome.FILE_NOT_BUILT.value, f"{Outcome.FILE_NOT_BUILT}_severe",
                Outcome.FILE_NOT_PARSED.value, f"{Outcome.FILE_NOT_PARSED}_severe", KEPT_FOR_TYPE, "not_vetted_yet", NO_RECORD)
 #: The lists: what is in each one, and why.
 GROUPS: Mapping[str, tuple[str, str]] = {
@@ -88,6 +91,10 @@ GROUPS: Mapping[str, tuple[str, str]] = {
         "Held: no route found, not ruled out (missing fact)",
         "The analysis found no complete route to them, because the program data lacks a fact that every route needs. Each "
         "issue names what is missing. Input may still get there."),
+    Outcome.FILE_NOT_BUILT.value: (
+        "Held: route not checked, file in no build",
+        "They are in C or C++ files that no analysed build has, so nothing shows whether a program contains their code. Input "
+        "may still get there in another build."),
     Outcome.FILE_NOT_PARSED.value: (
         "Held: route not checked, file not parsed",
         "tree-sitter has no usable output for their files, so nothing confirms which function their lines belong to. Input "
@@ -245,6 +252,7 @@ def _notes(summary: Mapping[str, Any] | None, chains: int, records: str | None) 
         return ["This review vetted every issue: it ran without the filter for severity and reachability."]
     held = _held(summary["total"])
     exceptions = " or ".join(text for outcome, text in (
+        (Outcome.FILE_NOT_BUILT, "its C or C++ file is in no analysed build"),
         (Outcome.FILE_NOT_PARSED, "tree-sitter has no usable output for its file"),
         (Outcome.MISSING_FACT, "the program data lacks a named fact about it")) if outcome.value in held)
     lines = [f"This review vets issues of severity {' or '.join(summary['severities'])} that untrusted input can reach. "
