@@ -867,17 +867,32 @@ class IndexEvidenceView:
         if "gaps" in payload or not isinstance(payload.get("control_gaps"), list):
             return payload
         normalized_gaps: list[dict[str, Any]] = []
+        payload["unconfirmed_gap_count"] = 0
         for raw_item in payload["control_gaps"]:
             if not isinstance(raw_item, Mapping):
                 continue
+            # The model states every failure it takes over as verified; one with not_shown rests on two models'
+            # agreement. A gap without the list of its functions counts as one failure.
+            places = [item for item in raw_item.get("failures") or () if isinstance(item, Mapping)]
+            confirmed = [item for item in places or (raw_item,) if item.get("untrusted_input") != "not_shown"]
+            payload["unconfirmed_gap_count"] += len(places or (raw_item,)) - len(confirmed)
+            if not confirmed:
+                continue
             entry = dict(raw_item)
+            if places:
+                unconfirmed_paths = {item.get("path") for item in places if item not in confirmed}
+                entry["path"] = next((item["path"] for item in confirmed if item.get("path")), None) or next(
+                    (span["path"] for span in entry.get("subject_spans") or () if isinstance(span, Mapping)
+                     and span.get("path") and span["path"] not in unconfirmed_paths), None)
+                entry["mechanisms"] = list(dict.fromkeys(
+                    text for item in confirmed for text in item.get("mechanisms") or ()))
             asvs_id = str(entry.get("asvs_id") or "").strip()
             control_identity = str(entry.get("control_identity") or "").strip()
             if not entry.get("control_id"):
                 entry["control_id"] = control_identity or asvs_id
             if entry.get("component_id") == "unknown":
                 entry["component_id"] = None
-            if not entry.get("path"):
+            if not entry.get("path") and not places:
                 for span_item in entry.get("subject_spans") or ():
                     if isinstance(span_item, Mapping):
                         span_path = span_item.get("path")

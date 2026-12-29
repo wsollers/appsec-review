@@ -9,7 +9,7 @@ import pytest
 
 from appsec_review.indexing.products import control_evidence_candidate
 from appsec_review.jobs.job_owasp_control_assessment.job import coverage_disposition
-from appsec_review.owasp_workbench import assessment
+from appsec_review.owasp_workbench import assessment, control_groups, evidence
 from appsec_review.owasp_workbench.evidence import component_evidence
 from appsec_review.owasp_workbench.repeats import ask_once, record_repeats
 from appsec_review.review.scope import Component
@@ -315,6 +315,36 @@ def test_the_job_asks_shared_source_once_and_publishes_the_count(tmp_path):
     assert first["lead_eligible"] and second["lead_eligible"]
     assert not any(package["component"]["component_id"] == "component:0004"
                    for call in transport.calls for package in call.task_input["packages"])
+
+
+def coverage_of(fixture, changes=None):
+    outputs = execute(fixture, ScriptedAssessment(), changes=changes)
+    return json.loads((fixture.run_root / outputs["publication.publish_handoff"]["artifact"]["path"]).read_text(
+        encoding="utf-8"))["coverage"]
+
+
+@pytest.mark.parametrize(("changes", "bundled", "reason"), [
+    ({}, False, "repeated_questions"), ({"max_batches": 2}, False, "questions_in_batches_not_run"),
+    ({"control_groups": {"high_effort": "sample", "sample_share": 0.5}}, False, "questions_left_out_by_control_group"),
+    ({}, True, "questions_not_asked_by_reason"),
+])
+def test_every_question_is_asked_or_counted_under_its_reason(tmp_path, monkeypatch, changes, bundled, reason):
+    if bundled:
+        monkeypatch.setattr(evidence, "_library_files", lambda *_: {"store/store.cpp": {"name": "Store", "version": "2"}})
+    coverage = coverage_of(one_store_in_two_components(tmp_path), changes)
+    not_asked = sum(sum(counts.values()) for counts in coverage["questions_not_asked_by_reason"].values())
+    assert coverage[reason] and coverage["questions_asked"]
+    assert coverage["questions"] == (
+        coverage["questions_asked"] + coverage["questions_in_batches_not_run"] + coverage["repeated_questions"]
+        + coverage["questions_left_out_by_control_group"] + not_asked)
+
+
+def test_a_chosen_question_that_another_component_shares_is_not_part_of_the_drawn_share(tmp_path, monkeypatch):
+    monkeypatch.setattr(control_groups, "logs_secret", lambda *_: True)
+    coverage = coverage_of(one_store_in_two_components(tmp_path),
+                           {"control_groups": {"high_effort": "sample", "sample_share": 0.0}})
+    assert coverage["repeated_questions"] == 1
+    assert len(coverage["questions_asked_beyond_sample"]) == coverage["questions"]
 
 
 def test_a_repeat_whose_question_was_left_out_by_the_cap_is_not_assessed(tmp_path):

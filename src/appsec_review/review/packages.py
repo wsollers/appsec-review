@@ -693,6 +693,7 @@ def compact_coverage_gaps(gaps: Sequence[ScopeGap], subject: str, tier: int = 0)
 
 MAX_CONTROL_ASSESSMENT_TIER = 4
 MAX_COMPACTED_CONTROL_BYTES = 4096
+MAX_COMPACTED_FAILURES = 8
 OVERSIZED_CONTROL_ASSESSMENT_BYTES = 16_384
 _SCHEMA_ARTIFACT_KEYS = (
     "identity", "name", "path", "workspace_path", "sha256", "build_unit_id", "provenance", "provenance_omitted",
@@ -746,6 +747,15 @@ def _compact_citation_item(item: Any, *, drop_excerpt: bool) -> Any:
     return copied
 
 
+def _around_failures(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The row without its failed answers: each is told on its own, next to the function it is about."""
+    failed = {str(item["obligation_id"]) for item in row["failures"]}
+    return {**row, "message": f"{row['failure_count']} failed answer(s) of this control are told one by one, with their function",
+            "obligations": [item for item in row["obligations"]
+                            if str(item["obligation"]["obligation_id"]) not in failed],
+            "observations": [item for item in row["observations"] if str(item.get("obligation_id")) not in failed]}
+
+
 def compact_control_assessment(assessment: Mapping[str, Any], tier: int) -> dict[str, Any]:
     """Deterministically compact an oversized OWASP ``control_assessment`` to fit byte budgets.
 
@@ -756,6 +766,8 @@ def compact_control_assessment(assessment: Mapping[str, Any], tier: int) -> dict
     """
     if tier <= 0:
         return dict(assessment)
+    if assessment.get("failures"):
+        assessment = {**assessment, "failures": list(assessment["failures"])[:MAX_COMPACTED_FAILURES]}
 
     if tier >= MAX_CONTROL_ASSESSMENT_TIER:
         up = assessment.get("accepted_upstream_manifest") or {}
@@ -794,12 +806,16 @@ def compact_control_assessment(assessment: Mapping[str, Any], tier: int) -> dict
             "workbench_reference": dict(wb),
         }
         for key in (
-            "control_identity", "component_id", "applicability", "production_eligible", "verified_gap",
-            "execution_completion", "coverage_completeness", "unresolved_evidence", "evidence_truncated",
+            "control_identity", "component_id", "applicability", "production_eligible", "verified_gap", "untrusted_input",
+            "failure", "failures", "failure_count", "failures_without_lead", "failures_beyond_fact_bound", "execution_completion", "coverage_completeness", "unresolved_evidence", "evidence_truncated",
             "rule_cwe", "interpretation", "dispute",
         ):
             if key in assessment:
                 minimal[key] = assessment[key]
+        if "failures" in minimal:
+            minimal["failures"] = minimal["failures"][:MAX_COMPACTED_FAILURES // 2]
+        if "failure" in minimal:
+            minimal["failure"] = {key: value for key, value in minimal["failure"].items() if key != "answers"}
         if "message" in assessment and assessment["message"] is not None:
             minimal["message"] = _clip_control_text(assessment["message"], 240)
         if len(canonical_json(minimal)) > MAX_COMPACTED_CONTROL_BYTES:
@@ -3234,7 +3250,9 @@ class _Assembler:
             result = load_control_assessment(scope.run_root, scope.target_snapshot, result, cache=control_cache)
             if not control_evidence_candidate(result):
                 continue
-            cid = str(result.get("component_id"))
+            if result.get("failures") and not result.get("failures_beyond_fact_bound"):
+                result = _around_failures(result)
+            owners = (result.get("failure") or {}).get("components") or [str(result.get("component_id"))]
             resolved = {item["source_identity"] for item in result["evidence"] if item["resolved"]}
             sources: dict[str, str] = {}
             for item in result["obligations"]:
@@ -3249,7 +3267,7 @@ class _Assembler:
                             if source:
                                 sources[source.identity] = source.path
             for source_id, path in sorted(sources.items()):
-                for owner in scope.review_components(cid, path):
+                for owner in sorted({owner for cid in owners for owner in scope.review_components(cid, path)}):
                     self.control_context[(owner, source_id)].append(context_entry(
                         row["identity"], "control_context", shard_sha, control_assessment=result))
         for shard in scope.producer("security_tagging").shards:
