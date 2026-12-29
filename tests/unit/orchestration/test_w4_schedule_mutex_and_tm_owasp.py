@@ -771,7 +771,7 @@ def test_wave1_threat_model_generation_ingests_verified_owasp_control_gaps(tmp_p
     contradicted = [a for a in model["assumptions"] if a["state"] == "contradicted_by_evidence"]
     statements = " | ".join(a["statement"] + " " + a["rationale"] for a in contradicted)
     assert len(contradicted) == 2
-    assert "1 OWASP control gap(s) are not in this model" in json.dumps(result)
+    assert "1 OWASP control failure(s) are not in this model" in json.dumps(result)
     assert "V8.2.1" in statements
     assert "V6.2.1" in statements
 

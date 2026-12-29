@@ -1267,6 +1267,8 @@ def failing_obligations(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
 
 REACH_SHOWN, REACH_NOT_SHOWN = "shown", "not_shown"
+AGREED_ONLY = ("not confirmed: two models agree on this failure, but no accepted fact shows that outside input reaches "
+               "the failing code")
 
 
 def untrusted_input_reach(record: Mapping[str, Any]) -> str | None:
@@ -1340,6 +1342,20 @@ def _failing_mechanisms(record: Mapping[str, Any]) -> list[str]:
     return sorted({text.strip()[:MAX_MECHANISM_CHARS] for texts in stated.values() for text in texts})
 
 
+def _gap_failures(record: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Every failing function of a gap with its own reachability: one shown input says nothing about the others."""
+    from .failures import obligation_id, place_of, reach_of
+
+    found = []
+    for answer in failing_obligations(record):
+        if not (place := place_of(answer)):
+            continue
+        reach = reach_of(record.get("control_identity"), answer)
+        found.append({"obligation_id": obligation_id(answer), **place, **({"untrusted_input": reach} if reach else {}),
+                      "mechanisms": _failing_mechanisms({**record, "obligations": [answer]})})
+    return found
+
+
 def extract_verified_control_gaps(
     run_id: str,
     assessment_mode: str,
@@ -1389,6 +1405,7 @@ def extract_verified_control_gaps(
             "cwe_ids": sorted(cwe_ids),
             "mechanisms": _failing_mechanisms(row),
             "subject_spans": spans,
+            **({"failures": failures} if (failures := _gap_failures(row)) else {}),
         })
     confirmed = sum(gap.get("untrusted_input") != REACH_NOT_SHOWN for gap in gaps)
     return {

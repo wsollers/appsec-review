@@ -70,7 +70,7 @@ from .batching import (
 from .call_context import exact_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
-from .engine import REACH_NOT_SHOWN, untrusted_input_reach
+from .engine import AGREED_ONLY, REACH_NOT_SHOWN, untrusted_input_reach
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .first_pass import mark_set_aside, run_first_pass
 from .gap_counts import asked_places, with_condensed_gaps
@@ -121,8 +121,6 @@ ROUND_LIMIT = "round_limit"
 REFUSED = "refused"
 INCOMPLETE = "incomplete"  # A row with answers in which some questions were refused.
 REFUSED_ANSWER = "refused: no configured model would answer this question, so nothing is known about it"
-AGREED_ONLY = ("not confirmed: two models agree on this failure, but no accepted fact shows that outside input reaches "
-               "the failing code")
 LAST_ROUND = ("This is the last round. Return action final with one answer for every obligation in scope; no more "
               "source can be read. Judge from the source you have, and use cannot_verify only where that source does "
               "not decide the question.")

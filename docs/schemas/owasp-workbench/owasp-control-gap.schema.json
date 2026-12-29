@@ -84,6 +84,24 @@
             "type": "array",
             "items": { "type": "string" }
           },
+          "failures": {
+            "type": "array",
+            "description": "The failing functions of this gap, each with its own reachability. Absent in older gap lists and when no failed answer names a function.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["obligation_id", "path", "start_line", "end_line", "function", "mechanisms"],
+              "properties": {
+                "obligation_id": { "type": "string", "minLength": 1 },
+                "path": { "type": "string", "minLength": 1 },
+                "start_line": { "type": "integer", "minimum": 1 },
+                "end_line": { "type": "integer", "minimum": 1 },
+                "function": { "type": "string" },
+                "untrusted_input": { "enum": ["shown", "not_shown"] },
+                "mechanisms": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          },
           "subject_spans": {
             "type": "array",
             "minItems": 1,

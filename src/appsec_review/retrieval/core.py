@@ -4815,7 +4815,7 @@ class RetrievalCore:
                 and all(isinstance(item, Mapping) and item.get("resolved") is True
                         and item.get("source_identity") for item in evidence)
             )
-            if not is_verified:
+            if not is_verified or res.get("failure"):  # A row lists its failing functions; they are no further gaps.
                 return False
             if component_id is not None and res.get("component_id") != component_id:
                 return False

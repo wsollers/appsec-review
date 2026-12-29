@@ -871,11 +871,18 @@ class IndexEvidenceView:
         for raw_item in payload["control_gaps"]:
             if not isinstance(raw_item, Mapping):
                 continue
-            # The model states every gap it takes over as verified, and this one rests on two models' agreement.
-            if raw_item.get("untrusted_input") == "not_shown":
-                payload["unconfirmed_gap_count"] += 1
+            # The model states every failure it takes over as verified; one with not_shown rests on two models'
+            # agreement. A gap without the list of its functions counts as one failure.
+            places = [item for item in raw_item.get("failures") or () if isinstance(item, Mapping)]
+            confirmed = [item for item in places or (raw_item,) if item.get("untrusted_input") != "not_shown"]
+            payload["unconfirmed_gap_count"] += len(places or (raw_item,)) - len(confirmed)
+            if not confirmed:
                 continue
             entry = dict(raw_item)
+            if places:
+                entry["path"] = confirmed[0]["path"]
+                entry["mechanisms"] = list(dict.fromkeys(
+                    text for item in confirmed for text in item.get("mechanisms") or ()))
             asvs_id = str(entry.get("asvs_id") or "").strip()
             control_identity = str(entry.get("control_identity") or "").strip()
             if not entry.get("control_id"):
