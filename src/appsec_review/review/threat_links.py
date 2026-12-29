@@ -27,6 +27,9 @@ _UNPLACED_REASONS: Mapping[str, str] = {
     "ambiguous": "the files of this package are in more than one trust boundary; candidates lists them",
     "partial": "only a part of what this package covers is in the trust boundary; candidates lists it",
 }
+_FROM_THE_FLOWS = "from the operation's data flow; "
+_CANDIDATES_BY_FILE = "the candidates are from the file map"
+_CHECK_NOTE = "a place to look, not evidence that the check is right or wrong"
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +79,8 @@ def boundary_files(payloads: Iterable[Mapping[str, Any]]) -> tuple[dict[str, dic
 
 
 def place_files(located: Sequence[str | None], files_of: Mapping[str, Mapping[str, bool]],
-                cut: Sequence[CutBoundary] = ()) -> tuple[str | None, dict[str, Any]]:
+                cut: Sequence[CutBoundary] = (), *,
+                limit: int | None = MAX_BOUNDARIES_PER_PACKAGE) -> tuple[str | None, dict[str, Any]]:
     """The boundary of a package if all its files are in one and in no other, and every candidate otherwise.
 
     ``located`` has one path, or ``None``, for each thing the package is about. ``cut`` holds the boundaries that may
@@ -103,7 +107,16 @@ def place_files(located: Sequence[str | None], files_of: Mapping[str, Mapping[st
     return (ordered[0] if state == "unique" else None), {
         "state": state, "package_files": len(paths), "total": len(ordered),
         "candidates": [{"boundary_id": item, "files": files[item], "evidence_files": cited[item]}
-                       for item in ordered[:MAX_BOUNDARIES_PER_PACKAGE]]}
+                       for item in ordered[:limit]]}
+
+
+def reduced_record(record: Mapping[str, Any]) -> dict[str, Any]:
+    """A placement record without its candidates, for a package that has no room for them."""
+    reason = record["reason"]
+    if reason is not None:
+        reason = (reason.replace("; candidates lists", "; omitted_rows.jsonl lists")
+                  .replace(_CANDIDATES_BY_FILE, "the candidates in omitted_rows.jsonl are from the file map"))
+    return {"state": record["state"], "total": record["total"], "basis": record["basis"], "reason": reason}
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,9 +128,13 @@ class Fact:
 
 @dataclass(frozen=True, slots=True)
 class Placement:
-    """Where a package sits: its boundary if there is one, what its scope says about it, and what goes with it."""
+    """Where a package sits: its boundary if there is one, what its scope says about it, and what goes with it.
+
+    ``listing`` is ``record`` with every candidate.
+    """
     boundary_id: str | None
     record: Mapping[str, Any]
+    listing: Mapping[str, Any]
     facts: tuple[Fact, ...] = ()
     cut: tuple[CutBoundary, ...] = ()
 
@@ -163,19 +180,25 @@ class ThreatLinks:
         if self.available:
             cut = tuple(item for item in self.cut if any(
                 item.may_hold(path, self._owners(scope, path), self.files) for path in sorted(set(filter(None, located)))))
-            found, record = place_files(located, self.files, cut)
-            reason = ("the package names no source file" if not any(located) else _UNPLACED_REASONS.get(record["state"]) or (
+            found, listing = place_files(located, self.files, cut, limit=None)
+            reason = ("the package names no source file" if not any(located) else _UNPLACED_REASONS.get(listing["state"]) or (
                 "the file list of a trust boundary that may hold these files was cut; coverage_gaps names it"))
         else:
-            found, record = place_files((), {})
-            record["package_files"] = len(set(filter(None, located)))
+            found, listing = place_files((), {})
+            listing["package_files"] = len(set(filter(None, located)))
             reason = "the run has no accepted trust boundary facts"
         boundary = flow_boundary or found
+        if boundary == found and found is not None:
+            reason = None
+        elif flow_boundary:                          # the state is the file map's, which gives another answer or none
+            reason = _FROM_THE_FLOWS + (_CANDIDATES_BY_FILE if listing["candidates"] else reason)
+        listing = {**listing, "basis": (DATA_FLOW if flow_boundary else MEMBER_FILES) if boundary else None,
+                   "reason": reason}
+        record = {**listing, "candidates": listing["candidates"][:MAX_BOUNDARIES_PER_PACKAGE]}
         named = dict.fromkeys([*([boundary] if boundary else []),
                                *(item["boundary_id"] for item in record["candidates"])])
         return Placement(
-            boundary, {**record, "basis": (DATA_FLOW if flow_boundary else MEMBER_FILES) if boundary else None,
-                       "reason": None if boundary else reason},
+            boundary, record, listing,
             tuple(self.boundaries[item] for item in named if item in self.boundaries), cut)
 
     @staticmethod
@@ -195,7 +218,8 @@ class ThreatLinks:
         # Retrieval takes every "path" out of a fact's result; the file of a check is its subject.
         return {"path": payload["subject_path"], "line": result.get("start_line"), "end_line": result.get("end_line"),
                 MODEL_CHECK_ROLE: {
-                    "authority": result.get("authority"), **{key: items[:MAX_SHOWN] for key, items in listed.items()},
+                    "authority": result.get("authority"), "note": _CHECK_NOTE,
+                    **{key: items[:MAX_SHOWN] for key, items in listed.items()},
                     **({"omitted": omitted} if (omitted := {
                         key: len(items) - MAX_SHOWN for key, items in listed.items() if len(items) > MAX_SHOWN}) else {})}}
 
@@ -210,4 +234,5 @@ class ThreatLinks:
 
 
 __all__ = ["BOUNDARY_ROLE", "CutBoundary", "DATA_FLOW", "Fact", "MAX_BOUNDARIES_PER_PACKAGE", "MEMBER_FILES",
-           "MODEL_CHECK_ROLE", "Placement", "QUERY_SET", "ThreatLinks", "UNASSIGNED", "boundary_files", "place_files"]
+           "MODEL_CHECK_ROLE", "Placement", "QUERY_SET", "ThreatLinks", "UNASSIGNED", "boundary_files", "place_files",
+           "reduced_record"]

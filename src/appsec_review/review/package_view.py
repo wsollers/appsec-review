@@ -1,4 +1,4 @@
-"""The model-facing view of a review package (``package-view/9``, review-protocol-v2.md section 4).
+"""The model-facing view of a review package (``package-view/10``, review-protocol-v2.md section 4).
 
 The stored package is hash-pinned and keeps every identity and every gap. A review cell is shown a *view* of
 it, built at cell time and never stored as an identity: labelled sections (``L`` lead, ``S`` source, ``K`` sink,
@@ -20,9 +20,10 @@ application assigns in a fixed order, so one package always yields the same labe
   hash-referenced ``gaps.jsonl`` (counted under ``files``); only gaps whose scope is the package, its function,
   build unit, file or sink are shown inline as ``X`` labels, what the package itself cut first and equal texts as
   one row with their number. Every stored gap is accounted: inline plus file.
-* The view has a byte budget. Rows are dropped from the least valuable section first, counted in ``omitted`` and
-  named by a ``truncated`` ``X`` label. Every dropped row goes to ``omitted_rows.jsonl`` with its identity, as do
-  the campaign functions and entry points a hunt partition has no room for; ``expand`` pages through the file.
+* The view has a byte budget. Rows are dropped from the least valuable section first, a hunt's leads last, counted in
+  ``omitted`` and named by a ``truncated`` ``X`` label. Every dropped row goes to ``omitted_rows.jsonl`` with its
+  identity, as do the campaign functions, entry points and candidate trust boundaries a hunt partition has no room
+  for; ``expand`` pages through the file.
 * A hunt package references its unit's context once (``unit_context``, schema v7, T-5000) instead of embedding it.
   The view shows that reference (schema, hash, size and counts) under ``unit_context`` and writes the entries to
   the hash-referenced ``unit_context.jsonl`` (counted under ``files``, reachable with ``expand``) rather than
@@ -73,11 +74,11 @@ from appsec_review.review.slicing.spans import function_extents, macro_extent
 from appsec_review.review.source_windows import (
     EVALUATOR_ROOTS, TARGET_GUIDANCE_RE, SourceWindow, merge_ranges, shown_bytes, shown_line, windows_of,
 )
-from appsec_review.review.threat_links import BOUNDARY_ROLE, MODEL_CHECK_ROLE, ThreatLinks
+from appsec_review.review.threat_links import BOUNDARY_ROLE, MODEL_CHECK_ROLE, ThreatLinks, reduced_record
 from appsec_review.review.tool_paths import GAP_PREFIX as TOOL_PATH_GAP_PREFIX, MAX_PATHS, MAX_STEPS, reduce_tool_path
 
 VIEW_SCHEMA = "appsec-review/review-package-view/1"
-VIEW_RULE = "appsec-review/package-view/9"
+VIEW_RULE = "appsec-review/package-view/10"
 GAP_VIEW_RULE = "appsec-review/package-gap-view/1"
 PROTOCOL = "review-protocol/2"
 MAX_INLINE_GAPS = 12
@@ -2376,7 +2377,9 @@ def build_view(
     if nb.get("build") is None and package.get("kind") == "finding_lead":
         pass                                      # a missing build summary is already a stored build_provenance gap
     omitted: dict[str, int] = {}
-    omitted_rows = [*paged, *neighborhood_rows_left_out(package), *campaign_rows_left_out(package)]
+    omitted_rows = [*paged, *neighborhood_rows_left_out(package), *campaign_rows_left_out(package),
+                    *({"section": "trust_boundaries", **row} for row in package.get("trust_boundary_listing", ()))]
+    trust_boundaries = dict(scope["trust_boundaries"]) if "trust_boundaries" in scope else None
     campaign = campaign_view(package.get("campaign_area"))
 
     texts: dict[str, str] = {}
@@ -2536,7 +2539,7 @@ def build_view(
             "scope": {"component_id": scope.get("component_id"), "build_unit_id": scope.get("build_unit_id"),
                       "partition_key": partition_key,
                       **({"trust_boundary_id": scope.get("trust_boundary_id"),
-                          "trust_boundaries": dict(scope["trust_boundaries"])} if "trust_boundaries" in scope else {})},
+                          "trust_boundaries": dict(trust_boundaries)} if trust_boundaries is not None else {})},
             "partition": package.get("partition"), "rank": package.get("rank"),
             "leads": view_leads, "source": view_source, "neighborhood": neighborhood, "build": build,
             "corroboration": corroboration, "tags": tags, "other_context": other_rows,
@@ -2576,6 +2579,7 @@ def build_view(
 
         A row counts with at least what it takes in the view, so that none is taken out that could have stayed.
         """
+        nonlocal trust_boundaries
         taken: list[dict[str, Any]] = []
         while excess > 0:
             section = next((name for name in TRIM_ORDER
@@ -2585,6 +2589,13 @@ def build_view(
                 section, item = f"campaign_{routed}", campaign[routed].pop()
                 identity = package["campaign_area"][routed][len(campaign[routed])].get("identity")
                 item = {**({"ref": identity} if identity else {}), **item}
+            elif section is None and trust_boundaries is not None and trust_boundaries.get("candidates"):
+                candidates = trust_boundaries["candidates"]
+                trust_boundaries = reduced_record(trust_boundaries)
+                taken.extend({"section": "trust_boundaries", **item} for item in reversed(candidates))
+                omitted["trust_boundaries"] = len(candidates)
+                excess -= len(json.dumps(candidates, ensure_ascii=False).encode("utf-8"))
+                continue
             elif section is None and package.get("kind") == "hunt" and leads:
                 section, item = "leads", leads.pop()
             elif section is None:

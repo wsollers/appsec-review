@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import cache
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -167,20 +169,109 @@ def test_a_cut_file_list_leaves_the_boundary_open(tmp_path: Path) -> None:
 def test_a_boundary_from_the_flows_of_an_operation_is_kept() -> None:
     links = ThreatLinks(available=True, files={"a.c": {"tb-file": True}})
     placed = links.place(SimpleNamespace(), ["a.c"], flow_boundary="tb-flow")
-    assert (placed.boundary_id, placed.record["basis"], placed.record["reason"]) == ("tb-flow", "data_flow", None)
+    assert (placed.boundary_id, placed.record["basis"], placed.record["state"]) == ("tb-flow", "data_flow", "unique")
+    assert placed.record["reason"] == "from the operation's data flow; the candidates are from the file map"
     assert [item["boundary_id"] for item in placed.record["candidates"]] == ["tb-file"]
+    elsewhere = links.place(SimpleNamespace(), ["b.c"], flow_boundary="tb-flow").record
+    assert (elsewhere["state"], elsewhere["reason"]) == (
+        "none", "from the operation's data flow; no accepted trust boundary lists a file of this package")
+    assert links.place(SimpleNamespace(), ["a.c"], flow_boundary="tb-file").record["reason"] is None
 
 
-def test_the_view_of_a_hunt_shows_a_check(linked) -> None:
+# Room in a full hunt package -----------------------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def crowded(tmp_path_factory):
+    """Twelve boundaries that hold the native files, each with a cut file list, and thirty leads in one of the files."""
+    names = [f"tb-{number:02}" for number in range(12)]
+    fixture, scope, manifest = run_with(tmp_path_factory.mktemp("crowded"), [
+        *(boundary(name, PARSE, total=9) for name in names), check(PARSE, 2, 4)])
+    collection = collect_leads(scope)
+    template = next(lead for lead in collection.leads if lead.observation_id == fixture.ids["sast_critical"])
+    extra = [replace(template, observation_id="asr:tool_observation:" + hashlib.sha256(f"more-{number}".encode()).hexdigest(),
+                     reported_severity="medium", duplicate_of=None, flow_ids=(), related=(), coverage_gaps=(), advisory=None,
+                     control_assessment=None, start_line=2 + number % 3, message=f"more {number}") for number in range(30)]
+    collection = replace(collection, leads=tuple(sorted((*collection.leads, *extra), key=lambda lead: lead.observation_id)))
+
+    @cache
+    def hunt(limit: int, links: bool = True, scope=scope):
+        found = [item for item in assemble_packages(scope if links else accept_manifest(fixture.run_root),
+                                                    settings=replace(SETTINGS, max_package_bytes=limit),
+                                                    collection=collection).packages
+                 if item.kind == "hunt" and extra[0].observation_id in {
+                     lead["observation_id"] for lead in item.unit_context.document.get("scanner_leads", ())}]
+        package, = found
+        return package
+
+    return SimpleNamespace(names=names, hunt=hunt, core=RetrievalCore(
+        fixture.runs_dir, fixture.run_id, manifest_path=manifest))
+
+
+def link_gaps(document: dict) -> list[dict]:
+    return [gap for gap in document["coverage_gaps"] if gap["producer"] == "threat_boundaries" and gap["state"] == "truncated"]
+
+
+def test_no_lead_leaves_a_hunt_while_boundary_candidates_are_listed(crowded) -> None:
+    whole = crowded.hunt(64 * 1024)
+    assert len(whole.document()["scope"]["trust_boundaries"]["candidates"]) == 8
+    assert len(link_gaps(whole.document())) == 12
+    size, reduced, shortened = len(whole.body), 0, 0
+    for limit in range(size - 400, size - 6000, -1000):
+        package = crowded.hunt(limit)
+        document = package.document()
+        links = document["scope"]["trust_boundaries"]
+        if document["truncation"]["omitted_leads"]:
+            shortened += 1
+            assert "candidates" not in links and len(link_gaps(document)) == 1
+        if "candidates" not in links:
+            reduced += 1
+            assert links == {"state": "ambiguous", "total": 12, "basis": None, "reason": (
+                "the files of this package are in more than one trust boundary; omitted_rows.jsonl lists them")}
+            merged, = link_gaps(document)
+            assert "file lists of 12 trust boundaries" in merged["reason"]
+            listed = package.unit_context.document["scope"]["trust_boundaries"]["candidates"]
+            assert [item["boundary_id"] for item in listed] == crowded.names
+            assert {gap["scope"] for gap in package.unit_context.document["coverage_gaps"]} >= set(crowded.names)
+    assert reduced > shortened > 0
+    first_cut = next(limit for limit in range(size - 2000, 0, -500)
+                     if crowded.hunt(limit).document()["truncation"]["omitted_leads"])
+    without = crowded.hunt(first_cut, links=False).document()["truncation"]["omitted_leads"]
+    assert crowded.hunt(first_cut).document()["truncation"]["omitted_leads"] - without <= 2
+
+
+def test_the_view_drops_candidates_before_leads_and_lists_every_one(crowded) -> None:
+    package = crowded.hunt(64 * 1024).resolved()
+    full = build_view(package, crowded.core, ViewLimits(48 * 1024, 160, 6))
+    assert [row["boundary_id"] for row in full.files["omitted_rows.jsonl"] if row["section"] == "trust_boundaries"
+            ] == crowded.names[8:]
+    size = len(json.dumps(full.document, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+    dropped = 0
+    for limit in range(size - 100, size // 2, -1500):
+        view = build_view(package, crowded.core, ViewLimits(limit, 160, 6))
+        if view.document["omitted"].get("leads"):
+            assert "candidates" not in view.document["scope"]["trust_boundaries"]
+        if view.document["omitted"].get("trust_boundaries"):
+            dropped += 1
+            assert view.document["omitted"]["trust_boundaries"] == 8
+            assert {row["boundary_id"] for row in view.files["omitted_rows.jsonl"]
+                    if row["section"] == "trust_boundaries"} == set(crowded.names)
+    assert dropped
+
+
+def test_the_view_of_a_hunt_shows_a_check_and_says_that_it_is_a_place_to_look(linked) -> None:
     core = RetrievalCore(linked.fixture.runs_dir, linked.fixture.run_id, manifest_path=linked.manifest)
     rows = [row for package in native_hunts(linked)
             for row in build_view(package, core, ViewLimits(48 * 1024, 160, 6)).files["unit_context.jsonl"]
             if row["role"] == "model_check"]
+    assert rows
     assert {(row["path"], row["line"], row["end_line"]) for row in rows} == {(PARSE, 2, 4)}
+    assert {row["model_check"]["note"] for row in rows} == {
+        "a place to look, not evidence that the check is right or wrong"}
 
 
 def test_publication_accepts_the_packages(linked, tmp_path: Path) -> None:
-    assert linked.assembly.manifest["assembly_rule"] == ASSEMBLY_RULE == "appsec-review/assemble-review-packages/19"
+    assert linked.assembly.manifest["assembly_rule"] == ASSEMBLY_RULE == "appsec-review/assemble-review-packages/20"
     publish_packages(linked.assembly, tmp_path / "packages")
 
 
