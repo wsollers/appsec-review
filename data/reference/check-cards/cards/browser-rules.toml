@@ -1,0 +1,52 @@
+schema = "appsec-review/check-card/1"
+id = "browser-rules"
+version = 1
+title = "Requests from foreign pages"
+intent = "A foreign page cannot act or read in the name of a signed-in user."
+cwes = ["CWE-352", "CWE-942", "CWE-1385"]
+capecs = ["CAPEC-62", "CAPEC-111", "CAPEC-462", "CAPEC-467"]
+languages = ["any"]
+applies_to = [
+  "interaction:http_request_handle", "tag:func:net:cors", "tag:func:net:websocket", "tag:func:session:csrf-token",
+]
+
+[[items]]
+id = "foreign-page"
+owner = "inference"
+question = "Can a foreign page make the browser send a request that changes something?"
+problem = "A cookie alone is enough."
+ruled_out = "A token, a checked origin or a header that foreign pages cannot send is required for every change."
+facts = ["function", "callers"]
+controls = ["V3.5.1"]
+cwes = ["CWE-352"]
+
+[[items]]
+id = "change-by-get"
+owner = "inference"
+question = "Can a request that is meant only for reading, such as GET, change something?"
+problem = "A link or an image on a foreign page is enough to cause the change."
+ruled_out = "Changes need another method, or the browser's statement of where the request comes from is checked."
+facts = ["function", "callers"]
+controls = ["V3.5.3"]
+cwes = ["CWE-352"]
+
+[[items]]
+id = "allowed-origins"
+owner = "inference"
+question = "Are the foreign origins that may read answers or send messages limited to a fixed list?"
+problem = "Any origin, or whichever one the request names, may read an answer or open a channel that is not meant for everyone."
+ruled_out = "A fixed list is compared exactly, or only public content is open to all."
+facts = ["function", "configuration"]
+controls = ["V3.4.2", "V4.4.2"]
+cwes = ["CWE-942", "CWE-1385"]
+
+[[items]]
+id = "without-preflight"
+owner = "inference"
+question = "Can a page of another site call this function with a request that the browser sends without asking first?"
+problem = "The function relies on the browser's preliminary request and also accepts a simple form or text request."
+ruled_out = "The origin, the content type or an own header is checked before the function runs."
+attacker = "Send the same body as an ordinary form from another site."
+facts = ["function", "callers", "configuration"]
+controls = ["V3.5.2"]
+cwes = ["CWE-352", "CWE-346", "CWE-942"]

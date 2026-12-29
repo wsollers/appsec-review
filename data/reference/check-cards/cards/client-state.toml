@@ -1,0 +1,75 @@
+schema = "appsec-review/check-card/1"
+id = "client-state"
+version = 1
+title = "Trusting what the client says"
+intent = "The client may be changed by its user. What it reports is a wish, not a fact."
+cwes = ["CWE-472", "CWE-602", "CWE-807", "CWE-915"]
+capecs = ["CAPEC-22", "CAPEC-31", "CAPEC-146", "CAPEC-162", "CAPEC-202", "CAPEC-207", "CAPEC-208"]
+languages = ["any"]
+applies_to = [
+  "recognizer:c_remote_request/1", "interaction:rpc_handle", "interaction:http_request_handle",
+  "tag:surface:entry:rpc", "recognizer:python_http_operation/1",
+]
+
+[[items]]
+id = "decided-by-server"
+owner = "inference"
+question = "Is each result that matters decided by the server, not taken from the client?"
+problem = "A result, amount, position, price, time or state reported by the client is stored or acted on as given."
+ruled_out = "The server computes it, or checks it against its own state and refuses what does not fit."
+attacker = "Change the client so that it reports a better result."
+facts = ["function", "callers", "value_source"]
+controls = ["V8.3.1", "V2.2.2"]
+cwes = ["CWE-602"]
+
+[[items]]
+id = "plausible-change"
+owner = "inference"
+question = "Is a reported change compared with what is possible from the last known state?"
+problem = "Any new value is accepted, however far from the old one or however soon."
+ruled_out = "Limits for size and speed of the change are applied on the server."
+facts = ["function", "callees", "value_source"]
+controls = ["V2.2.1"]
+cwes = ["CWE-602", "CWE-807"]
+[items.partial]
+"V2.3.2" = "Whether these are the limits that the documentation names."
+
+[[items]]
+id = "hidden-values"
+owner = "inference"
+question = "Are values that the client was given and sends back checked again?"
+problem = "A hidden field, saved state or handle is trusted because the server once wrote it."
+ruled_out = "It is protected by a checked tag, or only a key to state on the server is sent."
+facts = ["function", "value_source"]
+controls = ["V8.3.1"]
+cwes = ["CWE-472", "CWE-807"]
+
+[[items]]
+id = "client-only-check"
+owner = "inference"
+question = "Is every check that the client makes also made on the server?"
+problem = "A limit or permission is enforced only in the client's code or display."
+ruled_out = "The same rule is seen on the server path."
+facts = ["function", "callers"]
+controls = ["V2.2.2"]
+cwes = ["CWE-602"]
+
+[[items]]
+id = "extra-fields"
+owner = "inference"
+question = "Are fields that the caller should not set ignored or refused?"
+problem = "All fields of the message are copied into the stored object."
+ruled_out = "Only named fields are copied."
+facts = ["function", "types"]
+controls = ["V15.3.3"]
+cwes = ["CWE-915"]
+
+[[items]]
+id = "claimed-context"
+owner = "inference"
+question = "Are statements about context, such as forwarded address, client version or verification level, taken from the client?"
+problem = "A decision depends on such a statement without a trusted source."
+ruled_out = "A trusted component sets it and removes what the client sent."
+facts = ["function", "value_source", "configuration"]
+controls = ["V4.1.3", "V15.3.4"]
+cwes = ["CWE-807"]

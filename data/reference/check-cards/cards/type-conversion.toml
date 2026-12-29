@@ -1,0 +1,57 @@
+schema = "appsec-review/check-card/1"
+id = "type-conversion"
+version = 1
+title = "Type of an object"
+intent = "An object must be used as the type it really has, and values must be compared as what they are."
+cwes = ["CWE-697", "CWE-704", "CWE-843"]
+languages = ["any"]
+applies_to = [
+  "sink:integer_conversion", "interaction:deserialize", "tag:func:data:deserialize-native",
+  "interaction:network_receive", "tag:func:exec:ffi",
+]
+
+[notes]
+javascript = "Loose equality and mixed string and number values change what a comparison means."
+typescript = "A type assertion checks nothing at run time."
+python = "Mixed types compare without an error in equality tests."
+java = "Look for unchecked casts and generic types filled from outside."
+
+[[items]]
+id = "type-before-cast"
+owner = "inference"
+question = "Is the real type or kind established before data or a pointer is treated as that type?"
+problem = "A kind field from outside, or an assumption, selects the cast and nothing confirms it."
+ruled_out = "The kind is checked against the object itself, or the cast is one that fails when the type is wrong."
+attacker = "Send one kind of message with the content of another."
+facts = ["function", "types", "value_source"]
+controls = ["V1.5.2"]
+cwes = ["CWE-843", "CWE-704"]
+
+[[items]]
+id = "layout"
+owner = "inference"
+question = "Do size, alignment and byte order of the data fit the structure laid over it?"
+problem = "Raw bytes are read as a structure without a size check, or alignment or byte order differ between sender and receiver."
+ruled_out = "Fields are read one by one, or size and layout are checked first."
+facts = ["function", "types", "sizes"]
+controls = ["V1.4.1"]
+cwes = ["CWE-704"]
+
+[[items]]
+id = "active-member"
+owner = "inference"
+question = "Is only the valid member of a union or variant read?"
+problem = "Another member than the one last written can be read."
+ruled_out = "The kind marker is written together with the member and checked before reading."
+facts = ["function", "types"]
+cwes = ["CWE-843"]
+
+[[items]]
+id = "comparison"
+owner = "inference"
+question = "Do both sides of a comparison that decides something have the same type and form?"
+problem = "A conversion makes different values equal, or equal values different."
+ruled_out = "Both sides are converted explicitly to one type, or a strict comparison is used."
+facts = ["function", "types"]
+controls = ["V15.3.5"]
+cwes = ["CWE-697"]

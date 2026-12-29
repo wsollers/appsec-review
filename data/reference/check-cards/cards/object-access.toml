@@ -1,0 +1,100 @@
+schema = "appsec-review/check-card/1"
+id = "object-access"
+version = 1
+title = "Permission for this action on this object"
+intent = "Every action must be allowed for this caller, on this object, and be decided where the caller cannot influence it."
+cwes = ["CWE-441", "CWE-639", "CWE-694", "CWE-862", "CWE-863", "CWE-1220"]
+capecs = ["CAPEC-1", "CAPEC-122", "CAPEC-180"]
+languages = ["any"]
+applies_to = [
+  "recognizer:c_remote_request/1", "recognizer:python_http_operation/1", "interaction:http_request_handle",
+  "interaction:rpc_handle", "tag:func:authz:rbac", "tag:func:authz:abac", "tag:func:authz:object-ownership",
+  "tag:func:authz:policy-engine", "tag:func:authz:tenant-scope", "tag:surface:boundary:tenant",
+]
+
+[always_ask]
+area = "authorisation"
+reason = "A missing permission check is a complete bypass, and one place is enough."
+
+[[items]]
+id = "action-allowed"
+owner = "inference"
+question = "Is it checked that this caller may perform this action, before it has an effect?"
+problem = "The action runs for any connected caller, or the check comes after the effect."
+ruled_out = "A check of role or permission lies on every path before the effect."
+facts = ["function", "callers", "callees"]
+controls = ["V8.2.1"]
+cwes = ["CWE-862"]
+
+[[items]]
+id = "object-owned"
+owner = "inference"
+question = "Is the object that an id from the caller names checked to belong to, or be open to, this caller?"
+problem = "The id selects any object of that kind."
+ruled_out = "Ownership is compared, or the lookup is limited to the caller's own objects."
+attacker = "Use the id of an object that belongs to someone else."
+facts = ["function", "callees", "value_source"]
+controls = ["V8.2.2", "V8.4.1"]
+cwes = ["CWE-639", "CWE-862"]
+
+[[items]]
+id = "same-object"
+owner = "inference"
+question = "Is the object that is checked the same one that is then used?"
+problem = "One id is checked and another used, or the object is looked up again after the check."
+ruled_out = "One lookup serves the check and the use."
+facts = ["function", "callees", "value_source"]
+controls = ["V8.2.2"]
+cwes = ["CWE-863", "CWE-639"]
+
+[[items]]
+id = "fields"
+owner = "inference"
+question = "Are reading and changing single protected fields checked, not only the object?"
+problem = "The caller may set or read fields such as role, price, owner or state through the general operation."
+ruled_out = "A fixed list limits the fields for this caller."
+facts = ["function", "types"]
+controls = ["V8.2.3"]
+cwes = ["CWE-1220", "CWE-863"]
+
+[[items]]
+id = "on-behalf"
+owner = "inference"
+question = "When a service acts for a caller, does it use the caller's permissions, not its own?"
+problem = "The service's wider rights are used without a check of the caller."
+ruled_out = "The caller's identity travels with the request and is checked by the one who acts."
+facts = ["function", "callers", "callees"]
+controls = ["V8.3.3"]
+cwes = ["CWE-441"]
+
+[[items]]
+id = "current-rights"
+owner = "inference"
+question = "Do changed or withdrawn rights take effect at once?"
+problem = "A cached role or an old session keeps the right."
+ruled_out = "The right is read when it is needed, or the cache is cleared on change."
+facts = ["function", "callees", "configuration"]
+controls = ["V8.3.2"]
+cwes = ["CWE-863"]
+
+[[items]]
+id = "unique-id"
+owner = "inference"
+question = "Can two users, tenants or objects share the key that decides access?"
+problem = "The key is reused, not unique across tenants or issuers, or compared inexactly."
+ruled_out = "The key is unique for its whole scope and never given out again."
+facts = ["function", "types", "value_source"]
+controls = ["V8.4.1"]
+cwes = ["CWE-694"]
+
+[[items]]
+id = "refusal-recorded"
+owner = "inference"
+question = "Is a refused action recorded with who, what and when?"
+problem = "The refusal leaves no record."
+ruled_out = "A record is written on the refusing path."
+facts = ["function", "callees"]
+controls = ["V16.3.2"]
+cwes = ["CWE-778"]
+[items.level3]
+"V16.3.2" = "Whether every decision is recorded, also the granted ones, and every access to sensitive data, without the data itself."

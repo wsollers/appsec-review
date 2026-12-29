@@ -534,6 +534,10 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5315 | [Decide the CodeQL threat model for programs without remote input](#t-5315-decide-the-codeql-threat-model-for-programs-without-remote-input) | codeql | done (2026-12-28, fix/csharp-source-scan) |
 | T-5316 | [Count the source files in excluded directories](#t-5316-count-the-source-files-in-excluded-directories) | evidence | open |
 | T-5317 | [Analyze Java without a build when no build is usable](#t-5317-analyze-java-without-a-build-when-no-build-is-usable) | codeql | open |
+| T-5318 | [Use the check cards in the running reviews](#t-5318-use-the-check-cards-in-the-running-reviews) | review | open |
+| T-5319 | [Find the places for replay, workflow state and client-supplied state](#t-5319-find-the-places-for-replay-workflow-state-and-client-supplied-state) | review | open |
+| T-5320 | [Write check cards for build pipelines, containers and cloud files](#t-5320-write-check-cards-for-build-pipelines-containers-and-cloud-files) | review | open |
+| T-5321 | [Find the places for signal handlers, page protection and mail](#t-5321-find-the-places-for-signal-handlers-page-protection-and-mail) | review | open |
 
 ## Active entries
 
@@ -7066,6 +7070,42 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Prove source-only Java extraction offline in the `java` build image, then add an explicit fallback like `csharp_source_fallback`. Kotlin has the same language family but no source-only extraction, so its files stay a gap.
 - **Done when:** a Java fixture without a build gives planted findings from a source-only scope without network, and Kotlin files are still named as not assessed.
 - **Refs:** `src/appsec_review/jobs/job_codeql_analysis/planning.py`, `src/appsec_review/codeql/source_only_runner.py`, `docs/operations/codeql-analysis.md`
+
+### T-5318 — Use the check cards in the running reviews
+
+- **State:** open
+- **Area:** review
+- **Why:** The check cards are a library that no job uses, so a review cannot yet show the minimum it looked at.
+- **Scope:** Ask the checklist after the free reading in the OWASP control assessment, the inference review and the Review Club, at the places named in `docs/architecture/check-cards.md`. Reuse procedure results, answer the tool items from the hardening checks, and publish the coverage record next to the report. Move the selection settings to the central TOML configuration and the answer rules to registered runtime guidance. Make the extra OWASP turn a setting and record its tokens, so that runs with and without it can be compared; the library already splits the questions to the output limit. Meet the three requirements named there: refused and set-aside questions stay so, a failed checklist changes no accepted answer or sealed observation, and a sealed receipt proves the first reading. Pass only citations that the resolver accepted to `mapping.reuse`, the built files from the artifacts, and the shown source and the tool rows from sealed receipts. Never send a checklist to a role in `reviewers_without_cards`, and give the inside-out reader its crosswalk rows only after its first sealed observation.
+- **Done when:** a review publishes a coverage record in which every item of every applicable place has one outcome, the report lists only confirmed findings and does not wait for an unfinished checklist, and tests prove that the first reading is sealed before the checklist is sent and that a refused checklist leaves the accepted answer as it was.
+- **Refs:** `docs/architecture/check-cards.md`, `src/appsec_review/check_cards/`
+
+### T-5319 — Find the places for replay, workflow state and client-supplied state
+
+- **State:** open
+- **Area:** review
+- **Why:** No recogniser marks these places by themselves. The cards `order-and-replay` and `client-state` apply only where a remote request or an HTTP handler is recognised, so their count of places is too low.
+- **Scope:** Add facts for a stored state that a message changes, and for a check of a counter, nonce or time. Name them in `applies_to` of the two cards.
+- **Done when:** fixtures with a state change behind an unrecognised message handler get both cards, and the coverage record states how the places were found.
+- **Refs:** T-5318, `data/reference/check-cards/cards/order-and-replay.toml`, `data/reference/check-cards/cards/client-state.toml`
+
+### T-5320 — Write check cards for build pipelines, containers and cloud files
+
+- **State:** open
+- **Area:** review
+- **Why:** The taxonomy has `infra:` tags, but no card applies to them. The crosswalk has few weaknesses for these files.
+- **Scope:** Add cards for pipeline definitions, container files and deployment files from public benchmarks, in own words. Give an item to a tool where a scanner already decides it.
+- **Done when:** every `infra:` tag has a card or a stated reason, and the coverage record no longer lists these places as places without a card.
+- **Refs:** T-5318, `data/reference/check-cards/`, `data/reference/taxonomy/vocabulary.json`
+
+### T-5321 — Find the places for signal handlers, page protection and mail
+
+- **State:** open
+- **Area:** review
+- **Why:** No fact marks a function registered as a signal handler, a call that changes page protection, or a call that sends mail. Their check items are asked only where another fact of the card holds, so most such places are never asked about.
+- **Scope:** Add facts for the registration of a signal handler, for calls that make memory executable on Windows and Linux, and for sending mail. Name them in `applies_to` of the cards that hold the items.
+- **Done when:** fixtures with each of the three get their item without another fact at the place, and the design document no longer lists them as kinds of place without a fact.
+- **Refs:** T-5318, T-5319, `data/reference/check-cards/cards/`, `docs/architecture/check-cards.md`
 
 ## Legacy backlog
 

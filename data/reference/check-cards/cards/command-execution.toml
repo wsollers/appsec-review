@@ -1,0 +1,73 @@
+schema = "appsec-review/check-card/1"
+id = "command-execution"
+version = 1
+title = "Starting other programs"
+intent = "Only the intended program is started, with the intended arguments and rights."
+cwes = ["CWE-77", "CWE-78", "CWE-88"]
+capecs = ["CAPEC-6", "CAPEC-15", "CAPEC-43", "CAPEC-88", "CAPEC-108"]
+languages = ["any"]
+applies_to = [
+  "recognizer:c_command_sink/1", "interaction:process_spawn", "tag:func:exec:process-spawn", "tag:func:exec:shell",
+  "sink:command_execution",
+]
+
+[always_ask]
+area = "command execution"
+reason = "One place that builds a command from outside data can give full control of the machine."
+
+[notes]
+python = "Look for shell=True and for one command string instead of a list."
+javascript = "exec uses a shell; execFile and spawn do not, unless told to."
+cpp = "On Windows the whole command line is one string that the started program splits itself."
+powershell = "Look for Invoke-Expression and for text put into a script block."
+
+[[items]]
+id = "shell-meaning"
+owner = "inference"
+question = "Can outside data reach a shell or another interpreter of commands?"
+problem = "A command text is joined from data and given to a shell."
+ruled_out = "No shell takes part, or the data can only be one of a fixed list."
+facts = ["function", "callees", "value_source"]
+controls = ["V1.2.5"]
+cwes = ["CWE-78", "CWE-77"]
+
+[[items]]
+id = "argument-split"
+owner = "inference"
+question = "Can one value become several arguments or an option?"
+problem = "A value may start with an option sign, or hold spaces or quotes that split it."
+ruled_out = "Each value is passed as its own argument after an end-of-options mark, or its form is limited."
+attacker = "Begin the value with an option of the started program."
+facts = ["function", "callees", "value_source"]
+controls = ["V1.2.5"]
+cwes = ["CWE-88"]
+[items.partial]
+"V1.3.3" = "Dangerous contexts other than this one."
+
+[[items]]
+id = "program-found"
+owner = "inference"
+question = "Is the started program found by a full, trusted path?"
+problem = "The name is searched in the current directory or a search path that others can change, or an unquoted path with spaces is used."
+ruled_out = "A fixed full path is used and only administrators can write there."
+facts = ["function", "value_source", "configuration"]
+cwes = ["CWE-426", "CWE-427"]
+
+[[items]]
+id = "rights-and-handles"
+owner = "inference"
+question = "Does the new program get only the rights, handles and environment it needs?"
+problem = "It inherits higher rights, open handles, secrets or a changed environment."
+ruled_out = "Rights are lowered and inheritance is limited explicitly."
+facts = ["function", "callees"]
+controls = ["V13.2.2"]
+cwes = ["CWE-250"]
+
+[[items]]
+id = "output-and-result"
+owner = "inference"
+question = "Are the output and the exit code of the program treated as outside data?"
+problem = "The output is trusted, unlimited, or a failure is taken for success."
+ruled_out = "The exit code is checked, and size and form of the output are limited."
+facts = ["function", "callees", "sizes"]
+cwes = ["CWE-20"]

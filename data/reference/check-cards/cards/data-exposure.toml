@@ -1,0 +1,104 @@
+schema = "appsec-review/check-card/1"
+id = "data-exposure"
+version = 1
+title = "Data that leaves or stays longer than needed"
+intent = "Only what is needed is sent, kept and cached, and only as long as needed."
+cwes = ["CWE-200", "CWE-201", "CWE-315", "CWE-459", "CWE-524", "CWE-525", "CWE-922"]
+capecs = ["CAPEC-37", "CAPEC-204", "CAPEC-612"]
+languages = ["any"]
+applies_to = [
+  "interaction:datastore_query", "interaction:http_request_handle", "interaction:network_send",
+  "tag:func:net:http-response", "tag:func:mobile:local-storage", "sink:network_output", "tag:data:pii",
+  "tag:data:pii-flow", "tag:data:financial", "tag:data:health",
+]
+
+[[items]]
+id = "needed-only"
+owner = "inference"
+question = "Does the answer hold only the fields that this caller needs?"
+problem = "Whole objects or whole numbers are sent, with internal or other people's fields."
+ruled_out = "Fields are chosen one by one, and a value of which a part is enough is cut or masked."
+facts = ["function", "types", "callers"]
+controls = ["V14.2.6", "V15.3.1"]
+cwes = ["CWE-200", "CWE-201"]
+
+[[items]]
+id = "hidden-state"
+owner = "inference"
+question = "Does a client get information that its user is not meant to see?"
+problem = "The state of others or of the server is sent and left to the client to hide."
+ruled_out = "It is sent only when this user may see it."
+attacker = "Read the traffic instead of the display."
+facts = ["function", "types"]
+cwes = ["CWE-200", "CWE-201"]
+
+[[items]]
+id = "browser-cache"
+owner = "inference"
+question = "Can the browser keep a private answer in its cache?"
+problem = "Nothing forbids it."
+ruled_out = "The answer is sent with no-store, or holds nothing private."
+facts = ["function", "callers", "configuration"]
+controls = ["V14.3.2"]
+cwes = ["CWE-525"]
+
+[[items]]
+id = "shared-cache"
+owner = "inference"
+question = "Can a private answer stay in a cache of the application or of a server in front of it?"
+problem = "It is kept, and the key of the cache leaves out the user, or nothing removes it after use."
+ruled_out = "Caching is off for it, or the user is part of the key and it is removed after use."
+facts = ["function", "callers", "configuration"]
+controls = ["V14.2.2"]
+cwes = ["CWE-524"]
+
+[[items]]
+id = "cache-by-type"
+owner = "inference"
+question = "Can an address that looks like a fixed file lead to a cached private page?"
+problem = "The cache goes by the ending of the address, and an unknown file name still returns a valid page."
+ruled_out = "Only answers of the expected type are cached, and an unknown file gives an error or a redirect. If this is set outside the source shown, the answer is could_not_tell."
+facts = ["function", "configuration"]
+controls = ["V14.2.5"]
+cwes = ["CWE-524"]
+
+[[items]]
+id = "client-store"
+owner = "inference"
+question = "Is private data kept on the user's machine protected or left out?"
+problem = "It lies there in readable form."
+ruled_out = "Only what is needed is kept, in protected storage; a browser keeps nothing private except a session token."
+facts = ["function", "callees"]
+controls = ["V14.3.3"]
+cwes = ["CWE-922", "CWE-315"]
+
+[[items]]
+id = "cleared-at-end"
+owner = "inference"
+question = "Is private data removed from the client when the session ends?"
+problem = "It stays in the page, in storage or in a cache, or is removed only when the server can be reached."
+ruled_out = "Signing out and an ended session both clear it on the client itself."
+facts = ["function", "callers"]
+controls = ["V14.3.1"]
+cwes = ["CWE-459", "CWE-922"]
+
+[[items]]
+id = "protected-at-rest"
+owner = "inference"
+question = "Is private data encrypted or limited in access where it is stored?"
+problem = "It is stored in readable form though the rules ask for protection."
+ruled_out = "Protection of the store is visible. If it is set outside the source shown, the answer is could_not_tell."
+facts = ["function", "configuration"]
+cwes = ["CWE-312"]
+[items.partial]
+"V14.2.4" = "What the documentation asks for at this level of data: integrity, how long it is kept, access to logs."
+
+[[items]]
+id = "removed"
+owner = "inference"
+question = "Is it removed when no longer needed, copies included?"
+problem = "Nothing ever removes it."
+ruled_out = "A rule removes it, together with its copies."
+facts = ["callees", "configuration"]
+controls = ["V14.2.7"]
+cwes = ["CWE-459"]
