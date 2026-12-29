@@ -65,6 +65,6 @@ def test_model_artifacts_propagate_into_the_gate_certification_bindings(tmp_path
         "artifact": {"path": lane + ".json", "sha256": "c" * 64}} for lane in ("lead", "hunt")}
     review = {"package_manifest_sha256": "a" * 64, "lead_package_manifest_sha256": "a" * 64}
     bindings = accepted_review._verify_package_manifests(root, outputs, review)
-    assert len(calls) == 2
+    assert len(calls) == 1, "both lanes name one manifest, so its files are read once"
     assert {"handoff.json", "dfd.json", "threat-model.json", "evidence.json", "result.json"} <= {
         item["path"] for item in bindings}
