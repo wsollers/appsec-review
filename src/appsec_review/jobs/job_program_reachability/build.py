@@ -16,7 +16,7 @@ OTHER_BUILD = "the database has no file of the compile list"
 
 def build(request: dict[str, Any]) -> dict[str, Any]:
     folder = Path(request["folder"])
-    source_files = Path(request["source_files"]).read_text(encoding="utf-8").splitlines()
+    source_files = json.loads(Path(request["source_files"]).read_text(encoding="utf-8"))
     archive = request["source_archive"]
     gaps: list[str] = []
 
@@ -35,7 +35,7 @@ def build(request: dict[str, Any]) -> dict[str, Any]:
     loaded = load_export(folder / "export", folder / "program.sqlite", build=request["build"],
                          windows_paths=request["windows_paths"], declared=[DeclaredEntryPoint(**row) for row in request["declared"]],
                          evidence=[Path(path) for path in request["evidence"]], binaries=request["binaries"])
-    return {"complete": manifest["complete"], "rows": manifest["rows"], "warnings": [*manifest["warnings"], *gaps],
+    return {"complete": manifest["complete"], "rows": manifest["rows"], "warnings": [*manifest["warnings"], *loaded["warnings"], *gaps],
             "declared_problems": loaded["declared_problems"]}
 
 

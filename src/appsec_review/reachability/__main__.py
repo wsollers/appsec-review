@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from .binary_index import convert
 from .export import load_export
-from .published import publish_stores
+from .published import database_lock, publish_stores
 from .query import query, query_pairs
 from .store import Program
 from .sweep import sweep
@@ -107,7 +107,8 @@ def main(arguments: list[str] | None = None) -> int:
                     metrics.append({**program.meta, **found.metrics, "functions_by_reason": unknown_by_reason(program, found),
                                     "unknown": unknowns(program, found).summary()})
         elif options.command == "export":
-            files = options.source_files and options.source_files.read_text(encoding="utf-8").splitlines()
+            text = options.source_files.read_bytes().decode() if options.source_files else ""
+            files = [path for line in text.split("\n") if (path := line.removesuffix("\r"))]
             metrics = build_export(options.results, options.output, database_sha256=options.database_sha256,
                                    source_root=options.source_root, source_files=files or None, compile_lists=options.compile_list,
                                    source_archive=options.source_archive, windows_paths=options.windows_paths, progress=progress)
@@ -117,8 +118,8 @@ def main(arguments: list[str] | None = None) -> int:
                                   evidence=options.evidence, binaries=options.binary_of_build,
                                   windows_paths=options.windows_paths, progress=progress)
         elif options.command == "publish":
-            metrics = publish_stores(options.store, database_identity=options.database_identity,
-                                     metadata_root=options.metadata_root)
+            with database_lock(options.metadata_root, options.database_identity):
+                metrics = publish_stores(options.store, database_identity=options.database_identity, metadata_root=options.metadata_root)
         elif options.command == "import":
             from appsec_review.jobs.job_program_reachability.importing import import_stores     # the rest works without it
 

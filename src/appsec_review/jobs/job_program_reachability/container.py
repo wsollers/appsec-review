@@ -9,32 +9,38 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from appsec_review.codeql.runtime import CodeQLImage
+from appsec_review.codeql.windows_preflight import HOST_RESERVE_MB
 from appsec_review.config.codeql import CodeQLAnalysisSettings, parse_codeql_settings
 from appsec_review.container_runtime.identity import grant_runtime_user
 from appsec_review.container_runtime.project_images import derived_base_image_id
+from appsec_review.container_runtime.windows_codeql_build import _WindowsDockerClient
 from appsec_review.jobs.artifacts import CODEQL_DATABASE, CODEQL_GRAPH_EXPORT, CODEQL_PLAN_AND_SUMMARY
 from appsec_review.jobs.job_codeql_analysis import batch_export
 from appsec_review.jobs.job_codeql_analysis import job as codeql_job
 from appsec_review.jobs.job_codeql_analysis.planning import CodeQLScope
 from appsec_review.jobs.job_codeql_analysis.source_coverage import _compile_commands, database_source_location_prefix
-from appsec_review.reachability.pack import Pack, Query
+from appsec_review.reachability.pack import PAGE, Pack, Query, page_library
 from appsec_review.runtime import UnitContext
 from appsec_review.runtime.artifacts import resolve_artifact_inputs, sanitize_instance_slug
 from appsec_review.runtime.resources import Reservation, ResourceAdmission
 
 from . import pack_runner
+from .queries import CONTAINER_TIME, WHOLE, Page
 
 CODEQL_JOB = "job_codeql_analysis"
 _EXTERNAL = "jobs.job_codeql_analysis.settings has unknown settings: external_databases"
 _DRIVE = re.compile(r"^/?[A-Za-z]:")
 # Copying a large database into a Windows container and its results back takes minutes.
 _TRANSFER_SECONDS = 1800
+# What the container gets besides CodeQL's own memory.
+_CONTAINER_MB = 1024
 
 
 class _Settings:
@@ -94,6 +100,15 @@ class Database:
     def windows(self) -> bool:
         return codeql_job._uses_windows(self.settings, self.scope)
 
+    def most_memory_mb(self, resources: Any) -> int:
+        """The most memory that a container on this host can give to CodeQL."""
+        if not self.windows:
+            return resources.memory_mb - _CONTAINER_MB - resources.staging_memory_mb
+        # A Windows container takes nothing from the review's own budget, but its host has to have the memory.
+        windows = self.settings.windows_analysis
+        total = _WindowsDockerClient(windows, time.monotonic() + 120).checked("info", "--format", "{{.MemTotal}}")
+        return int(total) // 1024 ** 2 - windows.memory_overhead_mb - HOST_RESERVE_MB
+
     def compiled_files(self) -> list[str] | None:
         """The files that the build's own compile database lists. Only a scope that replayed the build has one."""
         receipt = self.receipts.get(self.scope.build_unit_id or "") if self.scope.mode == "manual" else None
@@ -111,9 +126,10 @@ class Database:
                 build_image_derived_from=derived_base_image_id(value), build_image_metadata=value, windows=self.windows)
         return self.image
 
-    def execute(self, pack: Pack, queries: Sequence[Query], *, scratch: Path, threads: int, ram_mb: int, query_seconds: int,
-                growth_mb: int, free_disk_mb: int, output: Path, runner: Any = None) -> str:
-        """Runs the queries in one container and moves their results to ``output``. Returns why it failed, or ""."""
+    def execute(self, pack: Pack, queries: Sequence[Query], page: Page, *, scratch: Path, threads: int, ram_mb: int,
+                query_seconds: int, growth_mb: int, free_disk_mb: int, output: Path, runner: Any = None) -> str:
+        """Runs the queries for one part of the program in one container and moves their results to ``output``. Returns why the
+        container failed, or ""."""
         image, job = self.resolved_image(), self.unit.job
         root = scratch / "container"
         shutil.rmtree(root, ignore_errors=True)
@@ -121,12 +137,15 @@ class Database:
         staging.mkdir(parents=True)
         user = codeql_job._runtime_user(self.unit)
         codeql_job._copy_directory_files(pack.folder, staging / pack_runner.PACK_NAME)
+        if page != WHOLE:
+            (staging / pack_runner.PACK_NAME / PAGE).write_text(page_library(pack.folder, *page), encoding="utf-8")
         shutil.copyfile(pack_runner.__file__, staging / codeql_job._BATCH_EXPORT_SCRIPT_NAME)
         shutil.copyfile(batch_export.__file__, staging / "batch_export.py")
         (staging / pack_runner.REQUEST_NAME).write_text(json.dumps({
             "queries": [{"name": query.name, "sha256": query.sha256, "result_sets": query.result_sets} for query in queries],
+            "page": page,
             # The rest is for what CodeQL needs besides its heap.
-            "ram_mb": min(ram_mb, (ram_mb + 1024) * 85 // 100), "threads": threads, "query_seconds": query_seconds,
+            "ram_mb": min(ram_mb, (ram_mb + _CONTAINER_MB) * 85 // 100), "threads": threads, "query_seconds": query_seconds,
             "growth_mb": growth_mb, "free_disk_mb": free_disk_mb}), encoding="utf-8")
         grant_runtime_user(staging, user, recursive=True)
         # The runner gets nine tenths of the container's time, so every query can use its whole limit.
@@ -134,7 +153,7 @@ class Database:
         settings = _Settings(self.settings, threads=threads, ram_mb=ram_mb, seconds=seconds)
         budget = job.review_policy.resources
         cpu, memory = (1, 0) if image.platform == "windows" else (threads, ram_mb)
-        request = Reservation(cpu, memory + 1024 + budget.staging_memory_mb)
+        request = Reservation(cpu, memory + _CONTAINER_MB + budget.staging_memory_mb)
         try:
             with ResourceAdmission(job.metadata_root, budget).reserve(
                     request, events=job.events, action="codeql.export", timeout_seconds=seconds,
@@ -147,7 +166,7 @@ class Database:
                 if path.is_file() and not path.is_symlink() and path.suffix in {".csv", ".json"}:
                     shutil.move(path, output / path.name)
             if result.timed_out:
-                return "the container reached its time limit"
+                return CONTAINER_TIME
             if result.exit_code != 0:
                 message = (job.run_root / result.stderr_path).read_text(encoding="utf-8", errors="replace").strip()
                 return f"the container ended with exit code {result.exit_code}: {message[-300:]}"

@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -34,6 +35,12 @@ PACK_NAME = "pack"
 MIB = 1024 * 1024
 _POLL_SECONDS = 0.5
 _DISK_SECONDS = 15.0
+# What a query ran out of. Then more memory, or a smaller part of the program, can help.
+TIME, DISK, MEMORY = "time", "disk", "memory"
+# CodeQL ran out of memory; an internal error, which too little memory causes as well; killed (from a shell or directly); and
+# Windows: not enough memory.
+_MEMORY_CODES = frozenset((99, 100, 137, -9, 0xC0000017))
+_MEMORY_TEXT = re.compile(r"out ?of ?memory|insufficient memory|heap space", re.IGNORECASE)
 
 
 def _size(folder: Path) -> int:
@@ -66,8 +73,9 @@ class _Guard:
         return ""
 
 
-def _run(argv: list[str], *, cwd: Path, environment: dict[str, str], deadline: float, guard: _Guard) -> tuple[int, str]:
-    """Exit code, and the reason if it isn't 0."""
+def _run(argv: list[str], *, cwd: Path, environment: dict[str, str], deadline: float,
+         guard: _Guard) -> tuple[int, str, str]:
+    """Exit code, the reason if it isn't 0, and what the process ran out of, if that is known."""
     process = subprocess.Popen(argv, cwd=cwd, env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=os.name != "nt")
     assert process.stderr is not None
@@ -77,22 +85,26 @@ def _run(argv: list[str], *, cwd: Path, environment: dict[str, str], deadline: f
         assert process.stderr is not None
         for line in process.stderr:
             sys.stderr.write(line)
-            if line.strip():
+            # The reason is cut off, and warnings must not take the place of the error.
+            if line.strip() and not line.startswith("WARNING"):
                 last.append(line.strip()[:300])
 
     reader = threading.Thread(target=drain, daemon=True)
     reader.start()
-    reason = ""
+    reason = limit = ""
     while process.poll() is None and not reason:
         time.sleep(_POLL_SECONDS)
-        reason = "the time limit passed" if time.monotonic() >= deadline else guard.problem()
+        reason, limit = ("the time limit passed", TIME) if time.monotonic() >= deadline else (guard.problem(), DISK)
     if reason and process.poll() is None:
         batch_export._terminate_process_group(process, grace_seconds=5.0)
     code = process.wait()
     reader.join(timeout=5.0)
     if reason:
-        return code or 124, reason
-    return code, "" if code == 0 else " | ".join(list(last)[-3:]) or f"exit code {code}"
+        return code or 124, reason, limit
+    if code == 0:
+        return 0, "", ""
+    limit = MEMORY if code in _MEMORY_CODES or any(map(_MEMORY_TEXT.search, last)) else ""
+    return code, " | ".join(list(last)[-3:]) or f"exit code {code}", limit
 
 
 def _write(path: Path, document: dict[str, Any]) -> None:
@@ -107,7 +119,7 @@ def run_query(query: dict[str, Any], request: dict[str, Any], *, scratch: Path, 
     deadline = started + seconds
     guard = _Guard(database, request["growth_mb"], request["free_disk_mb"])
     answers = staging / f"{name}.bqrs"
-    code, reason = _run(
+    code, reason, limit = _run(
         [batch_export.CODEQL, "query", "run", f"--ram={request['ram_mb']}", f"--threads={request['threads']}",
          f"--database={database}", f"--output={answers}", str(staging / PACK_NAME / f"{name}.ql")],
         cwd=scratch, environment=environment, deadline=deadline, guard=guard)
@@ -117,9 +129,9 @@ def run_query(query: dict[str, Any], request: dict[str, Any], *, scratch: Path, 
             break
         path = output / f"{name}.{result_set}.csv"
         partial = path.with_name(path.name + ".partial")
-        code, reason = _run([batch_export.CODEQL, "bqrs", "decode", "--format=csv", f"--result-set={result_set}",
-                             f"--output={partial}", str(answers)],
-                            cwd=scratch, environment=environment, deadline=deadline, guard=guard)
+        code, reason, limit = _run(
+            [batch_export.CODEQL, "bqrs", "decode", "--format=csv", f"--result-set={result_set}", f"--output={partial}",
+             str(answers)], cwd=scratch, environment=environment, deadline=deadline, guard=guard)
         if code == 0:
             partial.replace(path)
             sets[result_set] = {"sha256": batch_export._sha256(path), "bytes": path.stat().st_size}
@@ -128,7 +140,8 @@ def run_query(query: dict[str, Any], request: dict[str, Any], *, scratch: Path, 
         for path in output.glob(f"{name}.*.csv*"):
             path.unlink()
         sets = {}
-    return {"query": name, "query_sha256": query["sha256"], "exit_code": code, "reason": reason, "result_sets": sets,
+    return {"query": name, "query_sha256": query["sha256"], "page": request["page"], "exit_code": code, "reason": reason,
+            "limit": limit, "result_sets": sets,
             "seconds": round(time.monotonic() - started, 1), "ram_mb": request["ram_mb"], "threads": request["threads"]}
 
 

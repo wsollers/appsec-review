@@ -2070,7 +2070,7 @@ workers = 1
 [jobs.job_svf_alias_analysis.steps.acceptance.tasks.publish_handoff]
 
 # The program store of each finished C++ CodeQL database, which vetting.reachable_only reads
-# (docs/operations/job_program_reachability.md). If it can't be built, the review stops before the paid part.
+# (docs/operations/job_program_reachability.md). If it can't be built, job_inference_security_review doesn't start.
 # Threads and the memory to start with come from job_codeql_analysis. The defaults fit small programs and
 # programs with more than a million functions.
 [jobs.job_program_reachability]
@@ -2079,11 +2079,14 @@ workers = 1
 
 [jobs.job_program_reachability.settings]
 enabled = true
-# Tries of a query within one attempt of the job. The next try gets max_memory_mb. On Linux it also has to fit
-# into [review_policy.resources]; a Windows container takes nothing from there.
+# Tries of a query within one attempt of the job. The next try gets up to max_memory_mb if memory ran out, and twice the time
+# if query_timeout_seconds did. A large query that still can't finish runs in up to 64 parts. On Linux the memory also has
+# to fit into [review_policy.resources], and on Windows into the container host; the job says if that leaves less.
 attempts = 2
-max_memory_mb = 12288
+max_memory_mb = 16384
 query_timeout_seconds = 7200
+# How long to wait for another run that is building the store of the same database.
+wait_timeout_seconds = 86400
 # The process that turns the results into the store.
 build_memory_mb = 8192
 build_timeout_seconds = 14400

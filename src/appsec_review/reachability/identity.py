@@ -70,6 +70,12 @@ _MEANING = {"pack": "version of the queries", "codeql": "CodeQL release", "build
             "inputs": "source, declared entry points or binary evidence"}
 
 
+def manifest_name(producer: Mapping[str, Any]) -> str:
+    """The manifest of what is made from exactly this. Another run with the same database may declare other entry points."""
+    parts = {key: producer[key] for key in _MEANING}
+    return f"manifest-{hashlib.sha256(canonical_json(parts)).hexdigest()[:16]}.json"
+
+
 def difference(found: object, expected: Mapping[str, Any]) -> str:
     """Why a store with the producer ``found`` can't stand for one that this run would build, or ""."""
     if not isinstance(found, Mapping):
@@ -81,4 +87,4 @@ def difference(found: object, expected: Mapping[str, Any]) -> str:
     return ""
 
 
-__all__ = ["BinaryEvidence", "binary_evidence", "builder_identity", "difference", "producer"]
+__all__ = ["BinaryEvidence", "binary_evidence", "builder_identity", "difference", "manifest_name", "producer"]

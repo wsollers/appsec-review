@@ -1,16 +1,16 @@
 """Builds the program store of each finished C++ CodeQL database, which the vetting of issues reads.
 
 The analysis is ``appsec_review.reachability``; this job runs its CodeQL pack on a copy of the database and publishes the
-store for the database's identity. If it can't, the job fails and the paid review doesn't start.
+store for the database's identity. If it can't, the job fails, and ``job_inference_security_review`` and what follows it don't
+start. ``job_independent_review_club`` doesn't wait for this job.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 import hashlib
 import json
-import math
 from pathlib import Path
 import shutil
 import sqlite3
@@ -28,31 +28,31 @@ from appsec_review.jobs.job_evidence_collection.job import load_target_catalog
 from appsec_review.jobs.job_lean_finding_verification.candidates import run_relative_ref
 from appsec_review.reachability.identity import BinaryEvidence, binary_evidence, builder_identity, producer
 from appsec_review.reachability.pack import FOLDER as PACK_FOLDER, Pack, read_pack
-from appsec_review.reachability.published import FOLDER as STORES, MANIFEST, cpp_databases, matching_stores, publish_stores
+from appsec_review.reachability.published import (
+    FOLDER as STORES, SUMMARY_FILENAME, cpp_databases, database_lock, matching_stores, publish_stores,
+)
 from appsec_review.reachability.store import FORMAT
 from appsec_review.reachability.tables import KEY_VERSION
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import sanitize_instance_slug
+from appsec_review.runtime import execution_safety
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.resources import Reservation, ResourceAdmission
 from appsec_review.storage import canonical_json
-from appsec_review.storage.lock import bounded_file_lock
 
 from .container import Database, codeql_settings, open_database
-from .queries import FOLDER as RESULTS, Limits, Outcome, ResultCache, run_pack
+from .queries import Limits, Outcome, Page, ResultCache, run_pack
 
 JOB_ID = "job_program_reachability"
 JOB_SCHEMA = "appsec-review/program-reachability-job/1"
 SCHEMA = "appsec-review/program-reachability/1"
-SUMMARY_FILENAME, DATABASE_FILENAME = "program-reachability.json", "database.json"
+DATABASE_FILENAME = "database.json"
 ANALYSE, PUBLISH = "analyse.databases", "acceptance.publish_handoff"
 PRODUCES = (PROGRAM_REACHABILITY_SUMMARY,)
 CONSUMES = (*ARTIFACTS_BY_JOB["job_target_catalog"], *ARTIFACTS_BY_JOB["job_language_build"],
             CODEQL_DATABASE, CODEQL_PLAN_AND_SUMMARY, CODEQL_GRAPH_EXPORT)
 _MIB = 1024 * 1024
-# What the container gets besides CodeQL's own memory.
-_CONTAINER_MB = 1024
 _FAILURES = (ValueError, OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError)
 
 
@@ -66,6 +66,7 @@ class Settings:
     build_timeout_seconds: int
     free_disk_mb: int
     database_growth_mb: int
+    wait_timeout_seconds: int
 
 
 def validated(settings: Mapping[str, Any]) -> Settings:
@@ -114,11 +115,13 @@ def _require_disk(places: tuple[Path, ...], database_bytes: int, settings: Setti
 
 
 def _limits(job: JobContext, settings: Settings, database: Database) -> Limits:
-    ceiling = settings.max_memory_mb
-    if not database.windows:            # A Windows container has its own limit and takes nothing from this budget.
-        budget = job.review_policy.resources
-        ceiling = min(ceiling, budget.memory_mb - _CONTAINER_MB - budget.staging_memory_mb)
-    return Limits(min(database.settings.ram_mb, ceiling), ceiling, settings.attempts)
+    host = database.most_memory_mb(job.review_policy.resources)
+    if host < settings.max_memory_mb:
+        job.events.write("PROGRAM_MEMORY_LIMITED", max_memory_mb=settings.max_memory_mb, used_mb=host, reason=(
+            "the memory of the Windows container host" if database.windows else "memory_mb in [review_policy.resources]")
+            + " leaves no more for a query; one that needs more is run in parts, or fails")
+    ceiling = min(settings.max_memory_mb, host)
+    return Limits(min(database.settings.ram_mb, ceiling), ceiling, settings.attempts, settings.query_timeout_seconds)
 
 
 def _build_store(unit: UnitContext, settings: Settings, database: Database, identity: str, outcomes: Mapping[str, Outcome],
@@ -128,21 +131,23 @@ def _build_store(unit: UnitContext, settings: Settings, database: Database, iden
     results = folder / "results"
     results.mkdir(parents=True)
     for outcome in outcomes.values():
-        for path in sorted(outcome.folder.iterdir()) if outcome.folder else ():
+        found = outcome.folder or outcome.partial
+        for path in sorted(found.iterdir()) if found else ():
             (results / path.name).symlink_to(path.resolve())
     if job.target_root is None:
         raise ValueError("the run has no source to compare the database with")
     files = [row["path"] for row in load_target_catalog(job.run_root, intake_target_root=False).files]
-    (folder / "source-files.txt").write_text("\n".join(files), encoding="utf-8")
+    # As JSON: a path may have any character that ends a line.
+    (folder / "source-files.json").write_text(json.dumps(files), encoding="utf-8")
     if (compiled := database.compiled_files()) is not None:
-        (folder / "compiled-files.txt").write_text("\n".join(compiled), encoding="utf-8")
+        (folder / "compiled-files.json").write_text(json.dumps(compiled), encoding="utf-8")
     archive = database.folder / "src.zip"
     memory = min(settings.build_memory_mb, job.review_policy.resources.memory_mb)
     request = folder / "request.json"
     request.write_text(json.dumps({
-        "folder": str(folder), "results": str(results), "source_files": str(folder / "source-files.txt"),
+        "folder": str(folder), "results": str(results), "source_files": str(folder / "source-files.json"),
         "source_archive": str(archive) if archive.is_file() else None,
-        "compile_list": str(folder / "compiled-files.txt") if compiled is not None else None,
+        "compile_list": str(folder / "compiled-files.json") if compiled is not None else None,
         "database_identity": identity, "source_root": str(job.target_root), "windows_paths": database.windows_paths,
         "build": database.scope.scope_id, "declared": [asdict(entry) for entry in declared],
         "evidence": [str(path) for path in evidence.files], "binaries": list(evidence.binaries), "memory_mb": memory,
@@ -165,12 +170,11 @@ def _build_store(unit: UnitContext, settings: Settings, database: Database, iden
     return folder / "program.sqlite", json.loads((folder / "result.json").read_text(encoding="utf-8"))
 
 
-def _document(identity: str, scope_id: str, folder: Path, *, reused: bool, evidence: BinaryEvidence,
+def _document(identity: str, scope_id: str, manifest: Mapping[str, Any], *, reused: bool, evidence: BinaryEvidence,
               outcomes: Mapping[str, Outcome], rows: Mapping[str, Any]) -> dict[str, Any]:
-    manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
     made_from = manifest["producer"]
-    gaps = [f"the query {name} has no result: {outcomes[name].reason if name in outcomes else 'unknown'}"
-            for name in made_from["missing"]]
+    gaps = [f"the query {name} {'is incomplete' if outcomes[name].partial else 'has no result'}: {outcomes[name].reason}"
+            if name in outcomes else f"the query {name} has no complete result" for name in made_from["missing"]]
     gaps += made_from["warnings"]
     if not evidence.files:
         gaps.append("no binary evidence: what the linked binaries say about calls isn't used")
@@ -178,7 +182,7 @@ def _document(identity: str, scope_id: str, folder: Path, *, reused: bool, evide
             "stores": manifest["stores"], "producer": {key: value for key, value in made_from.items() if key != "warnings"},
             "evidence_files": len(evidence.files), "rows": dict(rows),
             "queries": [{"query": name, "finished": outcome.folder is not None, "reused": outcome.reused,
-                         "seconds": outcome.seconds, "attempts": outcome.attempts, "reason": outcome.reason}
+                         "seconds": outcome.seconds, "attempts": outcome.attempts, "parts": outcome.parts, "reason": outcome.reason}
                         for name, outcome in outcomes.items()],
             "gaps": [f"reachability of {scope_id}: {gap}" for gap in gaps]}
 
@@ -190,11 +194,10 @@ def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, 
     codeql, _raw = codeql_settings(job.run_root)
     made_from = producer(pack_sha256=pack.sha256, release=f"{codeql.version} {codeql.commit}",
                          source_fingerprint=job.source_fingerprint, declared=declared, evidence=evidence)
-    published = job.metadata_root / STORES / identity
     try:
-        matching_stores(published, identity, made_from)
+        manifest, _paths = matching_stores(job.metadata_root / STORES / identity, identity, made_from)
         job.events.write("PROGRAM_STORE_REUSED", unit_id=unit.unit_id, scope_id=scope_id, database_identity=identity)
-        return _document(identity, scope_id, published, reused=True, evidence=evidence, outcomes={}, rows={})
+        return _document(identity, scope_id, manifest, reused=True, evidence=evidence, outcomes={}, rows={})
     except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
         job.events.write("PROGRAM_STORE_NEEDED", unit_id=unit.unit_id, scope_id=scope_id, database_identity=identity,
                          reason="none is published" if isinstance(exc, FileNotFoundError) else str(exc)[:300])
@@ -206,9 +209,9 @@ def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, 
         _require_disk((work, job.metadata_root), _size(database.folder), settings)
         cache = ResultCache(job.metadata_root, identity, database.release)
 
-        def execute(queries: Any, ram_mb: int, output: Path) -> str:
-            return database.execute(pack, queries, scratch=work, threads=min(codeql.threads, job.review_policy.resources.cpu),
-                                    ram_mb=ram_mb, query_seconds=settings.query_timeout_seconds,
+        def execute(queries: Any, page: Page, ram_mb: int, seconds: int, output: Path) -> str:
+            return database.execute(pack, queries, page, scratch=work, threads=min(codeql.threads, job.review_policy.resources.cpu),
+                                    ram_mb=ram_mb, query_seconds=seconds,
                                     growth_mb=settings.database_growth_mb, free_disk_mb=settings.free_disk_mb // 2, output=output)
 
         def event(name: str, **fields: Any) -> None:
@@ -220,13 +223,27 @@ def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, 
             raise RuntimeError("; ".join(f"the query {outcome.query.name} failed {outcome.attempts} times: {outcome.reason}"
                                          for outcome in required))
         store, built = _build_store(unit, settings, database, identity, outcomes, declared, evidence, work)
-        publish_stores([store], database_identity=identity, metadata_root=job.metadata_root, producer={
+        manifest = publish_stores([store], database_identity=identity, metadata_root=job.metadata_root, producer={
             **made_from, "missing": sorted(outcome.query.name for outcome in failed),
             "warnings": [*built["warnings"], *(str(row) for row in built["declared_problems"])]})
         cache.remove_superseded(pack)
-        return _document(identity, scope_id, published, reused=False, evidence=evidence, outcomes=outcomes, rows=built["rows"])
+        return _document(identity, scope_id, manifest, reused=False, evidence=evidence, outcomes=outcomes, rows=built["rows"])
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _waiting(unit: UnitContext, scope_id: str, limit: int) -> Callable[[float], None]:
+    """Stops waiting when the run is stopped, and says every ten minutes what it waits for."""
+    said = -600.0
+
+    def waiting(seconds: float) -> None:
+        nonlocal said
+        execution_safety.check_running()
+        if seconds - said >= 600:
+            said = seconds
+            unit.job.events.write("PROGRAM_STORE_WAITING", unit_id=unit.unit_id, scope_id=scope_id, waited_seconds=round(seconds),
+                                  wait_timeout_seconds=limit, reason="another process is making the store of the same database")
+    return waiting
 
 
 def _analyse(unit: UnitContext) -> dict[str, Any]:
@@ -237,10 +254,10 @@ def _analyse(unit: UnitContext) -> dict[str, Any]:
     pack = read_pack(job.repository_root / PACK_FOLDER)
     documents, failures = [], []
     for identity, scope_id in databases.items():
-        lock = job.metadata_root / RESULTS / f"{identity}.lock"
         try:
-            # Another run with the same database is building this store. Then it is finished here as well.
-            with bounded_file_lock(lock, math.inf):
+            # The queries that another run with the same database finishes are finished here as well.
+            limit = settings.wait_timeout_seconds
+            with database_lock(job.metadata_root, identity, timeout_seconds=limit, waiting=_waiting(unit, scope_id, limit)):
                 documents.append(_database(unit, settings, pack, identity, scope_id))
         except _FAILURES as exc:
             job.events.write("PROGRAM_STORE_FAILED", unit_id=unit.unit_id, scope_id=scope_id, error=f"{type(exc).__name__}: {exc}"[:2000])

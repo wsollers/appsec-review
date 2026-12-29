@@ -11,6 +11,8 @@ from appsec_review.reachability.tables import QUERIES, REQUIRED
 
 FOLDER = Path("rules/codeql-program-calls/cpp")
 MANIFEST = "qlpack.yml"
+# A query that imports this can be run in parts.
+PAGE = "Page.qll"
 # The queries that nothing can be answered without come first, then the cheap ones.
 ORDER = ("gaps", "functions", "calls", "roots", "shapes", "pointer_calls", "input_parameters", "inputs", "input_returned")
 _IMPORT = re.compile(r"^\s*(?:private\s+)?import\s+([\w.]+)", re.MULTILINE)
@@ -23,6 +25,7 @@ class Query:
     result_sets: tuple[str, ...]
     # Changes when this query, a library file of the pack that it imports, or the pack's dependencies change.
     sha256: str
+    paged: bool = False
 
     @property
     def required(self) -> bool:
@@ -34,6 +37,17 @@ class Pack:
     folder: Path
     sha256: str
     queries: tuple[Query, ...]
+
+
+def page_library(folder: Path, number: int, count: int) -> str:
+    """The pack's ``Page.qll`` for part ``number`` of ``count``."""
+    text = (folder / PAGE).read_text(encoding="utf-8")
+    for name, whole, value in (("part", 0, number), ("parts", 1, count)):
+        old = f"int {name}() {{ result = {whole} }}"
+        if text.count(old) != 1:
+            raise ValueError(f"{folder / PAGE} must have this once: {old}")
+        text = text.replace(old, f"int {name}() {{ result = {value} }}")
+    return text
 
 
 def _digest(files: dict[str, bytes], names: set[str]) -> str:
@@ -58,7 +72,8 @@ def read_pack(folder: Path) -> Pack:
                     needs.add(imported)
                     waiting.append(imported)
         stem = name.removesuffix(".ql")
-        queries[stem] = Query(stem, tuple(_RESULT_SET.findall(files[name].decode("utf-8"))), _digest(files, needs))
+        queries[stem] = Query(stem, tuple(_RESULT_SET.findall(files[name].decode("utf-8"))), _digest(files, needs),
+                              PAGE in needs)
     if queries.keys() != set(ORDER):
         raise ValueError(f"{folder} must have exactly these queries: {', '.join(ORDER)}")
     for query in queries.values():

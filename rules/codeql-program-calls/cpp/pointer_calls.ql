@@ -7,6 +7,7 @@
 
 import cpp
 import semmle.code.cpp.ir.dataflow.DataFlow
+import Page
 import Program
 
 module PointerConfig implements DataFlow::ConfigSig {
@@ -14,7 +15,7 @@ module PointerConfig implements DataFlow::ConfigSig {
     n.asExpr() instanceof FunctionAccess or n.asExpr() instanceof LambdaExpression
   }
 
-  predicate isSink(DataFlow::Node n) { exists(ExprCall c | n.asExpr() = c.getExpr()) }
+  predicate isSink(DataFlow::Node n) { exists(ExprCall c | Page::has(c) and n.asExpr() = c.getExpr()) }
 }
 
 module PointerFlow = DataFlow::Global<PointerConfig>;

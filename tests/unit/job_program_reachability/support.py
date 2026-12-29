@@ -17,12 +17,14 @@ import pytest
 from appsec_review.codeql import windows_runtime
 from appsec_review.codeql.runtime import CodeQLImage
 from appsec_review.config import load_config
+from appsec_review.config.declared_entry_points import parse_declared_entry_points
 from appsec_review.jobs.artifacts import CODEQL_DATABASE, CODEQL_PLAN_AND_SUMMARY
 from appsec_review.jobs.job_codeql_analysis import batch_export, job as codeql_job
 from appsec_review.jobs.job_codeql_analysis.planning import SCOPE_SCHEMA
-from appsec_review.jobs.job_program_reachability import build_job, job as module, pack_runner
-from appsec_review.reachability.pack import read_pack
-from appsec_review.reachability.published import FOLDER as STORES
+from appsec_review.jobs.job_program_reachability import build_job, container, job as module, pack_runner
+from appsec_review.reachability.pack import PAGE, read_pack
+from appsec_review.reachability.published import FOLDER as STORES, published_stores
+from appsec_review.reachability.query import query
 from appsec_review.runtime import JobRunner
 from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA, Artifact, iter_instance_gaps
 from tests.reachability.test_program_export import PLUGIN, SOURCE, Case, call, MAIN, PARSE
@@ -45,7 +47,7 @@ done
 if [ "$1 $2" = "bqrs decode" ]; then exec cp "$here/results/$(cat "$last").$set.csv" "$output"; fi
 name=$(basename "$last" .ql)
 if [ -e "$here/grow-$name" ]; then head -c 3000000 /dev/zero > "$database/working-file"; exec sleep 5; fi
-if [ -e "$here/fail-$name" ]; then echo "Error: the evaluator ran out of memory" >&2; exit 99; fi
+if [ -e "$here/fail-$name" ]; then echo "Error: the evaluator ran out of memory" >&2; yes "WARNING: old library" | head -n 30 >&2; exit 99; fi
 echo "$name" > "$output"
 """
 
@@ -61,7 +63,10 @@ class Containers:
     folder: Path
     runs: list[tuple[str, list[str], int]] = field(default_factory=list)
     commands: list[tuple[str, ...]] = field(default_factory=list)
+    host_memory_mb: int = 65_536
+    pages: list[tuple[int, int]] = field(default_factory=list)
     kill: set[str] = field(default_factory=set)     # the container ends while it works on this query
+    too_much: Callable[[str, int, int], bool] = lambda _name, _number, _count: False    # this part of the query needs too much
 
     def fail(self, *queries: str) -> None:
         for name in queries:
@@ -78,6 +83,10 @@ class Containers:
     def start(self, platform: str, scratch: Path, database: Path) -> tuple[int, bytes]:
         request = json.loads((scratch / "export" / pack_runner.REQUEST_NAME).read_text())
         self.runs.append((platform, [query["name"] for query in request["queries"]], request["ram_mb"]))
+        self.pages.append(tuple(request["page"]))
+        number, count = request["page"]
+        text = (scratch / "export/pack" / PAGE).read_text()
+        assert f"part() {{ result = {number} }}" in text and f"parts() {{ result = {count} }}" in text
         assert (scratch / "export/_batch_export_runner.py").read_bytes() == Path(pack_runner.__file__).read_bytes()
         assert (scratch / "export/pack/qlpack.yml").is_file()
         assert (database / "codeql-database.yml").is_file()
@@ -113,7 +122,7 @@ def _windows_docker(containers: Containers) -> type:
 
         def checked(self, *words: str) -> bytes:
             containers.commands.append(words)
-            return b"c" * 64
+            return str(containers.host_memory_mb * 2**20).encode() if words[0] == "info" else b"c" * 64
 
         def stream_out(self, _container: str, _guest: str, destination: Path, **_options: Any) -> None:
             shutil.copytree(self.guest / "exports", destination, dirs_exist_ok=True)
@@ -129,10 +138,12 @@ def _on_windows(containers: Containers, monkeypatch: pytest.MonkeyPatch) -> None
     def wait(client: Any, *_args: Any) -> int:
         return containers.start("windows", client.guest, client.guest / "export/database")[0]
 
-    def remove(client: Any, *_args: Any, **_options: Any) -> None:
+    def remove(client: Any, _container: str, track_key: str, **_options: Any) -> None:
         shutil.rmtree(client.guest)
+        windows_runtime.resources.container_stopped(track_key)
 
-    monkeypatch.setattr(windows_runtime, "_WindowsDockerClient", _windows_docker(containers))
+    for user in (windows_runtime, container):
+        monkeypatch.setattr(user, "_WindowsDockerClient", _windows_docker(containers))
     for name, replacement in (("_send", send), ("_wait", wait), ("_remove", remove), ("_logs", lambda *_: (b"", b""))):
         monkeypatch.setattr(windows_runtime, name, replacement)
 
@@ -176,16 +187,21 @@ class Run:
 
     def __init__(self, folder: Path, monkeypatch: pytest.MonkeyPatch, *, databases: dict[str, str] | None = None,
                  windows: bool | dict[str, Any] = False, finished: Path | None = None, source: dict[str, str] = SOURCE,
-                 **settings: Any) -> None:
+                 declared: str = "", metadata: Path | None = None, **settings: Any) -> None:
         databases = {"server": SERVER} if databases is None else databases
-        self.metadata = folder / "metadata"
-        self.metadata.mkdir(parents=True)
+        folder.mkdir(exist_ok=True)
+        self.metadata = metadata or folder / "metadata"
+        self.metadata.mkdir(exist_ok=True)
         base = load_config(ROOT / "appsec-review.toml")
         mine = base.jobs[JOB]
         document = json.loads(base.resolved_json)
         if windows:
             document["jobs"]["job_codeql_analysis"]["settings"]["windows_analysis"] = _WINDOWS if windows is True else windows
         document["runtime"]["metadata_dir"] = str(self.metadata)
+        if declared:
+            path, _, function = declared.partition(":")
+            document["declared_entry_points"] = {"entries": [{"path": path, "function": function}]}
+            mine = replace(mine, declared_entry_points=parse_declared_entry_points(document["declared_entry_points"]))
         resolved = json.dumps(document).encode()
         self.config = replace(
             base, resolved_json=resolved, resolved_sha256=hashlib.sha256(resolved).hexdigest(),
@@ -232,7 +248,13 @@ class Run:
         def run_query(query: dict[str, Any], *args: Any, **options: Any) -> dict[str, Any]:
             if query["name"] in self.containers.kill:
                 raise Killed
-            return original(query, *args, **options)
+            if self.containers.too_much(query["name"], *args[0]["page"]):
+                self.containers.fail(query["name"])
+            try:
+                return original(query, *args, **options)
+            finally:
+                if self.containers.too_much(query["name"], *args[0]["page"]):
+                    (self.containers.folder / f"fail-{query['name']}").unlink()
         monkeypatch.setattr(pack_runner, "run_query", run_query)
         monkeypatch.setattr(pack_runner, "_POLL_SECONDS", 0.002)
         monkeypatch.setattr(batch_export, "CODEQL", str(tools / "codeql"))
@@ -247,6 +269,13 @@ class Run:
         self.outcome = self.runner.run(build_job(), run_id=self.run_id, target_root=self.source, source_fingerprint=FINGERPRINT)
         (path,) = (self.root / "jobs" / JOB / "default/current/out").rglob(module.SUMMARY_FILENAME)
         return json.loads(path.read_text())
+
+    def answers(self, *places: str) -> dict[str, str]:
+        """What the vetting of this run learns about each "file:line", from the stores that belong to the run."""
+        output = self.root / "answers.jsonl"
+        query(published_stores(self.root, self.metadata).paths, (
+            {"item": place, "path": place.rpartition(":")[0], "line": int(place.rpartition(":")[2])} for place in places), output)
+        return {row["item"]: row["result"] for row in map(json.loads, output.read_text().splitlines())}
 
     def gaps(self) -> list[str]:
         return [str(gap) for gap in iter_instance_gaps(self.root / "jobs" / JOB / "default" / "current")]

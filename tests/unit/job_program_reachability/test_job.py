@@ -12,9 +12,11 @@ from appsec_review.reachability import Program
 from appsec_review.reachability.evidence import SCHEMA as EVIDENCE
 from appsec_review.reachability.identity import EVIDENCE_FOLDER
 from appsec_review.reachability.pack import ORDER, read_pack
-from appsec_review.reachability.published import published_stores
+from appsec_review.reachability.published import database_lock, published_stores
 from appsec_review.reachability.tables import KEY_VERSION
+from appsec_review.runtime import execution_safety
 from appsec_review.runtime.artifacts import unseal_tree
+from tests.reachability.test_program_export import SOURCE
 
 from .support import CLIENT, JOB, ROOT, SERVER, Run, module
 
@@ -47,11 +49,11 @@ def test_a_finished_database_gets_a_store_in_both_kinds_of_container(tmp_path, m
     assert [(row["query"], row["finished"], row["attempts"]) for row in database["queries"]] == [(name, True, 1) for name in ORDER]
 
     assert [(platform, names) for platform, names, _ram in run.containers.runs] == [
-        ("windows" if windows else "linux", list(group)) for group in (ORDER[:5], ORDER[5:])]
+        ("windows" if windows else "linux", list(group)) for group in (ORDER[:5], *zip(ORDER[5:]))]
     assert _contents(run.databases[0]) == before
     assert not [path for path in run.root.rglob("work") if path.is_dir()], "the copy of the database is deleted"
     commands = [words for words in run.containers.commands if "export" in words]
-    assert len(commands) == 2
+    assert len(commands) == 1 + len(ORDER[5:])
     for words in commands:
         if windows:
             assert "--network=offline" in words and "--isolation=process" in words
@@ -106,6 +108,116 @@ def test_a_query_that_the_store_can_do_without_is_a_named_gap_and_is_tried_again
     run.containers.runs.clear()
     assert run.go()["databases"][0]["producer"]["missing"] == []
     assert run.containers.queries() == ["inputs"]
+
+
+@pytest.mark.parametrize("windows", [False, True], ids=["linux", "windows"])
+def test_a_query_that_needs_too_much_memory_runs_in_parts_and_gives_the_same_store(tmp_path, monkeypatch, windows):
+    whole = Run(tmp_path / "whole", monkeypatch, windows=windows)
+    whole.go()
+    run = Run(tmp_path / "parts", monkeypatch, windows=windows)
+    run.containers.too_much = lambda name, _number, count: name == "pointer_calls" and count == 1
+    summary = run.go()
+
+    assert summary["databases"][0]["producer"]["missing"] == []
+    (row,) = (row for row in summary["databases"][0]["queries"] if row["query"] == "pointer_calls")
+    assert (row["finished"], row["parts"], row["attempts"]) == (True, 8, 10)
+    tries = [(page, ram) for (_platform, names, ram), page in zip(run.containers.runs, run.containers.pages, strict=True)
+             if names == ["pointer_calls"]]
+    assert [page for page, _ram in tries] == [(0, 1), (0, 1), *((number, 8) for number in range(8))]
+    assert tries[0][1] < tries[1][1] == tries[-1][1], "the second try has all the memory there is"
+    assert [event["parts"] for event in run.events("PROGRAM_QUERY_SPLIT")] == [8]
+    contents = [published_stores(one.root, one.metadata).rows[0]["program_sha256"] for one in (whole, run)]
+    assert contents[0] == contents[1]
+
+
+def test_a_part_that_never_finishes_is_a_named_gap_and_the_rest_is_kept(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch)
+    run.containers.too_much = lambda name, number, count: name == "pointer_calls" and (count == 1 or number % 8 == 3)
+    summary = run.go()
+    assert summary["databases"][0]["producer"]["missing"] == ["pointer_calls"]
+    assert any("the query pointer_calls is incomplete: " in gap and "parts have no result" in gap for gap in run.gaps())
+
+    run.containers.too_much = lambda *_: False
+    run.containers.runs.clear(), run.containers.pages.clear()
+    assert run.go()["databases"][0]["producer"]["missing"] == []
+    assert run.containers.pages == [(number, 8) for number in range(3, 8)], "the first three parts were finished"
+
+
+@pytest.mark.parametrize("windows, why", [(False, "memory_mb in [review_policy.resources]"),
+                                          (True, "the memory of the Windows container host")], ids=["linux", "windows"])
+def test_less_memory_than_the_setting_allows_is_said(tmp_path, monkeypatch, windows, why):
+    run = Run(tmp_path, monkeypatch, windows=windows, max_memory_mb=1_000_000)
+    run.containers.host_memory_mb = 16_384
+    run.containers.fail("inputs")
+    run.go()
+    (event,) = run.events("PROGRAM_MEMORY_LIMITED")
+    assert event["reason"].startswith(why) and event["used_mb"] < 16_384
+    assert max(ram for *_, ram in run.containers.runs) <= event["used_mb"]
+
+
+def test_a_run_keeps_its_own_store_when_another_run_declares_other_entry_points(tmp_path, monkeypatch):
+    place, metadata = "src/parse.cpp:22", tmp_path / "metadata"
+    first = Run(tmp_path / "first", monkeypatch, metadata=metadata, declared="src/parse.cpp:plugin_init")
+    first.go()
+    before = published_stores(first.root, metadata).identity()
+    assert first.answers(place) == {place: "reachable"}
+
+    second = Run(tmp_path / "second", monkeypatch, metadata=metadata)
+    second.go()
+    assert second.answers(place)[place] != "reachable"
+    assert second.containers.runs == [], "the results of the queries are the same"
+
+    assert first.answers(place) == {place: "reachable"}
+    assert published_stores(first.root, metadata).identity() == before
+    first.containers.runs.clear()
+    assert first.go()["databases"][0]["reused"] is True
+
+
+@pytest.mark.parametrize("damage", ["deleted", "changed"])
+def test_a_store_that_a_run_names_is_never_replaced_by_another_one(tmp_path, monkeypatch, damage):
+    metadata = tmp_path / "metadata"
+    run = Run(tmp_path / "first", monkeypatch, metadata=metadata, declared="src/parse.cpp:plugin_init")
+    run.go()
+    (path,) = published_stores(run.root, metadata).paths
+    Run(tmp_path / "second", monkeypatch, metadata=metadata).go()
+    if damage == "deleted":
+        path.unlink()
+    else:
+        path.chmod(0o644)
+        with path.open("ab") as stream:
+            stream.write(b"x")
+    found = published_stores(run.root, metadata)
+    assert found.paths == () and len(found.gaps) == 1
+    # A run that was never told of the job's store doesn't get one that was made for other entry points either.
+    assert "no " in found.gaps[0] and "program store" in found.gaps[0]
+
+
+def test_waiting_for_another_run_has_a_limit_and_ends_when_the_review_is_stopped(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch, wait_timeout_seconds=1)
+    with database_lock(run.metadata, SERVER):
+        with pytest.raises(Exception, match="another process is making the store of the database"):
+            run.go()
+        (event,) = run.events("PROGRAM_STORE_WAITING")
+        assert event["wait_timeout_seconds"] == 1 and "same database" in event["reason"]
+
+        def stopped():
+            raise execution_safety.ReviewStopped("the user stopped the review")
+        waiting = module._waiting(SimpleNamespace(job=SimpleNamespace(events=None), unit_id="u"), "server", 60)
+        monkeypatch.setattr(execution_safety, "check_running", stopped)
+        with pytest.raises(execution_safety.ReviewStopped):
+            with database_lock(run.metadata, SERVER, timeout_seconds=60, waiting=waiting):
+                raise AssertionError("someone else has the lock")
+    assert run.containers.runs == []
+
+
+def test_a_path_may_have_any_character_that_ends_a_line_elsewhere(tmp_path, monkeypatch):
+    odd = ["src/odd\u2028name.cpp", "src/form\x0cfeed.cpp"]
+    run = Run(tmp_path, monkeypatch, source=SOURCE | dict.fromkeys(odd, "int x;\n"))
+    run.go()
+    (path,) = published_stores(run.root, run.metadata).paths
+    with Program(path) as program:
+        paths = {row[0] for row in program.store.execute("SELECT f.path FROM gaps g JOIN files f ON f.id = g.file")}
+    assert paths >= set(odd) and not paths & {"src/odd", "name.cpp", "src/form", "feed.cpp"}
 
 
 def test_every_database_of_the_run_is_tried_before_the_job_fails(tmp_path, monkeypatch):
