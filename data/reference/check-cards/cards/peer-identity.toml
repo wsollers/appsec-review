@@ -1,0 +1,101 @@
+schema = "appsec-review/check-card/1"
+id = "peer-identity"
+version = 1
+title = "Who sent this"
+intent = "The program must know who it is talking to from something the sender cannot simply state."
+cwes = ["CWE-290", "CWE-291", "CWE-306", "CWE-322", "CWE-345", "CWE-346", "CWE-923", "CWE-924", "CWE-941"]
+capecs = ["CAPEC-21", "CAPEC-22", "CAPEC-94", "CAPEC-151", "CAPEC-384"]
+languages = ["any"]
+applies_to = [
+  "recognizer:c_remote_request/1", "interaction:network_receive", "interaction:rpc_handle", "interaction:local_ipc",
+  "tag:func:net:grpc", "tag:func:net:websocket", "tag:func:exec:ipc", "tag:surface:entry:local-ipc",
+  "tag:surface:entry:message-consumer",
+]
+
+[always_ask]
+area = "authentication"
+reason = "A message believed to come from someone else bypasses every later check, and few places decide this."
+
+[[items]]
+id = "established"
+owner = "inference"
+question = "Is the sender's identity established before this message has an effect?"
+problem = "The message is acted on before sign-in is complete, or on a path that never requires it."
+ruled_out = "A check on every path to this place ties the connection or message to an identity that was proved."
+facts = ["function", "callers", "value_source"]
+controls = ["V13.2.1"]
+cwes = ["CWE-306", "CWE-322"]
+[items.partial]
+"V12.3.5" = "Whether both ends are verified, and whether the proof can be recorded and sent again."
+
+[[items]]
+id = "service-credential"
+owner = "inference"
+question = "What does another part of the system use to prove who it is here?"
+problem = "Nothing, one lasting password or key, or an account that several services share."
+ruled_out = "Each service has its own account with a certificate or a token of short life. If this is set outside the source shown, the answer is could_not_tell."
+facts = ["function", "callees", "configuration"]
+controls = ["V13.2.1"]
+cwes = ["CWE-306", "CWE-1390"]
+
+[[items]]
+id = "bound-to-sender"
+owner = "inference"
+question = "Is the identity taken from the connection or session, not from a field of the message?"
+problem = "An id, name or number inside the message decides who the sender is."
+ruled_out = "The id is looked up from the connection, or compared with it before use."
+attacker = "Put another user's id into your own message."
+facts = ["function", "callers", "value_source"]
+controls = ["V8.3.1"]
+cwes = ["CWE-290", "CWE-345", "CWE-346"]
+
+[[items]]
+id = "address-as-proof"
+owner = "inference"
+question = "Is a network address, host name or port taken as proof of identity?"
+problem = "Access is granted because of where the message seems to come from."
+ruled_out = "The address is only a further condition next to a real proof."
+facts = ["function", "configuration"]
+cwes = ["CWE-291", "CWE-290"]
+[items.partial]
+"V8.4.2" = "Whether the device is checked, and whether identity and risk are looked at again during use."
+
+[[items]]
+id = "integrity"
+owner = "inference"
+question = "Would a change of the message on the way be noticed?"
+problem = "The transport has no protection against change, or the result of the check is ignored."
+ruled_out = "An authenticated channel or a checked tag or signature covers the whole message, and a failure ends the processing."
+facts = ["function", "callees"]
+cwes = ["CWE-924", "CWE-345"]
+[items.partial]
+"V17.2.3" = "Media packets as such: no fact of the index finds the place where they arrive."
+
+[[items]]
+id = "message-signature"
+owner = "inference"
+question = "Does a very valuable request, or one that passes through several systems, carry its own signature that is checked here?"
+problem = "Only the connection is protected, so a system on the way can change it."
+ruled_out = "A signature over the content is checked before use, or no such request arrives here."
+facts = ["function", "callees"]
+controls = ["V4.1.5"]
+cwes = ["CWE-347", "CWE-345"]
+
+[[items]]
+id = "receiver"
+owner = "inference"
+question = "When something is sent or forwarded, is the receiver confirmed to be the intended one?"
+problem = "The address comes from outside or from an unprotected lookup and nothing confirms the receiver."
+ruled_out = "The receiver proves its identity, or the target is fixed."
+facts = ["function", "value_source", "configuration"]
+cwes = ["CWE-923", "CWE-941"]
+
+[[items]]
+id = "local-peer"
+owner = "inference"
+question = "On a local channel, can only the intended programs and users connect?"
+problem = "The pipe, socket, shared memory or port is open to other local users, or its name can be taken first."
+ruled_out = "The access rights of the channel are set explicitly, or the peer's process or user is checked."
+attacker = "Create the channel under the same name before the real program does."
+facts = ["function", "callees", "configuration"]
+cwes = ["CWE-306", "CWE-923"]

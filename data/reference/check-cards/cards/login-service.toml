@@ -1,0 +1,142 @@
+schema = "appsec-review/check-card/1"
+id = "login-service"
+version = 1
+title = "Issuing codes and tokens"
+intent = "A login service gives access only to the program and the user that asked for it."
+cwes = ["CWE-451"]
+capecs = ["CAPEC-21", "CAPEC-114"]
+languages = ["any"]
+applies_to = ["tag:func:authn:oauth2-server", "tag:func:authn:oidc"]
+
+[always_ask]
+area = "authentication"
+reason = "These are a handful of places and each gives out access."
+
+[[items]]
+id = "redirect-address"
+owner = "inference"
+question = "Is the return address compared as a whole with the addresses registered for this client?"
+problem = "It is compared in part or by a pattern, or with the addresses of all clients."
+ruled_out = "The text is compared exactly with this client's own list."
+facts = ["function", "callees", "configuration"]
+controls = ["V10.4.1"]
+cwes = ["CWE-601", "CWE-187"]
+
+[[items]]
+id = "code-proof"
+owner = "inference"
+question = "Does every exchange of an authorization code need the proof value (PKCE) that belongs to its start?"
+problem = "A start without a challenge or with the method 'plain' is accepted, or a code is exchanged without the matching verifier."
+ruled_out = "Both steps refuse without it, and the verifier is compared with the stored challenge."
+facts = ["function", "callers", "callees", "configuration"]
+controls = ["V10.4.6"]
+cwes = ["CWE-345"]
+
+[[items]]
+id = "code-once"
+owner = "inference"
+question = "What happens when an authorization code is exchanged a second time?"
+problem = "It gives tokens again, or the tokens of the first exchange stay usable."
+ruled_out = "The second exchange is refused and the tokens of the first are withdrawn."
+facts = ["function", "callees"]
+controls = ["V10.4.2"]
+cwes = ["CWE-294"]
+
+[[items]]
+id = "code-lifetime"
+owner = "inference"
+question = "How long can an authorization code be exchanged after it was issued?"
+problem = "No end is checked, or it is later than ten minutes (one minute at level 3)."
+ruled_out = "The age is checked at the exchange against a limit within that time."
+facts = ["function", "value_source", "configuration"]
+controls = ["V10.4.3"]
+
+[[items]]
+id = "grants-per-client"
+owner = "inference"
+question = "Which grant types does the authorization server accept from each client?"
+problem = "A client may use a grant that it has no need for, or the implicit or password grant is accepted."
+ruled_out = "A list per client is checked and holds neither of the two."
+facts = ["function", "value_source", "configuration"]
+controls = ["V10.4.4"]
+
+[[items]]
+id = "response-types"
+owner = "inference"
+question = "Which response types does the OpenID provider accept?"
+problem = "A type that returns an access token directly from the authorization request is accepted, or any type that is asked for."
+ruled_out = "Only 'code', 'ciba', 'id_token' and 'id_token code' are accepted, from a fixed list."
+facts = ["function", "value_source", "configuration"]
+controls = ["V10.6.1"]
+
+[[items]]
+id = "scopes-per-client"
+owner = "inference"
+question = "Which scopes can each client get?"
+problem = "A client gets any scope it asks for, or is given scopes for which no use is seen."
+ruled_out = "A list per client is enforced and holds only the scopes that this client uses."
+facts = ["function", "configuration"]
+controls = ["V10.4.11"]
+cwes = ["CWE-269"]
+
+[[items]]
+id = "refresh-reuse"
+owner = "inference"
+question = "What happens when a refresh token that was already used is presented again?"
+problem = "It works again, or the other refresh tokens of that authorization stay usable."
+ruled_out = "It is refused and the rest are withdrawn, or each token is bound to a key of the client."
+attacker = "Copy a refresh token and use it after its owner has used it."
+facts = ["function", "callees"]
+controls = ["V10.4.5"]
+[items.level3]
+"V10.4.5" = "Whether each refresh token is bound to a key of the client. Replacing it at every use is not enough."
+
+[[items]]
+id = "refresh-end"
+owner = "inference"
+question = "Does a refresh token have a last day that renewing it does not move?"
+problem = "Each renewal starts a new full life, or there is no end."
+ruled_out = "The end is set at the first sign-in, kept through each renewal and checked."
+facts = ["function", "value_source", "configuration"]
+controls = ["V10.4.8"]
+cwes = ["CWE-613"]
+
+[[items]]
+id = "user-withdraws"
+owner = "inference"
+question = "Where can a user withdraw refresh tokens and access tokens that the service keeps?"
+problem = "There is no function for it, or a withdrawn token still works."
+ruled_out = "A signed-in user can withdraw them on the service's own pages, and a later use is refused."
+facts = ["function", "callers", "callees"]
+controls = ["V10.4.9"]
+cwes = ["CWE-613"]
+
+[[items]]
+id = "pushed-requests"
+owner = "inference"
+question = "Does the authorization server accept a code request whose parameters were not pushed to it before?"
+problem = "Parameters that came through the browser are accepted without an earlier push."
+ruled_out = "Only a reference to a pushed request is accepted."
+facts = ["function", "configuration"]
+controls = ["V10.4.13"]
+
+[[items]]
+id = "consent"
+owner = "inference"
+question = "Is the user asked before each request for access is granted?"
+problem = "Access is given without a question though the identity of the program is not proved."
+ruled_out = "A question is always shown, or it is left out only for a proved program and access that this user granted before."
+facts = ["function", "callers"]
+controls = ["V10.7.1"]
+cwes = ["CWE-862"]
+
+[[items]]
+id = "consent-text"
+owner = "inference"
+question = "What does the user see when asked to grant access?"
+problem = "The rights, the time or the program are missing, or the program appears under a name that the applicant chose freely."
+ruled_out = "The page names the registered program, each right and how long it lasts."
+facts = ["function", "configuration"]
+controls = ["V10.7.2"]
+[items.partial_cwes]
+"CWE-451" = "Other screens where a user can be misled about who or what is shown."

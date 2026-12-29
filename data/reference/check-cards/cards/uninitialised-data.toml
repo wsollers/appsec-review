@@ -1,0 +1,51 @@
+schema = "appsec-review/check-card/1"
+id = "uninitialised-data"
+version = 1
+title = "Data that was never set"
+intent = "Nothing may be read, decided on or sent before it has been given a value."
+cwes = ["CWE-457", "CWE-665", "CWE-824", "CWE-908"]
+languages = ["c", "cpp", "rust", "csharp"]
+applies_to = [
+  "recognizer:c_copy_sink/1", "tag:func:memory:allocate", "interaction:network_send", "sink:network_output",
+  "sink:memory_read",
+]
+
+[notes]
+rust = "Ask this for MaybeUninit, set_len and foreign calls."
+csharp = "Ask this for stackalloc, skipped local initialisation and native calls."
+
+[[items]]
+id = "every-path"
+owner = "inference"
+question = "Is each variable, field and pointer set on every path before it is read?"
+problem = "A branch, an early exit or a constructor leaves it unset."
+ruled_out = "It is set where it is declared, or every path is seen to set it."
+facts = ["function", "types"]
+cwes = ["CWE-457", "CWE-824"]
+
+[[items]]
+id = "failed-fill"
+owner = "inference"
+question = "Is an output that a called function should fill used when the call failed or filled only a part?"
+problem = "The result or the count is ignored and the rest of the buffer is used."
+ruled_out = "The result is checked and only the filled part is used."
+facts = ["function", "callees", "sizes"]
+cwes = ["CWE-457", "CWE-908"]
+
+[[items]]
+id = "sent-remains"
+owner = "inference"
+question = "Can old memory content leave the process in padding, unused fields or the unused end of a buffer?"
+problem = "A whole structure or buffer is sent or stored though only a part was set."
+ruled_out = "The buffer is cleared first, or only the set fields are written."
+facts = ["function", "types", "sizes"]
+cwes = ["CWE-908", "CWE-201"]
+
+[[items]]
+id = "reused-object"
+owner = "inference"
+question = "Is the state of a reused object, buffer or connection reset completely?"
+problem = "A field keeps the value of the previous user."
+ruled_out = "One reset covers every field and runs before each reuse."
+facts = ["function", "callers", "types"]
+cwes = ["CWE-665", "CWE-908"]

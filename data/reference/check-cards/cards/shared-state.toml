@@ -1,0 +1,86 @@
+schema = "appsec-review/check-card/1"
+id = "shared-state"
+version = 1
+title = "Data shared between threads and processes"
+intent = "What several threads or processes use must not change between a check and its use, or be seen half changed."
+cwes = ["CWE-362", "CWE-367", "CWE-479", "CWE-667", "CWE-828", "CWE-833"]
+capecs = ["CAPEC-25", "CAPEC-26", "CAPEC-27", "CAPEC-29"]
+languages = ["any"]
+applies_to = ["tag:func:exec:concurrency", "tag:func:thread:synchronize"]
+
+[notes]
+python = "The interpreter lock does not make a sequence of steps atomic."
+go = "Maps are not protected; look for the race of a captured loop or error variable."
+javascript = "Each await is a point at which other code can change shared state."
+java = "Visibility needs volatile, a lock or an atomic type as well as order."
+
+[[items]]
+id = "one-guard"
+owner = "inference"
+question = "Is every access to the shared data, reads included, protected by the same lock or atomic type?"
+problem = "One reader or writer uses no lock or another one."
+ruled_out = "All accesses are listed and hold the same guard, or the data never changes after it is published."
+facts = ["function", "callers", "locks", "types"]
+controls = ["V15.4.1"]
+cwes = ["CWE-362", "CWE-667"]
+
+[[items]]
+id = "check-then-act"
+owner = "inference"
+question = "Can the state change between the check and the action that relies on it?"
+problem = "The lock is dropped, or a call, wait or second lookup lies between the two."
+ruled_out = "Both are done under one lock or as one atomic operation."
+attacker = "Send the same request twice at the same moment."
+facts = ["function", "callees", "locks"]
+controls = ["V15.4.2", "V2.3.4"]
+cwes = ["CWE-367", "CWE-362"]
+
+[[items]]
+id = "alive-while-used"
+owner = "inference"
+question = "Can another thread release or replace the object while this one uses it?"
+problem = "A pointer or reference is taken under the lock and used after it is released."
+ruled_out = "The user holds its own share, or keeps the lock for the whole use."
+facts = ["function", "callers", "locks"]
+controls = ["V15.4.1"]
+cwes = ["CWE-362", "CWE-416"]
+
+[[items]]
+id = "lock-order"
+owner = "inference"
+question = "Are locks always taken in one order, and released on every exit?"
+problem = "Two paths take the same locks in different orders, or an exit keeps a lock."
+ruled_out = "One order is seen on all paths and release is tied to the end of the block."
+facts = ["function", "callers", "callees", "locks"]
+controls = ["V15.4.3"]
+cwes = ["CWE-833", "CWE-667"]
+
+[[items]]
+id = "foreign-call-under-lock"
+owner = "inference"
+question = "Does the code call back, wait or do slow work while it holds a lock that outside requests need?"
+problem = "A callback, network call or disk access runs under the lock."
+ruled_out = "The lock covers only the change of the data."
+facts = ["function", "callees", "locks"]
+controls = ["V15.4.3", "V15.4.4"]
+cwes = ["CWE-833"]
+
+[[items]]
+id = "file-check"
+owner = "inference"
+question = "Can a file or path be exchanged between a check and its use?"
+problem = "The path is checked by name and then opened again by name in a place that others can write."
+ruled_out = "The open handle is checked, or nobody else can write to the directory."
+attacker = "Replace the file with a link right after the check."
+facts = ["function", "callees"]
+controls = ["V15.4.2"]
+cwes = ["CWE-367"]
+
+[[items]]
+id = "signal-handler"
+owner = "inference"
+question = "Does a signal or exception handler do only what is allowed while other code is interrupted?"
+problem = "It reserves memory, takes a lock, writes formatted output or changes data that the interrupted code uses."
+ruled_out = "It only sets a flag of a type made for it or calls listed functions, or this place cannot run in a handler."
+facts = ["function", "callers", "callees"]
+cwes = ["CWE-479", "CWE-828"]

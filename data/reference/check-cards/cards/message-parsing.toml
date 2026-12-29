@@ -1,0 +1,84 @@
+schema = "appsec-review/check-card/1"
+id = "message-parsing"
+version = 1
+title = "Reading messages and fields"
+intent = "Whatever is received must be read the same way everywhere, and what does not fit must be refused."
+cwes = [
+  "CWE-20", "CWE-174", "CWE-180", "CWE-187", "CWE-228", "CWE-235", "CWE-436", "CWE-444", "CWE-1023", "CWE-1284",
+  "CWE-1288",
+]
+capecs = ["CAPEC-33", "CAPEC-105", "CAPEC-273", "CAPEC-460"]
+languages = ["any"]
+applies_to = [
+  "recognizer:c_input_entry/1", "interaction:network_receive", "interaction:http_request_handle",
+  "tag:func:data:parse-json", "tag:func:data:parse-xml", "tag:func:data:parse-yaml",
+  "tag:surface:entry:remote-input", "tag:surface:entry:rpc", "source:remote", "source:ipc",
+  "tag:func:mobile:deeplink", "tag:func:mobile:intent-ipc", "tag:surface:entry:mobile-deeplink",
+]
+
+[[items]]
+id = "listed-values"
+owner = "inference"
+question = "Is each field limited to the values that make sense, before its first use?"
+problem = "A number, kind, text or flag is used without a limit of range, length or form."
+ruled_out = "The allowed values are written down in code and all others are refused."
+facts = ["function", "value_source", "types"]
+controls = ["V2.2.1"]
+cwes = ["CWE-20", "CWE-1284"]
+[items.partial]
+"V1.3.3" = "Dangerous contexts other than this one."
+
+[[items]]
+id = "fields-together"
+owner = "inference"
+question = "Are fields that depend on each other checked together?"
+problem = "Counts, lengths, kinds or times that contradict each other are accepted."
+ruled_out = "The combination is checked before use."
+facts = ["function"]
+controls = ["V2.2.3"]
+cwes = ["CWE-1288"]
+
+[[items]]
+id = "broken-message"
+owner = "inference"
+question = "Does a cut, malformed or unknown message end in a refusal that leaves the state unchanged?"
+problem = "It leaves half-read state, an endless loop or a stopped process."
+ruled_out = "Every reading step reports failure, and failure ends the message or the connection."
+attacker = "Cut the message at each possible place."
+facts = ["function", "callers", "callees"]
+controls = ["V17.3.2"]
+cwes = ["CWE-228"]
+[items.partial]
+"V17.2.4" = "Media packets as such: no fact of the index finds the place where they arrive."
+
+[[items]]
+id = "one-reading"
+owner = "inference"
+question = "Do all parts that read this message agree on where it ends and what each field means?"
+problem = "Two parsers differ in length, repeated fields, encoding or order."
+ruled_out = "One parser reads it and passes on the result, or the differences are refused."
+attacker = "Send the same field twice with different values."
+facts = ["callers", "callees"]
+controls = ["V1.5.3", "V15.3.7"]
+cwes = ["CWE-436", "CWE-444", "CWE-235"]
+[items.partial]
+"V4.2.1" = "How proxies and load balancers in front read the same message, and the rules of each protocol version."
+
+[[items]]
+id = "decoded-once"
+owner = "inference"
+question = "Is data decoded exactly once, and checked after decoding?"
+problem = "It is decoded again after the check, or checked in encoded form."
+ruled_out = "One decoding step comes before the check."
+facts = ["function", "callees"]
+controls = ["V1.1.1"]
+cwes = ["CWE-174", "CWE-180"]
+
+[[items]]
+id = "whole-compare"
+owner = "inference"
+question = "Does a comparison cover the whole value?"
+problem = "Only a beginning, an end or a part is compared."
+ruled_out = "The full value and its length are compared."
+facts = ["function"]
+cwes = ["CWE-187", "CWE-1023"]

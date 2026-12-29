@@ -1,0 +1,56 @@
+schema = "appsec-review/check-card/1"
+id = "memory-protections"
+version = 1
+title = "Protections in the built files"
+intent = "The compiler, linker and operating system can make memory errors harder to use. The built files show whether that was switched on."
+cwes = []
+languages = ["c", "cpp", "rust", "go"]
+applies_to = [
+  "recognizer:c_copy_sink/1", "recognizer:c_input_entry/1", "recognizer:c_memory_release/1",
+  "recognizer:c_allocation_size/1", "interaction:network_receive", "sink:memory_write",
+]
+
+[[items]]
+id = "stack-guard"
+owner = "tool"
+question = "Are functions with buffers on the stack built with a stack guard and checked library calls?"
+problem = "A built file lacks the guard."
+ruled_out = "Every built file of the component has it."
+tool_checks = ["elf.stack_canary", "elf.fortify", "pe.gs"]
+controls = ["V1.4.1"]
+
+[[items]]
+id = "random-addresses"
+owner = "tool"
+question = "Can the system load the built files at random addresses?"
+problem = "A built file is fixed to one address."
+ruled_out = "Every built file of the component can be moved."
+tool_checks = ["elf.pie", "pe.dynamic_base", "pe.high_entropy_va"]
+controls = ["V1.4.1"]
+
+[[items]]
+id = "no-code-in-data"
+owner = "tool"
+question = "Is data memory kept from being run as code?"
+problem = "A built file asks for a stack or data that can be run."
+ruled_out = "Every built file of the component forbids it."
+tool_checks = ["elf.nx_stack", "pe.nx_compat"]
+controls = ["V1.4.1"]
+
+[[items]]
+id = "call-targets"
+owner = "tool"
+question = "Are indirect calls limited to intended targets?"
+problem = "A built file was built without this check."
+ruled_out = "Every built file of the component has it."
+tool_checks = ["elf.control_flow", "pe.guard_cf", "pe.safe_seh"]
+controls = ["V1.4.1"]
+
+[[items]]
+id = "fixed-tables"
+owner = "tool"
+question = "Are the tables of imported functions read-only after loading?"
+problem = "A built file leaves them writable."
+ruled_out = "Every built file of the component makes them read-only."
+tool_checks = ["elf.relro", "elf.now"]
+controls = ["V1.4.1"]
