@@ -616,10 +616,13 @@ has one JSON line per use (`appsec-review/macro-expansion/2`, no other version),
 the definition, the macros used inside it and what the resulting code calls. `recorded_expansions.py` reads it.
 
 Whether a use is settled for a build is the producer's judgement: `settled` is true or false, and `not_settled_because`
-says why not. The job does not work it out again from other fields, and a file without `settled` is refused. One reason
-is accepted when it is the only one: `included_source_not_reviewed`, which says that the compiler read files whose source
-was not reviewed and that the run's own settings explain each of them. The item then has `included_files`, and the
-limitations count these uses. A missing file without such an explanation (`included_source_missing`) keeps the use open.
+says why not. The job does not work it out again from other fields, and a file without `settled` is refused. Two reasons are accepted when
+there is no other: `included_source_not_reviewed` says that the compiler read files whose source was not reviewed and that
+the run's own settings explain each of them, `definition_source_not_reviewed` that a definition is in such a file. The item
+then has `included_files`, a definition in such a file is named without its text and as left out of the review, and the
+limitations count these uses. A missing file without such an explanation (`included_source_missing`) keeps the use
+open, and so does a definition in left-out source whose text the record lacks. Such a use supports what the call does in
+this build; it is never the only reason for `not_applicable` or `satisfied`.
 
 A settled use counts only when the record was made from the reviewed text of the file and the build's own files have
 that definition at that place. The text that is sent always comes from the reviewed source, not from the records.
@@ -628,7 +631,18 @@ The settled definitions go in an entry `macro_expansion` with their lines and bu
 reviewed build that reads the file, it replaces the possible definitions. Otherwise both are sent, `not_established`
 names the builds and lines that are open with the reason, and the instructions ask for a conclusion that also holds for
 each possible definition there. No record of a use is never presented as "nothing is logged". `expands_to_no_code` is
-said only for a macro that is replaced by nothing.
+said only for a macro that is replaced by nothing or by the compiler's `__noop`, which does not run its arguments.
+
+A line that the preprocessor left out of a build is another matter: there the producer has a positive record
+(`not_compiled`, with the line of the condition), and never only silence. The item lists such lines per build under
+`not_compiled` and no longer among the open ones. The other builds keep their own answer.
+
+The settings `compiled_branches` and `compiled_branches_sha256` name a second file with such records for whole files
+(`appsec-review/compiled-branches/1`, one JSON line per file and build with the left-out line ranges;
+`compiled_branches.py`). Ranges that are not known, made from another text or of a header say nothing. A question
+whose function lies completely in left-out ranges of every reviewed build that reads the file is not asked and stays
+unresolved as `not_compiled`; if one build has no records, it is asked. A function that is left out in part, or only
+in some builds, is asked with an entry `left_out_lines` that names the lines, the builds and the condition.
 
 `calls` are the functions that the record names for the resulting code. Calls that it marks as never run
 (`never_run_calls`, for example in `sizeof`) are not read as logging. A recorded call is no proof that something is

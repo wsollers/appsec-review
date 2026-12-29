@@ -123,6 +123,7 @@ from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_in
 from appsec_review.owasp_workbench.observations import DISPUTED, NOT_APPLICABLE, REVIEWER_ONLY
 from appsec_review.owasp_workbench.control_groups import asked_beyond_sample, leave_out
 from appsec_review.owasp_workbench.not_asked import set_aside
+from appsec_review.owasp_workbench.compiled_branches import load as load_branches
 from appsec_review.owasp_workbench.recorded_expansions import load as load_macro_facts
 from appsec_review.owasp_workbench.repeats import ask_once, is_repeat, record_repeats
 from appsec_review.owasp_workbench.versions import implemented_parser_versions
@@ -630,13 +631,18 @@ def _fixture_or_accepted_inputs(unit: UnitContext) -> dict[str, Any]:
                 if typed.macro_facts else None)
     unused = [f"macro_facts: {typed.macro_facts} has another sha256 than macro_facts_sha256, so it was not used and "
               "macros have only their possible definitions"] if typed.macro_facts and recorded is None else []
+    branches = (load_branches(unit.job.repository_root, typed.compiled_branches, typed.compiled_branches_sha256)
+                if typed.compiled_branches else None)
+    unused += [f"compiled_branches: {typed.compiled_branches} has another sha256 than compiled_branches_sha256, so it "
+               "was not used and no line is known to be left out"] if typed.compiled_branches and branches is None else []
     core, path = _core(unit)
     try:
         expected = unit.job.evidence_target_snapshot
         if expected is not None and core.manifest["target_snapshot"] != expected:
             raise ValueError("OWASP accepted evidence target differs from the job's authenticated target")
         builds, unknown_builds = accepted_build_files(unit.job)
-        inputs = accepted_inputs(core, typed, manifest_path=path, builds=builds, recorded=recorded)
+        inputs = accepted_inputs(core, typed, manifest_path=path, builds=builds, recorded=recorded,
+                                 branches=branches)
         return {**inputs, "limitations": [*inputs["limitations"], *unknown_builds], "gaps": [*inputs["gaps"], *unused],
                 "assessment_mode": "assessment"}
     finally:
@@ -1557,7 +1563,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         ) * 4
         # Callers from the code graph have a bound of their own, per question.
         callers = (CallContext(lambda: _resolver(unit), loaded["evidence"],
-                               not_in_builds=loaded.get("not_in_builds", ()), macros=loaded.get("macros"))
+                               not_in_builds=loaded.get("not_in_builds", ()), macros=loaded.get("macros"),
+                               left_out=loaded.get("left_out_lines"))
                    if loaded["assessment_mode"] == "assessment" else None)
         built = {}
         try:
@@ -1581,7 +1588,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         every = [package for values in built.values() for package in values]
         total = _questions(every)
         # Before the sample and the search for repeats, so that neither counts a question that nobody is asked.
-        set_aside_questions = set_aside(every, loaded.get("library_files", {})) if assessing else {}
+        set_aside_questions = set_aside(every, loaded.get("library_files", {}), loaded.get("not_compiled")) if assessing else {}
         left_out = leave_out(every, settings.control_groups) if assessing else {}
         # Before the repeats are taken out: the share is drawn from every question, asked or shared.
         beyond_sample = asked_beyond_sample(every, settings.control_groups) if assessing else []

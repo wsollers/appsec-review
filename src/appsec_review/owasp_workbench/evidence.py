@@ -35,6 +35,7 @@ from .macros import Macros
 from .not_asked import library_files
 from .preprocessor import Range, compiled_definitions, overlap, without_lines
 from .read_focus import SourceText
+from .compiled_branches import Branches
 from .recorded_expansions import Expansions, Recorded
 from .subject_selection import (
     LANGUAGE_LABELS, SELECTION_RULE, SourceSubject, max_excerpt_chars, parse_gaps, parse_subjects, select_subjects,
@@ -1614,6 +1615,18 @@ def _macro_table(resolver: EvidenceResolver, files: Sequence[Any], macros: Macro
             "defined": macro_code.indexed(macros, near, hide), "constants": macros.constants(near)}, [] if expansions is None else expansions.summary()
 
 
+def _left_out(branches: Branches | None, macros: Macros | None, evidence: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The lines of the asked functions that a build leaves out, and the functions that are in no reviewed build."""
+    lines, whole = {}, {}
+    for record in evidence if branches is not None and macros is not None else ():
+        if "path" in record["reference"]["locator"]:
+            readers = macros.builds(record["reference"]["locator"]["path"])
+            entry, everywhere = branches.of(record, readers, unrecorded=macros.unrecorded)
+            lines |= {record["evidence_id"]: entry} if entry else {}
+            whole |= {record["evidence_id"]: everywhere} if everywhere else {}
+    return {**({"left_out_lines": lines} if lines else {}), **({"not_compiled": whole} if whole else {})}
+
+
 def _library_files(resolver: EvidenceResolver, components: Sequence[Mapping[str, Any]],
                    names: Mapping[str, str]) -> dict[str, dict[str, str]]:
     """The accepted source files of bundled libraries whose release the dependency analysis identified and looked up."""
@@ -1635,7 +1648,8 @@ def _library_files(resolver: EvidenceResolver, components: Sequence[Mapping[str,
 
 
 def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_path: Path,
-                    builds: BuildFiles | None = None, recorded: Recorded | None = None) -> dict[str, Any]:
+                    builds: BuildFiles | None = None, recorded: Recorded | None = None,
+                    branches: Branches | None = None) -> dict[str, Any]:
     scope = accept_manifest(core.run_root, manifest_path=manifest_path,
                             manifest_sha256=core.manifest_sha256, dispositions=settings.source_dispositions,
                             selection=getattr(core, "selection", None))
@@ -1833,6 +1847,7 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
             "limitations": [item for item in limitations if item.startswith(component.component_id + ":")],
         })
     limitations.extend(apply_linked_classes(resolver, components))
+    left_out = _left_out(branches, macros, evidence)
     absent = sorted({source.path for source in scope.source_files if builds is not None
                      and builds.leaves_out(source.path)})
     found: dict[str, Any] = {}
@@ -1857,4 +1872,5 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         **({"not_in_builds": absent} if absent else {}),
         **({"macros": found} if any(found.get(key) for key in ("entries", "around", "defined")) else {}),
         **({"library_files": libraries} if libraries else {}),
+        **left_out,
     }

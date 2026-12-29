@@ -13,6 +13,7 @@ from appsec_review.jobs.job_owasp_control_assessment.job import _questions
 from appsec_review.owasp_workbench.assessment import TURN_SCHEMA
 from appsec_review.owasp_workbench.batching import without_location
 from appsec_review.owasp_workbench.engine import package_identity
+from appsec_review.owasp_workbench.compiled_branches import load as load_branches
 from appsec_review.owasp_workbench.recorded_expansions import load
 from appsec_review.owasp_workbench.standards import load_catalogs
 from appsec_review.reporting import owasp_batches
@@ -158,23 +159,26 @@ def test_a_named_batch_that_cannot_be_asked_stops_the_job_before_any_model_call(
         assert wrong not in "".join(listed) and "V" in listed[0].split()[3]
 
 
-def test_a_facts_file_that_is_not_used_changes_no_question_and_one_that_cannot_be_read_stops_the_job(linked, monkeypatch):
+@pytest.mark.parametrize("key, loader", [("compiled_branches", load_branches), ("macro_facts", load)])
+def test_a_facts_file_that_is_not_used_changes_no_question_and_one_that_cannot_be_read_stops_the_job(
+        linked, monkeypatch, key, loader):
     name, sha256 = "data/expansions.jsonl", "0" * 64
     (linked.runs_dir / "data").mkdir(exist_ok=True)
     (linked.runs_dir / name).write_text("{}\n", encoding="utf-8")
-    monkeypatch.setattr(job_module, "load_macro_facts", lambda _root, *named: load(linked.runs_dir, *named))
+    monkeypatch.setattr(job_module, "load_macro_facts" if loader is load else "load_branches",
+                        lambda _root, *named: loader(linked.runs_dir, *named))
 
     def packages(**changes):
         outputs = attempt(linked, Provider(), last="batching.build_packages", **changes)
         return outputs["characterization.load_inputs"], outputs["batching.build_packages"]["packages"]
 
-    (before, plain), (after, named) = packages(), packages(macro_facts=name, macro_facts_sha256=sha256)
+    (before, plain), (after, named) = packages(), packages(**{key: name, f"{key}_sha256": sha256})
     assert {key: [package_identity(package) for package in values] for key, values in named.items()} == {
         key: [package_identity(package) for package in values] for key, values in plain.items()}
     gap, = [item["reason"] for item in after["gaps"] if item not in before["gaps"]]
-    assert gap.startswith(f"macro_facts: {name} has another sha256")
-    with pytest.raises(Exception, match="macro_facts: data/gone.jsonl cannot be read"):
-        packages(macro_facts="data/gone.jsonl", macro_facts_sha256=sha256)
+    assert gap.startswith(f"{key}: {name} has another sha256")
+    with pytest.raises(Exception, match=f"{key}: data/gone.jsonl cannot be read"):
+        packages(**{key: "data/gone.jsonl", f"{key}_sha256": sha256})
 
 
 def test_a_package_is_the_same_wherever_its_retrieval_copy_is_stored():

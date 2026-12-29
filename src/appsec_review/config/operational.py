@@ -385,6 +385,8 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_owasp_control_assessment', ('settings', 'only_batches'), category='coverage', value_type='batch_list'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'macro_facts'), category='coverage', value_type='data_file_or_empty'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'macro_facts_sha256'), category='coverage', value_type='sha256_or_empty'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'compiled_branches'), category='coverage', value_type='data_file_or_empty'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'compiled_branches_sha256'), category='coverage', value_type='sha256_or_empty'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_components'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_components_per_batch'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_discovery_bytes'), category='coverage', value_type='positive_integer'),
@@ -862,6 +864,8 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[s
     ('jobs', 'job_owasp_control_assessment', 'settings', 'only_batches'): [],
     ('jobs', 'job_owasp_control_assessment', 'settings', 'macro_facts'): '',
     ('jobs', 'job_owasp_control_assessment', 'settings', 'macro_facts_sha256'): '',
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'compiled_branches'): '',
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'compiled_branches_sha256'): '',
     # 0: a run frozen before the stall limit had only the total cap.
     ('jobs', 'job_independent_review_club', 'settings', 'deadlines', 'stage_stall_seconds'): 0,
     ('jobs', 'job_inference_security_review', 'settings', 'budgets', 'stage_stall_seconds'): 0,

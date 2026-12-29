@@ -1669,7 +1669,8 @@ _LATE_JOB_LIMIT_KEYS = {
     }),
     "job_review_data_indexing": frozenset({"max_facts_per_product", "fts_max_records", "fts_max_input_bytes"}),
     "job_owasp_control_assessment": frozenset({
-        "max_batches", "only_batches", "macro_facts", "macro_facts_sha256", "max_discovery_bytes", "max_discovery_files", "max_evidence_per_component", "max_tag_records",
+        "max_batches", "only_batches", "macro_facts", "macro_facts_sha256", "compiled_branches",
+        "compiled_branches_sha256", "max_discovery_bytes", "max_discovery_files", "max_evidence_per_component", "max_tag_records",
     }),
     "job_review_package_assembly": frozenset({
         "max_sinks_per_package", "max_guards_per_package", "max_findings_per_package", "max_dependencies_per_package",
@@ -1984,10 +1985,10 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                     for lk, lv in sorted(jset.items()):
                         if lk == "only_batches":
                             batch_names(lv)
-                        elif lk in {"macro_facts", "macro_facts_sha256"}:
-                            pattern = "(?:[0-9a-f]{64})?" if lk == "macro_facts_sha256" else "[^\n]*"
+                        elif lk in {name + end for name in ("macro_facts", "compiled_branches") for end in ("", "_sha256")}:
+                            pattern = "(?:[0-9a-f]{64})?" if lk.endswith("_sha256") else "[^\n]*"
                             if not isinstance(lv, str) or not re.fullmatch(pattern, lv) or (
-                                    lk == "macro_facts" and not macro_facts_path(lv)):
+                                    not lk.endswith("_sha256") and not macro_facts_path(lv)):
                                 raise ValueError(f"jobs.{job_id}.settings.{lk} must name a file below data/, or its sha256")
                         elif type(lv) is not int or lv <= 0:
                             raise ValueError(f"jobs.{job_id}.settings.{lk} must be a positive integer")

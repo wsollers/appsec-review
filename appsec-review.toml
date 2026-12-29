@@ -3015,6 +3015,9 @@ only_batches = []
 # What a compiler front end recorded for macro uses: a JSON Lines file below data/ and its SHA-256. Empty = none.
 macro_facts = ""
 macro_facts_sha256 = ""
+# The same for the lines that the preprocessor left out of each build.
+compiled_branches = ""
+compiled_branches_sha256 = ""
 max_turns = 4
 # Direct flow only: the assessor's rounds (requests answered with a read or a verdict). The last one must give verdicts.
 max_assessor_rounds = 2

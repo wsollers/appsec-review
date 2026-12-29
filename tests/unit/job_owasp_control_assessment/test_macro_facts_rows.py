@@ -88,7 +88,7 @@ def test_a_row_of_the_producer_that_is_settled_gives_the_definitions(tmp_path):
 
 def test_a_row_of_the_producer_whose_unreviewed_files_are_all_explained_is_accepted_and_marked(tmp_path):
     client = ROWS["included file left out"]["builds"][0]
-    assert (client["settled"], client["not_settled_because"]) == (False, [facts.ACCEPTED_REASON])
+    assert (client["settled"], client["not_settled_because"]) == (False, ["included_source_not_reviewed"])
     entry, = read(tmp_path, "included file left out")
     assert [item.get("included_files") for item in entry["definitions"]] == [facts.INCLUDED_FILES, None]
     assert "not_established" not in entry

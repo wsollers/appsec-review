@@ -157,7 +157,9 @@ class CallContext:
     """Adds the callers of a package's questions. Opens the code graph only when a question needs it."""
 
     def __init__(self, open_resolver: Callable[[], Any], evidence: Iterable[Mapping[str, Any]], *,
-                 not_in_builds: Iterable[str] = (), macros: Mapping[str, Any] | None = None):
+                 not_in_builds: Iterable[str] = (), macros: Mapping[str, Any] | None = None,
+                 left_out: Mapping[str, Mapping[str, Any]] | None = None):
+        self._left_out = left_out or {}
         self._open, self._evidence, self._resolver = open_resolver, evidence, None
         self._not_in_builds, self._macros = tuple(not_in_builds), macros
         self._databases: list[sqlite3.Connection] = []  # call-site facts of the builds
@@ -218,6 +220,7 @@ class CallContext:
                     for place in (record["reference"]["locator"],)]
             sent += [(entry["path"], entry["lines"]) for entry in (*more, *parts)]
             beside += [{**entry, "primary_evidence_ids": [primary["evidence_id"]]} for entry in (
+                *([self._left_out[primary["evidence_id"]]] if primary["evidence_id"] in self._left_out else ()),
                 *more, *parts, *(entry for entry in self._log_macros(primary, logs)
                                  if (entry.get("path"), entry.get("lines")) not in sent))]
             for record, link in [*called, *found]:
