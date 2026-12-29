@@ -788,7 +788,10 @@ def test_isr_lane_retry_exhaustion_salvages_settled_spool_claims_and_runs_downst
         cfg,
         jobs={
             **dict(cfg.jobs),
-            "job_inference_security_review": replace(base_isr_cfg, typed_settings=fast_isr_settings),
+            # The fixture has a C++ file but no CodeQL result.
+            "job_inference_security_review": replace(
+                base_isr_cfg, typed_settings=fast_isr_settings,
+                vetting=replace(base_isr_cfg.vetting, allow_missing_reachability=True)),
         },
     )
     run_id = "2026-12-17-0101"
@@ -813,6 +816,11 @@ def test_isr_lane_retry_exhaustion_salvages_settled_spool_claims_and_runs_downst
             return ModelResult({"schema": schema, "assessments": []}, input_tokens=10, output_tokens=10)
         if schema == "appsec-review/hunt-campaign-plan/1":
             return ModelResult({"schema": schema, "areas": []}, input_tokens=10, output_tokens=10)
+        if schema == "appsec-review/pre-vetting-score-result/1":
+            return ModelResult({"schema": schema, "items": [
+                {"issue_id": item["issue_id"], "lines": [], "reason": "The fixture sends every claim to vetting.",
+                 "severity": "high", "ceiling": None, "depends_on": None}
+                for item in req.task_input["issues"]]}, input_tokens=10, output_tokens=10)
 
         role_val = str(getattr(req, "role", ""))
         t_in = getattr(req, "task_input", {}) or {}

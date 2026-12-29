@@ -60,7 +60,9 @@ def test_issues_that_wait_for_a_parsed_or_built_file_have_rows_of_their_own(tmp_
     rows = {row[0].text.removeprefix("\u2013 "): tuple(int(cell.text) for cell in row[1:]) for row in table.rows}
     assert rows["held: route not checked, file not parsed"] == rows["\u2013 file not parsed, high"] == (1, 0, 1, 1, 2)
     assert rows["held: route not checked, file in no build"] == rows["\u2013 file in no build, high"] == (0, 0, 0, 1, 1)
-    assert next(item for item in box.items if isinstance(item, Para)).text.startswith("2 issues are held because tree-sitter")
+    notes = [item.text for item in box.items if isinstance(item, Para)]
+    assert notes[0] == "1 issue is held because its file is in no analysed build."
+    assert notes[1].startswith("2 issues are held because tree-sitter")
 
 
 def test_issues_that_go_on_without_a_fact_have_a_row_of_their_own(tmp_path: Path) -> None:
