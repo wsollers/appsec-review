@@ -1,8 +1,12 @@
 """The model's answers about unknown reachability: what they change, and above all what they must not change."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
+import sqlite3
+import threading
 from types import SimpleNamespace
 import weakref
 
@@ -14,8 +18,10 @@ from appsec_review.inference.errors import ProviderError
 from appsec_review.inference.recording import request_key
 from appsec_review.inference.response_contract import compile_request_response_contract
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
-from appsec_review.reachability import Builder, Edge, Function, Gap, Root, Unresolved
+from appsec_review.reachability import Builder, Edge, Function, Gap, Program, Root, StoreError, Unresolved
 from appsec_review.reachability.cuts import Cuts
+from appsec_review.reachability.store import Meter
+from appsec_review.reachability.sweep import VerifiedGraphs
 from appsec_review.review import lead_first_check, reach_judgment_estimate
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.lead_first_check_sources import SourceBlock
@@ -646,6 +652,70 @@ def test_builds_share_a_question_and_an_item_must_be_ruled_out_in_each(tmp_path)
     gap = build(tmp_path / "g.sqlite", name="client", gaps=[Gap("caller_files_missing")])
     decisions, _ = judge([server, gap], Model(lambda *_: "no"), "parse0")
     assert states(decisions)["parse0"] == KEPT
+
+
+def count_verified(monkeypatch, wait=lambda: None):
+    verified, verify = [], Program.verify
+
+    def counted(program):
+        verified.append(program.path)
+        wait()
+        verify(program)
+
+    monkeypatch.setattr(Program, "verify", counted)
+    return verified
+
+
+def test_passes_that_share_their_graphs_verify_once_and_find_the_same(tmp_path, monkeypatch):
+    store = build(tmp_path / "a.sqlite", [*CALLS, ("dead", "unused", "direct_call")], unresolved=[Unresolved("reader", "unused")])
+    verified, shared = count_verified(monkeypatch), VerifiedGraphs()
+
+    def passes(graphs):
+        written = []
+        for number, answer in enumerate(("no", "yes", "cannot_tell", "no")):
+            folder = tmp_path / f"{'own' if graphs is None else 'shared'}-{number}"
+            folder.mkdir()
+            model = Model(lambda *_, answer=answer: answer)
+            _, summary = judge(store, model, *PARSERS, "unused", folder=folder, cache=folder, graphs=graphs)
+            assert summary.pop("seconds") >= 0
+            written.append((summary, model.requests, (folder / "decisions.jsonl").read_bytes()))
+        return written
+
+    assert passes(shared) == passes(None)
+    assert len(verified) == 1 + 4
+
+
+def test_a_store_that_was_replaced_is_verified_again_and_a_damaged_one_is_never_used(tmp_path):
+    store, graphs = build(tmp_path / "a.sqlite"), VerifiedGraphs()
+    given = {"cache": tmp_path / "sweeps", "graphs": graphs}
+    decisions, _ = judge(store, Model(lambda *_: "no"), "parse0", **given)
+    assert states(decisions)["parse0"] == ASIDE
+
+    os.replace(build(tmp_path / "b.sqlite", [*CALLS, ("reader", "parse0", "direct_call")]), store)
+    decisions, _ = judge(store, Model(lambda *_: "no"), "parse0", **given)
+    assert states(decisions)["parse0"] == ("goes_on", "reachable", "call_path")
+
+    with sqlite3.connect(store) as damaged:
+        damaged.execute("UPDATE functions SET end_line=end_line+1")
+    damaged.close()
+    model = Model(lambda *_: "no")
+    for _ in range(2):              # a finished sweep of the sound store is still there, and a failure isn't kept
+        with pytest.raises(StoreError):
+            judge(store, model, "parse1", **given)
+    assert not model.asked
+
+    os.replace(build(tmp_path / "c.sqlite"), store)
+    decisions, _ = judge(store, model, "parse0", **given)
+    assert states(decisions)["parse0"] == ASIDE
+
+
+def test_the_first_use_from_several_threads_loads_a_store_once(tmp_path, monkeypatch):
+    store, graphs, inside = build(tmp_path / "a.sqlite"), VerifiedGraphs(), threading.Event()
+    verified = count_verified(monkeypatch, lambda: inside.wait(0.2))
+    with Program(store) as first, Program(store) as second, ThreadPoolExecutor(2) as threads:
+        found = list(threads.map(lambda program: graphs.graph(program, Meter()), (first, second)))
+        assert [graph.program for graph in found] == [first, second]        # each reads through its own connection
+        assert found[0].targets is found[1].targets and len(verified) == 1
 
 
 def shared_artifacts(tmp_path):

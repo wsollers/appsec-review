@@ -42,7 +42,7 @@ from appsec_review.reachability.query import (BASES, NOT_HERE, RESULTS, View, an
                                               view_of)
 from appsec_review.reachability.store import GAPS, OWN, Meter, Program, Progress, publish, short_name
 from appsec_review.reachability.sweep import (CERTAIN, CLOSED, HANDED_BACK, HOLDS, NOTHING, OUTSIDE, POINTED, POSSIBLE,
-                                              PROGRAM, UNCOVERED, Graph, Judgments, run, sweep)
+                                              PROGRAM, UNCOVERED, Graph, Judgments, VerifiedGraphs, run, sweep)
 from appsec_review.reachability.sweep import GAP as BEHIND_GAP
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.identity import sha256_hex
@@ -374,7 +374,7 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
                        retry_on_provider_error: bool = False, backoff_seconds: Sequence[int] = (),
                        response_remediation_attempts: int | None = None, cache: Path | str | None = None,
                        progress: Progress | None = None, log: Callable[[str], None] | None = None,
-                       estimate_only: bool = False) -> dict[str, Any]:
+                       estimate_only: bool = False, graphs: VerifiedGraphs | None = None) -> dict[str, Any]:
     """Decide for each item whether it goes on or is set aside, and write one line per item to ``output``.
 
     ``stores`` and ``items`` are those of ``reachability.query``. An item can also have ``weaknesses``, its CWE names. The
@@ -384,6 +384,8 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
 
     ``estimate_only`` writes the core's answers, the estimate and the first questions, also when the step is switched off,
     and stops. It makes no call, so ``infer`` can be ``None``. Give it an ``output`` of its own.
+
+    With the same ``graphs``, several calls verify each store and build its graph only once.
     """
     if estimate_only:
         infer, budget = _no_call, None
@@ -401,10 +403,11 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
     failed = True
     try:
         with ExitStack() as stack:
-            programs = open_programs(stores, stack)
+            kept = graphs or VerifiedGraphs()
+            loaded = [kept.graph(program, Meter(progress)) for program in open_programs(stores, stack)]
             answers = stack.enter_context(_Answers(output.parent))
-            step = _Step(check, sources, items, programs, output, log or _LOG.info, answers)
-            views = [view_of(program, sweep(program, cache, progress)) for program in programs]
+            step = _Step(check, sources, items, loaded, output, log or _LOG.info, answers)
+            views = [view_of(graph.program, sweep(graph.program, cache, progress, graph=graph)) for graph in loaded]
             asks = settings.enabled or estimate_only
             step.place(answer_items(views, items), asks)
             if estimate_only or asks and "unknown" in step.results:
@@ -421,8 +424,9 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
 
 class _Step:
     def __init__(self, check: _Judge, sources: FunctionSources, items: list[Mapping[str, Any]],
-                 programs: list[Program], output: Path, log: Callable[[str], None], answers: _Answers):
-        self.check, self.sources, self.items, self.programs, self.answers = check, sources, items, programs, answers
+                 graphs: list[Graph], output: Path, log: Callable[[str], None], answers: _Answers):
+        self.check, self.sources, self.items, self.graphs, self.answers = check, sources, items, graphs, answers
+        self.programs = [graph.program for graph in graphs]
         check.shown = self.shown
         self.lock = threading.Lock()                        # held to use the programs and graphs, not to read source
         self.settings: Any = check.settings
@@ -463,11 +467,10 @@ class _Step:
     # -- the rounds -------------------------------------------------------------------------------------
     def judge(self, meter: Meter, estimate_only: bool = False) -> None:
         self.base = estimated_tokens(self.check.request((), "reach", "size"))
-        for program in self.programs:
-            program.verify()
-            graph, judgments = Graph(program, meter), Judgments()
-            view = view_of(program, run(graph, meter, judgments), judgments)
-            self.builds.append(_Build(program, graph, judgments, view, view.marks))
+        for graph in self.graphs:
+            judgments = Judgments()
+            view = view_of(graph.program, run(graph, meter, judgments), judgments)
+            self.builds.append(_Build(graph.program, graph, judgments, view, view.marks))
         fresh = self._questions(self._open_steps())
         self._estimate(fresh)
         if estimate_only:

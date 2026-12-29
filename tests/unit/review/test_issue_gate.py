@@ -15,6 +15,7 @@ from appsec_review.config import VettingSettings
 from appsec_review.config.inference_review import ReachJudgmentSettings
 from appsec_review.inference.errors import ProviderError
 from appsec_review.reachability.published import PublishedStores
+from appsec_review.reachability.store import Program
 from appsec_review.review.issue_gate import (
     NO_STORE, PAUSES, SILENT_QUESTIONS, STORE_MISSING, SWITCHED_OFF, IssueGate, ReachStep, ScoredIssue, reach_totals,
 )
@@ -355,6 +356,17 @@ def test_what_is_in_no_function_is_decided_by_the_issue_itself(tmp_path) -> None
                                  "no_place:unknown": 1, "workflow:reachable": 1}
     shared.close()
     assert given.closed == 1
+
+
+def test_the_passes_of_a_gate_verify_the_store_once(tmp_path, monkeypatch) -> None:
+    verified, verify = [], Program.verify
+    monkeypatch.setattr(Program, "verify", lambda program: (verified.append(program.path), verify(program))[1])
+    given = Step(tmp_path, Model(lambda *_: "yes"))
+    shared = gate(tmp_path / "attempt", given.step, stores=given.stores)
+    for name in ("one", "two"):
+        shared.settle("hunt", name, [scored({**SCRIPT_READ, "item": name, "statement": name})])
+    assert reach_totals(tmp_path / "attempt")["passes"] == 2
+    assert verified == list(given.stores.paths)
 
 
 def test_a_missing_cpp_program_keeps_what_calls_decide_but_not_scripts(tmp_path) -> None:

@@ -708,6 +708,11 @@ has its own checksum. A file that is damaged, was cut, or belongs to another sto
 checksum finds damage; it isn't a signature. When a pass is built, the content hash of the store is checked too, and a
 store that doesn't match is refused. Pair sweeps aren't kept.
 
+The inference review makes many passes in one process. Its passes share `VerifiedGraphs`: each store is verified and its
+graph built once, before the first use, also when a finished pass is in the cache. Every pass opens the store itself. If the
+file is no longer the one that was verified (another inode, size or time), it is verified and read again first. A store that
+fails isn't kept, so the next pass checks it again.
+
 ## Cost
 
 There is no limit on functions, edges, depth or items. Measured once on a made-up program with 1 million functions and

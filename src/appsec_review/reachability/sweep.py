@@ -8,6 +8,7 @@ from __future__ import annotations
 from array import array
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
+from copy import copy
 from dataclasses import dataclass, field
 from functools import cached_property
 import hashlib
@@ -15,6 +16,7 @@ from itertools import chain
 import json
 import os
 from pathlib import Path
+import threading
 from typing import Any
 
 from .store import (ANY, CODES, CORE_VERSION, GAPS, INPUT, OWN, POINTER, RETURNED, RETURNED_POSSIBLE, Meter, Program, Progress,
@@ -79,6 +81,19 @@ class Graph:
         self.named_targets: list[array[int]] = []           # per name: what it may mean, and who calls it
         self.named_callers: list[array[int]] = []
         self._load_unresolved()
+
+    def complete(self) -> Graph:
+        """Work out now what is otherwise worked out on first use. After this, nothing changes the graph."""
+        for name, value in vars(Graph).items():
+            if isinstance(value, cached_property):
+                getattr(self, name)
+        return self
+
+    def over(self, program: Program) -> Graph:
+        """The same graph for another connection to its store. Everything that was read is shared and not copied."""
+        graph = copy(self)
+        graph.program = program
+        return graph
 
     def _load_unresolved(self) -> None:
         store = self.program.store
@@ -592,9 +607,39 @@ class Sweep:
     marks: bytes | None = None  # only with judgments: what else may lead to each function
 
 
+class VerifiedGraphs:
+    """The graphs of stores that were verified, for everything in this process that uses the same stores.
+
+    A store is verified and its graph built on first use, and again when its file is no longer the one that was verified.
+    What fails isn't kept. Only the first use of a store holds the lock: after it, each user reads the shared graph and has
+    its own connection to the store.
+    """
+
+    def __init__(self) -> None:
+        self._kept: dict[Path, tuple[tuple[int, ...], Graph]] = {}
+        self._first_use = threading.Lock()
+
+    def graph(self, program: Program, meter: Meter) -> Graph:
+        """The graph of the store that ``program`` reads. Raises ``StoreError`` if that store is damaged."""
+        graph = self._of(program)
+        if graph is None:
+            with self._first_use:
+                graph = self._of(program)
+                if graph is None:
+                    program.verify()
+                    graph = Graph(program, meter).complete()
+                    if program.file is not None:
+                        self._kept[program.path] = program.file, graph
+        return graph.over(program)
+
+    def _of(self, program: Program) -> Graph | None:
+        file, graph = self._kept.get(program.path, (None, None))
+        return graph if file == program.file else None
+
+
 def sweep(program: Program, cache: Path | str | None = None, progress: Progress | None = None, *,
-          judgments: Judgments | None = None) -> Sweep:
-    """The pass for a store, from the cache if a sound one is there."""
+          judgments: Judgments | None = None, graph: Graph | None = None) -> Sweep:
+    """The pass for a store, from the cache if a sound one is there. ``graph``: that of the store, which was verified."""
     meter = Meter(progress)
     judged = "" if judgments is None else judgments.sha256
     path = None if cache is None else Path(cache) / (
@@ -605,10 +650,11 @@ def sweep(program: Program, cache: Path | str | None = None, progress: Progress 
         if kept is not None:
             kept.metrics |= {"reused": True, "phases": meter.phases}
             return kept
-    with meter.phase("verify"):
-        program.verify()
-    with meter.phase("load"):
-        graph = Graph(program, meter)
+    if graph is None:
+        with meter.phase("verify"):
+            program.verify()
+        with meter.phase("load"):
+            graph = Graph(program, meter)
     result = run(graph, meter, judgments)
     if path is not None:
         with meter.phase("write_cache"):
@@ -666,8 +712,7 @@ def run(graph: Graph, meter: Meter, judgments: Judgments | None = None) -> Sweep
     if found.anywhere:
         uncovered += orders[NOTHING]
     else:
-        uncovered += sum(not found.order[number] for number, in graph.program.store.execute(
-            "SELECT id FROM functions WHERE has_body=0"))
+        uncovered += sum(not found.order[number] for number in graph.bodyless)
     reachable = orders[DATA] + orders[CERTAIN] + orders[JUDGED]
     unknown = orders[POSSIBLE] + orders[HANDED_BACK] + orders[PROGRAM] + orders[CLOSED] + uncovered
     metrics = {"build": graph.program.build, "program_sha256": graph.program.sha256, "core_version": CORE_VERSION,

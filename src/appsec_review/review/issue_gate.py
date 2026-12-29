@@ -22,6 +22,7 @@ from typing import Any
 
 from appsec_review.config.vetting import VettingSettings
 from appsec_review.reachability.published import PublishedStores, published_stores
+from appsec_review.reachability.sweep import VerifiedGraphs
 from appsec_review.storage import atomic_json
 from appsec_review.storage.shared import publication_scope_for_owner
 
@@ -364,6 +365,7 @@ class ReachStep:
             "profile": settings.models[judging.model_profile], "max_attempts": retry.max_attempts,
             "backoff_seconds": retry.backoff_seconds, "retry_on_timeout": retry.retry_on_timeout,
             "retry_on_provider_error": retry.retry_on_provider_error}
+        self._graphs = VerifiedGraphs()     # for all passes of this process
         self._sources: tuple[Any, Callable[[], None]] | None = None
 
     def __call__(self, stores: Sequence[Path], items: Sequence[Mapping[str, Any]], output: Path) -> Mapping[str, Any]:
@@ -375,7 +377,7 @@ class ReachStep:
         turn = {**self._turn, "sources": self._sources[0]}
         by_calls = output.with_name(f"{output.stem}-calls.jsonl")
         with publication_scope_for_owner(self._shared):
-            calls = judge_reachability(stores, items, by_calls, cache=self._cache, **self._calls, **turn)
+            calls = judge_reachability(stores, items, by_calls, cache=self._cache, graphs=self._graphs, **self._calls, **turn)
             if calls["stopped"] in _GONE and _unreached(calls):
                 return {**calls, "items_without_a_function": 0, "outside": {}}
             outside = judge_outside_code(by_calls, items, output, **self._outside, **turn)

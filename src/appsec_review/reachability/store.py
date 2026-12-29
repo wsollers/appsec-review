@@ -587,6 +587,15 @@ def content_hash(store: sqlite3.Connection, meta: dict[str, Any]) -> str:
     return digest.hexdigest()
 
 
+def file_state(path: Path) -> tuple[int, ...] | None:
+    """Differs once another file is at the path or the file was written to. None: it can't be told."""
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns
+
+
 class Program:
     """A published store, opened read-only. Several threads may use it, one at a time."""
 
@@ -595,6 +604,7 @@ class Program:
         self.text = lru_cache(10_000)(self._text)
         if not self.path.is_file():
             raise StoreError(f"no program store at {self.path}")
+        self.file = file_state(self.path)       # the state of the file that this connection reads
         self.store = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True,
                                      check_same_thread=False)
         try:
@@ -608,6 +618,8 @@ class Program:
         except (sqlite3.DatabaseError, KeyError, ValueError) as exc:
             self.store.close()
             raise exc if isinstance(exc, StoreError) else StoreError(f"not a program store: {self.path}") from exc
+        if file_state(self.path) != self.file:
+            self.file = None                    # replaced or changed while it was opened
 
     def __enter__(self) -> Program:
         return self
