@@ -122,6 +122,7 @@ from appsec_review.owasp_workbench.engine import (
 from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_inputs
 from appsec_review.owasp_workbench.observations import DISPUTED, NOT_APPLICABLE, REVIEWER_ONLY
 from appsec_review.owasp_workbench.control_groups import leave_out
+from appsec_review.owasp_workbench.not_asked import set_aside
 from appsec_review.owasp_workbench.repeats import ask_once, is_repeat, record_repeats
 from appsec_review.owasp_workbench.versions import implemented_parser_versions
 from appsec_review.review.scope import accept_manifest
@@ -1530,8 +1531,10 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             if callers is not None:
                 callers.close()
         assessing = loaded["assessment_mode"] == "assessment"
-        left_out = leave_out([package for values in built.values() for package in values],
-                             settings.control_groups) if assessing else {}
+        every = [package for values in built.values() for package in values]
+        # Before the sample and the search for repeats, so that neither counts a question that nobody is asked.
+        set_aside_questions = set_aside(every, loaded.get("library_files", {})) if assessing else {}
+        left_out = leave_out(every, settings.control_groups) if assessing else {}
         repeated = ask_once(built) if assessing else 0
         for batch in unit.output("batching.partition_work")["work"]["batches"]:
             values = built[batch["batch_id"]]
@@ -1552,6 +1555,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 "gaps": _gap_records(unit, callers.gaps() if callers is not None else {}),
                 "repeated_question_count": repeated,
                 "questions_left_out_by_control": left_out,
+                "questions_not_asked_by_reason": set_aside_questions,
                 "package_count": sum(len(items) for items in output.values())}
 
     def make_cell(cell_id: str):
@@ -2589,6 +2593,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                  "gaps": sorted({gap for result in joined["results"] for gap in result["gaps"]})}
         results = joined["results"]
         left_out = unit.output("batching.build_packages").get("questions_left_out_by_control", {})
+        set_aside_questions = unit.output("batching.build_packages").get("questions_not_asked_by_reason", {})
         value["coverage"] = {
             "catalog_controls": sum(len(catalog.records) for family, catalog in _catalogs(unit).items()
                                     if family in {"ASVS", "MASVS"}),
@@ -2616,6 +2621,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 for row in results for item in row.get("obligations", ())),
             "questions_left_out_by_control_group": sum(left_out.values()),
             "questions_left_out_by_control": left_out,
+            "questions_not_asked_by_reason": set_aside_questions,
             "unreviewed_cannot_verify_obligations": _unreviewed_cannot_verify(
                 unit.output("verification.independent_review").get("batch_results", [])),
         }
