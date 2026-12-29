@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .engine import AGREED_ONLY, REACH_NOT_SHOWN, REACH_SHOWN, untrusted_input_reach
+from .engine import AGREED_ONLY, REACH_NOT_SHOWN, REACH_SHOWN, agreed_failures, untrusted_input_reach
 from .observations import dispute_of
 
 
@@ -80,18 +80,23 @@ def own_record(record: Mapping[str, Any], answers: Sequence[Mapping[str, Any]]) 
 
 @dataclass(frozen=True)
 class Failed:
-    """Failed answers of one row that make one finding: one answer, or all answers that name no function."""
+    """Failed answers of one row that make one finding: one answer, or all answers that name no function.
+
+    ``apart`` marks the unconfirmed answers without a function in a row that also has confirmed ones.
+    """
 
     record: Mapping[str, Any]
     answers: tuple[Mapping[str, Any], ...]
     place: Mapping[str, Any] | None
+    apart: bool = False
 
     @property
     def key(self) -> dict[str, Any]:
         """The same in every attempt, and for every component that builds the function."""
         control = self.record.get("control_identity")
         if self.place is None:
-            return {"control": control, "component": self.record.get("component_id"), "place": None}
+            return {"control": control, "component": self.record.get("component_id"), "place": None,
+                    **({"confirmed": False} if self.apart else {})}
         site = _site_of(self.answers[0])
         return {"control": control, **self.place, "question": _question(self.answers[0]),
                 **({"site": site} if site else {})}
@@ -107,13 +112,21 @@ class Failed:
 
 
 def split_failures(record: Mapping[str, Any]) -> list[Failed]:
-    """The findings of one row; none when no failed answer names a function, then the row itself is the finding."""
+    """The findings of one row; none when the row itself is the finding.
+
+    That is so when no failed answer names a function. Confirmed answers without a function never share a finding with
+    unconfirmed ones: together they would all count as confirmed.
+    """
     answers = failed_answers(record)
     placed = [Failed(record, (answer,), place) for answer in answers if (place := place_of(answer))]
-    if not placed:
+    placeless = [answer for answer in answers if place_of(answer) is None]
+    agreed = {obligation_id(answer) for answer in agreed_failures({"obligations": placeless})}
+    confirmed = tuple(answer for answer in placeless if obligation_id(answer) in agreed)
+    others = tuple(answer for answer in placeless if obligation_id(answer) not in agreed)
+    if not placed and not (confirmed and others):
         return []
-    placeless = tuple(answer for answer in answers if place_of(answer) is None)
-    return [*placed, *([Failed(record, placeless, None)] if placeless else [])]
+    return [*placed, *([Failed(record, confirmed, None)] if confirmed else []),
+            *([Failed(record, others, None, apart=bool(confirmed))] if others else [])]
 
 
 def by_finding(failures: Iterable[Failed]) -> list[list[Failed]]:

@@ -772,7 +772,11 @@ inference jobs never scan raw target trees:
   produces `coverage_gaps`, not a verified finding. Observation prose and mixed obligation
   outcomes never invent an `absent` or `weak` verdict. The `control_evidence` shard and
   `query_owasp_gaps` use the same strict verification predicate; provisional dissent remains
-  available as assessment context, not as a verified gap. Indexing reads the completed producer
+  available as assessment context, not as a verified gap. `query_owasp_gaps` answers with one
+  record per confirmed failing function, under every component that builds it, however other
+  functions of the same control were judged. The summary row is returned only when one of its
+  failures has no record of its own; a failure whose untrusted input is not shown never is.
+  Indexing reads the completed producer
   instance under `jobs/job_owasp_control_assessment/*/current/out/owasp_workbench/` before its
   pinned OWASP manifest, never a mutable workbench pointer.
 - API drift (`appsec-review/document-drift-issue/1`): bounded literal-registration/annotation

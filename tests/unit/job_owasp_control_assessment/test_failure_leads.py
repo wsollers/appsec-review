@@ -256,8 +256,8 @@ def test_the_gap_list_and_the_threat_model_judge_each_function_by_itself(tmp_pat
     result = project_and_assemble(fixture)
     assert {lead.path: AGREED_ONLY in lead.control_assessment["limitations"] for lead in leads_of(result)} == {
         HELPER: True, HANDLER: False}
-    [found] = result.core.query_owasp_gaps()["results"]  # The summary row, not its functions once more.
-    assert found["payload"]["result"]["failure_count"] == 2
+    [found] = result.core.query_owasp_gaps()["results"]  # The function with shown input, not the summary row again.
+    assert found["payload"]["result"]["failure"]["function"] == "handle"
 
 
 def test_a_confirmed_failure_without_a_function_keeps_its_gap_in_the_threat_model(tmp_path):
