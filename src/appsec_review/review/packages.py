@@ -5405,9 +5405,29 @@ def _coalesce_operation_units(units: Sequence[ReviewUnit], settings: PackageSett
     return coalesced
 
 
+def _with_model_checks(units: Sequence[ReviewUnit], links: ThreatLinks, points: int) -> list[ReviewUnit]:
+    """The units with the checks the threat model names in their code, as a rank signal and as context.
+
+    A check on the lines of an operation earns that operation the points, not the whole-file unit beside it.
+    """
+    if not links.available:
+        return [replace(unit, signals=(*unit.signals, Signal("model_check", None, "producer_unavailable")))
+                for unit in units]
+    found = [links.checks_of(unit.paths, unit.operation) for unit in units]
+    in_operations = {fact.identity for unit, checks in zip(units, found) if unit.operation is not None for fact in checks}
+    result = []
+    for unit, checks in zip(units, found):
+        earned = any(unit.operation is not None or fact.identity not in in_operations for fact in checks)
+        context = {(entry.role, entry.id): entry for entry in (
+            *unit.context, *(context_entry(fact.identity, MODEL_CHECK_ROLE, fact.shard_sha256) for fact in checks))}
+        result.append(replace(unit, signals=(*unit.signals, Signal("model_check", points if earned else 0, None)),
+                              context=tuple(context[key] for key in sorted(context))))
+    return result
+
+
 def rank_hunt_candidates(scope: AcceptedScope, settings: PackageSettings, collection: LeadCollection | None, *,
-                         behavior_core: Any = None) -> HuntCandidates:
-    """Build and rank the review units (``review-unit-rank/4``) exactly as package assembly does.
+                         behavior_core: Any = None, threat_links: ThreatLinks | None = None) -> HuntCandidates:
+    """Build and rank the review units (``review-unit-rank/6``) exactly as package assembly does.
 
     The hunting campaign planner (review/hunt_plan.py) reads the same candidates before assembly, so the plan
     and the packages describe the same units.
@@ -5439,6 +5459,8 @@ def rank_hunt_candidates(scope: AcceptedScope, settings: PackageSettings, collec
                                     context=tuple(context[key] for key in sorted(context))))
     repeated = frozenset(grouped_members(effective_collection.repeated_patterns))
     routed_units = _coalesce_operation_units(routed_units, settings, repeated)
+    links = threat_links if threat_links is not None else ThreatLinks.load(scope)
+    routed_units = _with_model_checks(routed_units, links, settings.rank_weights.model_check)
     ranked_units = (
         rank_units(routed_units, scanner_blind=True)
         if settings.hunt_scanner_blind
@@ -5533,7 +5555,8 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                              settings.exploration_enabled, settings.exploration_reserve,
                              admission_basis=settings.admission_basis)
 
-    candidates = rank_hunt_candidates(scope, settings, collection, behavior_core=behavior_core)
+    candidates = rank_hunt_candidates(scope, settings, collection, behavior_core=behavior_core,
+                                      threat_links=assembler.threat_links)
     ranked, model_identity = candidates.ranked, candidates.model_identity
     effective_scanner_blind = bool(scanner_blind or settings.hunt_scanner_blind)
     if effective_scanner_blind or settings.hunt_unit_keys:

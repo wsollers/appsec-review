@@ -388,10 +388,11 @@ both package-assembly tasks:
 1. **The briefs.** The application builds bounded, deterministic attack-surface briefs from accepted data only, as
    many as it takes to list everything, highest risk first: components and stack facts, first-party files with
    review-prioritization points, hotspot points, lead density (admitted, excluded and other leads), collation facets
-   and threat tags, the function inventory from the accepted graph symbols (names and lines, with sink and entry-point
+   and threat tags, the lines the threat model names as an authentication or key step (`model_checks`, with the
+   interactions they belong to and what they prove), the function inventory from the accepted graph symbols (names and lines, with sink and entry-point
    counts), the entry points with their source class, and the hunt units the rank produced (`candidate_units`, with
    `hunted_by_rank`). Everything is listed under short ids (`F` files, `N` functions, `E` entry points, `U` units); no
-   target text beyond paths, names and lines reaches the planner. `hunting.brief_bounds` (`max_functions`,
+   target text beyond paths, names and lines reaches the planner; the text of `model_checks` is the threat model's own. `hunting.brief_bounds` (`max_functions`,
    `max_files`, `max_leads`) is the size of one brief; what does not fit goes into the next one. They are written as
    `hunt-brief.json`, `hunt-brief-002.json` and so on beside the plan.
 2. **The planner.** The `hunt_planner` role (persona `generalist`, model profile `hunting.planner_profile`,
@@ -510,7 +511,7 @@ target class and facet-derived hunt obligations; `route_stack` reads `mechanism:
 managed-language scope with an HTTP or RPC listener selects its service stack without a
 `component:*` tag; personas may cover facets; `hunt_panel` tries `entry_down` first on a
 `trust:user-tainted` unit; and `ranking.facet_exposure`/`ranking.facet_trust` weight exposed,
-tainted units (`review-unit-rank/5`). All of these are implemented; the hunt view shows the facets,
+tainted units (`review-unit-rank/6`). All of these are implemented; the hunt view shows the facets,
 target classes and derived obligations under `facets` as closed ids.
 
 Teams run package-local follow-up rounds up to `rounds.max_rounds`. Each round applies the existing
@@ -1065,7 +1066,8 @@ signal (a missing producer or feed) still contributes nothing, whatever its weig
 
 The weights are semantic, not capacity: they are recorded in the package manifest's `settings`
 and change the settings fingerprint. Changing them reorders units and moves the hunt cutoff,
-which reassembles hunt packages. `review-unit-rank/5` weighs high leads and breaks ties by the
+which reassembles hunt packages. `review-unit-rank/6` adds `model_check`: 250 points for a unit
+with a line the threat model names as an authentication or key step. `/5` weighs high leads and breaks ties by the
 unit's own weight; `/4` replaced raw tag counting: language, gap,
 reported and derived tags do not add operation points; multiple labels/producers at one physical
 site count once. Missing or partial evidence remains unknown rather than proving absence.

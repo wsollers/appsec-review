@@ -2287,12 +2287,13 @@
         },
         "rule": {
           "enum": ["appsec-review/review-unit-rank/2", "appsec-review/review-unit-rank/3",
-                   "appsec-review/review-unit-rank/4", "appsec-review/review-unit-rank/5"]
+                   "appsec-review/review-unit-rank/4", "appsec-review/review-unit-rank/5",
+                   "appsec-review/review-unit-rank/6"]
         },
         "basis": {
           "type": "array",
           "minItems": 7,
-          "maxItems": 8,
+          "maxItems": 9,
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -2312,7 +2313,8 @@
                   "lead_hints",
                   "advisory_kev",
                   "advisory_epss",
-                  "facets"
+                  "facets",
+                  "model_check"
                 ]
               },
               "value": {

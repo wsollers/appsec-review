@@ -189,7 +189,7 @@ def test_operation_rank_invalidates_the_old_label_count_rank(scope, unit_max_fil
     assert all(_signals(unit)["tag_density"].value in (0, None)
                for unit in build_units(scope, collect_leads(scope), unit_max_files=unit_max_files))
     assert (KEV_POINTS, EPSS_POINTS) == (RankWeights().advisory_kev, RankWeights().advisory_epss) == (250, 250)
-    assert RANK_RULE == "appsec-review/review-unit-rank/5"
+    assert RANK_RULE == "appsec-review/review-unit-rank/6"
 
 
 def test_changed_rank_weights_reorder_units_deterministically(scope) -> None:

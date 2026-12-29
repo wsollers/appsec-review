@@ -87,7 +87,7 @@ fact and are counted in `omitted_tokens`. When a file has both kinds of fact, it
 | `lead_menu[].advisory_summary` | The compact form on every lead (the only advisory form on hunt menus): CVE ids, KEV flag (`null` when unknown), highest EPSS percentile and max CVSS base score; `null` without an advisory fact. |
 | `lead_menu[].weaknesses` | One block per CWE in `rule_cwe` (origin `rule` when the scanner states it, `cert_rule` when the scanner names only a CERT rule and [`data/reference/taxonomy/cert-cwe.json`](../../data/reference/taxonomy/cert-cwe.json) gives the CWE) and in the joined NVD records (origin `nvd`), at most eight: CWE id, name and abstraction from the run-pinned MITRE catalog (`source: mitre_catalog`), else from accepted `reference_intelligence` facts, else `unresolved`. |
 | `lead_menu[].admission_reasons` (lane A only) | `reported_severity` when the scanner-reported value is admitted, `assessed_severity` when an audited triage assessment is admitted (both when both qualify under `lanes.lead_admission_basis = "either"`), `kev_listed` when the advisory is KEV-listed and `lead_admission_kev` is on, and `first_check_looks_real`, `first_check_true_but_harmless`, `first_check_undecided`, `first_check_no_source`, `first_check_unchecked` or, with `first_check.admit_not_real`, `first_check_does_not_look_real` when the [first check](../operations/lead-severity-triage.md#first-check-of-every-lead) lets the lead through: alone when no severity qualifies, after the severity reasons when `first_check.check_admitted` had the lead checked first. A lead that the first check rates below the vetting setting is in no package. |
-| `lane`, `lead_family`, `rank` | `finding_lead` packages are lane `lead` with a non-null family and `rank: null`. `hunt` packages are lane `hunt` with `lead_family: null` and carry the unit's `review-unit-rank/5` rank and basis. |
+| `lane`, `lead_family`, `rank` | `finding_lead` packages are lane `lead` with a non-null family and `rank: null`. `hunt` packages are lane `hunt` with `lead_family: null` and carry the unit's `review-unit-rank/6` rank and basis. |
 | `persona`, `stack_profile` | Always `null` at assembly. Routing fills them later; assembly never guesses them. |
 | `evidence`, `context` | Accepted observation, priority, CodeQL, source, build and precomputed shard identities; `find`, `trace`, `resolve_evidence`, `query_codeql`, `query_hotspots`, `query_precomputed`. A cited relation is a nomination until it resolves to a source line or hash-verified run artifact. |
 | `proof_obligations` | Deterministic rule table keyed by lead class and observed prerequisites: affected construct, input control, reachability, guard/configuration state, and impact. Missing predicates stay open; model prose cannot close them. |
@@ -488,12 +488,13 @@ The three view bounds live next to the package bounds:
 4. **Lane B.** Build accepted graph-operation units with exact source sites and bounded generated
    boundary context when supplied; retain component/build-unit path batches (`unit_max_files`)
    as whole-file fallback. Assign a located lead to at most one operation or fallback unit.
-   Rank units by `review-unit-rank/5`: the sum of available signals
+   Rank units by `review-unit-rank/6`: the sum of available signals
    in integer points 0–1000 (LPS, SII, hotspot, distinct invoked operation sites under the retained
    `tag_density` setting name, lead hints by effective severity (`lead_hint_high` for critical and high,
    then medium/low/info; members of a repeated pattern add none),
    `advisory_kev` = 250 when any advisory lead in the unit is KEV-listed, and `advisory_epss` =
-   250 times the highest EPSS percentile), then the count of known signals, then the unit's lead count,
+   250 times the highest EPSS percentile, and `model_check` = 250 when the accepted threat model names a line
+   of the unit as an authentication or key-material step), then the count of known signals, then the unit's lead count,
    distinct scanners, first path and operation line, then unit key. A
    missing signal is `unknown` with reason `producer_unavailable`, `no_record`,
    `feed_unavailable` or `history_unavailable:<reason>`, never zero. `no_record` means the file's

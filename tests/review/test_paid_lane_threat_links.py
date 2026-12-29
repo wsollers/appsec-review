@@ -11,11 +11,14 @@ import pytest
 
 from appsec_review.retrieval import EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, write_manifest
 from appsec_review.retrieval.core import RetrievalCore
+from appsec_review.review.hunt_plan import BriefInputs, FileFact, build_brief, gather_inputs
+from appsec_review.review.hunt_plan_settings import BriefBounds
 from appsec_review.review.lead_families import collect_leads
 from appsec_review.review.package_view import ViewLimits, build_view
-from appsec_review.review.packages import ASSEMBLY_RULE, PackageSettings, assemble_packages, publish_packages
+from appsec_review.review.packages import ASSEMBLY_RULE, PackageSettings, _with_model_checks, assemble_packages, publish_packages, rank_hunt_candidates
 from appsec_review.review.scope import accept_manifest
-from appsec_review.review.threat_links import ThreatLinks
+from appsec_review.review.threat_links import Fact, ThreatLinks
+from appsec_review.review.units import ReviewUnit
 from appsec_review.storage import file_sha256
 from tests.fixtures.inference_review.builder import SNAPSHOT, build_accepted_index_set
 
@@ -169,3 +172,77 @@ def test_a_boundary_from_the_flows_of_an_operation_is_kept() -> None:
 def test_publication_accepts_the_packages(linked, tmp_path: Path) -> None:
     assert linked.assembly.manifest["assembly_rule"] == ASSEMBLY_RULE == "appsec-review/assemble-review-packages/19"
     publish_packages(linked.assembly, tmp_path / "packages")
+
+
+# Checks the threat model names ---------------------------------------------------------------------------------------
+
+
+def signal_of(units, path: str):
+    return next(signal for item in units if path in item.unit.paths
+                for signal in item.unit.signals if signal.signal == "model_check")
+
+
+def test_a_unit_with_a_check_ranks_higher_and_carries_the_check(linked) -> None:
+    ranked = rank_hunt_candidates(linked.scope, SETTINGS, None).ranked
+    assert signal_of(ranked, PARSE).value == SETTINGS.rank_weights.model_check > 0
+    assert signal_of(ranked, HANDLER).value == 0
+    for document in native_hunts(linked):
+        assert roles(document, "model_check") == {fact_id(3).value}
+        assert fact_id(3).value in document["retrieval"]["entity_ids"]
+        assert {"signal": "model_check", "state": "available", "value": SETTINGS.rank_weights.model_check,
+                "reason": None} in document["rank"]["basis"]
+
+
+def test_without_threat_facts_the_check_signal_is_unknown(tmp_path: Path) -> None:
+    scope = accept_manifest(build_accepted_index_set(tmp_path).run_root)
+    signal = signal_of(rank_hunt_candidates(scope, SETTINGS, None).ranked, PARSE)
+    assert (signal.value, signal.reason) == (None, "producer_unavailable")
+
+
+def test_a_check_inside_an_operation_gives_its_points_to_the_operation() -> None:
+    def unit(key: str, *lines: int) -> ReviewUnit:
+        operation = {"path": "a.c", "start_line": lines[0], "end_line": lines[1]} if lines else None
+        return ReviewUnit(key, "component:1", None, None, key, ("a.c",), (), (), (), (), operation)
+
+    links = ThreatLinks(available=True, checks={"a.c": (Fact(fact_id(1).value, "b" * 64, {"start_line": 12, "end_line": 14}),)})
+    units = _with_model_checks([unit("whole"), unit("near", 10, 20), unit("far", 30, 40)], links, 250)
+    assert [item.signals[-1].value for item in units] == [0, 250, 0]
+    assert [len(item.context) for item in units] == [1, 1, 0]
+    alone = _with_model_checks([unit("whole"), unit("far", 30, 40)], links, 250)
+    assert [item.signals[-1].value for item in alone] == [250, 0]
+
+
+def brief_of(inputs: BriefInputs) -> dict:
+    return dict(build_brief(inputs, BriefBounds(max_functions=20, max_files=20, max_leads=20), agents=2, max_areas=4,
+                            hunt_max_units="all").document)
+
+
+def no_graph() -> SimpleNamespace:
+    return SimpleNamespace(available=False, facts={}, symbols={})
+
+
+def test_the_brief_lists_the_checks_of_a_file_first(linked) -> None:
+    ranked = rank_hunt_candidates(linked.scope, SETTINGS, None).ranked
+    document = brief_of(gather_inputs(linked.scope, None, ranked, no_graph(), rank_weights=SETTINGS.rank_weights))
+    assert document["files"][0]["path"] == PARSE
+    assert document["files"][0]["model_checks"] == {"total": 1, "omitted": 0, "checks": [
+        {"lines": [2, 4], "interactions": ["handshake"], "proves": ["shared key held"]}]}
+    assert not [row for row in document["files"][1:] if "model_checks" in row]
+    assert [rule for rule in document["answer"]["rules"] if rule.startswith("model_checks ")]
+
+
+def test_a_shortened_check_list_says_how_many_are_left_out() -> None:
+    checks = tuple({"start_line": number, "end_line": number, "interactions": [f"i{n}" for n in range(number)],
+                    "proves": []} for number in range(1, 7))
+    file = FileFact("a.c", "asr:source_file:sha256:" + "1" * 64, "C", None, None, None, 0, 0, 0, (), (), None, checks)
+    empty = BriefInputs("run", "0" * 64, (), {"C": 1}, (), (file,), (), (), (), ())
+    row = brief_of(empty)["files"][0]["model_checks"]
+    assert (row["total"], row["omitted"], len(row["checks"])) == (6, 2, 4)
+    assert row["checks"][0] == {"lines": [6, 6], "interactions": ["i0", "i1", "i2", "i3"], "proves": [],
+                                "omitted": {"interactions": 2}}
+
+
+def test_a_check_outside_the_listed_files_is_a_gap_of_the_brief(tmp_path: Path) -> None:
+    _fixture, scope, _manifest = run_with(tmp_path, [check("gone/auth.c", 1, 2)])
+    inputs = gather_inputs(scope, None, (), no_graph(), rank_weights=SETTINGS.rank_weights)
+    assert [gap for gap in inputs.gaps if gap.startswith("threat_boundaries: 1 checks")]
