@@ -53,6 +53,7 @@ A row has `schema` (`appsec-review/macro-expansion/2`), `path`, `line`, `column`
 | --- | --- |
 | `state` | `expanded`; `no_invocation`: the file is in the database, without a use at this place; `not_in_database`; `incomplete`: errors that can affect the place, or a place that can't be told. `incomplete` comes first and keeps the expansions |
 | `settled` | True if the entry proves one definition for all units of this build and the reviewed source |
+| `not_compiled` | `{"directive": line}` if this build is recorded to leave the line out, with the line of the innermost `#if`, `#elif` or `#else` that does. Null if that isn't known. See [lines that aren't compiled](#lines-that-arent-compiled) |
 | `not_settled_because` | Everything that prevents that: the state, `several_expansions`, `units_unknown`, `units_differ`, all `reasons`, and those of [the reviewed source](#the-reviewed-source) and of [headers](#headers) |
 | `source_sha256`, `source_matches` | The file in the source archive of the database, and whether the reviewed source has the same. Null if there is nothing to compare |
 | `extraction_errors` | Lines with compile errors in this file. Null if unknown |
@@ -88,6 +89,20 @@ empty, or drop the message.
 
 The macros that are built into the compiler, as `__LINE__`, aren't listed in `nested`: the extractor records them without a
 name, and only in some of the equal records of a place.
+
+## Lines that aren't compiled
+
+A missing use alone doesn't show that `#if` skips a line. `not_compiled` is only set if the front end recorded that it skipped the
+branch around the line, or an outer one, and no compilation of the file in this build is recorded to have taken that branch. It stays null:
+
+- if some compilations took each branch around the line and others didn't (only `switched_off_in_some_units`), or nothing is recorded;
+- if no compilation of the build is known to have read the file, or an error or an unfinished compilation can hide one that took the branch;
+- for a header, since a compilation can have read it without a trace;
+- if the reviewed source differs from the compiled one, in this file or in another one that can change the condition;
+- if the database has a use, a definition or a test of the name in the line.
+
+The other reasons that such an entry can have are `no_invocation`, `units_unknown`, `units_differ`, `macro_not_defined`,
+`included_source_not_reviewed`, and `switched_off_in_some_units` for another branch around the line. The claim is: this build leaves this line out. It says nothing about another build.
 
 ## Reasons
 

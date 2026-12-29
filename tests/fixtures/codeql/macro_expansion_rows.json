@@ -47,7 +47,8 @@
      }
     ],
     "settled": true,
-    "not_settled_because": []
+    "not_settled_because": [],
+    "not_compiled": null
    },
    {
     "build": "server",
@@ -92,7 +93,8 @@
      }
     ],
     "settled": true,
-    "not_settled_because": []
+    "not_settled_because": [],
+    "not_compiled": null
    }
   ]
  },
@@ -146,7 +148,8 @@
     "settled": false,
     "not_settled_because": [
      "included_source_missing"
-    ]
+    ],
+    "not_compiled": null
    },
    {
     "build": "server",
@@ -191,7 +194,8 @@
      }
     ],
     "settled": true,
-    "not_settled_because": []
+    "not_settled_because": [],
+    "not_compiled": null
    }
   ]
  },
@@ -245,7 +249,8 @@
     "settled": false,
     "not_settled_because": [
      "included_source_not_reviewed"
-    ]
+    ],
+    "not_compiled": null
    },
    {
     "build": "server",
@@ -290,7 +295,8 @@
      }
     ],
     "settled": true,
-    "not_settled_because": []
+    "not_settled_because": [],
+    "not_compiled": null
    }
   ]
  },
@@ -342,7 +348,8 @@
     "not_settled_because": [
      "units_unknown",
      "included_source_not_reviewed"
-    ]
+    ],
+    "not_compiled": null
    },
    {
     "build": "server",
@@ -387,7 +394,8 @@
      }
     ],
     "settled": true,
-    "not_settled_because": []
+    "not_settled_because": [],
+    "not_compiled": null
    }
   ]
  },
@@ -438,7 +446,8 @@
     "settled": false,
     "not_settled_because": [
      "units_unknown"
-    ]
+    ],
+    "not_compiled": null
    },
    {
     "build": "server",
@@ -483,7 +492,8 @@
      }
     ],
     "settled": true,
-    "not_settled_because": []
+    "not_settled_because": [],
+    "not_compiled": null
    }
   ]
  },
@@ -537,7 +547,8 @@
     "not_settled_because": [
      "units_unknown",
      "switched_off_in_some_units"
-    ]
+    ],
+    "not_compiled": null
    },
    {
     "build": "server",
@@ -582,7 +593,8 @@
      }
     ],
     "settled": true,
-    "not_settled_because": []
+    "not_settled_because": [],
+    "not_compiled": null
    }
   ]
  },
@@ -636,7 +648,8 @@
     "not_settled_because": [
      "units_unknown",
      "function_or_variable"
-    ]
+    ],
+    "not_compiled": null
    },
    {
     "build": "server",
@@ -681,7 +694,8 @@
      }
     ],
     "settled": true,
-    "not_settled_because": []
+    "not_settled_because": [],
+    "not_compiled": null
    }
   ]
  },
@@ -738,7 +752,8 @@
      "units_unknown",
      "compile_errors",
      "errors_in_unit"
-    ]
+    ],
+    "not_compiled": null
    },
    {
     "build": "server",
@@ -783,7 +798,8 @@
      }
     ],
     "settled": true,
-    "not_settled_because": []
+    "not_settled_because": [],
+    "not_compiled": null
    }
   ]
  },
@@ -819,7 +835,10 @@
      "no_invocation",
      "units_differ",
      "switched_off"
-    ]
+    ],
+    "not_compiled": {
+     "directive": 2
+    }
    },
    {
     "build": "server",
@@ -864,7 +883,8 @@
      }
     ],
     "settled": true,
-    "not_settled_because": []
+    "not_settled_because": [],
+    "not_compiled": null
    }
   ]
  }

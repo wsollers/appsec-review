@@ -57,6 +57,12 @@ VALUES = {
 NAME = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 # How many paths the summary lists.
 LISTED = 20
+# What an entry can have besides ``switched_off`` if a line isn't compiled: nothing here can hide a unit that has the line.
+# ``switched_off_in_some_units`` is about another branch around it.
+WITH_NOT_COMPILED = frozenset({
+    "switched_off", "switched_off_in_some_units", "no_invocation", "units_unknown", "units_differ", "macro_not_defined",
+    "included_source_not_reviewed"})
+
 Row = dict[str, str]
 
 
@@ -285,7 +291,10 @@ class Build:
         self.errors: dict[str, list[Row]] = defaultdict(list)
         for row in tables["errors"]:
             self.errors[row["path"]].append(row)
-        self.switched_off = {(row["path"], int(row["line"]), row["compiled"]) for row in tables["switched_off"]}
+        self.switched_off: dict[tuple[str, int, str], int] = {}
+        for row in tables["switched_off"]:
+            skipped = row["path"], int(row["line"]), row["compiled"]
+            self.switched_off[skipped] = max(int(row["directive"]), self.switched_off.get(skipped, 0))
 
     def check(self, asked: list[Asked]) -> None:
         """The results must be those of this list."""
@@ -415,7 +424,10 @@ def entry(asked: Asked, build: Build) -> dict[str, Any]:
     """What one database says about the place. ``reasons`` names each known limit; it is empty if there is none."""
     found = _facts(asked, build)
     because = _not_settled(asked.path, found, build)
-    return found | {"settled": not because, "not_settled_because": because}
+    directive = None
+    if "switched_off" in because and not found["expansions"] and WITH_NOT_COMPILED.issuperset(because):
+        directive = {"directive": build.switched_off[build.files[asked.path.lower()][0]["path"], asked.line, "never"]}
+    return found | {"settled": not because, "not_settled_because": because, "not_compiled": directive}
 
 
 def _facts(asked: Asked, build: Build) -> dict[str, Any]:

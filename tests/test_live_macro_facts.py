@@ -257,15 +257,80 @@ void first() {
     "stops.cpp": '#include "nowhere.h"\n#include "late.h"\nvoid fourth() { LATE("stops"); } // ask: LATE\n',
     "early.h": 'void early(const char *);\n#define EARLY(x) early(x)\ninline void fifth() { EARLY("early"); } // ask: EARLY\n',
     "stopped.cpp": '#include "early.h"\n#include "nowhere.h"\n',
+    "lost.cpp": '#include "nowhere.h"\n#define SAY(x)\n#ifdef UNSET\nvoid lost() { SAY("lost"); } // ask: SAY\n#endif\n',
     "option.cpp": 'void out(const char *);\n#define SAY(x) out(x)\nvoid sixth() { SAY("option"); } // ask: SAY\n',
     "healthy.cpp": '#include "late.h"\nvoid seventh() { LATE("healthy"); } // ask: LATE\n',
 }
 BROKEN_BUILD = """\
 mkdir -p ../made
-for unit in broken choice stops stopped healthy; do g++ -c $unit.cpp -o ../made/$unit.o || true; done
+for unit in broken choice stops stopped healthy lost; do g++ -c $unit.cpp -o ../made/$unit.o || true; done
 g++ -include nowhere.h -c option.cpp -o ../made/option.o || true
 """
-PROGRAMS = {"app": (FILES, BUILD), "broken": (BROKEN_FILES, BROKEN_BUILD)}
+BRANCH_FILES = {
+    "chain.cpp": """\
+void out(const char *);
+#define SAY(x) out(x)
+#define MODE 2
+#if MODE == 1
+void one() { SAY("one"); } // ask: SAY
+#elif MODE == 2
+void two() { SAY("two"); } // ask: SAY
+#if 0
+void inner() { SAY("inner"); } // ask: SAY
+#else
+void inner() { SAY("other"); } // ask: SAY
+#endif
+#elif MODE == 3
+void three() { SAY("three"); } // ask: SAY
+#ifdef MODE
+void deep() { SAY("deep"); } // ask: SAY
+#endif
+#else // of MODE
+void last() { SAY("last"); } // ask: SAY
+#endif
+""",
+    "both.cpp": """\
+void out(const char *);
+#define SAY(x) out(x)
+#ifdef MORE
+void more() { SAY("more"); } // ask: SAY
+#ifdef MOST
+void most() { SAY("most"); } // ask: SAY
+#endif
+#else
+void less() { SAY("less"); } // ask: SAY
+#endif
+""",
+    "twice.h": """\
+#ifdef PART
+inline void part() { SAY("part"); } // ask: SAY
+#endif
+#ifdef UNSET
+inline void gone() { SAY("gone"); } // ask: SAY
+#endif
+""",
+    "twice.cpp": 'void out(const char *);\n#define SAY(x) out(x)\n#include "twice.h"\n#define PART\n#include "twice.h"\n',
+    "place.cpp": """\
+void out(const char *);
+#define SAY(x) out(x)
+#define TWO(x) \\
+  SAY(x)
+#define NOTHING(x)
+#define BEHIND(x) NOTHING(x)
+#ifdef UNSET
+void far() { TWO( // ask: TWO
+  SAY("far")); } // ask: SAY
+#endif
+void near() { TWO("near"); } // ask: TWO
+void empty() { NOTHING("a"); BEHIND("b"); } // ask: NOTHING BEHIND
+""",
+    "windows.cpp": '#define SAY(x)\r\n#ifdef UNSET\r\nvoid windows() { SAY("windows"); } // ask: SAY\r\n#endif\r\nint windows;\r\n',
+}
+BRANCH_BUILD = """\
+for unit in chain both twice place windows; do g++ -c $unit.cpp -o ../made/$unit.o; done
+g++ -DMORE -c both.cpp -o ../made/more.o
+"""
+PROGRAMS = {"app": (FILES | BRANCH_FILES, BUILD + BRANCH_BUILD), "broken": (BROKEN_FILES, BROKEN_BUILD)}
 
 
 def _available(reference: str) -> bool:
@@ -342,7 +407,7 @@ def _results(folder: Path, image: str) -> dict[str, dict[str, Any]]:
 
 
 def _line(file: str, text: str) -> int:
-    text_of_file = (FILES | BROKEN_FILES)[file]
+    text_of_file = (FILES | BRANCH_FILES | BROKEN_FILES)[file]
     return next(number for number, line in enumerate(text_of_file.splitlines(), 1) if text in line)
 
 
@@ -428,6 +493,50 @@ def test_live_template_without_an_instance_is_named(found: dict[str, dict[str, A
 def test_live_reasons(found: dict[str, dict[str, Any]], file: str, text: str, macro: str, state: str, reasons: list[str]) -> None:
     none = _at(found, file, text, macro)
     assert (none["state"], none["reasons"], none["expansions"]) == (state, reasons, [])
+
+
+@pytest.mark.parametrize(("file", "text", "macro", "directive"), [
+    ("one.cpp", 'NEVER("11")', "NEVER", "#ifdef SWITCH"),
+    ("chain.cpp", 'SAY("one")', "SAY", "#if MODE == 1"),
+    ("chain.cpp", 'SAY("two")', "SAY", None),
+    ("chain.cpp", 'SAY("inner")', "SAY", "#if 0"),
+    ("chain.cpp", 'SAY("other")', "SAY", None),
+    # The front end doesn't look at a condition after the branch that it takes, or inside one that it skips.
+    ("chain.cpp", 'SAY("three")', "SAY", "#elif MODE == 3"),
+    ("chain.cpp", 'SAY("deep")', "SAY", "#elif MODE == 3"),
+    ("chain.cpp", 'SAY("last")', "SAY", "#else // of MODE"),
+    # One compilation takes the first branch, and the other one the `#else`. None takes the inner one.
+    ("both.cpp", 'SAY("more")', "SAY", None),
+    ("both.cpp", 'SAY("less")', "SAY", None),
+    ("both.cpp", 'SAY("most")', "SAY", "#ifdef MOST"),
+    # The same unit reads the header twice, with and without the branch. No header is ever sure.
+    ("twice.h", 'SAY("part")', "SAY", None),
+    ("twice.h", 'SAY("gone")', "SAY", None),
+    ("place.cpp", "TWO( //", "TWO", "#ifdef UNSET"),
+    ("place.cpp", 'SAY("far")', "SAY", "#ifdef UNSET"),
+    ("place.cpp", 'TWO("near")', "TWO", None),
+    ("windows.cpp", 'SAY("windows")', "SAY", "#ifdef UNSET"),
+    ("absent.cpp", "SAY(1)", "SAY", None),
+    ("lost.cpp", 'SAY("lost")', "SAY", None),
+])
+def test_live_lines_that_are_not_compiled(
+    found: dict[str, dict[str, Any]], file: str, text: str, macro: str, directive: str | None,
+) -> None:
+    line = {"directive": _line(file, directive)} if directive else None
+    assert _at(found, file, text, macro)["not_compiled"] == line
+
+
+@pytest.mark.parametrize("file", ["both.cpp", "twice.h"])
+def test_live_a_branch_that_only_some_readings_take(found: dict[str, dict[str, Any]], file: str) -> None:
+    some = _at(found, file, {"both.cpp": 'SAY("more")', "twice.h": 'SAY("part")'}[file], "SAY")
+    assert "switched_off_in_some_units" in some["reasons"] and len(some["expansions"]) == 1
+
+
+def test_live_uses_of_macros_without_text_are_recorded(found: dict[str, dict[str, Any]]) -> None:
+    direct, outer = (_at(found, "place.cpp", 'NOTHING("a")', name) for name in ("NOTHING", "BEHIND"))
+    assert [use["definition"]["body"] for use in direct["expansions"]] == [""] and direct["settled"] and outer["settled"]
+    (use,) = outer["expansions"]
+    assert [(inner["macro"], inner["definition"]["body"]) for inner in use["nested"]] == [("NOTHING", "")]
 
 
 def test_live_a_directive_expands_without_code(found: dict[str, dict[str, Any]]) -> None:

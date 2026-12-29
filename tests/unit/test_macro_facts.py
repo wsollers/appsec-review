@@ -89,7 +89,7 @@ def test_the_row_of_one_proven_expansion(tmp_path: Path) -> None:
         "builds": [{
             "build": "app", "state": "expanded", "source_sha256": hashlib.sha256(SOURCE).hexdigest(), "source_matches": True,
             "extraction_errors": 0, "errors": {"in_file": 0, "in_units": 0, "elsewhere": 0, "other_files": []},
-            "units": {"compiled": 1, "expanded": 1}, "reasons": [], "settled": True, "not_settled_because": [],
+            "units": {"compiled": 1, "expanded": 1}, "reasons": [], "settled": True, "not_settled_because": [], "not_compiled": None,
             "expansions": [{
                 "definition": {"origin": "file", "path": "src/log.h", "line": 3, "head": "LOG(x)", "body": "write(x)"},
                 "nested": [{"macro": "SINK", "definition": nothing | {"origin": "command_line", "head": "SINK(x)", "body": "1"}},
@@ -167,6 +167,40 @@ def test_each_place_without_an_expansion_has_a_reason(
     found = entry(asked, _build(tmp_path, **{"definitions": [CALLS]} | tables))
     assert (found["state"], found["reasons"], found["expansions"]) == (state, [reason] if reason else [], [])
     assert not found["settled"] and found["not_settled_because"][0] == state
+
+
+NEVER, SOMETIMES = ("src/a.cpp", 2, 1, "never"), ("src/a.cpp", 2, 1, "sometimes")
+
+
+@pytest.mark.parametrize(("tables", "directive"), [
+    ({"switched_off": [NEVER]}, 1),
+    ({"switched_off": [NEVER], "definitions": []}, 1),
+    # A branch that some unit has, inside or around one that none has.
+    ({"switched_off": [("src/a.cpp", 2, 0, "sometimes"), NEVER]}, 1),
+    ({"switched_off": [("src/a.cpp", 2, 0, "never"), NEVER]}, 1),  # the innermost one
+    ({"switched_off": [NEVER], "files": [("src/a.cpp", 2, 2, 0, 0)]}, 1),
+    ({"switched_off": [SOMETIMES]}, None),  # both
+    ({}, None),  # nothing is recorded
+    ({"switched_off": [NEVER], "files": []}, None),  # no compilation
+    ({"switched_off": [NEVER], "files": [("src/a.cpp", 1, 1, 1, 0)]}, None),  # an error in an included file
+    ({"switched_off": [NEVER], "errors": [("src/a.cpp", "src/a.cpp", 1, 1)]}, None),
+    ({"switched_off": [NEVER], "compilations": [(2, 1, 0)]}, None),
+    ({"switched_off": [NEVER], "files": [("src/a.cpp", 0, 1, 0, 0)]}, None),  # a header
+    # Records that contradict it.
+    ({"switched_off": [NEVER], "plain_uses": [("src/a.cpp", 2, "LOG")]}, None),
+    ({"switched_off": [NEVER], "expansions": [_use(1, CALLS[0])]}, None),
+])
+def test_a_line_is_only_not_compiled_if_a_record_says_so_and_none_disagrees(
+    tmp_path: Path, tables: dict[str, Any], directive: int | None,
+) -> None:
+    found = entry(_ask(), _build(tmp_path, **{"definitions": [CALLS]} | tables))
+    assert found["not_compiled"] == (directive and {"directive": directive})
+
+
+def test_a_line_isnt_called_not_compiled_for_another_source(tmp_path: Path) -> None:
+    tree = _review(tmp_path, {"src/log.h": HEADER, "src/a.cpp": SOURCE + b"\n"})
+    build = Build(*_write(tmp_path, definitions=[CALLS], switched_off=[NEVER]), tree)
+    assert entry(_ask(), build)["not_compiled"] is None
 
 
 @pytest.mark.parametrize(("argument", "dropped"), [
