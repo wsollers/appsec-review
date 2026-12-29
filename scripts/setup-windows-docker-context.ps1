@@ -182,6 +182,9 @@ if ($svc) {
 } else {
     New-Service -Name 'docker-windows' -BinaryPathName $binPath -DisplayName 'AppSec Review Windows Docker Engine' -StartupType Manual | Out-Null
 }
+# A crash of the engine must not end an unattended review.
+$failRes = Invoke-NativeCapture -FilePath "$env:SystemRoot\System32\sc.exe" -Arguments @('failure', 'docker-windows', 'reset=', '86400', 'actions=', 'restart/15000/restart/30000/restart/60000')
+if ($failRes.ExitCode -ne 0) { throw "Setting the restart after a crash of docker-windows failed: $($failRes.Text)" }
 
 $bootLogPath = Join-Path $logsDir 'boot-startup.log'
 $setupScriptSelf = Join-Path $DataRoot 'scripts\setup-windows-docker-context.ps1'
