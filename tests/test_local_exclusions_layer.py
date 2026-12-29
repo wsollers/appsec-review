@@ -542,6 +542,10 @@ def test_a_host_caps_the_owasp_batches_and_samples_the_lower_control_groups(tmp_
     with pytest.raises(ValueError, match="only_batches and max_batches cannot both be set"):
         settings(f'{section}]\nmax_batches = 6\nonly_batches = ["batch-{"a" * 20}"]\n')
 
+    assert settings(f'{section}]\nskip_controls = ["V8.2.1"]\n') == {**shipped, "skip_controls": ["V8.2.1"]}
+    with pytest.raises(ValueError, match="only_controls names V8.2.2 twice"):
+        settings(f'{section}]\nonly_controls = ["V8.2.2", "V8.2.2"]\n')
+
     for key in ("macro_facts", "compiled_branches"):
         facts = settings(f'{section}]\n{key} = "data/facts.jsonl"\n{key}_sha256 = "{"b" * 64}"\n')
         assert facts == {**shipped, key: "data/facts.jsonl", f"{key}_sha256": "b" * 64}

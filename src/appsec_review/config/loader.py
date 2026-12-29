@@ -25,7 +25,7 @@ from .timeouts import TimeoutSettings, apply_shared_timeouts, names_timeout_clas
 from .turn_limits import TurnLimitSettings, parse_turn_limits
 from .capacity import CapacitySettings, parse_capacity
 from .limits import parse_count_limit, parse_count_or_auto
-from .owasp import batch_names, macro_facts_path
+from .owasp import batch_names, control_names, macro_facts_path
 from .exclusions import (
     INVENTORY_FILE_BYTES_DEFAULT, PathExclusions, asset_class_rules, global_exclusions,
     inventory_max_file_bytes, job_exclusions,
@@ -1669,7 +1669,7 @@ _LATE_JOB_LIMIT_KEYS = {
     }),
     "job_review_data_indexing": frozenset({"max_facts_per_product", "fts_max_records", "fts_max_input_bytes"}),
     "job_owasp_control_assessment": frozenset({
-        "max_batches", "only_batches", "macro_facts", "macro_facts_sha256", "compiled_branches",
+        "max_batches", "only_batches", "only_controls", "skip_controls", "macro_facts", "macro_facts_sha256", "compiled_branches",
         "compiled_branches_sha256", "max_discovery_bytes", "max_discovery_files", "max_evidence_per_component", "max_tag_records",
     }),
     "job_review_package_assembly": frozenset({
@@ -1985,6 +1985,8 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                     for lk, lv in sorted(jset.items()):
                         if lk == "only_batches":
                             batch_names(lv)
+                        elif lk in {"only_controls", "skip_controls"}:
+                            control_names(lk, lv)
                         elif lk in {name + end for name in ("macro_facts", "compiled_branches") for end in ("", "_sha256")}:
                             pattern = "(?:[0-9a-f]{64})?" if lk.endswith("_sha256") else "[^\n]*"
                             if not isinstance(lv, str) or not re.fullmatch(pattern, lv) or (

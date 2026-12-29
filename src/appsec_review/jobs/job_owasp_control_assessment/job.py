@@ -121,7 +121,9 @@ from appsec_review.owasp_workbench.engine import (
 )
 from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_inputs
 from appsec_review.owasp_workbench.observations import DISPUTED, NOT_APPLICABLE, REVIEWER_ONLY
-from appsec_review.owasp_workbench.control_groups import asked_beyond_sample, leave_out
+from appsec_review.owasp_workbench.control_groups import (
+    asked_beyond_sample, leave_out, leave_out_controls, refuse_unknown_controls,
+)
 from appsec_review.owasp_workbench.not_asked import set_aside
 from appsec_review.owasp_workbench.compiled_branches import load as load_branches
 from appsec_review.owasp_workbench.recorded_expansions import load as load_macro_facts
@@ -1554,6 +1556,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         output = {}
         nondispatch = []
         settings = parse_settings(unit.job.config.settings)
+        refuse_unknown_controls(settings, {str(control["id"]) for control in controls})
         # T-5013: half the tighter of worker/reviewer input budgets (4 bytes per token) is shared by the batch's
         # packages' evidence. It bounds linked callers and callees only: a question's own cited source is always
         # kept, and requests are split per question to fit. The rest stays reachable through expansion.
@@ -1589,6 +1592,9 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         total = _questions(every)
         # Before the sample and the search for repeats, so that neither counts a question that nobody is asked.
         set_aside_questions = set_aside(every, loaded.get("library_files", {}), loaded.get("not_compiled")) if assessing else {}
+        not_chosen = leave_out_controls(every, settings) if assessing else {}
+        if assessing and settings.only_controls and not _questions(every):
+            raise ValueError(f"only_controls: nothing to ask about {', '.join(settings.only_controls)}")
         left_out = leave_out(every, settings.control_groups) if assessing else {}
         # Before the repeats are taken out: the share is drawn from every question, asked or shared.
         beyond_sample = asked_beyond_sample(every, settings.control_groups) if assessing else []
@@ -1621,6 +1627,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 "question_count": total, "questions_not_run": waiting,
                 "questions_asked": sum(map(_questions, output.values())) - waiting,
                 "repeated_question_count": repeated,
+                "questions_of_controls_not_chosen": not_chosen,
                 "questions_left_out_by_control": left_out,
                 "questions_asked_beyond_sample": beyond_sample,
                 "questions_not_asked_by_reason": set_aside_questions,
@@ -2657,6 +2664,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         results = joined["results"]
         left_out = unit.output("batching.build_packages").get("questions_left_out_by_control", {})
         set_aside_questions = unit.output("batching.build_packages").get("questions_not_asked_by_reason", {})
+        not_chosen = unit.output("batching.build_packages").get("questions_of_controls_not_chosen", {})
         assessed_batches = unit.output("verification.independent_review").get("batch_results", [])
         limited_run = unit.output("batching.build_packages").get("limited_run")
         value["coverage"] = {
@@ -2691,6 +2699,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             "questions_set_aside_by_first_pass": sum(
                 (item.get("obligation") or {}).get("not_asked", {}).get("why") == "first_pass"
                 for row in results for item in row.get("obligations", ())),
+            "questions_left_out_by_control_choice": sum(not_chosen.values()),
+            "questions_of_controls_not_chosen": not_chosen,
             "questions_left_out_by_control_group": sum(left_out.values()),
             "questions_left_out_by_control": left_out,
             "questions_asked_beyond_sample": unit.output("batching.build_packages").get(
@@ -2703,6 +2713,9 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
             *([f"Limited run: {limited_run['setting']} kept back {limited_run['batches_not_run']} batches with "
                f"{value['coverage']['questions_in_batches_not_run']} questions, which are not assessed."]
               if limited_run else []),
+            *([f"Limited run: only_controls or skip_controls left out {len(not_chosen)} controls with "
+               f"{sum(not_chosen.values())} questions, which are not assessed: {', '.join(not_chosen)}."]
+              if not_chosen else []),
             *unit.output("standards_selection.ingest_catalogs")["manifest"]["gaps"],
             *unit.output("characterization.load_inputs").get("limitations", []),
             "Source procedures establish only their named subjects, not complete control or component safety.",
