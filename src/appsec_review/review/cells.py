@@ -859,8 +859,12 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
              accounting: CallAccounting | None = None,
              launch_allowed: Callable[[], bool] | None = None,
              refused_reply: Callable[[Any], bool] | None = None,
+             refusal_models: Sequence[str] | None = None,
              clock: Callable[[], float] | None = None, sleep: Callable[[float], None] | None = None) -> CellOutcome:
-    """Run one cell to exactly one terminal status, retrying per policy without widening it."""
+    """Run one cell to exactly one terminal status, retrying per policy without widening it.
+
+    ``refusal_models`` replaces the run's list of models that may answer when the asked one refuses.
+    """
     _validate_turn_limits(min_requests_per_turn, max_requests_per_turn, max_window_lines, max_transcript_bytes)
     safety.check_running()
     cell_id = _bind(spec, capability, core)
@@ -891,6 +895,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
     execution = Execution(timeout_seconds=deadline_calls * spec.timeout_seconds,
                           max_calls=max_calls,
                           context=execution_context, accounting=accounting, refused_reply=refused_reply,
+                          refusal_models=refusal_models,
                           clock=clock or time.monotonic, sleep=sleep or time.sleep)
     for retry_index in range(policy.attempts):
         safety.check_running()
