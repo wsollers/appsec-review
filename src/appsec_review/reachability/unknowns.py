@@ -30,6 +30,7 @@ FACTS = {
     "caller_in_the_binary": "peelf-index: the name of the function with the reference",
     "caller_with_c_linkage": "linker symbols of the other linked code",
     "class_is_created": "CodeQL query: whether any code creates the class",
+    "library_calls_its_inline_function": "peelf-index on every binary with the library: direct calls and inlined copies",
     "library_calls_the_override": "peelf-index on the library, or CodeQL: which classes are created and given to a library",
     "other_recorded_gap": "see functions_by_reason",
     "input_path": "CodeQL data flow: whether input gets here through stored data",
@@ -50,6 +51,7 @@ _CAUSES = (
     ("it is a deallocation function", "use_of_a_deallocation_function"),
     ("it has C linkage", "caller_with_c_linkage"),
     ("a library may call it through its base class", "class_is_created"),
+    ("its body is in a header of a library", "library_calls_its_inline_function"),
 )
 _SKIP = 255
 _ADDRESS = 254              # an edge from the code that takes an address

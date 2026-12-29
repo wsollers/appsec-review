@@ -11,6 +11,7 @@ import pytest
 from appsec_review.config.declared_entry_points import parse_declared_entry_points
 from appsec_review.reachability import Program
 from appsec_review.reachability.__main__ import main
+from appsec_review.reachability.evidence import SCHEMA
 from appsec_review.reachability.export import COLUMNS, load_export
 from appsec_review.reachability.query import query, view_of
 from appsec_review.reachability.outside import definition_file, export, mentions, pragma_exports, read_compile_list
@@ -104,11 +105,11 @@ class Case:
         with Program(self.folder / "store") as program:
             return {row["fact"]: row["functions"] for row in unknowns(program, sweep(program)).summary()["missing_facts"]}
 
-    def states(self, *places, **options):
+    def states(self, *places, evidence=dict, **options):
         """Export, load and ask: result and reasons for each "file:line"."""
         sources = [f"/workspace/{path}" for path in SOURCE]
         self.export(compile_lists=[compile_commands(self.folder, *sources)], **options)
-        self.load()
+        self.load(**evidence())
         query([self.folder / "store"], ({"item": place, "path": place.rpartition(":")[0], "line": int(place.rpartition(":")[2])}
                                         for place in places), self.folder / "answers")
         answers = map(json.loads, (self.folder / "answers").read_text(encoding="utf-8").splitlines())
@@ -195,6 +196,157 @@ def test_a_body_may_be_the_one_of_a_declaration_with_callers_that_was_not_joined
         "Box<int>::put(int)", "Box<Mode>::put(Mode)", "Item::operator<<(int)", "Item::operator()<int>(int)", "handler(int)")}
     case.load()
     assert case.missing_facts() == {"declaration_not_joined": 4}
+
+
+# Two prebuilt libraries, headers of the program, and what the program has compiled.
+LIB = "deps/net/include"
+LIBRARY_CODE = {f"k2|{LIB}/{place}": kind for place, kind in {
+    "conn.h:10:6:net::Conn::flush()": "function", "conn.h:20:6:net::hash(int)": "function",
+    "conn.h:30:6:net::grow<int>(int)": "template_instance", "conn.h:40:6:net::fill<game::Item>(game::Item)": "template_instance",
+    "detail/ring.h:10:6:net::Ring::push()": "function"}.items()}
+OPEN = "k2|net::Conn::open()"
+
+
+def declaration(key, path, *, virtual=False, line=1):
+    name = key.removeprefix("k2|")
+    return [key, name.rpartition("(")[0], path, line, line, "false", str(virtual).lower(), "function", "true", name]
+
+
+def named(key, kind="function", **options):
+    """A row whose name has its template arguments, as those of the queries do."""
+    row = function(key, kind=kind, **options)
+    return [row[0], key.split(":", 3)[3].partition("(")[0], *row[2:]]
+
+
+def library_case(tmp_path, *rows, calls=(), **tables):
+    files = {path for key in LIBRARY_CODE for path in [key.removeprefix("k2|").split(":")[0]]} | {row[2] for row in rows}
+    return Case(tmp_path, functions__functions=[
+        function(MAIN), function(PARSE), named("k2|src/parse.cpp:40:3:game::Item::use()"),
+        *(named(key, kind) for key, kind in LIBRARY_CODE.items()), *rows],
+        gaps__files=[[path, "true", "true"] for path in SOURCE] + [[path, "false", "true"] for path in sorted(files - set(SOURCE))],
+        calls__calls=list(calls), **tables)
+
+
+PLACES = [f"{LIB}/conn.h:{line}" for line in (12, 22, 32, 42)] + [f"{LIB}/detail/ring.h:12"]
+LIBRARY_GAP = ("unknown", "callers_not_recorded")
+
+
+def test_a_library_may_call_what_has_its_body_in_a_header_of_the_library(tmp_path):
+    case = library_case(tmp_path, declaration(OPEN, f"{LIB}/conn.h"), calls=[call(MAIN, OPEN)])
+    # The library can't have the instance for a class of the program. It can have another one of the same lines.
+    assert case.states(*PLACES, "src/parse.cpp:3") == {**dict.fromkeys(PLACES, LIBRARY_GAP), "src/parse.cpp:3": ("not_reachable",)}
+    assert {name for kind, _, name in case.gaps() if kind == "callers_not_recorded"} == {
+        "net::Conn::flush()", "net::hash(int)", "net::grow<int>(int)", "net::Ring::push()", "net::grow", "net::fill"}
+    assert case.missing_facts() == {"library_calls_its_inline_function": 4}
+    counts = json.loads((case.output / "manifest.json").read_text())["source_files"]
+    assert [counts[name] for name in ("functions_of_libraries_without_code", "headers_of_these_libraries", "functions_that_these_libraries_may_call",
+                                      "templates_that_these_libraries_may_use")] == [1, 2, 4, 2]
+
+
+@pytest.mark.parametrize(("callee", "virtual", "kind", "candidates"), [
+    (None, False, "direct", 1),                                             # only declared
+    ("net::Conn::open()", True, "virtual", 2),                              # may be another function
+    ("net::Conn::open()", True, "address_taken", 1),                        # of an interface
+    ("net::Conn::~Conn()", False, "destructor", 1),                         # these may be defaulted
+    ("net::Conn::Conn(const net::Conn &)", False, "constructor", 1), ("net::Conn::Conn()", False, "constructor", 1),
+    ("net::Conn::operator=(net::Conn &&)", False, "direct", 1), ("net::Conn::operator==(const net::Conn &)", False, "direct", 1)])
+def test_a_declaration_that_needs_no_code_shows_no_library(tmp_path, callee, virtual, kind, candidates):
+    key = f"k2|{callee or 'net::Conn::open()'}"
+    calls = [[*call(MAIN, key, kind)[:3], candidates, "src/main.cpp", 2, 3, ""]] if callee else []
+    case = library_case(tmp_path, declaration(key, f"{LIB}/conn.h", virtual=virtual), calls=calls)
+    assert set(case.states(*PLACES).values()) == {("not_reachable",)}
+
+
+@pytest.mark.parametrize(("callee", "virtual", "kind"), [
+    ("net::Conn::open()", False, "address_taken"), ("net::Conn::open()", True, "virtual"), ("net::Conn::Conn(int)", False, "constructor"),
+    ("net::Conn::operator std::string()", False, "direct"), ("net::start()", False, "direct")])
+def test_a_function_that_the_program_needs_the_code_of_shows_a_library(tmp_path, callee, virtual, kind):
+    key = f"k2|{callee}"
+    case = library_case(tmp_path, declaration(key, f"{LIB}/conn.h", virtual=virtual), calls=[call(MAIN, key, kind)])
+    assert set(case.states(*PLACES).values()) == {LIBRARY_GAP}
+
+
+def test_a_declaration_whose_body_the_program_has_shows_no_library(tmp_path):
+    joined, unjoined, other = OPEN, "k2|net::Conn::send(Kind)", "k2|net::Conn::send(int, int)"
+    bodies = [named("k2|src/parse.cpp:50:3:net::Conn::open()"), named("k2|src/parse.cpp:60:3:net::Conn::send(int)")]
+    case = library_case(tmp_path, *(declaration(key, f"{LIB}/conn.h") for key in (joined, unjoined, other)), *bodies,
+                        functions__same_function=[[joined, bodies[0][0]]],
+                        shapes__shapes=[[unjoined, 1, "false", ""], [bodies[1][0], 1, "false", ""], [other, 2, "false", ""]],
+                        calls=[call(MAIN, joined), call(MAIN, unjoined)])
+    assert set(case.states(*PLACES).values()) == {("not_reachable",)}
+
+
+def test_a_library_does_not_reach_beyond_its_header_and_class_where_the_program_has_its_own_code(tmp_path):
+    """A header beside compiled files says nothing about the others there, except about members of its own class."""
+    lent = declaration("k2|Pad::poll()", "src/pad.h")
+    inside, member, other = "k2|src/pad.h:10:3:Pad::clear()", "k2|src/pad_impl.h:10:3:Pad::sum()", "k2|src/other.h:10:3:Other::run()"
+    space, neighbour = declaration("k2|util::poll()", "src/util.h"), "k2|src/more.h:10:3:util::more()"
+    made = [named("k2|src/pad.h:5:3:Pad::Pad(int)"), *map(named, (inside, member, other, neighbour))]
+    case = library_case(tmp_path, lent, space, *made, calls=[call(MAIN, lent[0]), call(MAIN, space[0])])
+    assert case.states("src/pad.h:12", "src/pad_impl.h:12", "src/other.h:12", "src/more.h:12", PLACES[0]) == {
+        "src/pad.h:12": LIBRARY_GAP, "src/pad_impl.h:12": LIBRARY_GAP, "src/other.h:12": ("not_reachable",), "src/more.h:12": ("not_reachable",),
+        PLACES[0]: ("not_reachable",)}
+
+
+def test_a_header_that_compiled_code_outside_the_source_lies_beside_belongs_to_the_program(tmp_path):
+    outside, beside = "k2|/sdk/kit/a/x.h:10:3:kit::x()", "k2|/sdk/kit/b/y.h:10:3:kit::y()"
+    lent = declaration("k2|kit::go()", "/sdk/kit/b/go.h")
+    case = library_case(tmp_path, lent, named(outside), named(beside), calls=[call(MAIN, lent[0])])
+    with (case.results / "gaps.files.csv").open("a") as stream:
+        stream.write("/sdk/kit/a/x.cc,true,false\n")
+    assert case.states("/sdk/kit/a/x.h:12", "/sdk/kit/b/y.h:12") == {
+        "/sdk/kit/a/x.h:12": ("not_reachable",), "/sdk/kit/b/y.h:12": LIBRARY_GAP}
+
+
+@pytest.mark.parametrize(("argument", "of_program"), [
+    ("game::Item", True), ("std::vector<game::Item *>", True), ("Local@src/parse.cpp:7:3:", True), ("Local@src/shared/a.h:7:3:", False),
+    ("int game::Item::*", False), ("game::Unknown", False), ("net::Conn", False), ("Both", False), ("game::Item" + ", int" * 300, False)])
+def test_an_instance_is_only_of_the_program_if_a_type_in_it_provably_is(tmp_path, argument, of_program):
+    both = [named("k2|src/parse.cpp:70:3:Both::a()"), named("k2|src/shared/a.h:10:3:Both::b()")]
+    instance = f"k2|{LIB}/conn.h:60:6:net::keep<{argument}>()"
+    case = library_case(tmp_path, declaration(OPEN, f"{LIB}/conn.h"), *both, named(instance, "template_instance"), calls=[call(MAIN, OPEN)])
+    assert case.states(f"{LIB}/conn.h:62") == {f"{LIB}/conn.h:62": LIBRARY_GAP}
+    gaps = {row[4] for row in case.rows("gaps")}
+    key = next(row[0] for row in case.rows("functions") if row[2] == f"{LIB}/conn.h" and row[3] == 60 and row[5])
+    assert (key not in gaps) == of_program
+
+
+def test_a_start_of_the_program_needs_no_library_to_call_it_and_a_reachable_instance_stays_reachable(tmp_path):
+    grow = next(key for key in LIBRARY_CODE if "grow" in key)
+    flush = next(key for key in LIBRARY_CODE if "flush" in key)
+    case = library_case(tmp_path, declaration(OPEN, f"{LIB}/conn.h"), calls=[call(MAIN, OPEN), call(MAIN, grow)],
+                        roots__roots=[[MAIN, "main", "src/main.cpp", 1], [flush, "export", f"{LIB}/conn.h", 10]],
+                        inputs__inputs=[[MAIN, "network", "recv", "", "src/main.cpp", 1]])
+    assert case.states(PLACES[0], PLACES[2]) == {PLACES[0]: ("unknown", "input_path_not_shown"), PLACES[2]: ("reachable",)}
+    assert ("callers_not_recorded", "", "net::Conn::flush()") not in case.gaps()
+
+
+def test_only_complete_evidence_about_a_function_rules_out_that_its_library_calls_it(tmp_path):
+    """The binary has all of ``flush`` and ``grow<int>``. It may have copies of ``hash`` that it doesn't tell."""
+    case = library_case(tmp_path, declaration(OPEN, f"{LIB}/conn.h"), calls=[call(MAIN, OPEN)])
+
+    def evidence():
+        keys, sha, path = {row[9]: row[0] for row in case.rows("functions")}, "1" * 64, tmp_path / "evidence.jsonl"
+        rows = [{"schema": SCHEMA, "build": "b", "key_version": "k2", "database_sha256": "d" * 64, "tool": "reader", "tool_version": "1",
+                 "binary": "bin/a", "binary_sha256": sha, "symbols_sha256": None},
+                *({"kind": "no_other_callers", "function": keys[name], "references": [], "inlined_at": copies, "without_key": 0,
+                   "image_gaps": 0, "basis": "every reference"}
+                  for name, copies in (("net::Conn::flush()", []), ("net::grow<int>(int)", []), ("net::hash(int)", None))),
+                {"kind": "end", "rows": 3}]
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        return {"evidence": [path], "binaries": [sha]}
+
+    # The library can still have an instance of ``grow`` that the program doesn't have.
+    assert case.states(*PLACES[:3], evidence=evidence) == {
+        PLACES[0]: ("not_reachable",), PLACES[1]: ("unknown", "caller_not_named_in_binary", "callers_not_recorded"),
+        PLACES[2]: LIBRARY_GAP}
+
+
+def test_an_ordinary_declaration_on_the_line_of_a_body_does_not_change_the_answer(tmp_path):
+    one = "k2|src/parse.cpp:30:3:make<int>()"
+    template = ["k2|make<T>()", "make", "src/parse.cpp", 30, 30, "false", "false", "template", "true", "make<T>()"]
+    case = library_case(tmp_path, named(one, "template_instance", lines=1), template)
+    assert case.states("src/parse.cpp:30") == {"src/parse.cpp:30": ("not_reachable",)}
 
 
 def test_a_member_of_a_class_that_errors_may_have_cut_from_its_base_can_override_something(tmp_path):

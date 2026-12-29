@@ -446,6 +446,31 @@ the `operator delete` of its class, or that a `new` whose constructor throws doe
 functions gets `callers_not_recorded` with its key. Nobody has to call the start of a program, so roots never get this gap. Exports are roots, also those that only a `.def` file (Windows) or
 `#pragma comment(linker, "/EXPORT:...")` names.
 
+**Libraries that call their own inline functions** (`prebuilt.py`). A library that is linked prebuilt was compiled with its own
+headers, and the database doesn't have that code. So a function with a body in such a header, also a free one or a template,
+gets `callers_not_recorded` with its key, whatever the database says about its callers. The rows show which headers these are:
+
+- The program calls a function that is only declared in the header, or takes the address of one that isn't virtual, and no
+  body has its name and number of parameters. A virtual call counts if it has no other target. A destructor, an assignment, a
+  comparison and a default, copy or move constructor don't count, because they may be `= default`.
+- With the header go all headers in the largest folder around it that has no compiled file, not even further down. If a
+  compiled file lies beside the header, only the header itself counts, and members of the same class in other headers.
+
+An instance of a template with a type of the program gets no gap, because the library can't have made it. That type has to be
+declared in a compiled file or in a header beside one; every other instance keeps the gap. The library can still have
+another instance of the same lines. So each template gets one more function without a body and with the gap, and
+the answer for a line of the template includes it. `functions_of_libraries_without_code`, `headers_of_these_libraries`,
+`functions_that_these_libraries_may_call` and `templates_that_these_libraries_may_use` in the manifest count all this.
+
+A `no_other_callers` row for every binary lifts this gap like any other. If the library is a shared one, the list of binaries
+has to have it too, because it holds its own copy of the function.
+
+Nothing shows these cases, and such a function can still be `not_reachable`: a library without code of its own that only
+another prebuilt library uses; a library of which the program only uses members that may be defaulted, virtual functions with
+several targets or explicit instances; a library whose headers lie beside compiled files, apart from those headers that the first
+rule finds; and a library that declares a type of the program and uses it in a template. The other way round, a header of
+the program that declares a function whose source file is missing looks like one of a library. That only leaves more functions `unknown`.
+
 Left out, with the number in `left_out`: unresolved calls in a template that is never instantiated, and calls through a
 pointer that a library filled.
 

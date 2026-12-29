@@ -786,8 +786,14 @@ class Program:
             if start < line < end:
                 passed.update(around)
         innermost = {outermost[place] for place in functions if place[2] - place[1] == best[1]}
-        return sorted((number, functions[outermost[place]][0][1]) for place, found in functions.items()
-                      if place not in passed and outermost[place] in innermost for number, _ in found)
+        chosen = {place: functions[outermost[place]][0][1] for place in functions
+                  if place not in passed and outermost[place] in innermost}
+        # An instance of a template that only a library has: its body is these lines too.
+        shorts = {(short, start, end): chosen[name, start, end] for body, _, _, short, name, start, end in rows
+                  if body and (name, start, end) in chosen}
+        return sorted([(number, short) for place, short in chosen.items() for number, _ in functions[place]] + [
+            (number, shorts[short, start, end]) for body, _, number, short, _, start, end in rows
+            if not body and (short, start, end) in shorts and number in self.caller_gaps])
 
     def binary_edges(self, source: int, target: int) -> list[dict[str, Any]]:
         """The calls and references that a binary has, also beside one of the source."""
