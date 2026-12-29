@@ -14,7 +14,7 @@ import re
 from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.threat_model import contract
-from appsec_review.threat_model.contract import JOB_ID, Limits
+from appsec_review.threat_model.contract import JOB_ID, Limits, priority_reasons, shown_assets
 
 MAX_LABEL_LENGTH = 80
 SOURCE_HASH_PREFIX = "source-sha256: "
@@ -561,6 +561,7 @@ def _stride_catalog_rows(threats: Iterable[Mapping[str, Any]]) -> list[list[Any]
             item.get("id"),
             item.get("stride"),
             item.get("priority"),
+            _prose_or_none(priority_reasons(item)),
             _Prose(_text(item.get("title"))),
             _prose_or_none(item.get("precondition")),
             _prose_or_none(item.get("impact_summary")),
@@ -568,7 +569,7 @@ def _stride_catalog_rows(threats: Iterable[Mapping[str, Any]]) -> list[list[Any]
             _mitigation_summary_cell(item),
             _crosswalk_tokens(item.get("crosswalk")),
             sorted(_text(r) for r in (item.get("role_ids") or ()) if _text(r)),
-            sorted(_text(a) for a in (item.get("asset_ids") or ()) if _text(a)),
+            shown_assets(item),
             sorted(_text(p) for p in (item.get("piece_ids") or ()) if _text(p)),
             _all_locators(item),
         ])
@@ -754,7 +755,7 @@ def render_markdown(dfd: Mapping[str, Any], threat_model: Mapping[str, Any], res
     lines += ["## STRIDE threat catalog", ""]
     lines += _table(
         (
-            "Id", "STRIDE", "Priority", "Title", "Precondition", "Impact summary",
+            "Id", "STRIDE", "Priority", "Why this priority", "Title", "Precondition", "Impact summary",
             "Mitigation state", "Mitigation summary", "Crosswalk", "Roles", "Assets", "Pieces", "Citations",
         ),
         _stride_catalog_rows(threats),
@@ -929,7 +930,7 @@ def render_piece_markdown(
         lines += ["## STRIDE threats", "", THREATS_ARE_QUESTIONS, ""]
         lines += _table(
             (
-                "Id", "STRIDE", "Priority", "Title", "Precondition", "Impact summary",
+                "Id", "STRIDE", "Priority", "Why this priority", "Title", "Precondition", "Impact summary",
                 "Mitigation state", "Mitigation summary", "Crosswalk", "Roles", "Assets", "Pieces", "Citations",
             ),
             _stride_catalog_rows(p_threats),

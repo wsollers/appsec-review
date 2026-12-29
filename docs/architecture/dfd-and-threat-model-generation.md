@@ -533,8 +533,14 @@ How elements are established:
   `held_by` names only the programs and stores that evidence ties to the asset: a name the evidence
   gives, every program whose captured build compiled a place the asset was seen at (as for interaction
   sites, section 6.2), and for places no build recorded a program that lists the asset's file or the
-  other half of its module, or the only program its build, source root or component can mean. Otherwise it is empty, the asset raises no threat's
-  priority, and a `location_unresolved` gap (`assembly.assets_without_holder`) counts such assets.
+  other half of its module, or the only program its build, source root or component can mean. An asset
+  known only by its component is held by every program whose captured build compiled a file that only
+  that component's project file lists. Headers and files that several projects list prove nothing here,
+  because other components have them too. An asset of code that two programs compiled is held by both
+  and counts for both. Otherwise `held_by` is empty, the asset raises no threat's priority, and a
+  `location_unresolved` gap (`assembly.assets_without_holder`) counts such assets by reason: no
+  captured build compiled the place, the builds' records leave it open, only a component is known, no
+  file is named, only files that are not program source, or source files no program is shown to have.
   When another program may have one of the places too, the asset keeps its known holders and
   `assembly.assets_with_partly_settled_holders` counts it. Holders come from every place of the
   asset, also those beyond the `max_evidence_refs_per_element` that `evidence[]` cites.
@@ -548,7 +554,8 @@ How elements are established:
 - `entry_points[]`: `{id, process, interaction, source_class, enclosing_symbol, basis,
   evidence[]}`.
 - `threats[]`: `{id, state, stride, template_id, title, question, element_ids[], flow_ids[],
-  boundary_ids[], evidence[], obligations[], mitigation, related_controls[], crosswalk, control_assessments[]}`.
+  boundary_ids[], evidence[], obligations[], mitigation, related_controls[], crosswalk, control_assessments[],
+  priority, priority_factors[], asset_ids[], relevant_asset_count}` and more.
   Each control assessment names the expected release, manifest digest, requirement and failure
   mode (or `expected: null` and `unmapped_reason`), its state, the fact established, the
   operation and supporting citation IDs, the missing fact and the role that can supply it.
@@ -557,10 +564,38 @@ How elements are established:
   citation does not resolve, the assessment loses credit rather than keeping a surviving half
   of the proof. The threat-level mitigation summarizes the scoped assessments; no assessment
   status is a job status or a finding. Historical `/1` artifacts contain no such decisions.
+  In a native program most or all assessments stay `cannot_verify`. Only two rules can credit a
+  control: a reviewed permission check on a Python HTTP route, and a guard that dominates a memory
+  write on a traced path from received data. Without one of these a named guard function is a hint,
+  not proof.
+
+  `priority` is the sum of `priority_factors[]`, `{factor, points, reason}`: 6 or more is priority 1,
+  4 or 5 is 2, 2 or 3 is 3, less is 4. The rule uses evidence only, never names:
+
+  | Factor | Points |
+  | --- | --- |
+  | `input_origin` (always given) | 5 a flow that receives from another machine or another user; 4 an element of such a program; 3 an exchange with another machine that the program contacts itself; 2 local input of a program that also receives remote input; 2 unknown; 1 local input only |
+  | `asset` | 2 a secret is tied to the threat; 1 a confidential asset is |
+  | `interaction` | 2 a high-risk interaction; otherwise 1 for tampering or elevation of privilege |
+  | `mitigation` | 2 a gap in the protection was found; -3 evidence of a protection was found |
+  | `reviewed_builds` (always given) | 0 in the reviewed builds; -3 not in the reviewed builds; -3 test code; 0 unknown |
+
+  The process attribute `reviewed_builds` (`included`, `not_included`, `unknown`) says whether a
+  reviewed or captured build contains the program. `not_included` needs a file list for every built
+  program. It is `unknown` when one is missing, when a deployment of the program is declared, or when a
+  program with remote input is in a language no captured build has. `not_included` says nothing about
+  what is shipped. A lower priority never removes a threat, except at `max_threats`, which a gap
+  reports.
+
+  `asset_ids[]` is in order of relevance, not by id: the assets tied to the threat, then those seen in
+  the files of its flows, then the others its elements hold, each group with the most sensitive first.
+  `relevant_asset_count` is the size of the first two groups. The impact summary and the reader views
+  state the total. When all lists together need more than an eighth of `max_core_bundle_kb`, the
+  longest are cut from the end (never below 100) and the threat says so; `held_by` stays complete.
   The sensitivity of an asset raises the priority of a threat only when the threat is tied to it: a
   secret and a threat about secrets (a secret read, an authentication check, a secret in arguments or
   the environment), an asset with evidence in a file of the threat's flow, or an asset in the data
-  store the threat is about. Other assets of the program are listed after those and change nothing.
+  store the threat is about. Other assets change nothing.
 - `obligations[]`: what a reviewer would need to establish to answer a threat's question, in the
   form the review protocol's proof obligations use.
 - `supplied_documents[]`: ids of any target-supplied `dfd` or `threat_model` records, listed for

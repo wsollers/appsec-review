@@ -17,7 +17,8 @@ from appsec_review.threat_model.contract import (
     Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState, Basis, Boundary,
     BoundaryKind, ControlAssessment, ControlAssessmentState, Element, ElementKind, EntryPoint, EvidenceRef,
     ExpectedControl, Fact, FactKind, Flow, InputLedgerRow, InputState,
-    Interaction, LaneResult, Mitigation, MitigationState, NameBasis, Origin, PieceKind, Publication, Role, RoleKind,
+    Interaction, LaneResult, Mitigation, MitigationState, NameBasis, Origin, PieceKind, PriorityFactor,
+    PriorityFactorKind, Publication, Role, RoleKind,
     SecurityProperty, Stride, SystemPiece, Threat, ThreatPriority, ThreatState, TrustLevel, Unknown, UnknownKind,
 )
 
@@ -194,6 +195,11 @@ def _assessment(value: Any) -> ControlAssessment:
                              row["missing_fact"], row["supplier_role"], row["unmapped_reason"])
 
 
+def _priority_factor(value: Any) -> PriorityFactor:
+    row = _object(value, PriorityFactor)
+    return PriorityFactor(PriorityFactorKind(row["factor"]), row["points"], row["reason"])
+
+
 def threat_from_plain(value: Any) -> Threat:
     record = _object(value, Threat)
     return Threat(
@@ -207,6 +213,7 @@ def threat_from_plain(value: Any) -> Threat:
         _texts(record["assumption_ids"], "assumption_ids"), _texts(record["piece_ids"], "piece_ids"),
         ThreatPriority(record["priority"]), record["precondition"], record["impact_summary"],
         _each(record["control_assessments"], "control_assessments", _assessment),
+        _each(record["priority_factors"], "priority_factors", _priority_factor), record["relevant_asset_count"],
     )
 
 

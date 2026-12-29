@@ -803,6 +803,30 @@ def test_an_asset_is_held_by_the_program_its_file_or_component_shows() -> None:
     assert holders["document"] == ()
 
 
+def test_an_asset_of_a_component_is_held_by_each_program_whose_build_compiled_a_file_only_it_lists() -> None:
+    def asset(name: str, *sources: str) -> Fact:
+        extra = {"component_sources": sources} if sources else {}
+        return hint_fact(FactKind.ASSET_HINT, name, component_id=f"component:{name}", **extra)
+
+    assembly = built(*_two_builds(), *_split_sites(),
+                     asset("both", SHARED, "never/compiled.cpp"), asset("client only", "client/main.cpp"),
+                     asset("not compiled", "never/compiled.cpp"), asset("no own file"),
+                     hint_fact(FactKind.ASSET_HINT, "nowhere"),
+                     hint_fact(FactKind.ASSET_HINT, "settings", path="etc/settings.ini"),
+                     hint_fact(FactKind.ASSET_HINT, "source", path="editor/panel.cpp"))
+    names = {item.id: item.name for item in assembly.elements}
+    holders = {name: sorted(names[key] for key in held) for name, held in _asset_holders(assembly).items()}
+    client, server = holders["both"]
+    assert client == "client" and "server" in server and holders["client only"] == ["client"]
+    assert [holders[name] for name in ("not compiled", "no own file", "nowhere", "settings", "source")] == [[]] * 5
+    (reason,) = [gap["reason"] for gap in assembly.gaps if gap["scope_id"] == "assembly.assets_without_holder"]
+    assert reason.startswith("5 of 7 assets")
+    for said in ("For 2 of them only a component is known", "For 1 of them the evidence names no file",
+                 "For 1 of them it names only files that are not program source",
+                 "For 1 of them no program is shown to have their source files"):
+        assert said in reason
+
+
 def test_an_asset_in_a_shared_file_is_held_by_each_program_whose_build_has_a_place_it_cites() -> None:
     def asset(name: str, *places: tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]) -> Fact:
         return hint_fact(FactKind.ASSET_HINT, name, path=SHARED, build_presence=tuple(

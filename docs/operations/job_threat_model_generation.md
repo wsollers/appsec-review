@@ -416,10 +416,7 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
    complete DFD. At `max_assets`, secrets and what the programs and stores of the model hold
    stay before application data named after a class or module. An asset or assumption that no
    evidence ties to an element names none; a gap counts these. The same asset seen twice (name, kind and
-   holder, or file when the holder is unknown) is one record. A threat lists at most 100
-   assets of its elements, those it is tied to first and then the most sensitive, and says how many they
-   hold. Only the tied ones count for its priority: secrets for a threat about secrets, otherwise assets
-   with evidence in a file of the threat's flow or in the data store it is about. `max_assets` (5000) can be
+   holder, or file when the holder is unknown) is one record. `max_assets` (5000) can be
    raised for a large target: 5,000 assets add about 5 MB to the documents, and an existing run accepts
    the new value and runs this job again.
 4. In `assembly.pieces`, partition the assembled model into bounded functional subsystem pieces
@@ -432,13 +429,20 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
 1. In `threats.enumerate`, match boundary-crossing flows and (when `emit_element_stride_threats = true`)
    processes, data stores, and external entities against pinned STRIDE templates and control
    crosswalks (`max_threats = 16000`, `max_threats_per_piece = 2000`).
-2. Read `threats[].control_assessments` for the exact expected ASVS requirement and failure
+2. Read `threats[].priority_factors` for why a threat has its priority. Input from another machine or
+   another user ranks above local input; test code and code that is not in the reviewed builds rank
+   lower but stay listed; what the evidence does not settle is called unknown and lowers nothing. "Not
+   in the reviewed builds" is about the builds this run captured, not about what is shipped.
+   `asset_ids` starts with the `relevant_asset_count` assets tied to the threat or seen in its files.
+   The points and the asset rules are in the
+   [design](../architecture/dfd-and-threat-model-generation.md#63-threat-model).
+3. Read `threats[].control_assessments` for the exact expected ASVS requirement and failure
    mode, what the cited operation proves, and what is still missing. A `cannot_verify` row
    identifies the missing fact and its supplier; a `partially_supported` row also identifies
    the established fact and its citations. A directory match, component verdict, or dependency
    advisory belongs only to boundary context. Do not infer a missing authorization check from
    missing evidence, or promote a partial answer into a finding.
-3. For an indexed run, use the [operator and Python lookup](retrieval-mcp.md)
+4. For an indexed run, use the [operator and Python lookup](retrieval-mcp.md)
    `query_dfd_controls` with an exact flow or threat ID. Request `view=boundary_context`
    separately for a flow; a missing or historical projection is not evidence of absence.
 

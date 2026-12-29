@@ -60,7 +60,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Container, Iterable, Mapping, Sequence
 
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.threat_model.contract import (
@@ -103,9 +103,15 @@ UNDECIDED = "undecided"  # several programs could contain the site and nothing s
 UNSETTLED = "unsettled"  # the records of the builds that read the file do not say whether they have the lines
 NOT_COMPILED = "not_compiled"  # every captured build left the lines out
 WITHOUT_OWNER = frozenset({UNDECIDED, UNSETTLED, NOT_COMPILED})
+OF_COMPONENT, WITHOUT_FILE, NOT_SOURCE, IN_NO_PROGRAM = "of_component", "without_file", "not_source", "in_no_program"
 _WHY_UNPLACED = (
     (NOT_COMPILED, "For {count} of them no captured build compiled their places."),
     (UNSETTLED, "For {count} of them the builds' records do not say which program has their places."),
+    (OF_COMPONENT, "For {count} of them only a component is known, and no captured build is shown to compile a file "
+                   "of that component alone."),
+    (WITHOUT_FILE, "For {count} of them the evidence names no file."),
+    (NOT_SOURCE, "For {count} of them it names only files that are not program source."),
+    (IN_NO_PROGRAM, "For {count} of them no program is shown to have their source files."),
 )
 
 LOGGED_IN_USER = "logged_in_user"
@@ -663,6 +669,78 @@ _ECOSYSTEM_RUNTIMES: Mapping[str, str] = {
 }
 
 
+# Whether the code of a process is in a build the review captured (element attribute ``reviewed_builds``).
+IN_REVIEWED_BUILDS = "included"
+NOT_IN_REVIEWED_BUILDS = "not_included"
+REVIEWED_BUILDS_UNKNOWN = "unknown"
+
+_REMOTE_PEER = "remote_network_peer"
+_REMOTE_SENDERS = frozenset({
+    "remote", "unauthenticated_remote", LOGGED_IN_USER, "other_user_through_server", "server_only"})
+
+
+def remote_sender(source_class: str | None) -> bool:
+    """Whether an entry point's data is stated to come from another machine or another user."""
+    sender, _, note = (source_class or "").partition(" (")
+    return sender in _REMOTE_SENDERS and not note.startswith("possible")
+
+
+def possible_remote_sender(source_class: str | None) -> bool:
+    return (source_class or "").partition(" (")[0] in _REMOTE_SENDERS and not remote_sender(source_class)
+
+
+def takes_remote_input(reference: Reference, interaction: Interaction) -> bool:
+    """Whether the interaction itself is the receipt of something another machine sent."""
+    rule = reference.boundary_for(interaction)
+    return rule is not None and rule.direction == "inbound" and (
+        rule.boundary_kind is BoundaryKind.NETWORK or rule.external_key == _REMOTE_PEER)
+
+
+def contacts_other_machine(reference: Reference, interaction: Interaction) -> bool:
+    rule = reference.boundary_for(interaction)
+    return rule is not None and rule.boundary_kind is BoundaryKind.NETWORK
+
+
+def _reviewed_builds(processes: Mapping[bytes, _Thing], recorded: Mapping[bytes, _Thing],
+                     libraries: Mapping[bytes, _Thing], open_: Container[bytes], remote: Container[bytes],
+                     ) -> dict[bytes, str]:
+    """For each process whether its code is in a reviewed build; ``recorded`` are the programs before any split.
+
+    Only complete records can show that code is in no build: every built program must have a list of
+    files. ``open_`` are processes with a stated deployment, which the captured builds need not
+    contain. The same holds for a ``remote`` one in a language no captured build has files of: a
+    native build says nothing about a service in another language.
+    """
+    def is_built(thing: _Thing) -> bool:
+        return any(fact.attributes.get("built") is True for fact in thing.facts)
+
+    captured = [thing for things in (recorded, libraries) for thing in things.values() if thing.scopes]
+    made = [*captured, *(thing for thing in recorded.values() if is_built(thing))]
+    files = frozenset().union(*(thing.paths | thing.unit_paths for thing in made))
+    units = frozenset().union(*(thing.units for thing in made))
+    languages = {_runtime_family(path) for path in files}
+    complete = bool(captured) and all(thing.paths or thing.unit_paths for thing in made)
+    in_build = {_program_of(key, thing) for key, thing in processes.items() if thing.scopes}
+
+    def state(key: bytes, thing: _Thing) -> str:
+        if is_built(thing) or _program_of(key, thing) in in_build:
+            return IN_REVIEWED_BUILDS
+        if not complete or key in open_:
+            return REVIEWED_BUILDS_UNKNOWN
+        own = thing.paths | thing.unit_paths
+        if own:
+            absent = own.isdisjoint(files)
+        else:
+            roots = tuple(thing.roots)
+            absent = (bool(roots) and bool(thing.units) and thing.units.isdisjoint(units)
+                      and not any(path.startswith(roots) for path in files))
+        if not absent or key in remote and languages.isdisjoint(map(_runtime_family, own)):
+            return REVIEWED_BUILDS_UNKNOWN
+        return NOT_IN_REVIEWED_BUILDS
+
+    return {key: state(key, thing) for key, thing in processes.items()}
+
+
 def _program_of(key: bytes, thing: _Thing) -> bytes:
     """A subsystem of a split program stands for that program when programs are told apart."""
     split = isinstance(thing.identity, Mapping) and {"parent", "subsystem"} <= thing.identity.keys()
@@ -693,6 +771,7 @@ class _Owners:
         self._by_comp: dict[str, set[tuple[str, bytes]]] = {}
         self._by_scope: dict[str, set[tuple[str, bytes]]] = {}
         self._by_unit_path: dict[str, set[tuple[str, bytes]]] = {}
+        self._scopes: dict[tuple[str, bytes], frozenset[str]] = {}
         self._families: dict[tuple[str, bytes], frozenset[str]] = {}
         self._top_dirs: dict[tuple[str, bytes], frozenset[str] | None] = {}
         self._non_primary = frozenset((FactKind.PROCESS.value, k) for k in non_primary_subsystems)
@@ -709,6 +788,7 @@ class _Owners:
             for key, thing in things.items():
                 candidate = (thing.kind.value, key)
                 self._reach[candidate] = folds[key] if thing.kind is FactKind.LIBRARY else frozenset((key,))
+                self._scopes[candidate] = frozenset(thing.scopes)
                 self._families[candidate] = frozenset(
                     fam for p in thing.paths if (fam := _runtime_family(p)) is not None
                 )
@@ -755,6 +835,13 @@ class _Owners:
         # A cited source file without a build's record may still be in a program.
         elsewhere = any(_runtime_family(path) is not None for path in rest)
         return keys, NOT_COMPILED if reasons and not elsewhere else None
+
+    def compiling(self, paths: Iterable[str]) -> frozenset[bytes]:
+        """The processes whose captured build compiled one of these files."""
+        return frozenset().union(*(
+            self._within(program, path) for path in paths
+            for candidate in self._by_path.get(path, set()) | self._by_unit_path.get(path, set())
+            for scope in self._scopes[candidate] for program in self._of_scope(scope, path) or ()))
 
     def _holding_files(self, paths: Iterable[str], components: Iterable[str]) -> frozenset[bytes]:
         """The processes shown to contain these source files, else the only one they can belong to.
@@ -1491,6 +1578,8 @@ def _resolve_holder_elements(
     named = {eid for eid, elem in possible.items() if eid in hints or elem.name.lower() in hints}
     if named:
         return tuple(sorted(named)), None
+    if keys := owners.compiling(path for fact in group for path in fact.attributes.get("component_sources", ())):
+        return tuple(sorted(process_ids[key] for key in keys if key in process_ids)), None
     comps = frozenset(_fact_components(group))
     paths = {
         path for fact in group
@@ -1507,6 +1596,13 @@ def _resolve_holder_elements(
     if len(in_component) == 1 and in_component[0].kind is ElementKind.DATA_STORE:
         return (in_component[0].id,), UNSETTLED if reason == UNSETTLED else None
     return (), reason
+
+
+def _why_unplaced(group: Sequence[Fact], files: Iterable[str]) -> str:
+    """Why an asset has no holder when the captured builds' records do not already say so."""
+    if not files:
+        return OF_COMPONENT if _fact_components(group) else WITHOUT_FILE
+    return IN_NO_PROGRAM if any(_runtime_family(path) is not None for path in files) else NOT_SOURCE
 
 
 def _asset_label(asset: Asset) -> str:
@@ -1527,7 +1623,7 @@ def _merged_assets(assets: Iterable[Asset], limit: int, files: dict[str, frozens
     for same in groups.values():
         files[same[0].id] = frozenset().union(*(files[asset.id] for asset in same))
         why = {reasons[asset.id] for asset in same}
-        reasons[same[0].id] = UNSETTLED if UNSETTLED in why else NOT_COMPILED if why == {NOT_COMPILED} else None
+        reasons[same[0].id] = UNSETTLED if UNSETTLED in why else why.pop() if len(why) == 1 else None
         merged[same[0].id] = same[0] if len(same) == 1 else replace(
             same[0],
             evidence=bounded_evidence((ref for asset in same for ref in asset.evidence), limit),
@@ -1579,7 +1675,7 @@ def _build_assets(
         aid = element_id("asset", {"hint": lead.native_identity})
         files[aid] = evidence_files(ev for fact in group for ev in fact.evidence).union(
             path.replace("\\", "/") for fact in group for path in fact.attributes.get("uncited_paths", ()))
-        reasons[aid] = reason
+        reasons[aid] = reason if holders or reason is not None else _why_unplaced(group, files[aid])
         candidates[aid] = Asset(
             aid, name, holders, basis,
             bounded_evidence((ev for fact in group for ev in fact.evidence), limit),
@@ -2439,6 +2535,17 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
     elements = {key: elem if elem.id not in shared_count else replace(
         elem, attributes={**elem.attributes, "shared_entry_point_count": shared_count[elem.id]})
         for key, elem in elements.items()}
+
+    remote = {by_flow[flow.id][1].process for flow in flows if takes_remote_input(reference, flow.interaction)}
+    remote.update(item.process for item in entry_points if remote_sender(item.source_class))
+    exposed = {pid for pid, items in hint_boundaries_by_proc.items()
+               if any(bkind is BoundaryKind.DEPLOYMENT_EXPOSURE for _, bkind, _, _, _ in items)}
+    in_builds = _reviewed_builds(
+        {key: processes[key] for key in elements}, raw_proc_things, libraries,
+        {key for key, elem in elements.items() if elem.id in exposed},
+        {key for key, elem in elements.items() if elem.id in remote})
+    elements = {key: replace(elem, attributes={**elem.attributes, "reviewed_builds": in_builds[key]})
+                for key, elem in elements.items()}
 
     peers_raw: dict[str, list[Flow]] = {}
     for flow in flows:

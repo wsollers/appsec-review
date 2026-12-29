@@ -8,8 +8,8 @@ from appsec_review.interchange import GapCode
 from appsec_review.threat_model.assemble import Assembly
 from appsec_review.threat_model.contract import (
     Asset, AssetKind, AssetSensitivity, Basis, ControlAssessmentState, ElementKind, Fact, FactKind, Interaction, Limits,
-    Mitigation, MitigationState, Origin,
-    ThreatPriority, ThreatState, canonical, cite, element_id,
+    Mitigation, MitigationState, Origin, PriorityFactorKind,
+    Threat, ThreatPriority, ThreatState, canonical, cite, element_id, shown_assets,
 )
 from appsec_review.threat_model.documents import build_documents, plain
 from appsec_review.threat_model.pieces import assign_pieces, link_piece_threats
@@ -146,8 +146,124 @@ def test_a_program_with_very_many_assets_does_not_repeat_them_all_in_each_threat
     threats, _ = enumerate_threats(replace(assembly, assets=(*crowd, key)), reference(), LIMITS)
 
     listed = [threat for threat in threats if program in threat.element_ids]
-    assert listed and all(len(threat.asset_ids) == 100 and key.id in threat.asset_ids for threat in listed)
-    assert all("lists 100 of the 151 assets held there" in str(threat.impact_summary) for threat in listed)
+    assert listed and all(len(threat.asset_ids) == 151 and threat.asset_ids[0] == key.id for threat in listed)
+
+    # Only when the lists together do not fit are they cut, from the end, and the threat says so.
+    small, _ = enumerate_threats(replace(assembly, assets=(*crowd, key)), reference(), Limits(max_core_bundle_kb=64))
+    assert [threat.id for threat in small] == [threat.id for threat in threats]
+    for whole, cut in zip(threats, small):
+        assert cut.asset_ids == whole.asset_ids[:100] and cut.priority is whole.priority
+        assert (len(whole.asset_ids) > 100) == ("lists the first 100" in str(cut.impact_summary))
+
+
+def test_a_threat_names_the_assets_of_its_own_files_first_and_counts_them() -> None:
+    assembly = _assembly()
+    (program, *_) = [e.id for e in assembly.elements if e.kind is ElementKind.PROCESS]
+    flow = next(item for item in assembly.flows if item.interaction is Interaction.NETWORK_RECEIVE)
+
+    def asset(name: str, path: str, sensitivity: AssetSensitivity) -> Asset:
+        found = cite(record("job_evidence_collection", "static_tool_observations", "tool_observation", f"ent:{name}",
+                            at=span(path, 1)), Basis.OBSERVED_SYNTAX, "declarations.fixture")
+        return Asset(element_id("asset", {"n": name}), name, (program,), Basis.OBSERVED_SYNTAX, (found,),
+                     AssetKind.CREDENTIAL_SECRET, sensitivity)
+    near = [asset("near internal", "server/net.c", AssetSensitivity.INTERNAL),
+            asset("near secret", "server/net.c", AssetSensitivity.CONFIDENTIAL)]
+    far = [asset(f"far {number}", "server/far.c", AssetSensitivity.CONFIDENTIAL) for number in range(12)]
+    threats, _ = enumerate_threats(replace(assembly, assets=(*far, *near)), reference(), LIMITS)
+
+    names = {item.id: item.name for item in (*near, *far)}
+    threat = next(item for item in threats if item.flow_ids == (flow.id,) and item.template_id not in _SECRET_TEMPLATES)
+    assert [names[item] for item in threat.asset_ids[:2]] == ["near secret", "near internal"]
+    assert len(threat.asset_ids) == 14 and threat.relevant_asset_count == 2
+    assert "Of the 14 assets held there, 2 are tied to" in str(threat.impact_summary)
+    shown = shown_assets(plain(threat))
+    assert shown[:2] == list(threat.asset_ids[:2]) and shown[-1] == "4 more of 14"
+
+
+def _factors(threat: Threat) -> dict[PriorityFactorKind, tuple[int, str]]:
+    return {item.factor: (item.points, item.reason) for item in threat.priority_factors}
+
+
+def _captured(fact: Fact, scope: str) -> Fact:
+    return replace(fact, attributes={**fact.attributes, "codeql_scope_ids": (scope,)})
+
+
+def _ranked(*facts: Fact) -> dict[tuple[str, str], Threat]:
+    """The threats by the name of their program and their template."""
+    assembly = built(*facts)
+    names = {item.id: item.name for item in assembly.elements if item.kind is ElementKind.PROCESS}
+    return {(names[element], f"{threat.template_id}:{len(threat.flow_ids)}"): threat
+            for threat in enumerate_threats(assembly, reference(), LIMITS)[0] for element in threat.element_ids
+            if element in names}
+
+
+def _score(threat: Threat) -> int:
+    return sum(item.points for item in threat.priority_factors)
+
+
+def test_code_that_receives_from_another_machine_ranks_above_local_code() -> None:
+    facts = (_captured(process("server", unit="u-s", paths=("server/net.c",), roots=("server/",)), "scope-s"),
+             _captured(process("local", unit="u-l", paths=("local/main.c",), roots=("local/",)), "scope-l"),
+             site(Interaction.NETWORK_RECEIVE, "server/net.c", 4), site(Interaction.ARGUMENT_READ, "local/main.c", 5),
+             # Third-party code is a trust boundary too, but nobody sends anything through it.
+             site(Interaction.CODE_LOAD, "local/main.c", 6))
+    ranked = _ranked(*facts)
+    origin = PriorityFactorKind.INPUT_ORIGIN
+    remote = [item for (name, key), item in ranked.items() if name == "server" and key.endswith(":1")]
+    local = [item for (name, key), item in ranked.items() if name == "local"]
+    assert remote and local
+    assert {_factors(item)[origin][0] for item in remote} == {5} and {_factors(item)[origin][0] for item in local} == {1}
+    assert all("local input only" in _factors(item)[origin][1] for item in local)
+    shared = {key for name, key in ranked if name == "server"} & {key for name, key in ranked if name == "local"}
+    assert shared and all(_score(ranked["server", key]) > _score(ranked["local", key]) for key in shared)
+
+
+def test_a_sender_that_is_only_possibly_remote_is_unknown_not_local() -> None:
+    def origin(source_class: str | None) -> tuple[int, str]:
+        (threat, *_) = [item for (_, key), item in _ranked(
+            process("tool"), site(Interaction.ARGUMENT_READ, "tool/main.c", 5, source_class=source_class),
+        ).items() if key.endswith(":1")]
+        return _factors(threat)[PriorityFactorKind.INPUT_ORIGIN]
+    assert origin("remote")[0] == 5
+    assert origin("remote (possible)")[0] == 2 and origin("remote (possible)")[1].startswith("unknown")
+    assert origin(None)[0] == 1
+
+
+def test_code_outside_the_reviewed_builds_ranks_lower_but_is_still_listed() -> None:
+    server = _captured(process("server", unit="u-s", paths=("server/net.c",), roots=()), "scope-s")
+    sites = (site(Interaction.NETWORK_RECEIVE, "tool/main.c", 4, unit="u-t"),
+             site(Interaction.NETWORK_RECEIVE, "server/net.c", 4, unit="u-s"))
+
+    def tool(**changes: object) -> dict[tuple[str, str], Threat]:
+        fact = process("tool", unit="u-t", built=False, paths=("tool/main.c",), roots=())
+        return {key: item for key, item in _ranked(
+            server, replace(fact, attributes={**fact.attributes, **changes}), *sites).items() if key[0] == "tool"}
+
+    kind = PriorityFactorKind.REVIEWED_BUILDS
+    outside, inside, tests = tool(), tool(codeql_scope_ids=("scope-t",)), tool(test_only=True)
+    assert outside.keys() == inside.keys() == tests.keys() != set()
+    for key, item in outside.items():
+        assert _factors(item)[kind] == (-3, "not in the reviewed builds")
+        assert _factors(tests[key])[kind] == (-3, "test code") and _factors(inside[key])[kind][0] == 0
+        assert _score(item) == _score(inside[key]) - 3 == _score(tests[key])
+
+    # A captured program without a file list could contain the tool: that is unknown, and lowers nothing.
+    vague = _captured(process("vague", unit="u-v", paths=(), roots=()), "scope-v")
+    open_ = {key: item for key, item in _ranked(
+        server, vague, process("tool", unit="u-t", built=False, paths=("tool/main.c",), roots=()), *sites).items()
+        if key[0] == "tool"}
+    assert open_.keys() == outside.keys()
+    assert all(_factors(item)[kind][0] == 0 and _factors(item)[kind][1].startswith("unknown") for item in open_.values())
+
+
+def test_each_threat_records_the_factors_that_set_its_priority() -> None:
+    threats, _ = enumerate_threats(_with_key(_assembly(), "server/net.c"), reference(), LIMITS)
+    for threat in threats:
+        score = _score(threat)
+        assert threat.priority is (
+            ThreatPriority.PRIORITY_1_IMMEDIATE if score >= 6 else ThreatPriority.PRIORITY_2_ELEVATED if score >= 4
+            else ThreatPriority.PRIORITY_3_STANDARD if score >= 2 else ThreatPriority.PRIORITY_4_BACKGROUND)
+        assert {PriorityFactorKind.INPUT_ORIGIN, PriorityFactorKind.REVIEWED_BUILDS} <= _factors(threat).keys()
 
 
 def _with_key(assembly: Assembly, path: str) -> Assembly:
@@ -161,10 +277,10 @@ def _with_key(assembly: Assembly, path: str) -> Assembly:
 
 
 def _raised_by(assembly: Assembly, path: str) -> set[str]:
-    """Templates of the threats whose priority changes when the program holds a key at ``path``."""
-    before = {t.id: t.priority for t in enumerate_threats(replace(assembly, assets=()), reference(), LIMITS)[0]}
+    """Templates of the threats that rank higher when the program holds a key at ``path``."""
+    before = {t.id: _score(t) for t in enumerate_threats(replace(assembly, assets=()), reference(), LIMITS)[0]}
     after = enumerate_threats(_with_key(assembly, path), reference(), LIMITS)[0]
-    return {str(threat.template_id) for threat in after if threat.priority is not before[threat.id]}
+    return {str(threat.template_id) for threat in after if _score(threat) > before[threat.id]}
 
 
 def test_a_secret_raises_only_threats_about_secrets_and_threats_in_its_own_file() -> None:
@@ -195,7 +311,11 @@ def test_threats_on_a_secret_read_stay_at_the_top() -> None:
     threats, _ = enumerate_threats(assembly, reference(), LIMITS)
 
     top = {threat.id for threat in threats if threat.priority is ThreatPriority.PRIORITY_1_IMMEDIATE}
-    assert top == {threat.id for threat in threats if reads & set(threat.flow_ids)} != set()
+    on_reads = {threat.id for threat in threats if reads & set(threat.flow_ids)}
+    assert on_reads and on_reads <= top
+    # The rest of the top is about the received input, or about the store the secret is read from.
+    others = [_factors(threat) for threat in threats if threat.id in top - on_reads]
+    assert all(found[PriorityFactorKind.INPUT_ORIGIN][0] >= 4 or PriorityFactorKind.ASSET in found for found in others)
 
 
 def test_the_templates_about_secrets_are_in_the_catalog() -> None:

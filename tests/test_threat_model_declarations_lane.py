@@ -26,7 +26,7 @@ from appsec_review.threat_model.contract import (
 )
 from appsec_review.threat_model.lanes import extract_declarations
 from appsec_review.threat_model.reference import load_reference
-from appsec_review.threat_model.view import BuildPresence
+from appsec_review.threat_model.view import BuildPresence, BuildProject
 from tests.test_generic_key_hits import observed
 from tests.test_threat_model_index_view import CATALOG, Run, admitted, entity
 from tests.threat_model_support import FakeEvidenceView, record, span
@@ -494,6 +494,31 @@ def _claims(*results: dict) -> dict:
     (fact,) = [item for item in extract_declarations(view, REF, Limits(max_owasp_records=1)).facts
                if item.kind is FactKind.ASSUMPTION_HINT and item.native_identity[0] == "owasp_component_assumption"]
     return dict(fact.attributes)
+
+
+def test_a_component_asset_names_the_files_to_compile_that_only_its_project_lists() -> None:
+    def view(**components: str | None) -> FakeEvidenceView:
+        found = FakeEvidenceView().add_owasp("component-classification", *(_owasp_record(
+            "component-classification", f"cls-{key}", {"component_id": key, "classifications": ["session"]})
+            for key in components))
+        return found.add(*(record("job_target_catalog", "components", EntityKind.COMPONENT.value, f"ent:{key}",
+                                  {"component_id": key, "manifest": manifest}) for key, manifest in components.items()))
+
+    def sources(found: FakeEvidenceView) -> dict[str, object]:
+        return {fact.attributes["component_id"]: fact.attributes.get("component_sources")
+                for fact in extract_declarations(found, REF, Limits()).facts
+                if fact.kind is FactKind.ASSET_HINT and fact.native_identity[0] == "owasp_component_asset"}
+
+    def project(path: str | None, *files: str) -> BuildProject:
+        return BuildProject("unit-a", str(path), path, files, record(
+            "job_target_catalog", "catalog_documents", "build_target", f"ent:{path}"))
+
+    shown = view(one="one/one.vcxproj", two="two/two.vcxproj", three="three.sln", four=None).add_build_project(
+        project("one/one.vcxproj", "one/b.CPP", "one/a.cpp", "one/a.h", "shared/log.cpp"),
+        project("one/one.vcxproj", "one/a.cpp"),  # the same project, read for another configuration
+        project("two/two.vcxproj", "two/only.h", "shared/log.cpp"), project(None, "four/a.cpp"))
+    assert sources(shown) == {"one": ("one/a.cpp", "one/b.CPP"), "two": None, "three": None, "four": None}
+    assert sources(view(one="one/one.vcxproj")) == {"one": None}
 
 
 def test_a_component_nobody_assessed_is_not_said_to_satisfy_its_controls() -> None:

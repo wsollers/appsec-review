@@ -17,7 +17,8 @@ from appsec_review.threat_model import contract, schemas
 from appsec_review.threat_model.contract import (
     Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState, Basis, Boundary,
     BoundaryKind, DFD_SCHEMA, EVIDENCE_SCHEMA, Element, ElementKind, EntryPoint, EvidenceRef, Flow, InputLedgerRow,
-    InputState, Interaction, Mitigation, MitigationState, NameBasis, Origin, PieceKind, RESULT_SCHEMA, Role, RoleKind,
+    InputState, Interaction, Mitigation, MitigationState, NameBasis, Origin, PieceKind, PriorityFactor, PriorityFactorKind,
+    RESULT_SCHEMA, Role, RoleKind,
     SecurityProperty, Stride, SystemPiece, THREAT_MODEL_SCHEMA, Threat, ThreatPriority, ThreatState, TrustLevel,
     Unknown, UnknownKind, canonical, cite, element_id, sorted_records, unknown,
 )
@@ -143,7 +144,10 @@ def _documents() -> dict[str, dict[str, Any]]:
         {"cwe": ["CWE-20"], "attacker_positions": ["remote_unauthenticated"]},
         asset_ids=(asset.id,), role_ids=(role.id,), assumption_ids=(assumption.id,), piece_ids=(piece.id,),
         priority=ThreatPriority.PRIORITY_2_ELEVATED, precondition="Caller reaches network ingress",
-        impact_summary="Unvalidated payload reaches server process")
+        impact_summary="Unvalidated payload reaches server process",
+        priority_factors=(PriorityFactor(PriorityFactorKind.INPUT_ORIGIN, 5, "receives input from another machine"),
+                          PriorityFactor(PriorityFactorKind.REVIEWED_BUILDS, 0, "in the reviewed builds")),
+        relevant_asset_count=1)
     elaborated = Threat(
         element_id("threat", ["spoofing", peer.id]), ThreatState.ELABORATED, Stride.SPOOFING, None,
         "Spoofed peer", "Is the peer authenticated?", (peer.id,), (), (), (semantic,), (),

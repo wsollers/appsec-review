@@ -119,6 +119,15 @@ class ThreatPriority(StrEnum):
     PRIORITY_4_BACKGROUND = "priority_4_background"
 
 
+class PriorityFactorKind(StrEnum):
+    """What a threat's priority depends on."""
+    INPUT_ORIGIN = "input_origin"
+    ASSET = "asset"
+    INTERACTION = "interaction"
+    MITIGATION = "mitigation"
+    REVIEWED_BUILDS = "reviewed_builds"
+
+
 class PieceKind(StrEnum):
     AUTHENTICATION = "authentication"
     AUTHORIZATION = "authorization"
@@ -437,6 +446,8 @@ class Fact:
     - asset hint: ``build_presence`` is a tuple of the same records, one per distinct answer for
       every place the asset was seen at, cited or not, each with its ``path``. ``uncited_paths``
       (tuple, present only then) are the files it was seen in that its evidence has no room to cite.
+      ``component_sources`` (tuple, present only then) are the files to compile that only the project
+      file of the asset's component lists: a program that has one of them has code of the component.
     """
     kind: FactKind
     native_identity: Any
@@ -742,8 +753,41 @@ class ControlAssessment:
         _text(self.supplier_role, "control evidence supplier")
 
 
+ASSETS_SHOWN = 10
+
+
+def priority_reasons(threat: Mapping[str, Any]) -> str:
+    """Why a published threat has its priority, for a reader: each factor's reason with its points."""
+    return ", ".join(f"{row['reason']} ({row['points']})" for row in threat.get("priority_factors") or ())
+
+
+def shown_assets(threat: Mapping[str, Any]) -> list[str]:
+    """What a rendered view shows of a plain threat's assets: the most relevant ones and the total."""
+    listed = [item for item in threat.get("asset_ids") or () if isinstance(item, str) and item]
+    more = len(listed) - ASSETS_SHOWN
+    return listed if more <= 0 else [*listed[:ASSETS_SHOWN], f"{more} more of {len(listed)}"]
+
+
+@dataclass(frozen=True, slots=True)
+class PriorityFactor:
+    """One reason for a threat's priority; the points of all its factors add up to the score."""
+    factor: PriorityFactorKind
+    points: int
+    reason: str
+
+    def __post_init__(self) -> None:
+        _require(isinstance(self.factor, PriorityFactorKind), "unknown priority factor")
+        _require(isinstance(self.points, int) and not isinstance(self.points, bool), "priority points must be an integer")
+        _text(self.reason, "priority reason")
+
+
 @dataclass(frozen=True, slots=True)
 class Threat:
+    """One question about the model.
+
+    ``asset_ids`` starts with the ``relevant_asset_count`` assets that belong to this threat's own
+    flow, store or files, the most sensitive first; the other assets its elements hold follow.
+    """
     id: str
     state: ThreatState
     stride: Stride
@@ -766,6 +810,8 @@ class Threat:
     precondition: str | None = None
     impact_summary: str | None = None
     control_assessments: tuple[ControlAssessment, ...] = ()
+    priority_factors: tuple[PriorityFactor, ...] = ()
+    relevant_asset_count: int = 0
 
     def __post_init__(self) -> None:
         _require(isinstance(self.state, ThreatState) and isinstance(self.stride, Stride)
@@ -778,6 +824,13 @@ class Threat:
                               (self.role_ids, "threat roles"), (self.assumption_ids, "threat assumptions"),
                               (self.piece_ids, "threat pieces")):
             _ids(values, label)
+        _require(isinstance(self.priority_factors, tuple)
+                 and all(isinstance(item, PriorityFactor) for item in self.priority_factors)
+                 and len({item.factor for item in self.priority_factors}) == len(self.priority_factors),
+                 "a threat states each priority factor once")
+        _require(isinstance(self.relevant_asset_count, int) and not isinstance(self.relevant_asset_count, bool)
+                 and 0 <= self.relevant_asset_count <= len(self.asset_ids),
+                 "a threat's relevant assets are the first of its assets")
         _text(self.title, "threat title")
         _text(self.question, "threat question")
         if self.precondition is not None:

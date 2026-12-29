@@ -228,6 +228,7 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
             threat, evidence=kept(threat), mitigation=mitigation, control_assessments=assessments,
             boundary_ids=tuple(item for item in threat.boundary_ids if item in present),
             asset_ids=tuple(item for item in threat.asset_ids if item in asset_ids),
+            relevant_asset_count=sum(item in asset_ids for item in threat.asset_ids[:threat.relevant_asset_count]),
             role_ids=tuple(item for item in threat.role_ids if item in role_ids),
             assumption_ids=tuple(item for item in threat.assumption_ids if item in assumption_ids),
         ))

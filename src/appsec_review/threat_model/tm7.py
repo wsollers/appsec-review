@@ -7,7 +7,7 @@ import uuid
 from xml.sax.saxutils import escape as _sax_escape
 
 from appsec_review.interchange import GapCode, producer_gap
-from appsec_review.threat_model.contract import Limits, canonical_sha256
+from appsec_review.threat_model.contract import Limits, canonical_sha256, priority_reasons, shown_assets
 from appsec_review.threat_model.layout import LayoutGraph, layout_dfd
 
 TM7_NAMESPACE = uuid.UUID("7b8e4f30-6b4d-4d91-9e1a-2c5f8a10b707")
@@ -450,7 +450,7 @@ def render_tm7(
         owasp_asvs = ", ".join(_extract_owasp_asvs_list(threat.get("crosswalk")))
         t_roles = ", ".join(sorted(_text(r) for r in (threat.get("role_ids") or ()) if _text(r)))
         t_assumptions = ", ".join(sorted(_text(a) for a in (threat.get("assumption_ids") or ()) if _text(a)))
-        t_assets = ", ".join(sorted(_text(a) for a in (threat.get("asset_ids") or ()) if _text(a)))
+        t_assets = ", ".join(shown_assets(threat))
         t_pieces = ", ".join(sorted(_text(p) for p in (threat.get("piece_ids") or ()) if _text(p)))
         flow_bctrl_parts: list[str] = []
         for fid in t_flows:
@@ -498,6 +498,7 @@ def render_tm7(
             *_kv_xml("UserThreatDescription", full_description),
             *_kv_xml("StateInformation", state_info),
             *_kv_xml("Priority", priority_raw or "unspecified"),
+            *_kv_xml("Why this priority", priority_reasons(threat)),
             *_kv_xml("CWE", cwes),
             *_kv_xml("OWASP_ASVS", owasp_asvs),
             *_kv_xml("Roles", t_roles),

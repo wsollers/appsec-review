@@ -27,6 +27,8 @@ from appsec_review.threat_model.contract import (
     NameBasis,
     Origin,
     PieceKind,
+    PriorityFactor,
+    PriorityFactorKind,
     Role,
     RoleKind,
     SecurityProperty,
@@ -157,6 +159,7 @@ def _tm7_fixture(*, hostile: bool = False) -> tuple[dict[str, Any], dict[str, An
                 mitigation=Mitigation(mit_state, mit_ev),
                 related_controls=({"id": "ASVS-V4.1"},),
                 priority=prio,
+                priority_factors=(PriorityFactor(PriorityFactorKind.INPUT_ORIGIN, 5, "input from another machine"),),
                 precondition="Attacker reaches HTTP endpoint",
                 impact_summary="Unauthorized order access",
                 role_ids=(role.id,),
@@ -294,6 +297,7 @@ def test_render_tm7_structure_surfaces_mitigation_states_and_determinism() -> No
         assert "CWE-287" in props["CWE"]
         assert "V4.1" in props["OWASP_ASVS"]
         assert props["Priority"].startswith("priority_")
+        assert props["Why this priority"] == "input from another machine (5)"
 
     assert seen_categories == expected_categories
     assert mitigated_count == 1
