@@ -1,6 +1,7 @@
 """Focused T-173 unit tests for Round 2 requests_evidence fulfillment, thinking token floors, and 6-step chains."""
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -24,6 +25,7 @@ from appsec_review.retrieval import (
     EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, RetrievalCore,
     SourceLocation, write_manifest,
 )
+from appsec_review.review.cell_retrieval import ScannerBlindRetrievalCore, sanitize_retrieval_response
 from appsec_review.review.evidence_obligations import (
     RequestSubmission, coalesce_obligations, pending_followup_requests,
 )
@@ -131,6 +133,29 @@ def test_round2_requests_evidence_fulfillment_bounded_and_counted(evidence_core)
     assert outcome.fulfilled_items[0]["resolved_citations"][0]["guard_polarity"] == "auth_or_role_check"
     assert outcome.fulfilled_items[1]["resolved_citations"][0]["resolution_tier"] == "hybrid_fused"
     assert set(outcome.extra_entities) == set(ids.values())
+
+
+def test_using_one_answer_of_a_batch_leaves_the_others_as_they_were(evidence_core, monkeypatch):
+    core, ids = evidence_core
+    first, second = ids.values()
+    batch = core.resolve_identities([first, second])
+    # What a scanner-blind reader leaves out, put into the first answer's lists: the second one holds the same lists.
+    batch[first]["coverage_gaps"].append("observations index is unavailable")
+    batch[first]["indexes"].append({**batch[first]["indexes"][0], "name": "observations"})
+    before = deepcopy(batch)
+    assert before[second]["coverage_gaps"][-1] == "observations index is unavailable"
+    assert before[second]["indexes"][-1]["name"] == "observations"
+
+    monkeypatch.setattr(core, "resolve_identities", lambda wanted, **_options: {eid: batch[eid] for eid in wanted})
+    blind = ScannerBlindRetrievalCore(core)
+    for answer in (sanitize_retrieval_response("find", batch[first], scanner_blind=True),
+                   blind.resolve_identities([first])[first]):
+        assert "observations index is unavailable" not in answer["coverage_gaps"]
+    pending = _pending([("Check parse_token in src/auth.py:45", [first])], first)
+    for reader in (core, blind):
+        outcome = fulfill_evidence_requests(reader, [first], pending, enable_one_hop_expansion=True)
+        assert outcome.fulfilled_count == 1
+    assert batch == before
 
 
 def test_round2_zero_requests_does_not_read(evidence_core, monkeypatch):

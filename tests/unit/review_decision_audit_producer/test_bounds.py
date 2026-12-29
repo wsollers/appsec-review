@@ -19,7 +19,7 @@ def reproject(f, projection):
 
 
 @pytest.mark.parametrize("kind", ["split-by-bytes", "single-large", "too-many", "gaps"])
-def test_real_reference_capacity_limits(tmp_path, kind):
+def test_references_beyond_the_inline_room_continue_in_shards(tmp_path, kind):
     f = fixture(tmp_path)
     settings = replace(f.settings, shard_bytes=4096, shard_records=1 if kind == "too-many" else 5000)
     builder = _Projector(f.inputs, settings, f.directory)
@@ -33,8 +33,15 @@ def test_real_reference_capacity_limits(tmp_path, kind):
         assert len(context.continuations) > 1
         assert sum(ref.record_count for ref in context.continuations) == 44
         assert all(ref.byte_count <= 4096 for ref in context.continuations)
+    elif kind == "too-many":
+        context = builder.context(builder.subject(claim="claim"), **kwargs)
+        assert len(context.sources) == 256
+        assert [ref.record_count for ref in context.continuations] == [1] * 344
+    elif kind == "gaps":
+        context = builder.context(builder.subject(claim="claim"), **kwargs)
+        assert set(context.gap_ids) == set(kwargs["gaps"])
     else:
-        with pytest.raises(AuditUnavailable):
+        with pytest.raises(AuditUnavailable, match="exceeds_shard_bytes"):
             builder.context(builder.subject(claim="claim"), **kwargs)
 
 
@@ -111,7 +118,7 @@ def test_duplicate_original_receipt_proposal_rejected(tmp_path):
 
 
 @pytest.mark.parametrize("kind", ["predicate", "overlap"])
-def test_verifier_reference_limits_are_explicit_not_truncation(tmp_path, kind):
+def test_verifier_record_keeps_every_relation_of_a_large_claim(tmp_path, kind):
     f = fixture(tmp_path)
     projection = f.inputs.projection
     claim = next(iter(projection.claims))
@@ -125,8 +132,13 @@ def test_verifier_reference_limits_are_explicit_not_truncation(tmp_path, kind):
         if kind == "overlap":
             added.append(replace(row, relation_id=f"other-{i}", producing_cell_id=RED))
     reproject(f, replace(projection, relations={claim: (*projection.relations[claim], *added)}))
-    with pytest.raises(AuditUnavailable, match="reference_limit"):
-        f.project()
+    result = f.project()
+    record = next(row for row in result.records if isinstance(row, c.VerificationRecord))
+    if kind == "predicate":
+        coverage = next(row for row in record.predicates if row.predicate == Predicate.AFFECTED_CONSTRUCT)
+        assert {f"extra-{i}" for i in range(257)} <= set(coverage.qualifying_relation_ids)
+    else:
+        assert len(set(record.evidence_overlap.same_upstream_artifact_ids)) >= 257
 
 
 def test_scores_preserve_original_refs_and_do_not_change_scoring(tmp_path):
@@ -142,13 +154,17 @@ def test_scores_preserve_original_refs_and_do_not_change_scoring(tmp_path):
     assert f.inputs.scores.value["scores"] == scores
 
 
-def test_basis_reference_capacity_is_named(tmp_path):
+def test_basis_names_every_score_and_decision_of_a_large_claim(tmp_path):
     f = fixture(tmp_path)
     claim = next(iter(f.inputs.projection.claims))
     f.inputs = replace(f.inputs, scores=replace(f.inputs.scores, value={"scores": [
         {"score_id": f"score-{i}", "claim_id": claim} for i in range(257)]}))
-    with pytest.raises(AuditUnavailable, match="decision_basis_reference_limit"):
-        f.project()
+    result = f.project()
+    basis = next(row for row in result.records if isinstance(row, c.DecisionBasisRecord))
+    scoring = {c.RecordRef.of(row) for row in result.records
+               if isinstance(row, c.DecisionRecord) and row.stage == c.Stage.SCORING}
+    assert {ref.record_id.value for ref in basis.score_refs} == {f"score-{i}" for i in range(257)}
+    assert len(scoring) == 257 and scoring <= set(basis.decisions)
 
 
 @pytest.mark.parametrize("field,value", [("state", "contradicted"), ("adjudication_id", "foreign")])

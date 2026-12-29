@@ -30,7 +30,8 @@ PACKAGE_ID = re.compile(r"^[a-z][a-z0-9_]*-[0-9a-f]{64}$")
 EVIDENCE_REF = re.compile(r"^evrel-[0-9a-f]{64}$")
 ENTITY_ID = re.compile(r"^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$")
 TEXT_LIMIT = 240
-LIST_LIMITS = {"entry": 8, "path": 16, "trigger": 8, "preconditions": 8, "unknowns": 8}
+# ``path`` and ``evidence_refs`` have no limit here: the review writes one entry for each place its evidence names.
+LIST_LIMITS = {"entry": 8, "trigger": 8, "preconditions": 8, "unknowns": 8}
 BASIS_KEYS = frozenset({"entry", "path", "trigger", "input_format", "preconditions", "expected_observation",
                         "unknowns"})
 TRIGGER_KEYS = frozenset({"field", "where", "constraint", "why"})
@@ -84,10 +85,11 @@ def _text(value: Any, index: int, name: str, *, empty: bool = False) -> str:
     return value
 
 
-def _identities(value: Any, index: int, name: str, limit: int) -> tuple[str, ...]:
-    if (not isinstance(value, list) or len(value) > limit
+def _identities(value: Any, index: int, name: str, limit: int | None = None) -> tuple[str, ...]:
+    if (not isinstance(value, list) or (limit is not None and len(value) > limit)
             or any(not isinstance(item, str) or not ENTITY_ID.fullmatch(item) for item in value)):
-        raise _fail(index, f"{name} must be at most {limit} resolved entity identities")
+        count = "" if limit is None else f"at most {limit} "
+        raise _fail(index, f"{name} must be {count}resolved entity identities")
     return tuple(value)
 
 
@@ -116,7 +118,7 @@ def parse_basis(value: Any, index: int) -> PocBasis:
             raise _fail(index, f"poc_basis.{key} must be at most {LIST_LIMITS[key]} items")
         texts[key] = tuple(_text(item, index, key) for item in items)
     return PocBasis(_identities(body["entry"], index, "entry", LIST_LIMITS["entry"]),
-                    _identities(body["path"], index, "path", LIST_LIMITS["path"]), tuple(rows),
+                    _identities(body["path"], index, "path"), tuple(rows),
                     _text(body["input_format"], index, "input_format"), texts["preconditions"],
                     _text(body["expected_observation"], index, "expected_observation"), texts["unknowns"],
                     value["sha256"])
@@ -145,10 +147,10 @@ def parse_candidates(value: Any) -> tuple[PocCandidate, ...]:
                 or not isinstance(package["sha256"], str) or not SHA256.fullmatch(package["sha256"])):
             raise _fail(index, "finding_package must be {finding_package_id, sha256}")
         refs = entry["evidence_refs"]
-        if (not isinstance(refs, list) or len(refs) > 256
+        if (not isinstance(refs, list)
                 or any(not isinstance(item, str) or not EVIDENCE_REF.fullmatch(item) for item in refs)
                 or len(set(refs)) != len(refs)):
-            raise _fail(index, "evidence_refs must be at most 256 unique evidence identities")
+            raise _fail(index, "evidence_refs must be unique evidence identities")
         parsed.append(PocCandidate(entry["claim_id"], entry["package_id"], entry["state"], entry["judge_verdict"],
                                    parse_basis(entry["poc_basis"], index), package["finding_package_id"],
                                    package["sha256"], tuple(refs)))

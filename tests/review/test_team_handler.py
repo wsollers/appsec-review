@@ -29,6 +29,7 @@ from appsec_review.review.accounting import exact_accounting
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.models import CellStatus, ClaimState, GapClass, Lane, Role
+from appsec_review.review.request_store import StoredRequests
 from appsec_review.review.scope import SourceFile
 from tests.fixtures.inference_review.acceptance import JOB, ROOT, write_config
 from tests.fixtures.inference_review.builder import build_accepted_index_set
@@ -290,6 +291,8 @@ def prepared(tmp_path: Path, monkeypatch, _prepared_template):
             _path_symbols=_prepared_template.path_symbols,
             _pinned=set(),
             _views=_prepared_template.views if same_packages else {},
+            _released_gaps={},
+            _entity_sets={},
             _resolves=_prepared_template.resolves,
             _names=_prepared_template.names,
             _locations=_prepared_template.locations,
@@ -761,6 +764,103 @@ def test_resuming_exhausted_team_reconstructs_prior_claims_without_new_calls(pre
 # ------------------------------------------------------------------------------------------------ isolation rules
 
 
+def _at_finalization(monkeypatch, action) -> None:
+    """Call ``action(package state)`` when a package's claims have all ended, before its final checks."""
+    original = team_handler._finalize_streaming_package
+
+    def finalize(pkg_state, transitions):
+        action(pkg_state)
+        return original(pkg_state, transitions)
+    monkeypatch.setattr(team_handler, "_finalize_streaming_package", finalize)
+
+
+def test_a_settled_package_keeps_only_what_the_final_checks_read(prepared, monkeypatch) -> None:
+    ctx, work, seen = prepared.context(prepared.infer), prepared.work("lead", "sast_critical"), []
+
+    def look(pkg_state):
+        claims = pkg_state.claims_by_id.values()
+        checked = [run[2] for cs in claims for run in cs.verifier_runs]
+        checked += [run[1].cell for cs in claims for run in cs.judge_runs]
+        cells = [*pkg_state.reds, *(cell for cs in claims for _bounce, blues in cs.blue_runs for cell in blues)]
+        assert len(checked) == 2 and len(cells) == 5
+        for cell in (*cells, *checked):
+            assert not cell.spec.task_input and not cell.spec.evidence_set and cell.spec.view is None
+            assert cell.cell_id == cell.record.cell_id
+        assert all(isinstance(cell.requests, StoredRequests) and all(cell.requests) for cell in checked)
+        assert work.package_id not in ctx._views and work.package_id not in ctx._entity_sets
+        seen.append(pkg_state)
+
+    _at_finalization(monkeypatch, look)
+    result = run_team(ctx, work, launch=True)
+    assert len(seen) == 1
+    audits = [item["audit"] for items in result.independence.values() for item in items]
+    assert audits and all(audit["request_markers_absent"] is True for audit in audits)
+
+
+@pytest.mark.parametrize("step", ["_ingest_completed_red_cell", "_claim_view_for_bounce", "_provisional_judge_blind"])
+def test_a_package_whose_team_fails_gives_its_memory_back(prepared, monkeypatch, step) -> None:
+    ctx, work, seen = prepared.context(prepared.infer), prepared.work("lead", "sast_critical"), []
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("bug")
+
+    def look(pkg_state):
+        seen.append(pkg_state.failed_early)
+        assert work.package_id not in ctx._views and work.package_id not in ctx._entity_sets
+        assert pkg_state.reds and not any(cell.spec.task_input for cell in pkg_state.reds)
+
+    monkeypatch.setattr(team_handler, step, broken)
+    _at_finalization(monkeypatch, look)
+    result = run_team(ctx, work, launch=True)
+    assert seen == [True]
+    assert any("team failure" in gap.reason for gap in result.gaps)
+
+
+def test_requests_that_cannot_be_read_again_never_pass_the_final_checks(prepared, monkeypatch) -> None:
+    ctx = prepared.context(prepared.infer)
+    _at_finalization(monkeypatch, lambda _state: os.ftruncate(ctx._request_store._file.fileno(), 0))
+    result = run_team(ctx, prepared.work("lead", "sast_critical"), launch=True)
+    audits = [item["audit"] for items in result.independence.values() for item in items]
+    assert audits and not any(audit["request_markers_absent"] for audit in audits)
+    assert any("judge_request_unverified" in gap.reason for gap in result.gaps)
+
+
+def test_cells_of_one_package_share_their_entity_list(prepared, monkeypatch) -> None:
+    capabilities = []
+    original = team_handler._cell
+    monkeypatch.setattr(team_handler, "_cell", lambda *args, **kwargs: capabilities.append(
+        original(*args, **kwargs)) or capabilities[-1])
+    result = run_team(prepared.context(prepared.infer), prepared.work("lead", "sast_critical"), launch=True)
+    lists = [cell.capability.entities for cell in capabilities] + [row["entities"] for row in result.capabilities]
+    assert len(lists) == 14
+    assert len({id(entities) for entities in lists}) == len(set(lists))
+
+
+def test_a_view_with_nothing_new_keeps_its_identity_set(prepared) -> None:
+    view = prepared.context(prepared.infer).package_view(prepared.work("lead", "sast_critical"))
+    known = min(view.packaged_refs)
+    same, _labels = view.with_extra([known])
+    more, labels = view.with_extra([known, "asr:symbol:new"])
+    assert same.packaged_refs is view.packaged_refs
+    assert more.packaged_refs == view.packaged_refs | {"asr:symbol:new"}
+    assert more.labels[labels["asr:symbol:new"]] == "asr:symbol:new"
+
+
+def test_failed_lookups_of_a_released_view_stay_and_are_named_once(prepared) -> None:
+    ctx = prepared.context(prepared.infer)
+    view = SimpleNamespace(lookup_gaps=("no layout", "no source"))
+    ctx._views = {"package-2": view, "package-1": SimpleNamespace(lookup_gaps=("no caller",))}
+    before = ctx.lookup_gaps()
+    ctx.release_package("package-2")
+    assert ctx.lookup_gaps() == before
+    ctx._views["package-2"] = SimpleNamespace(lookup_gaps=("no source", "no macro"))   # built again
+    expected = (("package-1", "no caller"), ("package-2", "no layout"), ("package-2", "no source"),
+                ("package-2", "no macro"))
+    assert ctx.lookup_gaps() == expected
+    ctx.release_package("package-2")
+    assert ctx.lookup_gaps() == expected
+
+
 def test_target_guidance_and_evaluator_files_never_enter_a_capability() -> None:
     for path in ("AGENTS.md", "svc/CLAUDE.md", ".github/copilot-instructions.md", ".cursorrules",
                  ".cursor/rules/style.mdc", ".github/instructions/review.md"):
@@ -985,7 +1085,7 @@ def test_team_counts_separate_memo_reuse_and_store_unavailability() -> None:
                                   reuse_source=source, memo_status=memo)
         return SimpleNamespace(record=record, outcome=outcome, assignment=None,
                                spec=SimpleNamespace(role=Role.BLUE_TEAM_REFUTER, package_id="package-1"),
-                               capability=SimpleNamespace(body=dict, capability_sha256="b" * 64))
+                               capability=SimpleNamespace(body=dict, entities=(), capability_sha256="b" * 64))
 
     team = TeamResult("package-1", Lane.LEAD, None)
     for index, (reused, source, memo) in enumerate([(False, None, "miss"), (True, "memo", "hit"),

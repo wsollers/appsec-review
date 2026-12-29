@@ -2610,7 +2610,10 @@ class RetrievalCore:
 
     def resolve_identities(self, identities: Iterable[str], *, indexes: Iterable[str] | None = None
                            ) -> dict[str, dict[str, Any]]:
-        """Run one batched lookup, retaining a normal, independently auditable find(limit=1) per ID."""
+        """Run one batched lookup, retaining a normal, independently auditable find(limit=1) per ID.
+
+        The answers share one ``index_manifest``, ``indexes`` and ``coverage_gaps``: copy before changing them.
+        """
         ids = tuple(dict.fromkeys(identities))
         names = self._names(indexes, empty_is_all=False)
         for eid in ids:
@@ -2689,7 +2692,8 @@ class RetrievalCore:
             gaps,
             legacy_dfd_withheld=self._legacy_dfd_withheld,
         )
-        indexes_template = [
+        # All answers of the batch hold these same objects. With a copy each, 16,341 answers took 753 MB.
+        index_refs = [
             {key: value[key] for key in ("name", "schema", "sha256", "fingerprint", "shard_id")}
             for value in self.manifest["indexes"]
         ]
@@ -2719,13 +2723,13 @@ class RetrievalCore:
                     "run_id": self.run_id,
                     "gaps_truncated": bounded_gaps_trunc,
                     "status": "timeout" if timed_out else "ok",
-                    "index_manifest": dict(manifest_ref),
-                    "indexes": [dict(x) for x in indexes_template],
+                    "index_manifest": manifest_ref,
+                    "indexes": index_refs,
                     "results": row_slice,
                     "pagination": {
                         "next_cursor": self._cursor(len(row_slice), req_hash) if has_more else None
                     },
-                    "coverage_gaps": list(bounded_gaps_list),
+                    "coverage_gaps": bounded_gaps_list,
                     "truncated": timed_out,
                     "duration_ms": duration_ms,
                 }

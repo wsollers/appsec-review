@@ -255,6 +255,14 @@ def test_a_long_definition_is_cut_after_its_credentials_were_hidden():
     assert "NAME_LIMIT" in str(entry) and "hunter" not in str(entry)
 
 
+def test_a_credential_in_the_condition_around_a_constant_is_hidden(monkeypatch):
+    condition = 'api_key = "hunter2hunter2hunter"'
+    monkeypatch.setitem(LIMITED, "app/names.h", f"#if {condition}\nstatic const int kRows = 4;\n#endif\n")
+    table = {"entries": {}, "used": {}, "files": ["app/names.h"], "around": {"app/main.cpp": [0]}, "readers": {}, "defined": {}}
+    entry, = limited("kRows", table)
+    assert entry["conditions"] and "hunter" not in str(entry)
+
+
 def test_a_constant_that_is_also_defined_elsewhere_says_so(tmp_path):
     files = {**LIMITED, **{f"far/rows{number}.h": f"\nconstexpr int kRows = {number};\n" for number in range(4)}}
     known = Macros({"small": build(tmp_path, LINUX, files)}, paths=files, read=files.get)

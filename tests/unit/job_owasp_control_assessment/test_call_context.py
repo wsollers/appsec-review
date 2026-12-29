@@ -392,9 +392,83 @@ def test_callers_over_the_bound_are_counted_and_established_calls_come_first(wor
     package, provider = item.package()
     assert set(_links(package)) == {"use3", "use4", "use5"}
     # Two more fit as plain lines; the last one is counted.
-    assert len(package["call_context"]["context"]) == call_context.MAX_PARTS
+    *parts, listed = package["call_context"]["context"]
+    assert len(parts) == call_context.MAX_PARTS
+    # Its call is listed all the same.
+    assert (listed["kind"], listed["recorded"], listed["text"]) == ("call_sites", 6, "src/many.c:8 use2: go(); [possible]")
     reason, = provider.gaps()
     assert "1 caller(s) of 1 asked function(s) are over the bound of 3 functions" in reason
+
+
+PASSED = {
+    "src/loader.cpp": ASKED,
+    "src/one.cpp": ("bool Outer::open(Loader &loader, const char *name) {\n  return loader.parse(name);\n}\n"
+                    "void Outer::fixed(Loader &loader) {\n  if (!loader.parse(\"a.txt\"))\n    stop();\n}\n"),
+    "src/two.cpp": ("void menu(Outer &outer) {\n  outer.open(loader, \"b.txt\");\n}\n"
+                    "void typed(Outer &outer) {\n  std::string password = \"hunter2hunter2\"; outer.open(loader, input());\n}\n"),
+}
+
+
+def test_calls_are_listed_with_what_they_pass_and_followed_where_a_caller_only_hands_it_on(world, monkeypatch):
+    monkeypatch.setattr(call_context, "MAX_FUNCTIONS", 0)
+    monkeypatch.setattr(call_context, "MAX_PARTS", 0)
+    item = world(PASSED)
+    for name, path, first, last in (("parse", "src/loader.cpp", 1, 7), ("open", "src/one.cpp", 1, 3),
+                                    ("fixed", "src/one.cpp", 4, 7), ("menu", "src/two.cpp", 1, 3),
+                                    ("typed", "src/two.cpp", 4, 6)):
+        item.merged.symbol(name, path, first, last)
+    item.merged.call("open", "parse", "src/one.cpp", 2, dispatch="direct")
+    item.merged.call("fixed", "parse", "src/one.cpp", 5)
+    item.merged.call("menu", "open", "src/two.cpp", 2, dispatch="direct")
+    item.merged.call("typed", "open", "src/two.cpp", 5, dispatch="direct")
+    item.merged.call("typed", "parse", "src/two.cpp", 5, "name_only")
+    context = item.package()[0]["call_context"]
+    direct, further = context["context"]
+    assert (direct["name"], direct["recorded"], direct["by_name_only"], "toward" in direct) == ("parse", 2, 1, False)
+    assert direct["text"].split("\n") == [
+        "src/one.cpp:2 open: return loader.parse(name);",
+        "src/one.cpp:5 fixed: if (!loader.parse(\"a.txt\")) stop(); [possible]"]
+    # `fixed` decides what is read, `open` does not.
+    assert (further["name"], further["toward"], further["recorded"]) == ("open", ["parse"], 2)
+    assert further["text"].startswith("src/two.cpp:2 menu: outer.open(loader, \"b.txt\");\n")
+    assert "input()" in further["text"] and "hunter2" not in further["text"]
+    assert "can hold a check" in context["context_rule"]
+
+
+def test_the_list_leaves_out_what_a_linked_caller_shows_and_stays_within_its_bound(world, monkeypatch):
+    item = world(PASSED)
+    item.merged.symbol("parse", "src/loader.cpp", 1, 7)
+    item.merged.symbol("fixed", "src/one.cpp", 4, 7)
+    item.merged.call("fixed", "parse", "src/one.cpp", 5)
+    assert _links(item.package()[0]) and "context" not in item.package()[0]["call_context"]
+    monkeypatch.setattr(call_context, "MAX_FUNCTIONS", 0)
+    monkeypatch.setattr(call_context, "MAX_PARTS", 0)
+    monkeypatch.setattr(call_context, "SITE_BYTES", 20)
+    entry, = item.package()[0]["call_context"]["context"]
+    assert (entry["recorded"], entry["not_listed"], entry["text"]) == (1, 1, "[no call is listed]")
+
+
+def test_a_known_call_without_readable_source_is_named_by_its_place(world, monkeypatch):
+    monkeypatch.setattr(call_context, "MAX_FUNCTIONS", 0)
+    monkeypatch.setattr(call_context, "MAX_PARTS", 0)
+    item = world(PASSED)
+    item.merged.symbol("parse", "src/loader.cpp", 1, 7)
+    item.merged.symbol("fixed", "src/one.cpp", 4, 7)
+    item.merged.call("fixed", "parse", "src/one.cpp", 5)
+    for name, line in (("made", 4), ("made_too", 9)):
+        item.merged.sha["generated/other.cpp"] = "0" * 64
+        item.merged.symbol(name, "generated/other.cpp", line - 1, line + 1)
+        item.merged.call(name, "parse", "generated/other.cpp", line, **({"dispatch": "direct"} if name == "made" else {}))
+    entry, = item.package()[0]["call_context"]["context"]
+    # What can be shown comes first.
+    lines = ['src/one.cpp:5 fixed: if (!loader.parse("a.txt")) stop(); [possible]',
+             "generated/other.cpp:4 made: [source not shown]",
+             "generated/other.cpp:9 made_too: [possible] [source not shown]"]
+    assert entry["text"].split("\n") == lines
+    assert entry["recorded"] == 3 and "not_listed" not in entry
+    monkeypatch.setattr(call_context, "MAX_SITES", 2)
+    entry, = item.package()[0]["call_context"]["context"]
+    assert entry["text"].split("\n") == lines[:2] and (entry["recorded"], entry["not_listed"]) == (3, 1)
 
 
 def test_large_callers_and_a_caller_without_source_are_counted(world):
@@ -406,7 +480,8 @@ def test_large_callers_and_a_caller_without_source_are_counted(world):
         item.graph.call(None, "Loader::parse(const char *)", path, line)
     package, provider = item.package()
     assert set(_links(package)) == {"one"}
-    part, = package["call_context"]["context"]
+    part, listed = package["call_context"]["context"]
+    assert listed["text"].split("\n")[-1] == "generated/other.c:4: [source not shown]"
     assert (part["name"], part["lines"], part["call_line"]) == ("two", [1, 98], 97)
     assert part["text"].startswith("void two(void) {") and "[lines 7-72 not shown]" in part["text"]
     assert part["text"].endswith("  go();\n}") and len(part["text"]) < 4_000
@@ -686,11 +761,96 @@ def test_an_access_question_carries_the_checks_and_changes_the_handler_calls(wor
     package, _ = item.package("V8.2.2")
     records = {row["evidence_id"]: row["source_subject"]["name"] for row in package["evidence_references"]}
     linked = {(link["relation"], records[link["evidence_id"]]) for link in package["call_context"]["links"]}
-    # Neither what only the name matches nor what checks and changes nothing.
-    assert linked == {("callee", "CanOpenBox"), ("callee", "MoveItems"), ("caller", "Dispatch")}
+    # Not what only the name matches; that is said by name.
+    assert linked == {("callee", "CanOpenBox"), ("callee", "MoveItems"), ("callee", "LogStats"), ("caller", "Dispatch")}
+    assert [records[link["evidence_id"]] for link in package["call_context"]["links"]][:3] == [
+        "CanOpenBox", "MoveItems", "LogStats"]
     assert "a check that is not shown can still exist" in package["call_context"]["rule"]
     question, = (row for row in package["proof_obligations"] if row["supported"])
     assert [records[identity] for identity in question["evidence_ids"]] == [execute]
+
+
+TRADE = {
+    "src/trade.cpp": ("void TradeMsg::Execute(const PeerConnection& connection) const {\n"
+                      "  if (!Vet(connection, boxId))\n    return;\n  if (CheckTrade(connection, boxId))\n"
+                      "    service->Trade(connection, boxId);\n  IsKnown(boxId);\n}\n"),
+    "src/rules.cpp": ("bool Vet(const PeerConnection& c, int box) {\n  int a = c.id;\n  a += box;\n  a += 1;\n  return a > 3;\n}\n"
+                      "bool CheckTrade(const PeerConnection& c, int box) {\n  int a = c.id;\n  a += box;\n  Count(a);\n"
+                      "  return IsOwner(c, box);\n}\n"
+                      "void Count(int a) {\n  total += a;\n}\n"
+                      "bool IsOwner(const PeerConnection& c, int box) {\n  return owners[box] == c.id;\n}\n"),
+    "src/service.cpp": ("void Service::Trade(const PeerConnection& c, int box) {\n  impl->Trade(c, box);\n}\n"
+                        "void ServiceImpl::Trade(const PeerConnection& c, int box) {\n  int a = c.id;\n  a += box;\n  a += 1;\n"
+                        "  boxes[box] = a;\n}\n"),
+}
+
+
+def _trade(world, how="receiver_type"):
+    item = world(TRADE)
+    for name, path, first, last in (
+            ("TradeMsg::Execute", "src/trade.cpp", 1, 7), ("Vet", "src/rules.cpp", 1, 6), ("CheckTrade", "src/rules.cpp", 7, 12),
+            ("Count", "src/rules.cpp", 13, 15), ("IsOwner", "src/rules.cpp", 16, 18), ("Service::Trade", "src/service.cpp", 1, 3),
+            ("ServiceImpl::Trade", "src/service.cpp", 4, 9)):
+        item.merged.symbol(name, path, first, last)
+    for caller, callee, path, line in (
+            ("TradeMsg::Execute", "Vet", "src/trade.cpp", 2), ("TradeMsg::Execute", "CheckTrade", "src/trade.cpp", 4),
+            ("TradeMsg::Execute", "Service::Trade", "src/trade.cpp", 5), ("CheckTrade", "Count", "src/rules.cpp", 10),
+            ("CheckTrade", "IsOwner", "src/rules.cpp", 11)):
+        item.merged.call(caller, callee, path, line, dispatch="direct")
+    item.merged.call("Service::Trade", "ServiceImpl::Trade", "src/service.cpp", 2, how)
+    return item
+
+
+def _called(package):
+    records = {row["evidence_id"]: row["source_subject"]["name"] for row in package["evidence_references"]}
+    return {records[link["evidence_id"]]: link for link in package.get("call_context", {}).get("links", ())
+            if link["relation"] == "callee"}
+
+
+def test_an_access_question_reaches_checks_and_changes_behind_the_functions_it_calls(world):
+    package, provider = _trade(world).package("V8.2.2")
+    called = _called(package)
+    # ``Vet`` counts as a check because a condition rests on it. ``Count`` has nothing to do with a check.
+    assert set(called) == {"Vet", "CheckTrade", "IsOwner", "Service::Trade", "ServiceImpl::Trade"}
+    assert called["IsOwner"]["through"] == ["CheckTrade"] and called["IsOwner"]["match"] == "exact"
+    assert called["ServiceImpl::Trade"]["through"] == ["Trade"] and "through" not in called["Vet"]
+    # One step that is not established makes the end of the way only possible.
+    assert called["ServiceImpl::Trade"]["match"] == "possible"
+    assert "one or more calls further away" in package["call_context"]["rule"]
+    unknown, = package["call_context"]["unknown"]
+    assert "meant by `IsKnown`; each can be a macro" in unknown["reason"] and "CheckTrade" not in unknown["reason"]
+    assert any(reason.startswith("callee context: 1 function(s) that by their name check") for reason in provider.gaps())
+
+
+def test_checks_that_nothing_is_known_about_are_all_counted(world):
+    names = [f"IsAllowed{at}" for at in range(call_context._MAX_UNFOUND + 3)]
+    item = world({"src/open.cpp": "void OpenMsg::Execute(const PeerConnection& connection) const {\n" + "".join(
+        f"  if (!{name}(connection))\n    return;\n" for name in names) + "  Open(boxId);\n}\n"})
+    item.merged.symbol("OpenMsg::Execute", "src/open.cpp", 1, 2 * len(names) + 3)
+    package, provider = item.package("V8.2.2")
+    unknown, = package["call_context"]["unknown"]
+    assert "`IsAllowed5` and 3 more; each can be" in unknown["reason"] and "IsAllowed6" not in unknown["reason"]
+    assert any(reason.startswith(f"callee context: {len(names)} function(s) that by their name check") for reason in provider.gaps())
+
+
+def test_what_a_handler_hands_its_data_to_comes_before_what_it_only_reads(world):
+    readers = ("Color", "Depth", "Shade", "Width")
+    item = world({
+        "src/note.cpp": ("void NoteMsg::Execute(const PeerConnection& connection) const {\n" + "".join(f"  int v{name} = {name}();\n" for name in readers)
+                         + "  Shelf::instance().Stack(noteId);\n  MoveItems(noteId, connection.player);\n}\n"),
+        "src/shelf.cpp": "".join(f"int {name}() {{\n  return {at};\n}}\n" for at, name in enumerate(readers))
+                         + "void Stack(int note) {\n  notes[note] = 1;\n}\n"})
+    item.merged.symbol("NoteMsg::Execute", "src/note.cpp", 1, 8)
+    for at, name in enumerate((*readers, "Stack")):
+        item.merged.symbol(name, "src/shelf.cpp", 3 * at + 1, 3 * at + 3)
+        item.merged.call("NoteMsg::Execute", name, "src/note.cpp", at + 2, dispatch="direct")
+    called = list(_called(item.package("V8.2.2")[0]))
+    assert called[0] == "Stack" and len(called) == call_context.NEAR_CALLEES
+
+
+def test_only_access_questions_follow_calls_further(world):
+    links = _trade(world).package("V16.2.1")[0].get("call_context", {}).get("links", ())
+    assert not any("through" in link for link in links)
 
 
 def test_called_functions_over_the_bound_are_a_counted_gap(world, monkeypatch):

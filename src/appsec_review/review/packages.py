@@ -130,6 +130,7 @@ from appsec_review.review.source_windows import (
     SourceBudget, SourceText, SourceWindow, UnitSource, UnitWindows, assign as assign_windows, holds_program,
     never_shown,
 )
+from appsec_review.review.threat_links import BOUNDARY_ROLE, MODEL_CHECK_ROLE, QUERY_SET as THREAT_LINKS, ThreatLinks
 from appsec_review.review.tool_paths import (
     PACKAGE_TIERS, compact_tool_path, merge_tool_paths, omitted_tool_path_gap, reduce_tool_path, tool_path_gap,
     unread_tool_path_gap,
@@ -147,7 +148,7 @@ from appsec_review.storage.atomic import canonical_json
 
 
 PACKAGE_SCHEMA = "appsec-review/review-package/7"
-ASSEMBLY_RULE = "appsec-review/assemble-review-packages/18"
+ASSEMBLY_RULE = "appsec-review/assemble-review-packages/19"
 UNIT_CONTEXT_SCHEMA = "appsec-review/package-unit-context/2"
 UNIT_FACETS_RULE = "appsec-review/unit-facets/2"
 HUNT_FACET_OBLIGATION_RULE = "appsec-review/hunt-facet-obligations/1"
@@ -1923,6 +1924,9 @@ class _ScaReachabilityContext:
         return entries, source_ids, call_paths
 
 
+_MAX_UNLOCATED_DETAIL = 400
+
+
 def lead_record(lead: Lead, component_id: str, build_unit_id: str | None, *,
                 weaknesses: list[dict[str, Any]] | None = None,
                 admission: list[str] | None = None,
@@ -1947,6 +1951,9 @@ def lead_record(lead: Lead, component_id: str, build_unit_id: str | None, *,
         "suppression_status": lead.suppression_status if lead.suppression_status in SUPPRESSION_STATES else "unknown",
         "duplicate_of": duplicate, "location_exact": lead.location_exact, "flow_ids": list(lead.flow_ids),
         **({"reported_flow": True} if lead.reported_flow and not lead.flow_ids else {}),
+        **({"unlocated_disposition": lead.unlocated_disposition,
+            "unlocated_detail": _clip_control_text(lead.unlocated_detail or "", _MAX_UNLOCATED_DETAIL)}
+           if lead.unlocated_disposition is not None else {}),
     }
 
 
@@ -1954,7 +1961,8 @@ def _listed_lead(partition: int, lead: Lead) -> dict[str, Any]:
     """One scanner lead of a hunted unit as its unit context lists it, with the partition that shows its source."""
     record = {"partition": partition, "observation_id": lead.observation_id, "lead_family": lead.family,
               "scanner": lead.scanner, "rule_id": lead.rule_id, "reported_severity": lead.reported_severity,
-              "message": lead.message, "rule_cwe": list(lead.rule_cwe), "path": lead.path, "line": lead.start_line}
+              "message": lead.message, "rule_cwe": list(lead.rule_cwe), "path": lead.path, "line": lead.start_line,
+              "unlocated_disposition": lead.unlocated_disposition}
     return {name: value for name, value in record.items() if value is not None}
 
 
@@ -3427,6 +3435,12 @@ class _Assembler:
                                            if item.disposition != FIRST_PARTY)
         self.correlation_hashes = tuple(sorted(str(item["sha256"]) for item in collection.correlation_shards))
         self.extra_gaps: list[ScopeGap] = []
+        self.threat_links = ThreatLinks.load(scope)
+        if not self.threat_links.available:
+            self.extra_gaps.append(ScopeGap(
+                THREAT_LINKS, "packages", "missing",
+                "the accepted index has no threat boundary facts; no package names a trust boundary or a check that "
+                "the threat model points at"))
         self.priority_routes = _priority_routes(scope)
         self.priority_by_key = _routing_index(self.priority_routes)
         self.unit_contexts: dict[str, UnitContext] = {}
@@ -3775,7 +3789,8 @@ class _Assembler:
     # neighborhood rows and slice lines, least valuable first; the anchor floor (``neighborhood_floor``) goes last
     # of all and only with a named gap.
     CONTEXT_TRIM_ORDER = ("tag", "control_context", "openssf_scorecard", "dependency", "test_coverage",
-                          "profile_hotspot", "priority", "history", "hotspot", "caller", "flow", "duplicate_of",
+                          "profile_hotspot", "priority", "history", "hotspot", "trust_boundary", "model_check",
+                          "caller", "flow", "duplicate_of",
                           "points_to", "indirect_call", "memory_object", "range", "guard", "path", "entry_point",
                           "sink", "artifact", "source", "build_unit", "component")
     NEIGHBORHOOD_TRIM_ORDER = ("corroboration", "callees", "callers", "slice", "flows", "ranges", "guards", "entries",
@@ -3958,6 +3973,8 @@ class _Assembler:
         "caller": 19, "callee": 20, "function": 21, "corroboration": 22,
         "hotspot": 23, "history": 24, "priority": 25, "profile_hotspot": 26,
         "test_coverage": 27, "openssf_scorecard": 28,
+        # Beside the entry points and guards that they are about.
+        BOUNDARY_ROLE: 6, MODEL_CHECK_ROLE: 8,
     }
 
     @staticmethod
@@ -4246,6 +4263,8 @@ class _Assembler:
         paths = tuple(dict.fromkeys([*(member.path for member in leads if member.path), *sca_paths]))
         context.extend(context_entry(item.identity, "component")
                        for item in self.scope.shared_owners(component_id, paths))
+        placement = self.threat_links.place(self.scope, [*(member.path for member in leads), *sca_paths])
+        context.extend(context_entry(fact.identity, BOUNDARY_ROLE, fact.shard_sha256) for fact in placement.facts)
         tags = self.scoped_tags(component_id, sources, paths)
         context.extend(tags)
         routing_tags = self.routing_names(tags, leads)
@@ -4378,6 +4397,7 @@ class _Assembler:
         gaps.extend(nb_gaps)
         gaps.extend(graph_gaps)
         gaps.extend(context_gaps)
+        gaps.extend(ScopeGap(THREAT_LINKS, item.boundary_id, "truncated", item.reason) for item in placement.cut)
         for member in leads:
             gaps.extend(member.coverage_gaps)
         gaps.extend(artifact_gaps)
@@ -4395,7 +4415,8 @@ class _Assembler:
         if not lead.location_exact and not artifact_records:
             gaps.append(ScopeGap(lead.family, partition_key, "ambiguous",
                                  "lead location is unresolved or ambiguous; no source line is cited"))
-        scope_record = {"component_id": component_id, "trust_boundary_id": None, "build_unit_id": unit_id,
+        scope_record = {"component_id": component_id, "trust_boundary_id": placement.boundary_id,
+                        "trust_boundaries": dict(placement.record), "build_unit_id": unit_id,
                         "partition_key": partition_key, "source_ids": sorted(sources), "artifact_ids": sorted(artifacts)}
         obligations = sorted({predicate for member in leads for predicate in OBLIGATIONS[member.family]},
                              key=lambda item: item.value)
@@ -4671,7 +4692,7 @@ class _Assembler:
                               rest: Sequence[ContextEntry] = (), leads: Sequence[tuple[int, Lead]] = (),
                               neighborhood: Mapping[str, Any] | None = None,
                               gaps: Iterable[ScopeGap] = (), campaign: Mapping[str, Any] | None = None,
-                              scanner_blind: bool = False) -> UnitContext:
+                              scanner_blind: bool = False, trust_boundary_id: str | None = None) -> UnitContext:
         """The unit-wide material of one hunted unit, published once and referenced by every partition.
 
         ``entity_ids`` are the identities every partition of the unit grants: the unit's source files,
@@ -4681,6 +4702,7 @@ class _Assembler:
         with the number of the partition that shows its source, ``gaps`` the unit's coverage gaps, ``campaign`` its
         area record and ``neighborhood`` its sinks and entry points: the document lists them all and grants the
         identities of the leads, functions and entry points, also where a partition has no room for them.
+        ``trust_boundary_id`` is the boundary the packages of the unit name.
         """
         listing = {key: [{name: value for name, value in item.items() if value is not None}
                          for item in campaign.get(key, ())] for key in ("functions", "entry_points")} if campaign else None
@@ -4718,7 +4740,7 @@ class _Assembler:
                 entity_ids = [identity for identity in entity_ids if not identity.startswith("asr:tool_observation:")]
             return {
                 "schema": UNIT_CONTEXT_SCHEMA, "assembly_rule": ASSEMBLY_RULE, "unit_key": unit.key,
-                "scope": {"component_id": unit.component_id, "trust_boundary_id": unit.trust_boundary_id,
+                "scope": {"component_id": unit.component_id, "trust_boundary_id": trust_boundary_id,
                           "build_unit_id": unit.build_unit_id, "source_ids": list(unit.source_ids)},
                 "context": [_context_entry_record(item, tier) for item in entries],
                 "facets": facets,
@@ -4871,8 +4893,10 @@ class _Assembler:
         bounded_entries, bounded_gaps = (
             ([], []) if scanner_blind else self.bounded_analysis.for_leads([lead for lead, *_ in all_leads])
         )
+        placement = self.threat_links.place(self.scope, unit.paths, flow_boundary=unit.trust_boundary_id)
         raw_candidates: tuple[ContextEntry, ...] = (
             *unit_base_context, *graph_context, *bounded_entries,
+            *(context_entry(fact.identity, BOUNDARY_ROLE, fact.shard_sha256) for fact in placement.facts),
             *self.scoped_tags(unit.component_id, unit.source_ids, unit.paths),
             *self.scoped_controls(unit.component_id, unit.source_ids), *self.document_entries(unit.paths),
         )
@@ -4895,6 +4919,7 @@ class _Assembler:
                                       f"the source of this unit's {len(unit.paths)} files is not divided over its "
                                       "packages: no accepted source could be read"))
         unit_gaps.extend(self.document_gaps)
+        unit_gaps.extend(ScopeGap(THREAT_LINKS, item.boundary_id, "truncated", item.reason) for item in placement.cut)
         families, graph_shards, graph_gaps = self.graph.families(unit.build_unit_id, unit.paths, unit.key)
         graph_scopes = self.graph.scopes(unit.build_unit_id, unit.paths)
         neighborhood = self.graph.unit_neighborhood(embedded, self.graph_settings.max_call_depth)
@@ -4931,7 +4956,8 @@ class _Assembler:
             gap for gap in (*self.scope.gaps, *self.collection.gaps)
             if gap.state == "missing" and not (scanner_blind and gap.scope.startswith("asr:tool_observation:"))
         ]
-        scope_record = {"component_id": unit.component_id, "trust_boundary_id": unit.trust_boundary_id,
+        scope_record = {"component_id": unit.component_id, "trust_boundary_id": placement.boundary_id,
+                        "trust_boundaries": dict(placement.record),
                         "build_unit_id": unit.build_unit_id, "source_ids": list(unit.source_ids),
                         "artifact_ids": [] if scanner_blind else sorted(
                             {identity for lead in unit.leads for identity, role in lead.related
@@ -4945,7 +4971,8 @@ class _Assembler:
         unit_context = self.unit_context_document(
             unit, embedded, rest=beyond, neighborhood=neighborhood,
             leads=[(share, lead) for share, found in enumerate(menus) for lead, *_ in found],
-            gaps=(*unit_gaps, *bounded_gaps, *graph_gaps, *missing), campaign=campaign, scanner_blind=scanner_blind)
+            gaps=(*unit_gaps, *bounded_gaps, *graph_gaps, *missing), campaign=campaign, scanner_blind=scanner_blind,
+            trust_boundary_id=placement.boundary_id)
         self.unit_contexts[unit.key] = unit_context
         limit = self.settings.max_package_bytes
         whole = len(canonical_json([neighborhood, campaign]))
@@ -5385,9 +5412,29 @@ def _coalesce_operation_units(units: Sequence[ReviewUnit], settings: PackageSett
     return coalesced
 
 
+def _with_model_checks(units: Sequence[ReviewUnit], links: ThreatLinks, points: int) -> list[ReviewUnit]:
+    """The units with the checks the threat model names in their code, as a rank signal and as context.
+
+    A check on the lines of an operation earns that operation the points, not the whole-file unit beside it.
+    """
+    if not links.available:
+        return [replace(unit, signals=(*unit.signals, Signal("model_check", None, "producer_unavailable")))
+                for unit in units]
+    found = [links.checks_of(unit.paths, unit.operation) for unit in units]
+    in_operations = {fact.identity for unit, checks in zip(units, found) if unit.operation is not None for fact in checks}
+    result = []
+    for unit, checks in zip(units, found):
+        earned = any(unit.operation is not None or fact.identity not in in_operations for fact in checks)
+        context = {(entry.role, entry.id): entry for entry in (
+            *unit.context, *(context_entry(fact.identity, MODEL_CHECK_ROLE, fact.shard_sha256) for fact in checks))}
+        result.append(replace(unit, signals=(*unit.signals, Signal("model_check", points if earned else 0, None)),
+                              context=tuple(context[key] for key in sorted(context))))
+    return result
+
+
 def rank_hunt_candidates(scope: AcceptedScope, settings: PackageSettings, collection: LeadCollection | None, *,
-                         behavior_core: Any = None) -> HuntCandidates:
-    """Build and rank the review units (``review-unit-rank/4``) exactly as package assembly does.
+                         behavior_core: Any = None, threat_links: ThreatLinks | None = None) -> HuntCandidates:
+    """Build and rank the review units (``review-unit-rank/6``) exactly as package assembly does.
 
     The hunting campaign planner (review/hunt_plan.py) reads the same candidates before assembly, so the plan
     and the packages describe the same units.
@@ -5419,6 +5466,8 @@ def rank_hunt_candidates(scope: AcceptedScope, settings: PackageSettings, collec
                                     context=tuple(context[key] for key in sorted(context))))
     repeated = frozenset(grouped_members(effective_collection.repeated_patterns))
     routed_units = _coalesce_operation_units(routed_units, settings, repeated)
+    links = threat_links if threat_links is not None else ThreatLinks.load(scope)
+    routed_units = _with_model_checks(routed_units, links, settings.rank_weights.model_check)
     ranked_units = (
         rank_units(routed_units, scanner_blind=True)
         if settings.hunt_scanner_blind
@@ -5513,7 +5562,8 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                              settings.exploration_enabled, settings.exploration_reserve,
                              admission_basis=settings.admission_basis)
 
-    candidates = rank_hunt_candidates(scope, settings, collection, behavior_core=behavior_core)
+    candidates = rank_hunt_candidates(scope, settings, collection, behavior_core=behavior_core,
+                                      threat_links=assembler.threat_links)
     ranked, model_identity = candidates.ranked, candidates.model_identity
     effective_scanner_blind = bool(scanner_blind or settings.hunt_scanner_blind)
     if effective_scanner_blind or settings.hunt_unit_keys:

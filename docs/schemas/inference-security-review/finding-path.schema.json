@@ -189,7 +189,7 @@
     },
     "controls": {
       "type": "array",
-      "maxItems": 1000,
+      "maxItems": 10000000,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -211,7 +211,7 @@
     },
     "limitations": {
       "type": "array",
-      "maxItems": 1024,
+      "maxItems": 10000000,
       "items": {
         "type": "string",
         "maxLength": 4096
@@ -219,7 +219,7 @@
     },
     "counter_relations": {
       "type": "array",
-      "maxItems": 1024,
+      "maxItems": 10000000,
       "items": {
         "type": "string",
         "pattern": "^evrel-[0-9a-f]{64}$"

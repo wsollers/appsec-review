@@ -44,7 +44,7 @@ What the evidence supports today, by DFD element:
 | Data stores | Graph sink facts (`sql_query`, `path_access`), database source facts, dependency names (`job_dependency_intelligence` `dependency_context`) | deterministic | No functional category for a dependency (database, TLS, compression, scripting); no persistent-file inventory |
 | External entities | Only what an entry point or an outbound call implies | derived | Who the peer is |
 | Deployment and exposure | **Nothing published.** `appsec_review.deployment` parses compose, Kubernetes, nginx, redis and postgresql descriptors into services, listeners and relationships, but no job calls it | deterministic library | Dockerfile, Helm, Kustomize, Terraform, CloudFormation, systemd, network policy, volumes, secrets are named as unsupported by that library |
-| Trust boundaries | None. Review packages carry `trust_boundary_id: null` "until an accepted producer provides it" | | Everything; this job derives them from evidenced crossings only |
+| Trust boundaries | None. Review packages carried `trust_boundary_id: null` until this job provided boundaries | | Everything; this job derives them from evidenced crossings only |
 | Component roles | 13 deterministic roles in the OWASP `component-classification` shards | deterministic | No role for a native service, a game server or a command-line tool |
 | Mitigation evidence | Graph `guard_fact` and sanitizer counts, OWASP `control-result` rows, CI and configuration tool observations | mixed (control results are model-assisted) | Authentication and authorization call sites are not detected for C or C++ |
 
@@ -811,7 +811,7 @@ guide search, never satisfy an obligation".
 | `job_target_catalog`, `document_context` product | Nothing changes | Count a generated model as a supplied `dfd` or `threat_model`; the catalog gap stays |
 | `job_document_issue_analysis` | Later: compare a supplied document against the generated model and raise reconciliation candidates, with the generated side as routing context | Use the generated model as document evidence or as the owner's statement of intent |
 | `job_review_prioritization` | Not a consumer (it runs upstream) | |
-| `job_review_package_assembly` | Later, by a package schema change: attach `architecture_context` (process, boundary and entry-point ids) to a unit as routing context | Put a generated boundary into `scope.trust_boundary_id`, which stays reserved for an accepted, owner-authoritative boundary (open question 2) |
+| `job_review_package_assembly` | Later, by a package schema change: attach `architecture_context` (process, boundary and entry-point ids) to a unit as routing context | Present a generated boundary as evidence: `scope.trust_boundary_id` holds one only with its `trust_boundaries` state and basis, as routing context (open question 2) |
 | `job_inference_security_review` | Use element and threat ids to decide where to look | Cite a generated element to satisfy a predicate; a claim cites the underlying source evidence |
 | `job_final_report_publication` | Later: an appendix titled as generated, behind a gate capability like the other attachments | Present it as the target's architecture or as findings |
 | Finding metrics, T-070, T-076 | Offer attacker-position *candidates* per entry point to a reviewer or to operator slice rules | Fill a finding's `attacker_position`; that field "is never inferred" and stays null until the review records it |
@@ -965,7 +965,7 @@ Host: 24 cores, about 15 GiB.
 | Write the generated model into the `documents` index as kind `dfd` and `threat_model` | Document records have no origin field; every consumer would take it for the target's own document. Rejected outright |
 | `CHECKOUT` access with a scan for listeners and descriptors | Violates "query bounded indices"; duplicates the catalog and tree-sitter jobs; the walk has not verified a second reader of the tree |
 | Reuse `surface:entry:*` tags as the entry-point source | No job emits them (T-086) |
-| Fill `scope.trust_boundary_id` in review packages | The slot is reserved for an accepted boundary; a generated one would look authoritative |
+| Fill `scope.trust_boundary_id` without saying what it rests on | A generated boundary would look authoritative; packages state the basis, every candidate and the reason for none |
 | Use source history and change context as inputs | They rank where change concentrates; they do not establish an element. They can order the threat list later without a contract change to the schemas |
 | Read CodeQL SARIF observations | Findings, not structure; the graph facts already carry sources and sinks |
 | Attack trees or PASTA instead of STRIDE per interaction | They need the owner's goals and business context, which is exactly what is unknown. STRIDE per interaction is mechanical over an evidenced DFD |
@@ -992,8 +992,8 @@ the output is worth the model step, the deployment job and the consumers.
    accepted-evidence job needs one upstream handoff to bind its target snapshot. Recommendation:
    the `job_target_catalog` envelope is required and all its outputs are optional.
 2. **Review packages.** May a generated boundary ever be shown to review workers, as a separate
-   `architecture_context` routing field? Recommendation: yes, later, as its own change, and never
-   in `trust_boundary_id`.
+   `architecture_context` routing field? Decided: yes, in `trust_boundary_id`, beside `trust_boundaries`,
+   which marks it as routing context ([package contract](review-package-contract.md)).
 3. **Default enablement.** Recommendation: merge with `enabled = false` and the model off, and
    enable the deterministic job after the walk's first Freeciv run of it has been read.
 4. **Deployment job in scope.** Is T-108 (publishing the existing deployment inventory)

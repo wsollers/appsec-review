@@ -242,6 +242,16 @@ remain explicit. Older checks that did not bind actor markers cannot establish r
 independence. The final publication gate preserves the accepted adjudication; it does not repair
 missing upstream blindness evidence or rerun R5/R6.
 
+**Repeat after a memory fault.** When a worker process dies from a memory fault, its step runs once
+more in the same attempt and reuses the cells that already succeeded. The check file is written when
+the claim is settled, so a verifier, judge or club verifier that answered just before the fault can
+have a receipt and no check file. That cell is not reused: the question is asked again under the next
+attempt number, and the cell folder then holds two succeeded receipts. The claim's cell record names
+the attempt that counts. With model recording set to `reuse`, the recording answers the repeated
+question. A check file that exists but is damaged or covers other markers causes no new question; the
+result stays not independent. That is also the outcome when a red or blue cell failed before the
+fault and succeeds in the repeat, because the marker set then differs.
+
 ### Configuring a distinct verifier
 
 `[...settings.verification].require_distinct_model_for_ship_blocking` (default `true`) requires the
@@ -388,10 +398,11 @@ both package-assembly tasks:
 1. **The briefs.** The application builds bounded, deterministic attack-surface briefs from accepted data only, as
    many as it takes to list everything, highest risk first: components and stack facts, first-party files with
    review-prioritization points, hotspot points, lead density (admitted, excluded and other leads), collation facets
-   and threat tags, the function inventory from the accepted graph symbols (names and lines, with sink and entry-point
+   and threat tags, the lines the threat model names as an authentication or key step (`model_checks`, with the
+   interactions they belong to and what they prove), the function inventory from the accepted graph symbols (names and lines, with sink and entry-point
    counts), the entry points with their source class, and the hunt units the rank produced (`candidate_units`, with
    `hunted_by_rank`). Everything is listed under short ids (`F` files, `N` functions, `E` entry points, `U` units); no
-   target text beyond paths, names and lines reaches the planner. `hunting.brief_bounds` (`max_functions`,
+   target text beyond paths, names and lines reaches the planner; the text of `model_checks` is the threat model's own. `hunting.brief_bounds` (`max_functions`,
    `max_files`, `max_leads`) is the size of one brief; what does not fit goes into the next one. They are written as
    `hunt-brief.json`, `hunt-brief-002.json` and so on beside the plan.
 2. **The planner.** The `hunt_planner` role (persona `generalist`, model profile `hunting.planner_profile`,
@@ -510,7 +521,7 @@ target class and facet-derived hunt obligations; `route_stack` reads `mechanism:
 managed-language scope with an HTTP or RPC listener selects its service stack without a
 `component:*` tag; personas may cover facets; `hunt_panel` tries `entry_down` first on a
 `trust:user-tainted` unit; and `ranking.facet_exposure`/`ranking.facet_trust` weight exposed,
-tainted units (`review-unit-rank/5`). All of these are implemented; the hunt view shows the facets,
+tainted units (`review-unit-rank/6`). All of these are implemented; the hunt view shows the facets,
 target classes and derived obligations under `facets` as closed ids.
 
 Teams run package-local follow-up rounds up to `rounds.max_rounds`. Each round applies the existing
@@ -696,6 +707,9 @@ and `max_attack_chains = "all"`. Lead/hunt claims are judged in batches of 3/5 p
 hunted (`hunt_max_units = "all"`). Variant hunting has no additional
 enable flag, but the shipped one-round limit does not reach it: if later rounds are configured,
 round 1+ selects it only after that same hunt package produces confirmed R5/R6 seeds.
+With `max_rounds = 1` a package gives back its views and entity lists as soon as its last claim is settled. With more
+rounds the review uses its round-based path, which keeps them until the lane ends, so the job's memory grows with every
+package; don't raise the setting for a large target before that path releases them too.
 Lead follow-ups receive accepted known claims but do not become hunt-lane variant workers.
 
 The following assignments apply to the initial and subsequent rounds, including exploratory leads:
@@ -1065,11 +1079,12 @@ signal (a missing producer or feed) still contributes nothing, whatever its weig
 
 The weights are semantic, not capacity: they are recorded in the package manifest's `settings`
 and change the settings fingerprint. Changing them reorders units and moves the hunt cutoff,
-which reassembles hunt packages. `review-unit-rank/5` weighs high leads and breaks ties by the
+which reassembles hunt packages. `review-unit-rank/6` adds `model_check`: 250 points for a unit
+with a line the threat model names as an authentication or key step. `/5` weighs high leads and breaks ties by the
 unit's own weight; `/4` replaced raw tag counting: language, gap,
 reported and derived tags do not add operation points; multiple labels/producers at one physical
 site count once. Missing or partial evidence remains unknown rather than proving absence.
-Fresh packages use `assemble-review-packages/17` and the model-facing `package-view/7`.
+Fresh packages use `assemble-review-packages/19` and the model-facing `package-view/9`.
 Preceding publications remain readable without being reused as the new semantic output.
 Generated-map bytes remain bound through final certification. Role counts, verifier independence,
 judge policy and execution authority are unchanged; see the

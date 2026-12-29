@@ -239,6 +239,7 @@ def _build_adjudication_summary(
     preconditions: Sequence[str],
     evidence: Sequence[Mapping[str, Any]],
     sources: Sequence[Mapping[str, Any]],
+    project: _Projection,
     secret_context: bool = False,
 ) -> dict[str, Any]:
     counted = [ev["relation_id"] for ev in evidence if ev["strength"] == "counted_direct"]
@@ -246,7 +247,7 @@ def _build_adjudication_summary(
     basis_text = statement or "Accepted finding statement not supplied in projection."
     if preconditions:
         basis_text = _safe_str(
-            f"{basis_text} Preconditions: {'; '.join(preconditions[:4])}.", 900,
+            f"{basis_text} Preconditions: {'; '.join(preconditions)}.", 900,
             secret_context=secret_context,
         )
     else:
@@ -257,7 +258,7 @@ def _build_adjudication_summary(
     guard_note = "Guard analysis is not recorded in the accepted projection; citations are not a guard narrative."
     src_by_entity = {src["entity_id"]: src for src in sources if src.get("entity_id")}
     resolving: list[dict[str, str]] = []
-    for ev in evidence[:16]:
+    for ev in project.rows(evidence, "adjudication_summary.resolving_citations", limit=16, preserve_order=True):
         matched_src = src_by_entity.get(ev["entity_id"])
         path = matched_src["path"] if matched_src else ""
         if matched_src and matched_src.get("start_line") is not None:
@@ -477,8 +478,8 @@ def _build_remediation_guide(
         proposed_diff, cut = bound_lines(proposed_diff, project.limits.code_lines, project.limits.code_chars)
         if cut:
             project.cuts.append({"field": "remediation_guide.proposed_diff", **asdict(cut)})
-    dedup_steps = list(dict.fromkeys(steps))[:12]
-    dedup_checks = list(dict.fromkeys(checklist))[:12]
+    dedup_steps = list(dict.fromkeys(steps))
+    dedup_checks = list(dict.fromkeys(checklist))
     return {
         "validation_tier": tier,
         "violated_invariant": violated or "Not recorded in upstream remediation plan.",
@@ -694,7 +695,7 @@ def _project_lean_verification(
         binding_parts: list[str] = []
         raw_bindings = raw_wit.get("witness_bindings")
         if isinstance(raw_bindings, Sequence) and not isinstance(raw_bindings, (str, bytes)):
-            for b in raw_bindings[:8]:
+            for b in project.rows(raw_bindings, "lean.witness.bindings", limit=8, preserve_order=True):
                 if not isinstance(b, Mapping):
                     continue
                 p_txt = project.text(b.get("parameter"), "lean.witness.parameter", identity=True)
@@ -1159,6 +1160,7 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
         preconditions=precond_proj,
         evidence=evidence,
         sources=sources,
+        project=project,
         secret_context=project.secret_context,
     )
     poc_harness_summary = _build_poc_harness_summary(poc_view, secret_context=project.secret_context)

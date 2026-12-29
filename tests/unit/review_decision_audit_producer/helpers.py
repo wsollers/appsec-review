@@ -81,7 +81,7 @@ class Fixture:
 
 def fixture(tmp_path, *, state="confirmed", red_status=CellStatus.SUCCEEDED, verifier_status=CellStatus.SUCCEEDED,
             capture=True, duplicate=False, relation_count=0, settings=None, receipt_change=None,
-            unrelated_support=False):
+            unrelated_support=False, verifier_attempt=1):
     root = tmp_path / "run-1"
     settings = settings or DecisionAuditSettings(enabled=True)
     raw_source = document(root, "data/indices/observations.json", {"record": "accepted original observation"})
@@ -114,17 +114,18 @@ def fixture(tmp_path, *, state="confirmed", red_status=CellStatus.SUCCEEDED, ver
             (JUDGE, Role.ADJUDICATION_JUDGE, CellStatus.SUCCEEDED)):
         if status != CellStatus.NOT_LAUNCHED:
             result = red_result if cell_id == RED else {"proposed_relations": []}
+            number = verifier_attempt if cell_id == VERIFIER else 1
             receipt = dict.fromkeys(_RECEIPT_KEYS)
-            receipt.update(schema=RECEIPT_SCHEMA, cell_id=cell_id, attempt=1, attempt_id=f"{cell_id}/attempt-1",
+            receipt.update(schema=RECEIPT_SCHEMA, cell_id=cell_id, attempt=number, attempt_id=f"{cell_id}/attempt-{number}",
                            status=status.value, seen_identities=[ENTITY], result=result if status == CellStatus.SUCCEEDED else None,
                            result_sha256=sha256_hex(result) if status == CellStatus.SUCCEEDED else None,
                            provider="provider", model="model", reason="worker stopped" if status != CellStatus.SUCCEEDED else None)
             if cell_id == RED and receipt_change:
                 receipt.update(receipt_change)
-            receipts[cell_id] = document(root, f"{CELLS}/{cell_id}/attempt-1.json", receipt)
+            receipts[cell_id] = document(root, f"{CELLS}/{cell_id}/attempt-{number}.json", receipt)
         cells.append(CellRecord(cell_id, Lane.LEAD, "package-1", role, "general", "native", "task",
                                 claim_id if cell_id != RED else None, status,
-                                0 if status == CellStatus.NOT_LAUNCHED else 1, (),
+                                0 if status == CellStatus.NOT_LAUNCHED else number, (),
                                 receipts[cell_id].source.sha256 if cell_id in receipts else None))
     relations = []
     for cell in cells[:3]:
@@ -166,8 +167,8 @@ def fixture(tmp_path, *, state="confirmed", red_status=CellStatus.SUCCEEDED, ver
                                     (), f"judge disagrees; token={GITHUB_TOKEN}", JUDGE, False))
     writer.seal()
     initial = ledger_project(writer.events)
-    request_check = document(root, f"{CELLS}/{VERIFIER}/independence-attempt-1.json", {
-        "schema": "appsec-review/verifier-request-check/1", "cell_id": VERIFIER, "attempt": 1,
+    request_check = document(root, f"{CELLS}/{VERIFIER}/independence-attempt-{verifier_attempt}.json", {
+        "schema": "appsec-review/verifier-request-check/1", "cell_id": VERIFIER, "attempt": verifier_attempt,
         "markers_sha256": digest("markers"), "request_sha256s": [digest("request")], "contains_forbidden_marker": False})
     independent = state == "confirmed" and verifier_status == CellStatus.SUCCEEDED
     independence = {"verifier_cell_id": VERIFIER, "independent": independent, "provider_distinct": False,

@@ -396,7 +396,7 @@ def test_retrieval_core_lru_shard_cap_and_ephemeral_thread_fd_reclamation(
     core.close()
 
 
-def test_isr_review_lane_records_an_emfile_failure_with_its_core_open_and_closes_it_once(
+def test_isr_review_lane_closes_core_before_error_logging_on_emfile_and_on_completion(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     events_order: list[str] = []
@@ -417,9 +417,8 @@ def test_isr_review_lane_records_an_emfile_failure_with_its_core_open_and_closes
         return SimpleNamespace(core=fc, semaphore=kwargs["semaphore"], lookup_gaps=lambda: ())
 
     def _fake_lane_failure(lane: Lane, works: Any, reason: str, ledger_path: Path, unit_id: str, **kwargs: Any) -> dict[str, Any]:
-        del works, unit_id
-        assert kwargs["ctx"].core is fake_core_box[-1]
-        assert fake_core_box[-1].closed_count == 0, "lane_failure reads what finished cells hold through ctx.core"
+        del works, unit_id, kwargs
+        assert fake_core_box[-1].closed_count >= 1, "ctx.core.close() must run BEFORE lane_failure!"
         events_order.append(f"lane_failure:{reason}")
         ledger_path.parent.mkdir(parents=True, exist_ok=True)
         ledger_path.write_text("{}\n", encoding="utf-8")
@@ -450,6 +449,8 @@ def test_isr_review_lane_records_an_emfile_failure_with_its_core_open_and_closes
     class _FakeEvents:
         def write(self, event_type: str, **kwargs: Any) -> None:
             del kwargs
+            if event_type == "INFERENCE_REVIEW_LANE_FAILED":
+                assert fake_core_box[-1].closed_count >= 1, "ctx.core.close() must run BEFORE events.write!"
             events_order.append(f"event:{event_type}")
 
     job_ctx = SimpleNamespace(
@@ -488,10 +489,9 @@ def test_isr_review_lane_records_an_emfile_failure_with_its_core_open_and_closes
     lead_unit = next(u for u in built_job.units if u.unit_id == "lead_review.teams")
     out = lead_unit.handler(unit_ctx)
     assert out["terminal_status"] == "COMPLETED_WITH_GAPS"
-    order = [events_order.index(name) for name in
-             ("lane_failure:OSError", "event:INFERENCE_REVIEW_LANE_FAILED", "core.close:1")]
-    assert order == sorted(order)
-    assert fake_core_box[-1].closed_count == 1
+    assert events_order.index("core.close:1") < events_order.index("lane_failure:OSError")
+    assert events_order.index("core.close:1") < events_order.index("event:INFERENCE_REVIEW_LANE_FAILED")
+    assert fake_core_box[-1].closed_count == 2  # once in except before logging + once idempotently in finally!
 
     # Normal completion also closes ctx.core in finally
     events_order.clear()

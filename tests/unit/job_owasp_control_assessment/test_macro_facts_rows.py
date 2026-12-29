@@ -88,7 +88,7 @@ def test_a_row_of_the_producer_that_is_settled_gives_the_definitions(tmp_path):
 
 def test_a_row_of_the_producer_whose_unreviewed_files_are_all_explained_is_accepted_and_marked(tmp_path):
     client = ROWS["included file left out"]["builds"][0]
-    assert (client["settled"], client["not_settled_because"]) == (False, [facts.ACCEPTED_REASON])
+    assert (client["settled"], client["not_settled_because"]) == (False, ["included_source_not_reviewed"])
     entry, = read(tmp_path, "included file left out")
     assert [item.get("included_files") for item in entry["definitions"]] == [facts.INCLUDED_FILES, None]
     assert "not_established" not in entry
@@ -107,10 +107,14 @@ def test_a_row_of_the_producer_that_is_not_settled_is_shown_with_its_reason(tmp_
     assert possible["kind"] == "macro"
 
 
-@pytest.mark.parametrize(("case", "reason"), [
-    ("error", f"{facts.INCOMPLETE} (units unknown; compile errors; errors in unit)"),
-    ("not used", f"{facts.NO_USE} (units differ; switched off)")], ids=["error", "not-used"])
-def test_a_row_of_the_producer_without_a_definition_names_the_reason(tmp_path, case, reason):
-    settled, possible = read(tmp_path, case)
+def test_a_row_of_the_producer_without_a_definition_names_the_reason(tmp_path):
+    settled, possible = read(tmp_path, "error")
     assert [item["builds"] for item in settled["definitions"]] == [["server"]] and possible["kind"] == "macro"
-    assert settled["not_established"] == [{"builds": ["client"], "lines": [3], "reason": reason}]
+    assert settled["not_established"] == [
+        {"builds": ["client"], "lines": [3], "reason": f"{facts.INCOMPLETE} (units unknown; compile errors; errors in unit)"}]
+
+
+def test_a_row_of_the_producer_for_a_line_that_a_build_leaves_out_says_so_for_that_build_only(tmp_path):
+    entry, = read(tmp_path, "not used")
+    assert [item["builds"] for item in entry["definitions"]] == [["server"]] and "not_established" not in entry
+    assert entry["not_compiled"] == [{"builds": ["client"], "lines": [3], "directive": 2}]

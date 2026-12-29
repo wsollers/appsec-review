@@ -660,6 +660,8 @@ def semantic_settings_view(settings: InferenceSecurityReviewSettings) -> dict[st
         document["packages"].pop("max_leads_per_package", None)
     if settings.packages.max_operations_per_hunt_package == 10:
         document["packages"].pop("max_operations_per_hunt_package", None)
+    if settings.ranking.model_check == RankWeights().model_check:
+        document["ranking"].pop("model_check", None)       # added later: older reviews keep their identity
     if not settings.scoring.assume_real:
         document["scoring"].pop("assume_real", None)
     if "first_check" in document:

@@ -768,11 +768,11 @@ SCHEMA_SHA256: Mapping[str, str] = MappingProxyType({
     "common.schema.json": "060ac005dd0c3355a501bed53d83e30343c90e06b914a56a4d83c2d4fcae0f57",
     "manifest.schema.json": "d3dee03c80e79a632d57095e6e7550abcf884d54217b27dd3af1de872f73f1f9",
     "result.schema.json": "b5321b7f4e736e55149ca3fce67b073c460e1f3473fc9b45eb40c0db0ace018a",
-    "../final-report/common.schema.json": "760e72f05394555b87096aab72311eb30a29f2783421b02798a869cfff077211",
+    "../final-report/common.schema.json": "80735e6c0a7cb04ad5edb1504e0d1702feacbd3efa882339ccdd004e5fdf0018",
     "../final-report/final-publication-gate.schema.json":
         "9b0f659636a27b9ddc0e9a1e3e4d8370e685d0acb3d1aa8a44ed302e7b9dc9d0",
     "../final-report/final-report.schema.json":
-        "85f71d5194017c5b4dd9f7b0b26057443421f814eececdd8a72d0cb508fe1dc3",
+        "363798d22100c7dd75d3020417541815b3e6ab0878513faf771db5b3074f1ef4",
     "upstream/openvex-v0.2.0.schema.json": UPSTREAM_SCHEMA_SHA256,
 })
 VALIDATION_PROFILE_SHA256 = domain_sha256("openvex-validation-profile/1", {
