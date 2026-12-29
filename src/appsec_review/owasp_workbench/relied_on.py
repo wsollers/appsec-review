@@ -125,12 +125,16 @@ def _short(name: str) -> str:
 
 
 def _says(text: str, name: str, others: Iterable[Caller]) -> bool:
-    """If the text has this name. One that the asked function or another shown one shares counts only with its class."""
+    """If the text has this name. One that the asked function or another shown one shares counts only with its class.
+
+    A constructor is called like its class, so the class before ``::`` and a file of that name don't count.
+    """
     short = _short(name)
     if not short:
         return False
     same = [other for caller in others for other in caller.names if _short(other) == short]
-    pattern = rf"(?<![\w~])((?:[\w~]+::)*){re.escape(short)}(?!\w)"
+    pattern = rf"(?<![\w~])((?:[\w~]+::)*){re.escape(short)}(?!\w|::)"
+    text = _PLACE.sub(lambda token: " " if token["path"] else token[0], text)
     if not same:
         return re.search(pattern, text) is not None
     owner = _owner(name)

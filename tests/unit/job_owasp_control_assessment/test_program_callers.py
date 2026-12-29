@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from appsec_review.owasp_workbench import call_context
+from appsec_review.owasp_workbench import call_context, relied_on
 from appsec_review.owasp_workbench.assessment import accept_obligations
 from appsec_review.owasp_workbench.call_context import exact_link
 from appsec_review.reachability import Edge, Function, Root
@@ -115,6 +115,18 @@ def test_a_control_does_not_pass_on_a_caller_that_is_only_possible(world, stores
 def test_an_answer_that_names_no_possible_caller_stands(world, stores, rationale):  # noqa: F811
     result = _answer(world, stores, rationale, *WAY)
     assert (result["outcome"], result["gaps"]) == ("satisfied", [])
+
+
+@pytest.mark.parametrize(("rationale", "named"), [
+    ("Loader::parse at src/Loader.cpp lines 5-9 only reads its own buffer.", False),
+    ("Loader::parse is safe because Loader::Loader sets the limit.", True),
+    ("The Loader constructor sets the limit.", True)], ids=["class-and-file", "constructor", "in-words"])
+def test_the_class_of_the_asked_function_is_not_its_constructor(rationale, named):
+    record = {"evidence_id": "e1", "source_subject": {"name": "Loader::parse"},
+              "reference": {"locator": {"path": "src/Loader.cpp", "lines": [5, 9]}}}
+    entry = {"kind": "call", "relation": "caller", "name": "Loader::Loader", "path": "src/Loader.cpp", "lines": [1, 3],
+             "match": "possible", "primary_evidence_ids": ["e1"], "text": ""}
+    assert bool(relied_on.only_possible({"context": [entry]}, {"e1": record}, ["e1"], rationale)) is named
 
 
 def test_an_established_caller_may_be_named(world, stores):  # noqa: F811
