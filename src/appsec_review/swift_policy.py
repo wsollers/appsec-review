@@ -49,10 +49,16 @@ _KEPT = ("swift-enabled", "snapshot", "stamps")
 
 
 def _stamps(run_root: Path) -> tuple[tuple[int, ...], ...] | None:
-    """What changes when one of the files does. None if a file is missing or no plain file at this place."""
+    """What changes when one of the files does. None if a file is missing or no plain file at this place.
+
+    ``run_root`` is the resolved root of the validation. It and the folders below it must be real folders: files
+    moved away and linked back keep their stamps, but are refused when they are verified.
+    """
     from appsec_review.storage.validation_snapshot import _full_stamp
 
     try:
+        if not all(stat.S_ISDIR(os.lstat(f"{run_root}{folder}").st_mode) for folder in ("", "/data", "/data/configuration")):
+            return None
         found = [os.lstat(f"{run_root}/data/configuration/{name}") for name in ("manifest.json", "resolved.json")]
     except OSError:
         return None
@@ -77,7 +83,7 @@ def swift_enabled_from_run(run_root: Path) -> bool:
     validation = current_validation(Path(run_root))
     stamps = None
     if validation is not None and validation.snapshot is not None:
-        stamps = _stamps(run_root)
+        stamps = _stamps(validation.run_root)
         if stamps is not None and validation.records.get(_KEPT) == (validation.snapshot.snapshot_sha256, stamps):
             return validation.snapshot.swift_enabled
     configuration = Path(run_root) / "data" / "configuration"

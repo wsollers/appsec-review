@@ -742,6 +742,15 @@ def setting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         yield run_root, run_root / "data" / "configuration", verified
 
 
+def _link(path: Path, target: Path) -> None:
+    try:
+        path.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError as exc:
+        if os.name != "nt":
+            raise
+        pytest.skip(f"this Windows account cannot make symbolic links: {exc}")
+
+
 def test_the_run_setting_is_verified_once_while_its_files_stay_the_same(setting) -> None:
     run_root, _, verified = setting
     assert len({swift_enabled_from_run(run_root) for _ in range(5)}) == 1
@@ -760,6 +769,7 @@ def test_a_change_to_the_run_setting_is_noticed_on_the_next_use(setting, name: s
     if how == "same size and time":
         path.chmod(0o644)
         path.write_bytes(changed)
+        path.chmod(before.st_mode & 0o7777)  # Only the time of the change itself still tells.
         os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
     else:
         path.unlink()
@@ -768,7 +778,20 @@ def test_a_change_to_the_run_setting_is_noticed_on_the_next_use(setting, name: s
         if how == "other file":
             other.rename(path)
         elif how == "link":
-            path.symlink_to(other)
+            _link(path, other)
+    with pytest.raises(ValueError, match="policy is unavailable"):
+        swift_enabled_from_run(run_root)
+
+
+@pytest.mark.parametrize("folder", ["", "data", "data/configuration"], ids=["run", "data", "configuration"])
+def test_a_folder_of_the_run_setting_that_became_a_link_is_refused(setting, folder: str) -> None:
+    run_root, configuration, verified = setting
+    swift_enabled_from_run(run_root)
+    before = [(configuration / name).stat() for name in verified]
+    moved = run_root / folder
+    moved.rename(moved.with_name("moved"))
+    _link(moved, moved.with_name("moved"))
+    assert [(configuration / name).stat() for name in verified] == before  # The files themselves show nothing.
     with pytest.raises(ValueError, match="policy is unavailable"):
         swift_enabled_from_run(run_root)
 
