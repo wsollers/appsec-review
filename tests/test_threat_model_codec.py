@@ -167,3 +167,14 @@ def test_a_changed_or_malformed_record_is_refused(name: str) -> None:
     read, change = REJECTED[name]
     with pytest.raises(ValueError):
         read(change(json.loads(canonical(SOURCES[read]))))
+
+
+def test_an_assembly_without_the_newer_fields_is_read_only_on_request() -> None:
+    value = json.loads(canonical(ASSEMBLY))
+    del value["flow_operations"], value["unweighted_locations"]
+    with pytest.raises(ValueError, match="wrong keys.*flow_operations"):
+        codec.assembly_from_plain(value)
+    assert codec.assembly_from_plain(value, older=True).flow_operations == {}
+    del value["flows"]
+    with pytest.raises(ValueError, match="wrong keys"):
+        codec.assembly_from_plain(value, older=True)
