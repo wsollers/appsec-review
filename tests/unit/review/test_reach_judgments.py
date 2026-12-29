@@ -872,6 +872,7 @@ def test_a_store_that_was_replaced_is_verified_again_and_a_damaged_one_is_never_
     with sqlite3.connect(store) as damaged:
         damaged.execute("UPDATE functions SET end_line=end_line+1")
     damaged.close()
+    os.utime(store, ns=(0, os.stat(store).st_mtime_ns + 1))    # a clock tick may cover the check and this write
     model = Model(lambda *_: "no")
     for _ in range(2):              # a finished sweep of the sound store is still there, and a failure isn't kept
         with pytest.raises(StoreError):
