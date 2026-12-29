@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import closing
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 import hashlib
 import json
 import os
@@ -49,6 +49,9 @@ _MAX_VERBATIM_SHARD_GAPS = 3
 _MAX_METRICS_PER_PACKAGE = 10_000
 _MAX_ROUTE_SOURCE_BYTES = 2 * 1024 * 1024
 _MAX_CODEQL_FUNCTIONS_PER_PACKAGE = 64
+_MAX_CODEQL_FUNCTIONS_PER_LEAD = 8
+_MAX_CODEQL_NAME = 400
+_MAX_CODEQL_UNITS = 8
 _MAX_BOUNDARIES_PER_PACKAGE = 8
 _MAX_ORIGIN_ARCHIVES = 3
 _MAX_COMPILED_REASONS = 3
@@ -1602,6 +1605,24 @@ def _codeql_functions(view: AcceptedShards, lead_paths: set[str]) -> dict[str, l
     return {path: [rows[identity] for identity in sorted(rows)] for path, rows in found.items()}
 
 
+def _written_functions(rows: Iterable[Any]) -> list[Any]:
+    """One row for each line of source that defines a function, with the number of records it stands for.
+
+    CodeQL records a function once per build that compiles it and once per template instance, and the name of an
+    instance can take kilobytes. The shortest name is the closest to what the source says.
+    """
+    by_line: dict[tuple[str, int], list[Any]] = defaultdict(list)
+    for row in rows:
+        by_line[str(row.location["path"]), int(row.location["start_line"])].append(row)
+    written = []
+    for same in by_line.values():
+        kept = min(same, key=lambda row: (len(row.name), row.identity))
+        units = sorted({str(row.payload["unit_id"]) for row in same if row.payload.get("unit_id")})
+        written.append(replace(kept, name=kept.name[:_MAX_CODEQL_NAME], payload={
+            **kept.payload, "unit_ids": units[:_MAX_CODEQL_UNITS], "records": len(same)}))
+    return written
+
+
 def _compiled_unavailable(view: AcceptedShards, coverage_rows: Iterable[Mapping[str, Any]]) -> str | None:
     """Why the compiled analysis has no Clang declarations, in its own words, without the build unit each names."""
     shards = {str(item.get("shard_id", "default")) for item in view.select("analysis", job="job_cpp_compiled_analysis")}
@@ -1964,18 +1985,20 @@ def assemble_review_packages(
                 if type(lead["location"].get("start_line")) is int and lead["location"].get("source_path"):
                     lead_lines[lead["location"]["source_path"]].append(lead["location"]["start_line"])
             nearest = sorted(
-                _match_compiled_rows(selected, scopes, scope_spans, codeql_by_path).items(),
-                key=lambda pair: (min((abs(line - pair[1].location["start_line"])
-                                       for line in lead_lines[str(pair[1].location["path"])]), default=0), pair[0]))
-            compiled_rows = dict(within("codeql_functions", nearest, min(
-                _MAX_CODEQL_FUNCTIONS_PER_PACKAGE, resolved_bounds.max_sinks_per_package)))
+                _written_functions(_match_compiled_rows(selected, scopes, scope_spans, codeql_by_path).values()),
+                key=lambda row: (min((abs(line - row.location["start_line"])
+                                      for line in lead_lines[str(row.location["path"])]), default=0), row.identity))
+            compiled_rows = {row.identity: row for row in within("codeql_functions", nearest, min(
+                _MAX_CODEQL_FUNCTIONS_PER_PACKAGE, _MAX_CODEQL_FUNCTIONS_PER_LEAD * len(selected),
+                resolved_bounds.max_sinks_per_package))}
             from_codeql = bool(compiled_rows)
         compiled_rows = dict(within("compiled_analysis", list(compiled_rows.items()),
                                     resolved_bounds.max_sinks_per_package))
         compiled_context = [{"entity_id": row.identity, "kind": row.payload["kind"],
                              "name": row.name, "compile_unit_id": row.payload.get("compile_unit_id"),
                              "source_path": row.location["path"], "line": row.location["start_line"],
-                             **({"source": "codeql_database", "unit_id": row.payload.get("unit_id")}
+                             **({"source": "codeql_database", "unit_ids": row.payload["unit_ids"],
+                                 "records": row.payload["records"]}
                                 if from_codeql else {})}
                             for row in sorted(compiled_rows.values(), key=lambda row: row.identity)]
         references = sorted({*metric_rows, *build_rows, *tag_rows, *compiled_rows,

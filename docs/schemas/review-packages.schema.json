@@ -734,12 +734,19 @@
             "description": "Absent for a Clang declaration. codeql_database: a function that the accepted CodeQL database of the build places at this line.",
             "const": "codeql_database"
           },
-          "unit_id": {
-            "description": "CodeQL analysis unit of a codeql_database entry.",
-            "type": [
-              "string",
-              "null"
-            ]
+          "unit_ids": {
+            "description": "CodeQL analysis units that recorded a codeql_database entry, at most 8.",
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "records": {
+            "description": "CodeQL records that a codeql_database entry stands for: one for each build and template instance of the function at this line.",
+            "type": "integer",
+            "minimum": 1
           }
         }
       }

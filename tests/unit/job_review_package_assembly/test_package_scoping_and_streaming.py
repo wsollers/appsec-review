@@ -1356,9 +1356,32 @@ def test_a_build_that_clang_cannot_replay_is_named_and_codeql_functions_are_labe
         assert gaps[0]["state"] == ("partial" if exported else "unavailable")
         assert ("proves nothing" in gaps[0]["reason"]) == exported
         assert ("graph" in package["retrieval"]["indexes"]) == exported
-        assert [(item["name"], item["source"], item["unit_id"], item["compile_unit_id"], item["line"])
+        assert [(item["name"], item["source"], item["unit_ids"], item["compile_unit_id"], item["line"])
                 for item in package["compiled_context"]] == (
-            [("ns::decode", "codeql_database", "codeql-unit-1", None, 1)] if exported else [])
+            [("ns::decode", "codeql_database", ["codeql-unit-1"], None, 1)] if exported else [])
+
+
+def test_codeql_functions_are_listed_once_per_source_line_and_bounded_per_lead(tmp_path: Path) -> None:
+    source = b"int f() { return 0; }\n" * 12
+    functions = [
+        EntityRecord(
+            LogicalIdentity.derive(EntityKind.SYMBOL, _SNAPSHOT, {"name": name, "unit": unit}), name, name, name,
+            {"kind": "function", "producer": "codeql-export", "mapping_method": "codeql-location-exact",
+             "scope": {"scope_id": unit, "language": "cpp"}},
+            SourceLocation(_SNAPSHOT, "src/packet.cpp", hashlib.sha256(source).hexdigest(), 0, 9, line, line, 1, 9, {},
+                           "codeql-location-exact", 1.0))
+        for line in range(1, 13) for unit in ("unit-a", "unit-b")
+        for name in (f"apply_{line}", f"apply_{line}<{'Wide' * 900}>")]
+    packages = _packages(_build_run(
+        tmp_path, files={"src/packet.cpp": (source, "C++", "comp-cpp")},
+        leads_spec=[("src/packet.cpp", "comp-cpp", 1)],
+        extra_shards=[
+            {"name": "graph", "shard_id": "graph-codeql-unit-a", "job": "job_code_graph_index", "entities": functions}]))
+    lead = next(item for item in packages if item["kind"] == "finding_lead")
+    assert sorted((item["line"], item["name"], item["records"], tuple(item["unit_ids"]))
+                  for item in lead["compiled_context"]) == [
+        (line, f"apply_{line}", 4, ("unit-a", "unit-b")) for line in range(1, 9)]
+    assert lead["truncation"]["omitted_context"] == 4
 
 
 def test_components_that_only_member_files_name_do_not_move_a_document_hunt(tmp_path: Path) -> None:

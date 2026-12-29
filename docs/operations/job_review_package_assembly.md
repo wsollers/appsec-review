@@ -662,10 +662,12 @@ The [handler](../../src/appsec_review/jobs/job_review_package_assembly/job.py) c
      `scope.trust_boundary_id` is set only for `unique`: every file is in that boundary and in no other.
    - `lead_menu[].origin` is present on a lead that has no source path, such as a finding in a class of an
      archive. Its `state` is `undecided` when nothing shows whose code it is.
-   - `compiled_context` holds Clang functions when there are any. Otherwise it holds up to 64 functions that
-     the CodeQL database of the build places exactly in the package's files, nearest to a lead first, each
-     with `"source": "codeql_database"` and the `unit_id` of its build. The code graph keeps only functions
-     near a recorded call, so a function that is missing there proves nothing.
+   - `compiled_context` holds Clang functions when there are any. Otherwise it holds functions that the
+     CodeQL database of the build places exactly in the package's files, nearest to a lead first, at most 8
+     per lead and 64 per package, each with `"source": "codeql_database"`. A function is listed once per
+     source line, with the shortest recorded name (cut at 400 characters); `records` counts the builds and
+     template instances behind it and `unit_ids` names up to 8 of the builds. The code graph keeps only
+     functions near a recorded call, so a function that is missing there proves nothing.
    Emit `threat_model_hunt` packages for the `model_check` facts of `threat_boundaries`, grouped by component
    and split at `max_page_size`. These are places where the threat model says a caller is checked or key
    material is read. They need no scanner lead; `model_checks` holds the place, what the check proves
@@ -723,7 +725,7 @@ directly into a typed `appsec-review/producer-gap/1` record (`producer_reported_
 | `compiled_analysis`: no accepted matching Clang function declaration | Clang facts exist for the file, but none matches a resolved function. Native function context unavailable. |
 | `threat_boundaries`: reasons of a `model_check` fact | References of that check were cut. |
 | `document_context`: inherited reasons, document grant bound, or route/boundary not mapped to a unique implementation component | Document evidence remains bounded and unmapped; not behavioral proof. |
-| `history_context`, `build_provenance`, `security_tagging`, `compiled_analysis`, `codeql_functions`: `N of M context records exceeded the package bound` (state `truncated`) | The package holds the first records only: 10,000 metrics, `max_dependencies_per_package` commands, environments and artifacts, `max_guards_per_package` tags (a lead's own tags before its file's tags), `max_sinks_per_package` compiled functions, 64 CodeQL functions. |
+| `history_context`, `build_provenance`, `security_tagging`, `compiled_analysis`, `codeql_functions`: `N of M context records exceeded the package bound` (state `truncated`) | The package holds the first records only: 10,000 metrics, `max_dependencies_per_package` commands, environments and artifacts, `max_guards_per_package` tags (a lead's own tags before its file's tags), `max_sinks_per_package` compiled functions, 8 CodeQL functions per lead and 64 in all. |
 
 Gaps that belong only to leads in code the source dispositions mark as not first-party are left out.
 
