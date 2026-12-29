@@ -245,6 +245,21 @@ def test_each_defect_stops_for_its_own_reason(tmp_path: Path) -> None:
         assert [stage.stage for stage in item.stages] == list(funnel.STAGES)
 
 
+def test_a_claim_the_verifiers_disagree_on_stops_there_and_not_at_the_judge(tmp_path: Path) -> None:
+    root, keys = synthetic(tmp_path)
+    ledger = next(root.rglob("ledger.jsonl"))
+    ledger.write_text(ledger.read_text(encoding="utf-8") + json.dumps({
+        "kind": "judge_verdict", "event_id": "event-ji", "subject_id": "claim-insuff",
+        "body": {"claim_id": "claim-insuff", "verdict": "blue_correct"}}) + "\n", encoding="utf-8")
+    assert by_id(funnel.evaluate_funnel(root, keys))["insufficient"].stopped_because == "judge_sided_with_blue"
+
+    (root / ATTEMPT / "verifier-results.json").write_text(json.dumps({
+        "claims": [{"claim_id": "claim-insuff", "outcome": "verifiers_disagree"}]}), encoding="utf-8")
+    report = by_id(funnel.evaluate_funnel(root, keys))
+    assert report["insufficient"].stopped_because == "verifiers_disagree"
+    assert report["judge_blue"].stopped_because == "judge_sided_with_blue"
+
+
 def test_the_reasons_carry_the_evidence_they_rest_on(tmp_path: Path) -> None:
     root, keys = synthetic(tmp_path)
     report = by_id(funnel.evaluate_funnel(root, keys))

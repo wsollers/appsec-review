@@ -32,6 +32,7 @@ from appsec_review.reporting.executive_posture import (
     build_named_coverage_gaps,
     build_remediation_roadmap,
 )
+from appsec_review.review import verifier_models
 
 from .report import FAST_TRIAGE_PROFILES, RENDERER, default_profile_funnel_hints
 
@@ -111,7 +112,7 @@ def _finding(index: int, item: Mapping[str, Any], settings: Mapping[str, int], *
              f"- independence: independent verifier {'yes' if independence['independent'] else 'no'}, provider distinct "
              f"{'yes' if independence['provider_distinct'] else 'no'}, verifier model distinct "
              f"{'yes' if independence['verifier_model_distinct'] else 'no'}",
-             f"- verifiers: {plain(verifier_results_view.finding_words(independence))}",
+             f"- verifiers: {plain(verifier_models.finding_words(independence))}",
              f"- judge: {_judge(item['judge_verdict'], independence)}",
              f"- direct evidence relations ({len(item['direct_evidence'])}): "
              f"{_ids(item['direct_evidence'], settings['evidence'])}",

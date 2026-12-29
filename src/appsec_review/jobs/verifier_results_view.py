@@ -7,27 +7,28 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+import json
 from pathlib import Path
 from typing import Any
 
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.review.models import IntegrityError
-from appsec_review.review.verifier_models import VerifierSlot
+from appsec_review.review.verifier_models import RESULT_WORDS, VerifierSlot
 from appsec_review.review.verifier_pair import PanelOutcome, panel_counts, panel_of
+from appsec_review.runtime.artifacts import completed_instances
 
 FILE_NAME = "verifier-results.json"
+REVIEW_JOB = "job_inference_security_review"
 SCHEMA = "appsec-review/verifier-results/1"
 TITLE = "Not confirmed by all verifiers"
 NOTE = ("Every claim is checked by all verifiers, and only a claim that all of them confirmed for the same fault is an "
         "issue. The claims here are neither confirmed nor refuted.")
-ONE_VERIFIER = "one verifier checked this claim"
 OUTCOME_WORDS = {
     "confirmed": "confirmed by all verifiers", "refuted": "rejected by all verifiers",
     "verifiers_disagree": "verifiers disagree", "verifiers_confirm_different_faults": "verifiers confirm different faults",
     "verifiers_undecided": "no verifier could decide", "verifier_missing": "not all verifiers answered",
     "no_verifier_answered": "no verifier answered",
 }
-RESULT_WORDS = {"confirm": "confirms", "reject": "rejects", "undecided": "cannot tell", "missing": "no answer"}
 _JOINT = frozenset({PanelOutcome.CONFIRMED, PanelOutcome.REFUTED})
 HEADINGS = ("Claim", "Result", "What each verifier said")
 
@@ -51,6 +52,19 @@ def build(*, run_id: str, ledger_head_sha256: str, slots: Sequence[VerifierSlot]
                           and any("verifiers " in str(text) for text in row["limitations"])],
         "claims": sorted(rows, key=lambda row: (row["source"], row["claim_id"])),
     }
+
+
+def published(run_root: Path) -> Mapping[str, Any] | None:
+    """The document of the run's last completed review, for reports that need no certified input."""
+    for _name, attempt, _status in reversed(completed_instances(run_root, REVIEW_JOB)):
+        for path in sorted((attempt / "out").rglob(FILE_NAME)):
+            try:
+                document = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            if isinstance(document, Mapping) and (document.get("schema"), document.get("run_id")) == (SCHEMA, run_root.name):
+                return document
+    return None
 
 
 def certified(run_root: Path, gate: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -108,14 +122,5 @@ def chain_lines(document: Mapping[str, Any]) -> list[str]:
     return [f"attack chain {row['chain_id']}: {'; '.join(row['limitations'])}" for row in document["attack_chains"]]
 
 
-def finding_words(independence: Mapping[str, Any]) -> str:
-    """Who checked one finding: every verifier with its result, or that there was only one."""
-    rows = independence.get("verifiers")
-    if not rows:
-        return ONE_VERIFIER
-    return ", ".join(f"{row['model'] or row['verifier']}{' (stand-in)' if row['stand_in'] else ''} "
-                     f"{RESULT_WORDS[row['result']]}" for row in rows)
-
-
-__all__ = ["FILE_NAME", "HEADINGS", "NOTE", "SCHEMA", "TITLE", "build", "certified", "chain_lines", "finding_words",
-           "summary_lines", "table_rows"]
+__all__ = ["FILE_NAME", "HEADINGS", "NOTE", "SCHEMA", "TITLE", "build", "certified", "chain_lines",
+           "published", "summary_lines", "table_rows"]

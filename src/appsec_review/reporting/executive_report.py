@@ -13,6 +13,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.jobs import library_reachability_view, source_only_view, verifier_results_view
 from appsec_review.jobs.completion_contracts import DOSSIER_SCHEMA
+from appsec_review.review import verifier_models
 from .dimensions import build_radar_tracker
 from .dossier_receipts import FORMAT_LEGACY, FORMAT_UNLOADED
 from .executive_candidates import (
@@ -92,7 +93,7 @@ def _verification(item: Mapping[str, Any]) -> str:
     independence = item.get("independence") or {}
     if item.get("state") == "confirmed":
         if independence.get("independent") is True:
-            who = (f"all independent verifiers confirmed this finding: {verifier_results_view.finding_words(independence)}"
+            who = (f"all independent verifiers confirmed this finding: {verifier_models.finding_words(independence)}"
                    if independence.get("verifiers") else "an independent verifier confirmed this finding")
             text = (f"Yes: {who} "
                     f"(separate provider: {_yes(independence.get('provider_distinct'))}; "

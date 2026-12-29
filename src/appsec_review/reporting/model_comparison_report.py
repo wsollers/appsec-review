@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 import hashlib
@@ -13,6 +13,7 @@ import shutil
 from typing import Any
 
 from appsec_review.container_runtime.executor import ContainerExecutor
+from appsec_review.jobs.verifier_results_view import published
 from appsec_review.observability.findings import contracts, history, stability
 from appsec_review.observability.findings.contracts import is_published
 from appsec_review.observability.findings.target_identity import (
@@ -132,6 +133,19 @@ def _read_verified_json(run_root: Path, rel_path: Any, expected_sha256: Any) -> 
         return doc if isinstance(doc, Mapping) else None
     except (OSError, ValueError, UnicodeDecodeError):
         return None
+
+
+def _independent_verifiers(run_root: Path, configured: Sequence[str]) -> dict[str, Any] | None:
+    """The configured verifiers and how often they agreed; ``None`` for a run with one verifier."""
+    if len(configured) < 2:
+        return None
+    document = published(run_root)
+    decisions: Counter[str] | None = None
+    if document is not None:
+        decisions = Counter()
+        for part in document["counts"].values():
+            decisions.update(part)
+    return {"models": list(configured), "decisions": None if decisions is None else dict(sorted(decisions.items()))}
 
 
 def _extract_independent_club_accounting(run_root: Path) -> dict[str, Any] | None:
@@ -410,7 +424,12 @@ def _extract_config_metadata(resolved_cfg: Mapping[str, Any] | None) -> dict[str
             "timeout_seconds": mdoc.get("timeout_seconds") if isinstance(mdoc.get("timeout_seconds"), int) else None,
         }
 
+    verification = isr_settings.get("verification") if isinstance(isr_settings.get("verification"), Mapping) else {}
+    verifiers = [str((isr_models.get(name) or {}).get("model") or name)
+                 for name in verification.get("independent_verifiers") or ()]
+
     return {
+        "independent_verifiers": verifiers,
         "profile_name": profile_name,
         "profile_sha256": profile_sha256,
         "primary_provider": primary_provider,
@@ -924,6 +943,7 @@ def extract_run_model_telemetry(run_root: Path) -> dict[str, Any]:
     ]
     qual_wall = sum(qual_wall_parts) if qual_wall_parts else None
     club_acct = _extract_independent_club_accounting(run)
+    verifiers = _independent_verifiers(run, cfg_meta["independent_verifiers"])
     concurrency_meta = dict(cfg_meta["concurrency"])
     if club_acct is not None:
         concurrency_meta["club_teams_configured"] = club_acct["teams_configured"]
@@ -943,6 +963,7 @@ def extract_run_model_telemetry(run_root: Path) -> dict[str, Any]:
         "uniform_model_profile": cfg_meta["uniform_model_profile"],
         "concurrency": concurrency_meta,
         "independent_review_club": club_acct,
+        **({"independent_verifiers": verifiers} if verifiers else {}),
         "configured_caps": cfg_meta["configured_caps"],
         "call_outcomes": {
             "total_calls": total_calls,
@@ -1891,6 +1912,24 @@ def _fmt_int_list(vals: Sequence[Any]) -> str:
     return ", ".join(str(v) for v in vals)
 
 
+_VERIFIER_HEADINGS = ("Run ID", "Verifiers", "All confirmed", "All rejected", "Disagree", "Undecided or no answer")
+
+
+def _verifier_rows(runs: Sequence[Mapping[str, Any]]) -> list[tuple[str, ...]]:
+    """One row for each run whose claims several independent verifiers checked."""
+    rows = []
+    for run in runs:
+        verifiers = (run.get("telemetry") or {}).get("independent_verifiers")
+        if not isinstance(verifiers, Mapping):
+            continue
+        counts = verifiers.get("decisions")
+        groups = (("confirmed",), ("refuted",), ("verifiers_disagree", "verifiers_confirm_different_faults"),
+                  ("verifiers_undecided", "verifier_missing", "no_verifier_answered"))
+        rows.append((str(run["run_id"]), ", ".join(verifiers["models"]),
+                     *("n/a" if counts is None else str(sum(counts.get(name, 0) for name in names)) for names in groups)))
+    return rows
+
+
 def render_model_comparison_markdown(payload: Mapping[str, Any]) -> str:
     """Render an executive & operator Markdown Model-vs-Model Comparison Report."""
     if payload.get("schema") != SCHEMA:
@@ -2040,6 +2079,12 @@ def render_model_comparison_markdown(payload: Mapping[str, Any]) -> str:
             f"{_fmt_m(wt.get('inference_security_review_wall_ms'))} | "
             f"{_fmt_m(wt.get('owasp_control_assessment_wall_ms'))} | {_fmt_m(wt.get('run_wall_time_ms'))} |"
         )
+
+    if rows := _verifier_rows(runs):
+        lines += ["", "**Independent verifiers.** Every claim is checked by all of them, and only a claim all of them "
+                      "confirmed is an issue. Runs not listed had one verifier.", "",
+                  f"| {' | '.join(_VERIFIER_HEADINGS)} |", "| --- | --- | ---: | ---: | ---: | ---: |",
+                  *(f"| {' | '.join(row)} |" for row in rows)]
 
     lines.extend(
         [
@@ -2373,6 +2418,10 @@ def build_model_comparison_document(
                 ),
             ]
         )
+
+    if rows := _verifier_rows(runs):
+        blocks.append(Box(BoxKind.VERIFICATION, "Independent verifiers per run", items=(
+            table(_VERIFIER_HEADINGS, rows, LIMITS, widths=(0.20, 0.32, 0.12, 0.12, 0.10, 0.14)),)))
 
     blocks.extend(
         [

@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Collection, Iterable
+from typing import Any, Collection, Iterable, Mapping
 
 _FAMILY_PREFIXES = (("gemini", "google"), ("claude", "anthropic"), ("gpt", "openai"), ("chatgpt", "openai"),
                     ("grok", "xai"))
+
+ONE_VERIFIER = "one verifier checked this claim"
+RESULT_WORDS = {"confirm": "confirms", "reject": "rejects", "undecided": "cannot tell", "missing": "no answer"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,3 +61,12 @@ def panel_slots(settings: Any) -> tuple[VerifierSlot, ...]:
 def models_beside(slots: Iterable[VerifierSlot], name: str) -> tuple[str, ...]:
     """The models of the other verifiers."""
     return tuple(slot.model for slot in slots if slot.name != name)
+
+
+def finding_words(independence: Mapping[str, Any]) -> str:
+    """Who checked one finding: every verifier with its result, or that there was only one."""
+    rows = independence.get("verifiers")
+    if not rows:
+        return ONE_VERIFIER
+    return ", ".join(f"{row['model'] or row['verifier']}{' (stand-in)' if row['stand_in'] else ''} "
+                     f"{RESULT_WORDS[row['result']]}" for row in rows)
