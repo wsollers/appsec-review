@@ -587,6 +587,7 @@ extern "C" int kit_start(int);
 inline int in_api() { return 1; }
 int on_data(int);
 struct App { int handle(int); };
+class Peer { friend int on_peer(Peer &); };
 """,
     "vendor/kit/detail.h": """\
 inline int in_detail() { return 2; }
@@ -596,6 +597,7 @@ template <class T> struct Keep { int hold() { return 3; } };
     "include/item.h": """\
 struct Item { int run(); };
 inline int in_item() { return 5; }
+class Held { Held(const Held &); Held &operator=(const Held &); virtual int pure() = 0; };
 """,
     "include/broken.h": """\
 int broken( ;
@@ -610,6 +612,10 @@ inline int in_mixed() { return 8; }
 template <class T> struct Bag { int used() { return 1; } int idle() { return 2; } operator T() { return T(); } static int lost(T); };
 struct Solid { Solid() = default; Solid(int) = delete; Solid(const Solid &); ~Solid(); virtual int later(); };
 int nowhere(int);
+template <class T> int free_idle(T) { return 3; }
+template <class T> int free_lost(T);
+template <class T> struct Never { int in_class() { return 4; } int far(T); int gone(); };
+template <class T> int Never<T>::far(T) { return 5; }
 """,
     "src/item.cpp": """\
 #include "../include/item.h"
@@ -630,6 +636,7 @@ int never() { return Keep<Item>().hold() + Keep<int>().hold(); }
 int main() { return kit_start(1) + Item().run(); }
 int on_data(int value) { return value; }
 int App::handle(int value) { return value; }
+int on_peer(Peer &) { return 10; }
 """,
     "src/wide.cpp": """\
 #include "../include/made.h"
@@ -655,11 +662,15 @@ def test_live_a_library_may_call_what_is_in_headers_that_nothing_shows_to_be_the
     assert {("Item", "include/item.h"), ("Keep", "vendor/kit/detail.h")} <= pairs("class_declarations")
     assert {path for path, source in pairs("member_definitions") if source == "src/item.cpp"} == {
         "include/item.h", "include/made.h", "include/mixed.h"}
-    # A template has its body, also for a member that no code uses, and nobody has to write a defaulted or deleted function.
+    # A template has its body, also if no code uses it. Nobody has to write a defaulted, deleted or pure virtual function,
+    # or a private one that copies.
     undefined = {(path, signature.partition("(")[0].rpartition("::")[2]) for path, signature in pairs("undefined")}
-    assert {name for path, name in undefined if path == "include/mixed.h"} == {"lost", "~Solid", "nowhere"}
+    assert {name for path, name in undefined if path == "include/mixed.h"} == {
+        "lost", "Solid", "~Solid", "later", "nowhere", "free_lost<T>", "gone"}
     assert {name for path, name in undefined if path in ("vendor/kit/api.h", "vendor/kit/detail.h", "include/item.h")} == {"kit_start"}
-    assert {path for key, path in pairs("declared_in") if key.endswith((":on_data(int)", ":App::handle(int)"))} == {"vendor/kit/api.h"}
+    assert {path for key, path in pairs("declared_in") if key.endswith((":on_data(int)", ":App::handle(int)", ":on_peer(Peer &)"))} == {
+        "vendor/kit/api.h"}
+    assert sum("on_peer" in key for key, _ in pairs("declared_in")) == 1
     # The file has no error of its own, and nothing in it names the class that this `return` makes.
     assert "src/wide.cpp" in {row["path"] for row in results.rows("gaps", "place_classes")}
     export, store, answers = tmp_path / "export", tmp_path / "store", tmp_path / "answers"
@@ -670,11 +681,12 @@ def test_live_a_library_may_call_what_is_in_headers_that_nothing_shows_to_be_the
     load_export(export, store, build="live")
     places = {"in_api": ("vendor/kit/api.h", 3), "in_detail": ("vendor/kit/detail.h", 1), "in_json": ("vendor/only/json.h", 1),
               "in_item": ("include/item.h", 2), "in_mixed": ("include/mixed.h", 2), "Made": ("src/item.cpp", 6), "unused": ("src/item.cpp", 7),
-              "on_data": ("src/main.cpp", 7), "handle": ("src/main.cpp", 8)}
+              "on_data": ("src/main.cpp", 7), "handle": ("src/main.cpp", 8), "on_peer": ("src/main.cpp", 9)}
     query([store], [{"item": item, "path": path, "line": line} for item, (path, line) in places.items()], answers)
     assert {row["item"]: row["result"] for row in map(json.loads, answers.read_text().splitlines())} == {
         "in_api": "unknown", "in_detail": "unknown", "in_json": "unknown", "in_item": "not_reachable", "in_mixed": "unknown",
-        "Made": "unknown", "unused": "not_reachable", "on_data": "unknown", "handle": "unknown"}
+        "Made": "unknown", "unused": "not_reachable", "on_data": "unknown", "handle": "unknown",
+        "on_peer": "unknown"}
     # The library can't have made the instance for `Item`.
     with_gap = {row[4] for row in map(json.loads, (export / "gaps.jsonl").read_text().splitlines())}
     instances = {row[9]: row[0] in with_gap for row in map(json.loads, (export / "functions.jsonl").read_text().splitlines())

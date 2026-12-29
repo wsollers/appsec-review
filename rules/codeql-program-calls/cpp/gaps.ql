@@ -279,18 +279,28 @@ query predicate includes(string path, string included) {
 
 /**
  * Files with a declaration that `functions` doesn't tell. For a function without a body, all files if there are several:
- * `functions` has only one of them. For one with a body, all but the file with the body.
+ * `functions` has only one of them. For one with a body, all but the file with the body, also if it is only declared as a friend.
  */
 query predicate declared_in(string function_key, string path) {
   exists(Function f, File file |
     Program::inProgram(f) and
-    file = f.getADeclarationLocation().getFile() and
     function_key = Program::key(f) and
     path = Program::path(file)
   |
-    if exists(f.getBlock())
-    then file != f.getDefinitionLocation().getFile()
-    else strictcount(File each | each = f.getADeclarationLocation().getFile()) > 1
+    exists(f.getBlock()) and
+    file != f.getDefinitionLocation().getFile() and
+    (
+      file = f.getADeclarationLocation().getFile()
+      or
+      exists(FriendDecl friend |
+        friend.getFriend() = f and
+        file = friend.getADeclarationLocation().getFile()
+      )
+    )
+    or
+    not exists(f.getBlock()) and
+    file = f.getADeclarationLocation().getFile() and
+    strictcount(File each | each = f.getADeclarationLocation().getFile()) > 1
   )
 }
 
@@ -302,27 +312,41 @@ private predicate placed(Function f, string name, Location l) {
   else name = f.getName().regexpReplaceAll("(?<!<)<[^<=>].*$", "")
 }
 
+/**
+ * `f` has a body, also if the database doesn't have the code in it. It has none for a template that nothing instantiates. Then a
+ * member with its body inside the class has no definition either, but it is inline.
+ */
+private predicate hasCode(Function f) {
+  exists(f.getBlock()) or
+  f.hasDefinition() or
+  (f.isFromUninstantiatedTemplate(_) and f.isInline())
+}
+
 private predicate placeOfBody(string name, Location l) {
-  exists(Function f | placed(f, name, l) and exists(f.getBlock()))
+  exists(Function f | placed(f, name, l) and hasCode(f))
 }
 
 /**
- * Every file with a declaration of a function that isn't virtual and whose body the database doesn't have, also if nothing
- * uses it. A template has its body even if an instance doesn't. Copying is left out: a class that forbids it can declare it only.
+ * Every file with a declaration of a function whose body is in no file of the database, also if nothing uses it. A template has
+ * its body even if an instance doesn't. A pure virtual function needs none, and a class can forbid copying with a private declaration.
  */
 query predicate undefined(string path, string signature) {
   exists(Function f |
-    not exists(f.getBlock()) and
+    not hasCode(f) and
     not exists(Program::defined(f)) and
     not f.isCompilerGenerated() and
     not f.isDefaulted() and
     not f.isDeleted() and
-    not f.(MemberFunction).isVirtual() and
-    not exists(f.(MemberFunction).getAnOverriddenFunction()) and
-    not f instanceof CopyConstructor and
-    not f instanceof MoveConstructor and
-    not f instanceof CopyAssignmentOperator and
-    not f instanceof MoveAssignmentOperator and
+    not f instanceof PureVirtualFunction and
+    not (
+      f.hasSpecifier("private") and
+      (
+        f instanceof CopyConstructor or
+        f instanceof MoveConstructor or
+        f instanceof CopyAssignmentOperator or
+        f instanceof MoveAssignmentOperator
+      )
+    ) and
     not exists(string name, Location l | placed(f, name, l) and placeOfBody(name, l)) and
     path = Program::path(f.getADeclarationLocation().getFile()) and
     signature = Program::signature(f)

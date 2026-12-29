@@ -389,12 +389,13 @@ def test_a_template_whose_body_the_database_has_is_not_written_for_a_library(tmp
 def test_a_header_with_a_function_that_nothing_has_the_body_of_is_not_provably_the_programs(tmp_path, proof):
     """No code uses that function. Another library is what shows that there is one."""
     path = "src/kit.h" if proof == "beside" else "include/kit.h"
-    row = named(f"k2|{path}:10:3:kit::helper()")
+    row, callback = named(f"k2|{path}:10:3:kit::helper()"), named("k2|src/parse.cpp:50:3:kit::on_error(char *)")
     for undefined in (True, False):
-        case = library_case(tmp_path / str(undefined), declaration(OPEN, f"{LIB}/conn.h"), row, calls=[call(MAIN, OPEN)],
-                            gaps__member_definitions=[[path, "src/parse.cpp"]] * (proof == "member"),
+        case = library_case(tmp_path / str(undefined), declaration(OPEN, f"{LIB}/conn.h"), row, callback, calls=[call(MAIN, OPEN)],
+                            gaps__member_definitions=[[path, "src/parse.cpp"]] * (proof == "member"), gaps__declared_in=[[callback[0], path]],
                             gaps__undefined=[[path, "kit::start()"]] * undefined)
-        assert case.states(f"{path}:12") == {f"{path}:12": LIBRARY_GAP if undefined else ("not_reachable",)}
+        assert case.states(f"{path}:12", "src/parse.cpp:52") == dict.fromkeys(
+            (f"{path}:12", "src/parse.cpp:52"), LIBRARY_GAP if undefined else ("not_reachable",))
 
 
 @pytest.mark.parametrize("through", ["include", "source", "folder"])

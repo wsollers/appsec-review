@@ -116,6 +116,11 @@ class _Files:
             return False
         return _folder(name) in self._beside - self._detected or not self._sources.isdisjoint(self._definitions.get(name, ()))
 
+    def is_unfinished(self, path: str) -> bool:
+        """Whether this is a header of a library, or one with a function whose body is missing. The missing code can call the
+        others that it declares."""
+        return self.of_library(path) or self.is_header(path) and self._same(path) in self._undefined
+
     def can_be_called(self, path: str) -> bool:
         """Whether a library can have the functions of this file: any header, once there is a library."""
         return self.library and self.is_header(path) and not self.of_program(path)
@@ -151,7 +156,7 @@ def find(rows: Callable[[], Iterator[Row]], identity: Callable[[str], str], key:
                 unfinished.add(scope)
     where.include()
     unfinished &= classes
-    of_library = cache(where.of_library)
+    is_unfinished = cache(where.is_unfinished)
 
     def of_program(row: Row) -> bool:
         return row["kind"] == "template_instance" and _has_type_of_program(identity(row["function_key"]), row["name"], known.classes, where)
@@ -161,9 +166,9 @@ def find(rows: Callable[[], Iterator[Row]], identity: Callable[[str], str], key:
         if not path or PROBE.search(path):
             continue
         name, short = plain_name(row["name"]), key(row["function_key"])
-        declared = any(map(of_library, known.declared_in.get(short or "", ())))
+        declared = any(map(is_unfinished, known.declared_in.get(short or "", ())))
         if row["has_body"] != "true":
-            if (declared or of_library(path)) and row["kind"] in _WITH_CODE and not of_program(row):
+            if (declared or is_unfinished(path)) and row["kind"] in _WITH_CODE and not of_program(row):
                 # A template has its body even if an instance doesn't. Then no other function can be that body.
                 missing = row["is_virtual"] == "true" or special_member(row["name"]) or row["signature"] in known.undefined.get(path, ())
                 found.written.update(bodies(row["function_key"], missing))

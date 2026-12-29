@@ -469,19 +469,20 @@ with `.globl`). A file with conditions or macros proves nothing, and neither doe
 or a compiled file has the body of a member function of one of the header's classes (`gaps.member_definitions`). That proof doesn't
 count for these headers:
 
-- each with a declaration of a function whose body the database doesn't have, used or not (`gaps.undefined`). A virtual,
-  defaulted or deleted function, and one that copies or moves its class, don't count, and an instance has the body of its
-  template
+- each with a declaration of a function whose body the database doesn't have, used or not (`gaps.undefined`). A pure
+  virtual, defaulted or deleted function, and a private one that copies or moves its class, don't count, and an instance has
+  the body of its template. A template that nothing instantiates has its body although the database has no code for it. Only a
+  member of it that is declared `inline` and never defined can't be told from one with a body, so it doesn't count
 - every file that declares the used function (`gaps.declared_in`), and the other headers in its folder
 - all headers in the largest folder around it that has no compiled file, not even further down
-- what one of these headers includes, directly or not (`gaps.includes`)
+- what a header of the last two kinds includes, directly or not (`gaps.includes`)
 
 A source file that only headers include counts as a header. A member of the same class as the used function counts wherever its
 header is.
 
 *What can it call besides?* A function that the program writes for it: one with its body anywhere in the program that a header of
-the library declares (`gaps.declared_in`), such as a callback with a fixed name. Here a header is one of the library's only if it is
-in the last three groups of that list. If the database didn't join the declaration with a body, every body with the same name and
+the library declares (`gaps.declared_in`), such as a callback with a fixed name. Here a header is one of the library's if it is
+in that list. If the database didn't join the declaration with a body, every body with the same name and
 number of parameters counts. `functions_written_for_these_libraries` in the manifest counts these functions and the
 `operator new` and `operator delete` above.
 
@@ -502,7 +503,8 @@ of a library.
 
 What the program compiles counts as its own. So these can still be wrong: a function in a file that the program compiles from
 the source of a library, if a prebuilt library was built with the same file; a header of a library copied into a folder with
-compiled files of the program, if nothing without a body is declared there.
+compiled files of the program, if all that it declares without a body is pure virtual, or private and copies or moves its
+class; and a header beside compiled files that only a header of the first kind in the list above includes.
 
 Left out, with the number in `left_out`: unresolved calls in a template that is never instantiated, and calls through a
 pointer that a library filled.
