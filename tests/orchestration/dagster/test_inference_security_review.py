@@ -17,7 +17,10 @@ from referencing import Registry, Resource
 
 from appsec_review.config import load_config
 from appsec_review.guidance import load_registry
-from appsec_review.review.capability import FORBIDDEN_PARAMETERS, IN_PROCESS_TOOLS, TOOL_SCHEMAS, CellCapability
+from appsec_review.jobs.job_inference_security_review.job import package_entities
+from appsec_review.review.capability import (
+    FORBIDDEN_PARAMETERS, IN_PROCESS_TOOLS, TOOL_SCHEMAS, CellCapability, with_entities,
+)
 from appsec_review.review.models import ClaimState, IntegrityError, Role
 from appsec_review.review.ship_block import ShipBlockInputs, decide as decide_ship_block
 from appsec_review.runtime.artifacts import resolve_current_attempt, unit_step_dir, unseal_tree
@@ -455,7 +458,9 @@ def test_slice1_acceptance_handoff_contracts(
     tmp_path: Path, monkeypatch, _base_index_template, _schema_registry
 ) -> None:
     base, logs = tmp_path / "review", tmp_path / "logs-1"
-    fixture, _config = _prepare(base, logs, monkeypatch, teams=2, template=_base_index_template, config_extra=NO_HUNTING_SENTINEL)
+    fixture, _config = _prepare(
+        base, logs, monkeypatch, teams=2, template=_base_index_template,
+        config_overrides={"budget_team_packages": 7}, config_extra=NO_HUNTING_SENTINEL)
     _in_process(fixture)
     attempt = _attempt(fixture)
 
@@ -471,7 +476,7 @@ def test_slice1_acceptance_handoff_contracts(
     accounting = handoff["accounting"]
     assert accounting["exact"] and handoff["status"] == "DEGRADED" and accounting["review_incomplete"] is False
     states = accounting["claims_by_state"]
-    assert all(states[state] >= 1 for state in ("confirmed", "supported", "insufficient_evidence"))
+    assert all(states[state] >= 1 for state in ("confirmed", "supported", "insufficient_evidence")), states
     assert states["duplicate"] == 0
     lanes = {item["lane"]: item for item in accounting["lanes"]}
     assert accounting["duplicate_proposals"] == 1 and lanes["hunt"]["duplicate_proposals"] == 1
@@ -517,6 +522,7 @@ def test_slice1_capacity_invariance(tmp_path: Path, monkeypatch, _base_index_tem
 
     unseal_tree(base)
     shutil.rmtree(base)
+    monkeypatch.setitem(globals(), "_CACHED_JOB", None)  # it still holds the deleted attempt's open files
     logs_5 = tmp_path / "logs-5"
     fx_5, cfg_5 = _prepare(
         base, logs_5, monkeypatch, teams=5, template=_base_index_template,
@@ -641,11 +647,11 @@ def _assert_capabilities_isolated(fixture, attempt: Path) -> None:
     guide = "appsec-multi-vuln-guide"
     for lane in ("lead", "hunt"):
         document = _json(attempt / "out" / "review_cells" / f"{lane}-lane.json")
-        packages = {item["package_id"]: item for item in _json(
-            attempt / "out" / "review_packages" / f"{lane}-packages.json")["packages"]}
-        for row in document["capabilities"]:
+        granted = package_entities(
+            fixture.run_root, _json(attempt / "out" / "review_packages" / f"{lane}-packages.json"))
+        for row in (with_entities(record, document["entity_sets"]) for record in document["capabilities"]):
             assert set(row["tools"]) <= (set(roles[row["role"]]["tools"]) | {"expand"}) & IN_PROCESS_TOOLS
-            assert set(row["entities"]) <= set(packages[row["package_id"]]["entities"])
+            assert set(row["entities"]) <= set(granted[row["package_id"]])
             assert not row["entity_prefixes"] and guide not in json.dumps(row)
             assert all(set(TOOL_SCHEMAS[tool]["properties"]) & FORBIDDEN_PARAMETERS <= {"path"} for tool in row["tools"])
             capability = CellCapability.issue(

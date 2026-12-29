@@ -1118,7 +1118,7 @@ def test_sanitize_handles_truncated_redacted_marker_and_caps_dense_cfg_edges() -
     assert "[REDACTED]" in cleaned
     assert_no_redaction_markers(cleaned, artifact_name="test")
 
-    nodes = tuple(FlowNode(node_id=f"bb_{i}", label=f"BB {i}", role="step") for i in range(32))
+    nodes = tuple(FlowNode(node_id=f"bb_{i}", label=f"BB {i}", role="hop") for i in range(32))
     edges = tuple(
         FlowEdge(
             source=f"bb_{i}",

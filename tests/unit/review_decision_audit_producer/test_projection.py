@@ -13,7 +13,7 @@ from appsec_review.review.decision_audit.publication import AuditUnavailable, pu
 from appsec_review.review.models import CellStatus, IntegrityError, Role
 from appsec_review.storage import canonical_json
 
-from .helpers import ROOT, document, fixture, digest
+from .helpers import GITHUB_TOKEN, ROOT, document, fixture, digest
 
 
 def decisions(result, stage):
@@ -69,7 +69,7 @@ def test_real_adjudication_and_finding_bytes_are_unchanged(tmp_path):
     assert verifier.existing_r6_passed.value is True
     assert verifier.diversity.resolved_model_revision.absence_reason == c.AbsenceReason.UNKNOWN_MODEL_REVISION
     assert "private target statement" not in repr(result)
-    assert "ghp_SUPERSECRET" not in repr(result)
+    assert GITHUB_TOKEN not in repr(result)
     assert "password=secret" not in repr(result)
 
 
@@ -208,7 +208,7 @@ def test_projection_bindings_and_limits(tmp_path, mutation):
         f.project()
 
 
-@pytest.mark.parametrize("text", [None, "", "ordinary rationale", "password=x", "ghp_secret",
+@pytest.mark.parametrize("text", [None, "", "ordinary rationale", "password=x", GITHUB_TOKEN,
                                 "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----", "x" * 2500],
                          ids=["absent", "empty", "ordinary", "assignment", "token", "private-key", "bounded"])
 def test_explanation_is_bounded_and_redacted(text):
@@ -216,7 +216,7 @@ def test_explanation_is_bounded_and_redacted(text):
     assert value.text is None or len(value.text) <= 2000
     if not text:
         assert labelled_text({"reason": text}, ("reason",)) == ""
-    if text in ("password=x", "ghp_secret"):
+    if text in ("password=x", GITHUB_TOKEN):
         assert value.text != text
     if text and "PRIVATE KEY" in text:
         assert "SECRET" not in value.text
@@ -224,7 +224,7 @@ def test_explanation_is_bounded_and_redacted(text):
 
 def test_secret_bearing_original_id_is_rejected_not_silently_rewritten():
     with pytest.raises(IntegrityError, match="secret-bearing"):
-        link("ghp_secret")
+        link(GITHUB_TOKEN)
 
 
 def test_actual_nonempty_score_packages_are_unchanged_by_projection(tmp_path):

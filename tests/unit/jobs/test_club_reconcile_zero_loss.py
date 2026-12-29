@@ -782,7 +782,7 @@ def test_club_manager_skips_duplicate_rescue_when_astra_absent_or_already_primar
             }
         elif req.role == "club_team_lead" and task_name == "reconcile_readings":
             reconcile_calls += 1
-            raise ProviderError("non-retryable outage", retryable=False, code="content_filter")
+            raise ProviderError("non-retryable outage", retryable=False, code="upstream_error")
         else:
             direction = "outside_in" if req.role == "club_outside_in_reviewer" else "inside_out"
             payload = {
