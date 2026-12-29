@@ -1282,21 +1282,64 @@ def test_packages_name_the_trust_boundary_only_when_there_is_exactly_one(tmp_pat
         "comp-half": (None, {"state": "partial", "package_files": 2, "total": 1, "candidates": [network]})}
 
 
-def test_a_check_that_the_threat_model_names_gets_a_hunt_without_a_scanner_lead(tmp_path: Path) -> None:
-    def check(path: str, line: int, components: list[str]) -> tuple[str, dict[str, Any]]:
-        return "model_check", {
-            "path": path, "file_sha256": hashlib.sha256(_CPP).hexdigest(), "start_line": line, "end_line": line,
-            "interactions": ["auth_verify"], "proves": ["shared_key"], "flow_ids": ["flow-1"], "entry_point_ids": [],
-            "boundary_ids": ["network"], "enclosing_symbols": ["decode"], "evidence_refs": [],
-            "component_ids": components, "component_basis": "security_tagging", "authority": "routing_context"}
+def test_a_package_says_when_the_file_list_of_a_boundary_that_may_hold_it_was_cut(tmp_path: Path) -> None:
+    names = ("listed", "dropped", "elsewhere", "shared", "unowned")
+    files = {f"src/{name}.cpp": (_CPP, "C++", f"comp-{name}") for name in names}
+    owned = {"component_basis": "security_tagging"}
+    packages = _packages(_build_run(
+        tmp_path, files=files, leads_spec=[(f"src/{name}.cpp", f"comp-{name}", 2) for name in names],
+        lead_values={0: owned, 1: owned, 2: owned, 3: {**owned, "component_ids": ["comp-shared", "comp-dropped"]},
+                     4: {"component_basis": "producer"}},
+        extra_shards=[_fact_shard("threat_boundaries", [
+            _boundary("network", ["src/listed.cpp"], source_path_count=10_003,
+                      **member_pages("component_ids", ["comp-dropped", "comp-listed"]),
+                      component_links=[{"component_id": "comp-dropped", "basis": "member_files", "files": 1}]),
+            _boundary("save_files", ["src/dropped.cpp"], source_path_count=1)])]))
+    leads = {Path(item["lead_menu"][0]["location"]["source_path"]).stem: item
+             for item in packages if item["kind"] == "finding_lead"}
+    found = {name: (item["scope"]["trust_boundary_id"], item["scope"]["trust_boundaries"]["state"],
+                    [(gap["scope"], gap["state"]) for gap in item["coverage_gaps"]
+                     if gap["producer"] == "threat_boundaries"]) for name, item in leads.items()}
+    cut = [("network", "truncated")]
+    assert found == {"listed": ("network", "unique", []), "dropped": (None, "unknown", cut),
+                     "elsewhere": (None, "none", []), "shared": (None, "unknown", cut),
+                     "unowned": (None, "unknown", cut)}
+    assert any(gap["reason"].startswith("10002 of 10003 files are missing") for gap in leads["dropped"]["coverage_gaps"])
 
+
+def _model_check(path: str, line: int, components: list[str]) -> tuple[str, dict[str, Any]]:
+    return "model_check", {
+        "path": path, "file_sha256": hashlib.sha256(_CPP).hexdigest(), "start_line": line, "end_line": line,
+        "interactions": ["auth_verify"], "proves": ["shared_key"], "flow_ids": ["flow-1"], "entry_point_ids": [],
+        "boundary_ids": ["network"], "enclosing_symbols": ["decode"], "evidence_refs": [],
+        "component_ids": components, "component_basis": "security_tagging", "authority": "routing_context"}
+
+
+def test_checks_in_too_many_components_are_cut_with_a_gap_and_do_not_fail_the_job(tmp_path: Path) -> None:
+    run = _build_run(
+        tmp_path, files={"src/net.cpp": (_CPP, "C++", "comp-a")}, leads_spec=[("src/net.cpp", "comp-a", 2)],
+        extra_shards=[_fact_shard("threat_boundaries", [
+            _boundary("network", ["src/net.cpp"]), _model_check("src/net.cpp", 1, ["comp-a"]),
+            _model_check("src/net.cpp", 2, ["comp-b"]), _model_check("src/net.cpp", 4, ["comp-c"]),
+            _model_check("src/net.cpp", 5, ["comp-c"])])])
+    packages = _packages(run, bounds=review_packages.ReviewPackageBounds(max_scopes=2))
+    assert sorted(item["scope"]["component_id"] for item in packages if item["kind"] == "threat_model_hunt") == [
+        "comp-a", "comp-b"]
+    manifest = json.loads(next(run[0].rglob("review-packages/*/manifest.json")).read_text())
+    assert [(gap["state"], gap["reason"]) for gap in manifest["coverage_gaps"]
+            if gap["scope"] == "threat-model-checks"] == [("truncated", (
+                "1 of 3 components with checks that the threat model names exceeded the package bound; "
+                "2 checks have no hunt package"))]
+
+
+def test_a_check_that_the_threat_model_names_gets_a_hunt_without_a_scanner_lead(tmp_path: Path) -> None:
     packages = _packages(_build_run(
         tmp_path, files={"src/net.cpp": (_CPP, "C++", "comp-net"), "src/app.py": (b"eval(x)\n", "Python", "comp-app")},
         leads_spec=[("src/app.py", "comp-app", 1)],
         extra_shards=[_fact_shard("threat_boundaries", [
-            _boundary("network", ["src/net.cpp"]), check("src/net.cpp", 2, ["comp-net", "comp-app"]),
-            check("src/net.cpp", 5, ["comp-net", "comp-app"]), check("src/net.cpp", 4, ["comp-net"]),
-            check("src/net.cpp", 1, [])])]),
+            _boundary("network", ["src/net.cpp"]), _model_check("src/net.cpp", 2, ["comp-net", "comp-app"]),
+            _model_check("src/net.cpp", 5, ["comp-net", "comp-app"]), _model_check("src/net.cpp", 4, ["comp-net"]),
+            _model_check("src/net.cpp", 1, [])])]),
         bounds=review_packages.ReviewPackageBounds(max_findings_per_package=2))
     hunts = {item["scope"]["partition_key"]: item for item in packages if item["kind"] == "threat_model_hunt"}
     assert {key: (len(item["model_checks"]), item["truncation"]["next_partition"]) for key, item in hunts.items()} == {
@@ -1307,6 +1350,8 @@ def test_a_check_that_the_threat_model_names_gets_a_hunt_without_a_scanner_lead(
     assert first["lead_menu"] == [] and first["scope"]["trust_boundary_id"] == "network"
     assert first["scope"]["source_ids"] and first["build_context"]["command_facts"]
     assert first["model_checks"][0]["proves"] == ["shared_key"]
+    assert {site["start_line"]: site.get("component_ids") for item in hunts.values() for site in item["model_checks"]} == {
+        1: None, 2: ["comp-net", "comp-app"], 4: None, 5: ["comp-net", "comp-app"]}
     assert "threat_boundaries" in first["retrieval"]["query_sets"]
     assert all("model_checks" not in item for item in packages if item["kind"] != "threat_model_hunt")
 
@@ -1359,6 +1404,34 @@ def test_a_build_that_clang_cannot_replay_is_named_and_codeql_functions_are_labe
         assert [(item["name"], item["source"], item["unit_ids"], item["compile_unit_id"], item["line"])
                 for item in package["compiled_context"]] == (
             [("ns::decode", "codeql_database", ["codeql-unit-1"], None, 1)] if exported else [])
+
+
+@pytest.mark.parametrize("built", [True, False])
+def test_a_clang_failure_is_told_only_to_the_files_of_the_build_unit_that_failed(tmp_path: Path, built: bool) -> None:
+    def units(path: str) -> list[EntityRecord]:
+        return [EntityRecord(
+            LogicalIdentity.derive(EntityKind.COMPILE_UNIT, _SNAPSHOT, {"path": path}), path, path, path, {},
+            SourceLocation(_SNAPSHOT, path, hashlib.sha256(_CPP).hexdigest(), 0, 9, 1, 1, 1, 9, {}, "exact", 1.0))]
+
+    shards = [
+        {"name": "analysis", "shard_id": "cpp-unit-a-ast", "job": "job_cpp_compiled_analysis",
+         "coverage": [("ast", "complete", None)]},
+        {"name": "analysis", "shard_id": "cpp-unit-b-ast", "job": "job_cpp_compiled_analysis",
+         "coverage": [("ast", "unavailable", "unit-b (.): compile command uses response files")]}]
+    if built:
+        shards += [{"name": "build", "shard_id": f"cpp-unit-{unit}-compiled", "job": "job_cpp_compiled_analysis",
+                    "entities": units(f"src/{unit}.cpp")} for unit in ("a", "b")]
+    packages = _packages(_build_run(
+        tmp_path, files={f"src/{unit}.cpp": (_CPP, "C++", f"comp-{unit}") for unit in ("a", "b")},
+        leads_spec=[("src/a.cpp", "comp-a", 2), ("src/b.cpp", "comp-b", 2)], extra_shards=shards))
+    reasons = {package["lead_menu"][0]["location"]["source_path"]: " ".join(
+        gap["reason"] for gap in package["coverage_gaps"] if gap["producer"] == "compiled_analysis")
+        for package in packages if package["kind"] == "finding_lead"}
+    assert "response files" not in reasons["src/a.cpp"]
+    assert ("response files" in reasons["src/b.cpp"]) == built
+    for reason in reasons.values():
+        assert ("no accepted fact names the build unit that compiles the file; the compiled analysis could not use "
+                "1 of 2 build units" in reason) == (not built)
 
 
 def test_codeql_functions_are_listed_once_per_source_line_and_bounded_per_lead(tmp_path: Path) -> None:

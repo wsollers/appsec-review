@@ -22,6 +22,7 @@ from appsec_review.indexing.compile_facts import (
 from appsec_review.indexing.component_owners import OwnerLookup, accepted_component_owners
 from appsec_review.indexing.products_base import AcceptedShards, Row
 from appsec_review.indexing.store import shard_key
+from appsec_review.jobs.artifacts import ASSEMBLED_REVIEW_PACKAGES
 from appsec_review.jobs.component_ownership import resolve_root_ownership
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval import RetrievalCore
@@ -339,6 +340,12 @@ def _bound_reason(value: Any) -> str:
 def _coverage_state(status: Any) -> str:
     text = str(status)
     return text if text in {"partial", "unavailable", "stale"} else "failed"
+
+
+def published_package_directories(attempt_dir: Path) -> list[Path]:
+    """The package sets that an attempt of the assembly job published, each in a directory named by its content."""
+    published = Path(attempt_dir) / "out" / ASSEMBLED_REVIEW_PACKAGES.name
+    return sorted(path.parent for path in published.glob("*/manifest.json") if path.is_file())
 
 
 def _gap(producer: str, scope: str, state: str, reason: str) -> dict[str, str]:
@@ -943,20 +950,26 @@ def _lead_origin(value: Mapping[str, Any]) -> dict[str, Any]:
             "archives_total": int(origin.get("archives_total", len(archives)))}
 
 
-def _model_check_groups(view: AcceptedShards, max_page_size: int,
-                        bounds: ReviewPackageBounds) -> list[tuple[str, int, list[tuple[Mapping[str, Any], Any]], bool]]:
-    """Checks that the threat model names, as (component, partition, facts, whether more follow)."""
+def _model_check_groups(view: AcceptedShards, max_page_size: int, bounds: ReviewPackageBounds) -> tuple[
+        list[tuple[str, int, list[tuple[Mapping[str, Any], Any]], bool]], list[dict[str, str]]]:
+    """Checks that the threat model names, as (component, partition, facts, whether more follow), and what was cut."""
     by_component: dict[str, list[tuple[Mapping[str, Any], Any]]] = defaultdict(list)
     for payload, row in _facts(view, "threat_boundaries"):
         if payload.get("fact_type") == "model_check":
             by_component[(payload["result"].get("component_ids") or [_UNASSIGNED])[0]].append((payload, row))
     size = min(max_page_size, bounds.max_findings_per_package, bounds.max_entry_points_per_package)
     groups = []
-    for component, checks in sorted(by_component.items()):
+    ordered = sorted(by_component.items())
+    omitted = ordered[bounds.max_scopes:]
+    gaps = [_gap("threat_boundaries", "threat-model-checks", "truncated",
+                 f"{len(omitted)} of {len(ordered)} components with checks that the threat model names exceeded the "
+                 f"package bound; {sum(len(checks) for _component, checks in omitted)} checks have no hunt package")
+            ] if omitted else []
+    for component, checks in ordered[:bounds.max_scopes]:
         checks.sort(key=lambda pair: pair[1].identity)
         for number, start in enumerate(range(0, len(checks), size)):
             groups.append((component, number, checks[start:start + size], start + size < len(checks)))
-    return groups
+    return groups, gaps
 
 
 def _package_counts(leads: Mapping[str, Any], menus: Sequence[Any], documents: Sequence[Any],
@@ -966,23 +979,53 @@ def _package_counts(leads: Mapping[str, Any], menus: Sequence[Any], documents: S
             "high_critical": len(expected["high_critical"]), "unknown": len(expected["unknown"])}
 
 
-def _boundary_files(view: AcceptedShards) -> dict[str, dict[str, bool]]:
-    """For each file, the trust boundaries that hold it and whether evidence about the boundary itself names it."""
+@dataclass(frozen=True, slots=True)
+class _CutBoundary:
+    """A boundary whose file list the index cut, and the components that the dropped files can belong to."""
+    boundary_id: str
+    omitted: int
+    total: int
+    components: frozenset[str] | None
+
+    def may_hold(self, path: str, components: Iterable[str],
+                 boundary_files: Mapping[str, Mapping[str, bool]]) -> bool:
+        if self.boundary_id in boundary_files.get(path, {}):
+            return False
+        owners = {item for item in components if item != _UNASSIGNED and not item.startswith("disposition:")}
+        return self.components is None or not owners or not owners.isdisjoint(self.components)
+
+
+def _boundary_files(view: AcceptedShards) -> tuple[dict[str, dict[str, bool]], list[_CutBoundary]]:
+    """For each file, the trust boundaries that hold it and whether evidence about the boundary itself names it.
+
+    The second value lists the boundaries whose own file list is not whole.
+    """
     found: dict[str, dict[str, bool]] = {}
+    cut: list[_CutBoundary] = []
     for payload, _row in _facts(view, "threat_boundaries"):
         result = payload.get("result")
         if payload.get("fact_type") != "threat_boundary" or not isinstance(result, Mapping):
             continue
         cited = set(boundary_members(result, "evidence_paths"))
-        for path in boundary_members(result, "source_paths"):
+        listed = boundary_members(result, "source_paths")
+        for path in listed:
             held = found.setdefault(path, {})
             held[result["boundary_id"]] = held.get(result["boundary_id"], False) or path in cited
-    return found
+        total = result.get("source_path_count")
+        if type(total) is int and total > len(listed):
+            # The components were counted over every file, if the index knew the owners at all.
+            owned = any(link.get("files") for link in result.get("component_links") or () if isinstance(link, Mapping))
+            cut.append(_CutBoundary(str(result["boundary_id"]), total - len(listed), total,
+                                    frozenset(boundary_members(result, "component_ids")) if owned else None))
+    return found, sorted(cut, key=lambda item: item.boundary_id)
 
 
-def _trust_boundaries(selected: Sequence[Mapping[str, Any]],
-                      boundary_files: Mapping[str, Mapping[str, bool]]) -> tuple[str | None, dict[str, Any]]:
-    """The boundary of a package if all its files are in one and in no other, and every candidate otherwise."""
+def _trust_boundaries(selected: Sequence[Mapping[str, Any]], boundary_files: Mapping[str, Mapping[str, bool]],
+                      cut: Sequence[_CutBoundary] = ()) -> tuple[str | None, dict[str, Any]]:
+    """The boundary of a package if all its files are in one and in no other, and every candidate otherwise.
+
+    ``cut`` holds the boundaries that may have lost a file of the package.
+    """
     located = [item["location"].get("source_path") for item in selected]
     paths = sorted({path for path in located if path})
     files: Counter[str] = Counter()
@@ -999,6 +1042,8 @@ def _trust_boundaries(selected: Sequence[Mapping[str, Any]],
         state = "ambiguous"
     else:
         state = "unique" if files.total() == len(paths) and all(located) else "partial"
+    if cut and state != "ambiguous":
+        state = "unknown"
     ordered = sorted(files, key=lambda item: (-files[item], -cited[item], item))
     return (ordered[0] if state == "unique" else None), {
         "state": state, "package_files": len(paths), "total": len(ordered),
@@ -1255,7 +1300,7 @@ def _membership(core: RetrievalCore, max_page_size: int, *, bounds: ReviewPackag
     facts = _facts(view, "scanner_correlation")
     document_facts = [(payload, row) for payload, row in _facts(view, "document_context")
                       if payload.get("fact_type") in {"route_context", "boundary_context"}]
-    check_groups = _model_check_groups(view, max_page_size, resolved_bounds)
+    check_groups, _check_gaps = _model_check_groups(view, max_page_size, resolved_bounds)
     if not facts and not document_facts and not check_groups:
         raise ValueError("accepted scanner or document review facts are unavailable")
     leads: dict[str, tuple[dict[str, Any], Any]] = {}
@@ -1283,8 +1328,6 @@ def _membership(core: RetrievalCore, max_page_size: int, *, bounds: ReviewPackag
     if len(document_facts) > doc_bound:
         raise ValueError("document review subjects exceed the package bound")
     expected["documents"] = {row.identity for _payload, row in document_facts}
-    if len({component for component, *_rest in check_groups}) > resolved_bounds.max_scopes:
-        raise ValueError("threat model check scopes exceed the package bound")
     expected["model_checks"] = {row.identity for _component, _number, checks, _more in check_groups
                                 for _payload, row in checks}
     listed: dict[str, list[str]] = {menu: [] for menu in _MENU_SEVERITIES}
@@ -1623,19 +1666,59 @@ def _written_functions(rows: Iterable[Any]) -> list[Any]:
     return written
 
 
-def _compiled_unavailable(view: AcceptedShards, coverage_rows: Iterable[Mapping[str, Any]]) -> str | None:
-    """Why the compiled analysis has no Clang declarations, in its own words, without the build unit each names."""
-    shards = {str(item.get("shard_id", "default")) for item in view.select("analysis", job="job_cpp_compiled_analysis")}
-    reasons = sorted({
-        re.sub(r"^\S{1,200} \([^()]*\): ", "", str(row["gap"]))
-        for row in coverage_rows
-        if row["index"] == "analysis" and str(row["shard_id"]) in shards and row["status"] in {"unavailable", "failed"}
-        and str(row["area"]).split(":", 1)[0] in {"ast", "compiled"} and row["gap"]
-    })
-    if not reasons:
-        return None
-    more = len(reasons) - _MAX_COMPILED_REASONS
-    return "; ".join(reasons[:_MAX_COMPILED_REASONS]) + (f"; and {more} more reason(s)" if more > 0 else "")
+@dataclass(frozen=True, slots=True)
+class _CompiledFailures:
+    """The build units that the compiled analysis could not use, why, and which units compile which file."""
+    units: frozenset[str]
+    reasons: Mapping[str, frozenset[str]]
+    units_by_path: Mapping[str, frozenset[str]]
+
+    def reason(self, paths: Iterable[str]) -> str | None:
+        """Why these files have no Clang facts, from the units that compile them and from no other unit."""
+        known = [self.units_by_path.get(path, frozenset()) & self.units for path in paths]
+        every_unit_failed = self.units <= self.reasons.keys()
+        asked = self.units if every_unit_failed and not all(known) else frozenset().union(*known)
+        reasons = sorted({reason for unit in asked for reason in self.reasons.get(unit, ())})
+        text = reasons[:_MAX_COMPILED_REASONS]
+        if len(reasons) > _MAX_COMPILED_REASONS:
+            text.append(f"and {len(reasons) - _MAX_COMPILED_REASONS} more reason(s)")
+        if self.reasons and not every_unit_failed and not all(known):
+            text.append(f"no accepted fact names the build unit that compiles {'every file' if any(known) else 'the file'}"
+                        f"; the compiled analysis could not use {len(self.reasons)} of {len(self.units)} build units")
+        return "; ".join(text) or None
+
+
+def _compiled_failures(view: AcceptedShards, coverage_rows: Iterable[Mapping[str, Any]], lead_paths: set[str],
+                       build_by_path: Mapping[str, Iterable[tuple[Mapping[str, Any], Any]]]) -> _CompiledFailures:
+    """What the compiled analysis says about each build unit, without the unit name in front of its reason."""
+    def unit_of(shard: Mapping[str, Any]) -> str:
+        shard_id = str(shard.get("shard_id", "default"))
+        match = re.fullmatch(r"cpp-(.+)-(?:ast|ir|compiled|infer|binary)", shard_id)
+        return match[1] if match else shard_id
+
+    job = "job_cpp_compiled_analysis"
+    analysed = {str(item.get("shard_id", "default")): unit_of(item) for item in view.select("analysis", job=job)}
+    built = sorted(view.select("build", job=job), key=shard_key)
+    reasons: dict[str, set[str]] = defaultdict(set)
+    for row in coverage_rows:
+        unit = analysed.get(str(row["shard_id"])) if row["index"] == "analysis" else None
+        if (unit is not None and row["status"] in {"unavailable", "failed"} and row["gap"]
+                and str(row["area"]).split(":", 1)[0] in {"ast", "clang-ast", "compiled"}):
+            reasons[unit].add(re.sub(r"^\S{1,200} \([^()]*\): ", "", str(row["gap"])))
+    units_by_path: dict[str, set[str]] = defaultdict(set)
+    if reasons:
+        sql = ("SELECT DISTINCT l.path FROM entities e CROSS JOIN locations l ON l.entity_id = e.identity "
+               "WHERE e.kind = 'compile_unit' AND l.path IN (SELECT value FROM json_each(?))")
+        for shard, rows in _shard_query_rows(view, built, sql, (json.dumps(sorted(lead_paths)),)):
+            for row in rows:
+                units_by_path[str(row["path"])].add(unit_of(shard))
+        for path in lead_paths:
+            for payload, _row in build_by_path.get(path, ()):
+                if isinstance(payload["result"].get("build_unit_id"), str):
+                    units_by_path[path].add(payload["result"]["build_unit_id"])
+    return _CompiledFailures(frozenset(analysed.values()) | frozenset(map(unit_of, built)),
+                             {unit: frozenset(items) for unit, items in reasons.items()},
+                             {path: frozenset(units) for path, units in units_by_path.items()})
 
 
 def _select_enclosing_function(
@@ -1806,10 +1889,15 @@ def assemble_review_packages(
         for lead, _ in leads.values()
         if isinstance(lead["location"].get("source_path"), str)
     }
-    check_groups = _model_check_groups(view, max_page_size, resolved_bounds)
+    check_groups, check_gaps = _model_check_groups(view, max_page_size, resolved_bounds)
+    run_gaps.extend(check_gaps)
     lead_paths.update(str(payload["result"]["path"]) for _component, _number, checks, _more in check_groups
                       for payload, _row in checks)
-    boundary_files = _boundary_files(view)
+    boundary_files, cut_boundaries = _boundary_files(view)
+    # A component that only the scanner names is not the owner that the boundary's components were counted from.
+    unowned_leads = {payload["result"]["observation_id"] for payload, _row in _facts(view, "scanner_correlation")
+                     if payload.get("fact_type") == "lead" and payload["result"].get("component_basis") == "producer"
+                     } if cut_boundaries else set()
     path_coverage_gaps = _path_coverage_lookup(
         coverage_rows, set(source_by_path) | doc_paths | lead_paths
     )
@@ -1841,16 +1929,26 @@ def assemble_review_packages(
         _load_analysis_scopes_and_compiled(view, coverage_rows, priority_by_path, lead_paths)
     )
     codeql_by_path = _codeql_functions(view, lead_paths)
-    compiled_unavailable = _compiled_unavailable(view, coverage_rows)
 
-    def boundaries_for(selected: Sequence[Mapping[str, Any]]) -> tuple[str | None, dict[str, Any]] | None:
-        return _trust_boundaries(selected, boundary_files) if boundary_files else None
+    def boundaries_for(selected: Sequence[Mapping[str, Any]],
+                       gaps: list[dict[str, str]]) -> tuple[str | None, dict[str, Any]] | None:
+        if not boundary_files:
+            return None
+        cut = [item for item in cut_boundaries if any(
+            item.may_hold(lead["location"]["source_path"], () if lead["observation_id"] in unowned_leads else (
+                lead.get("component_ids") or (lead.get("component_id") or _UNASSIGNED,)), boundary_files)
+            for lead in selected if lead["location"].get("source_path"))]
+        gaps.extend(_gap("threat_boundaries", item.boundary_id, "truncated",
+                         f"{item.omitted} of {item.total} files are missing from the file list of this trust boundary, "
+                         "so a file that is not listed there can still belong to it") for item in cut)
+        return _trust_boundaries(selected, boundary_files, cut)
 
     build_by_path: dict[str, list[tuple[Mapping[str, Any], Any]]] = {}
     for payload, row in _facts(view, "build_provenance"):
         if payload.get("fact_type") in BUILD_FACT_TYPES:
             for source_path in sources_of(payload.get("result", {})):
                 build_by_path.setdefault(source_path, []).append((payload, row))
+    compiled_failures = _compiled_failures(view, coverage_rows, lead_paths, build_by_path)
 
     def build_action_id(payload: Mapping[str, Any], row: Any) -> str:
         return payload["result"].get("build_action_id") or row.identity
@@ -2025,8 +2123,11 @@ def assemble_review_packages(
             path for path in paths
             if Path(path).suffix.lower() in {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh"}
         ]
-        if (compiled_unavailable is not None and c_cpp_paths and (from_codeql or not compiled_rows)
-                and not any(compiled_by_path.get(path) for path in c_cpp_paths)):
+        compiled_unavailable = (
+            compiled_failures.reason(c_cpp_paths)
+            if c_cpp_paths and (from_codeql or not compiled_rows)
+            and not any(compiled_by_path.get(path) for path in c_cpp_paths) else None)
+        if compiled_unavailable is not None:
             # One gap for each kind of file: the cause is the build and not the file.
             local_gaps.append(_gap(
                 "compiled_analysis", _build_file_kind(c_cpp_paths), "partial" if from_codeql else "unavailable",
@@ -2063,6 +2164,7 @@ def assemble_review_packages(
                      "shard_sha256": row.shard_sha256,
                      "resolution": "source_line" if lead["location_exact"] else "unresolved"}]
         metrics, build, sources, refs, additional_evidence, local_gaps, tags, compiled, omitted = context_for([lead])
+        boundaries = boundaries_for([lead], local_gaps)
         packages.append(_package(core, kind="finding_lead", partition=identity, leads=[lead],
                                  evidence=sorted([*evidence, *additional_evidence], key=lambda item: item["entity_id"]),
                                  gaps=local_gaps,
@@ -2070,7 +2172,7 @@ def assemble_review_packages(
                                  metrics=metrics, build_context=build, source_ids=sources,
                                  context_ids=sorted({row.identity, *refs}), tag_context=tags,
                                  compiled_context=compiled, inputs=inputs, omitted_context=omitted,
-                                 trust_boundaries=boundaries_for([lead])))
+                                 trust_boundaries=boundaries))
     for menu in sorted(menus, key=lambda item: (item["menu"], item["component_id"], item["partition"])):
         chunk = sorted((leads[item["observation_id"]] for item in menu["members"]),
                        key=lambda pair: pair[0]["observation_id"])
@@ -2079,6 +2181,7 @@ def assemble_review_packages(
                             "resolution": "source_line" if lead["location_exact"] else "unresolved"}
                            for lead, row in chunk), key=lambda item: item["entity_id"])
         metrics, build, sources, refs, additional_evidence, local_gaps, tags, compiled, omitted = context_for([lead for lead, _ in chunk])
+        boundaries = boundaries_for([lead for lead, _ in chunk], local_gaps)
         packages.append(_package(core, kind="hunt", partition=f"{menu['menu']}:{menu['component_id']}:{menu['partition']:05d}",
                                  leads=[lead for lead, _ in chunk], evidence=sorted([*evidence, *additional_evidence],
                                  key=lambda item: item["entity_id"]),
@@ -2087,12 +2190,13 @@ def assemble_review_packages(
                                  metrics=metrics, build_context=build, source_ids=sources,
                                  context_ids=sorted({*(row.identity for _, row in chunk), *refs}),
                                  tag_context=tags, compiled_context=compiled, inputs=inputs, omitted_context=omitted,
-                                 trust_boundaries=boundaries_for([lead for lead, _ in chunk])))
+                                 trust_boundaries=boundaries))
     for component, number, checks, more in check_groups:
-        sites = [{"observation_id": row.identity, "location": {
+        sites = [{"observation_id": row.identity, "component_ids": payload["result"].get("component_ids"), "location": {
             "source_path": payload["result"]["path"], **{key: payload["result"][key] for key in (
                 "file_sha256", "start_line", "end_line")}}} for payload, row in checks]
         metrics, build, sources, refs, evidence, local_gaps, tags, compiled, omitted = context_for(sites)
+        boundaries = boundaries_for(sites, local_gaps)
         local_gaps.extend(_gap("threat_boundaries", row.identity, "partial", _bound_reason(reason))
                           for payload, row in checks for reason in payload.get("gaps", ()))
         evidence.extend({"entity_id": row.identity, "relation": "nominates", "shard_id": row.shard_id,
@@ -2105,8 +2209,10 @@ def assemble_review_packages(
             metrics=metrics, build_context=build, source_ids=sources,
             context_ids=sorted({*(row.identity for _payload, row in checks), *refs}), tag_context=tags,
             compiled_context=compiled, inputs=inputs, omitted_context=omitted,
-            trust_boundaries=boundaries_for(sites), component_id=component,
-            model_checks=[{"entity_id": row.identity, "source_path": payload["result"]["path"], **{
+            trust_boundaries=boundaries, component_id=component,
+            model_checks=[{"entity_id": row.identity, "source_path": payload["result"]["path"], **(
+                {"component_ids": list(payload["result"]["component_ids"])}
+                if len(payload["result"].get("component_ids") or ()) > 1 else {}), **{
                 key: payload["result"][key] for key in (
                     "file_sha256", "start_line", "end_line", "interactions", "proves", "flow_ids", "entry_point_ids",
                     "boundary_ids", "enclosing_symbols")}} for payload, row in checks]))
@@ -2323,10 +2429,10 @@ def verify_review_packages(
         file_digests[name] = hashlib.sha256(raw).hexdigest()
         stream.add(package)
     stream.finish()
-    counts = _package_counts(leads, menus, documents, _model_check_groups(
-        view, manifest["max_page_size"], resolved_bounds), expected)
+    check_groups, check_gaps = _model_check_groups(view, manifest["max_page_size"], resolved_bounds)
+    counts = _package_counts(leads, menus, documents, check_groups, expected)
     gaps = sorted({
-        **{gap["gap_id"]: gap for gap in _input_gaps(view, scanner_available=bool(facts))},
+        **{gap["gap_id"]: gap for gap in [*_input_gaps(view, scanner_available=bool(facts)), *check_gaps]},
         **stream.package_gaps,
     }.values(), key=lambda item: item["gap_id"])
     expected_menus = {

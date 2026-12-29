@@ -324,7 +324,7 @@
           ],
           "properties": {
             "state": {
-              "description": "unique: one boundary holds every file. partial: one holds only some. ambiguous: several hold files. none: no boundary holds any. unknown: the package has no source file.",
+              "description": "unique: one boundary holds every file. partial: one holds only some. ambiguous: several hold files. none: no boundary holds any. unknown: the package has no source file, or the index cut the file list of a boundary that may hold one of its files (a truncated threat_boundaries gap names the boundary).",
               "enum": [
                 "unique",
                 "partial",
@@ -913,6 +913,16 @@
       "properties": {
         "entity_id": {
           "$ref": "#/$defs/document_identity"
+        },
+        "component_ids": {
+          "description": "Every component that lists the file, primary first; present only for a shared file. The hunt is filed under the first.",
+          "type": "array",
+          "minItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
         },
         "source_path": {
           "type": "string",
