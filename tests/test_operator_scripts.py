@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,7 @@ import ops_clean  # noqa: E402
 import ops_readiness  # noqa: E402
 import ops_restart  # noqa: E402
 import ops_tests  # noqa: E402
+import reexecute_run  # noqa: E402
 import review_run  # noqa: E402
 
 SCRIPTS = REPOSITORY / "scripts"
@@ -92,6 +94,13 @@ def box(tmp_path: Path, dagster: FakeDagster) -> Sandbox:
         "if args[2:] == ['rev-parse', '--show-toplevel']: print(args[1])\n"
         "elif args[2:] == ['rev-parse', 'HEAD']: print(os.environ.get('FAKE_GIT_HEAD', '1' * 40))\n"
         "elif args[2:4] == ['status', '--porcelain']: print(os.environ.get('FAKE_GIT_STATUS', ''))\n"
+        "elif 'FAKE_GIT_UPSTREAM' not in os.environ or args[2] in ('cat-file', 'merge'): sys.exit(1)\n"
+        "elif args[2:] == ['rev-parse', 'origin/main']: print(os.environ['FAKE_GIT_UPSTREAM'])\n"
+        "elif args[2] == 'archive':\n"
+        "    import tarfile\n"
+        "    with tarfile.open(args[args.index('-o') + 1], 'w') as archive:\n"
+        "        for name in ('appsec-review.toml', 'profiles'): archive.add(os.path.join(args[1], name), name)\n"
+        "elif args[2] in ('fetch', 'merge-base'): pass\n"
         "else: sys.exit(1)\n",
         encoding="utf-8")
     git.chmod(0o755)
@@ -1372,11 +1381,13 @@ def test_review_recover_refuses_runs_it_cannot_recover(box: Sandbox) -> None:
 
 # -- review restart: one command over stop, reload, reconcile and targeted re-execution -------------
 RESTART_JOB = "job_security_tagging"
-OUTSIDE_PLAN = ("job_cpg_analysis", "job_library_reachability", "job_svf_alias_analysis")
+OUTSIDE_PLAN = ("job_cbmc_analysis", "job_cpg_analysis", "job_library_reachability", "job_results_repository_push",
+                "job_svf_alias_analysis")
+ADDED_JOB = "job_program_reachability"
 
 
 def seal(run_root: Path, job: str, *, terminal: str = "SUCCEEDED", artifacts: tuple[str, ...] = ("report",),
-         result: dict | None = None) -> None:
+         result: dict | None = None, configuration: str | None = None) -> None:
     """A finished default instance of ``job`` as the runtime publishes it."""
     from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
     attempt = run_root / "jobs" / job / "default" / "attempt_0001"
@@ -1384,23 +1395,81 @@ def seal(run_root: Path, job: str, *, terminal: str = "SUCCEEDED", artifacts: tu
         (attempt / "out" / name).mkdir(parents=True)
     (attempt / "status.json").write_text(json.dumps({
         "schema": INSTANCE_STATUS_SCHEMA, "job_id": job, "terminal_status": terminal,
-        "published_artifacts": list(artifacts)}), encoding="utf-8")
+        "published_artifacts": list(artifacts), "resolved_config_sha256": configuration}), encoding="utf-8")
     if result is not None:
         (attempt / "result.json").write_text(json.dumps(result), encoding="utf-8")
     (attempt.parent / "current").symlink_to(attempt.name)
 
 
-def restartable(box: Sandbox, status: str = "FAILURE", *, end: float | None = 1_700_000_100.0) -> dict:
-    """A run whose job_security_tagging never finished; every job that does not depend on it is sealed."""
-    from appsec_review.orchestration.topology import wave1_dependencies
-    from appsec_review.runtime.registry import builtin_registry
+def frozen_configuration(box: Sandbox, *added: str):
+    """This checkout's configuration, frozen in the run as a version without the ``added`` jobs would have done."""
+    from appsec_review.config import load_config
+    from appsec_review.config.host_pins import HostPins
+    from appsec_review.container_runtime.identity import application_runtime_user
+    from appsec_review.runtime import JobRunner
+    from tests.host_pins_support import fixture_preinstalled, write_host_pins
+
+    shutil.copyfile(REPOSITORY / "appsec-review.toml", box.repo / "appsec-review.toml")
+    runtimes = [{**item, "runtime_user": application_runtime_user(item["runtime_user"])}
+                for item in fixture_preinstalled()]
+    pins = write_host_pins(box.deploy / "host-pins.toml", runtimes=runtimes)
+    config = load_config(box.repo / "appsec-review.toml", profile="dev", compiler_target="clang",
+                         host_pins=HostPins(pins, pins.read_bytes()))
+    images = {profile["tag"]: profile["image_id"]
+              for profile in config.jobs["job_project_build"].settings["profiles"].values()}
+    images |= {item["runtime_image_id"]: item["runtime_image_id"] for item in runtimes}
+    box.state["images"] |= {name: {"id": image, "created": "2026-10-20T00:00:00.000000000Z"}
+                            for name, image in images.items()}
+    box.save()
+    run_root = box.repo / "runs" / APP_ID
+    run_root.mkdir(exist_ok=True)
+    JobRunner(config)._bind_configuration(run_root)
+    if added:
+        folder = run_root / "data" / "configuration"
+        document = json.loads((folder / "resolved.json").read_bytes())
+        for job in added:
+            del document["jobs"][job]
+        (folder / "resolved.json").write_text(json.dumps(document), encoding="utf-8")
+        sha = hashlib.sha256((folder / "resolved.json").read_bytes()).hexdigest()
+        manifest = json.loads((folder / "manifest.json").read_bytes())
+        manifest.update(resolved_sha256=sha, resolved={"path": "resolved.json", "sha256": sha})
+        (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return config
+
+
+def restartable(box: Sandbox, status: str = "FAILURE", *, end: float | None = 1_700_000_100.0,
+                boundary: str = RESTART_JOB, added: tuple[str, ...] = (), changed: str | None = None,
+                described: bool = False) -> dict:
+    """A run whose ``boundary`` job never finished; every job that does not depend on it is sealed.
+
+    ``added`` are jobs that the run's version did not have, and ``changed`` is a step it had differently. With
+    ``described`` the checkout's graph and configuration are worked out here, once, not by each check of the command.
+    """
+    from appsec_review.orchestration.restart_graph import describe, plan_steps
+    from appsec_review.orchestration.topology import project_dependencies
+    from appsec_review.runtime.configuration import base_configuration_sha256
     from appsec_review.runtime.repair import transitive_descendants
 
-    graph = wave1_dependencies(set(builtin_registry().job_ids()) - set(OUTSIDE_PLAN))
-    unfinished = {RESTART_JOB, *transitive_descendants(RESTART_JOB, graph)}
+    run_root = box.repo / "runs" / APP_ID
+    config = frozen_configuration(box, *added)
+    facts = describe(config, run_root)
+    graph = project_dependencies(facts["edges"], set(facts["enabled"]) - set(added))
+    unfinished = {boundary, *transitive_descendants(boundary, graph)}
     for job in graph.keys() - unfinished:
-        seal(box.repo / "runs" / APP_ID, job)
-    (box.repo / "runs" / APP_ID).mkdir(exist_ok=True)
+        seal(run_root, job, configuration=base_configuration_sha256(run_root))
+    if described:
+        package = box.repo / "src" / "appsec_review" / "orchestration"
+        package.mkdir(parents=True)
+        for folder in (package.parent, package):
+            (folder / "__init__.py").touch()
+        (package / "restart_graph.py").write_text(f"print({json.dumps(describe(config, run_root))!r})\n", encoding="utf-8")
+    steps = plan_steps(facts["units"], graph)
+    if changed is not None:
+        steps[changed]["outputs"] = []
+    produced = [[job.removeprefix("job_") + "__finalize", "result"] for job in graph.keys() - unfinished]
+    box.state["exec"] = [*box.state["exec"], {"match": '"action": "shape"', "stdout": json.dumps({
+        "schema": reexecute_run.SHAPE_SCHEMA, "parent_run_id": UUID_ONE, "steps": steps, "produced": produced})}]
+    box.save()
     identity = {"url": box.dagster.url, "application_run_id": None, "target": None, "configuration": {}}
     review_run.write_submission(box.repo, {
         "schema": review_run.SUBMISSION_SCHEMA, "dagster_run_id": UUID_ONE, "identity": identity,
@@ -1417,6 +1486,12 @@ def restartable(box: Sandbox, status: str = "FAILURE", *, end: float | None = 1_
     box.dagster.script("OpsPlan", {"runOrError": {"__typename": "Run", "executionPlan": {
         "steps": [{"key": key} for key in keys]}}})
     return parent
+
+
+def answer_launch(box: Sandbox, preview: dict) -> None:
+    box.state["exec"] = [{"match": '"action": "preview"', "stdout": json.dumps(preview)},
+                         {"match": '"action": "launch"', "stdout": "{}"}, *box.state["exec"]]
+    box.save()
 
 
 def launch_requests(box: Sandbox) -> list[dict]:
@@ -1454,7 +1529,7 @@ def test_review_restart_waits_for_the_error_state_run_before_the_reload_and_laun
     box.stack(settings={ops.OVERLAY_VARIABLE: "/opt/app/test/acceptance/cap.toml",  # the parent recorded none
                         ops.RECORDING_VARIABLE: "reuse"})
     now = time.time()
-    active = restartable(box, "STARTED", end=None)
+    active = restartable(box, "STARTED", end=None, described=True)
     ended = {**active, "status": "CANCELED", "endTime": now}
     sensor = {**run(UUID_TWO, "STARTED", job="wave1_error_state", start=now),
               "tags": [{"key": "appsec/source_dagster_run_id", "value": UUID_ONE}]}
@@ -1465,9 +1540,7 @@ def test_review_restart_waits_for_the_error_state_run_before_the_reload_and_laun
                        run_data(active))
     box.dagster.script("ReviewRun", run_data(ended))
     preview = _parent_preview()
-    box.state["exec"] = [{"match": '"action": "preview"', "stdout": json.dumps(preview)},
-                         {"match": '"action": "launch"', "stdout": "{}"}, *box.state["exec"]]
-    box.save()
+    answer_launch(box, preview)
 
     result = box.run("review-restart", "--run-id", APP_ID, "--interval", "0.05")
     assert result.returncode == 0, result.stdout + result.stderr
@@ -1482,8 +1555,9 @@ def test_review_restart_waits_for_the_error_state_run_before_the_reload_and_laun
     assert box.lifecycle_calls()[0]["env"][ops.OVERLAY_VARIABLE] == ""
     assert box.lifecycle_calls()[0]["env"][ops.RECORDING_VARIABLE] == "reuse"  # the parent has no tag for it
     requests = launch_requests(box)
-    assert [request["action"] for request in requests] == ["preview", "preview", "launch"]
-    assert requests[-1]["plan"] == preview and requests[0]["from_job"] == RESTART_JOB
+    # The parent's steps are compared before the stop and again before the reload.
+    assert [request["action"] for request in requests] == ["shape", "shape", "preview", "preview", "launch"]
+    assert requests[-1]["plan"] == preview and requests[2]["from_job"] == RESTART_JOB
     receipts = list((box.repo / "runs" / "metadata" / "review-restart" / APP_ID).glob("*.json"))
     receipt = json.loads(receipts[0].read_text(encoding="utf-8"))
     assert len(receipts) == 1 and receipt["state"] == "STARTED" and receipt["roots"] == [RESTART_JOB]
@@ -1494,17 +1568,20 @@ def test_review_restart_waits_for_the_error_state_run_before_the_reload_and_laun
 def test_review_restart_dry_run_plans_an_active_run_and_changes_nothing(box: Sandbox) -> None:
     restartable(box, "STARTED", end=None)
     before = {path: path.read_bytes() for path in (box.repo / "runs").rglob("*") if path.is_file()}
-    result = box.run("review-restart", "--run-id", APP_ID, "--dry-run", "--update")
+    result = box.run("review-restart", "--run-id", APP_ID, "--dry-run", "--update",
+                     extra={"FAKE_GIT_UPSTREAM": "2" * 40})
     assert result.returncode == 0, result.stdout + result.stderr
-    assert f"stop {UUID_ONE} STARTED" in result.stdout and "git merge --ff-only origin/main" in result.stdout
+    assert f"stop {UUID_ONE} STARTED" in result.stdout
+    assert f"git merge --ff-only {'2' * 40} (origin/main, fetched and checked just now)" in result.stdout
     assert f"restart from (1): {RESTART_JOB}" in result.stdout
     assert f"not in this run's graph, so not restarted ({len(OUTSIDE_PLAN)}): {', '.join(OUTSIDE_PLAN)}" in result.stdout
     assert (f"--profile dev --overlay none --compiler-target clang --run-id {APP_ID} --parent-run-id {UUID_ONE} "
             f"--restart-from-job {RESTART_JOB} --dry-run") in result.stdout
     assert "dry run: nothing changed" in result.stdout
-    assert exec_calls(box) == [] and box.lifecycle_calls() == []
+    assert [request["action"] for request in launch_requests(box)] == ["shape"] and box.lifecycle_calls() == []
     assert {name for name, _ in box.dagster.requests} == {"OpsRuns", "OpsRun", "OpsPlan"}
     assert {path: path.read_bytes() for path in (box.repo / "runs").rglob("*") if path.is_file()} == before
+    assert not (box.repo / "runs" / "metadata" / "review-restart").exists()  # the checked copy is gone
 
 
 @pytest.mark.parametrize("arguments,status,reason", [
@@ -1529,10 +1606,14 @@ def test_review_restart_repeats_a_finished_build_only_when_allowed(box: Sandbox)
 
 
 def test_review_restart_names_the_failed_step_and_can_continue(box: Sandbox) -> None:
-    restartable(box)
+    restartable(box, described=True)
     failed = box.run("review-restart", "--run-id", APP_ID, "--update")  # the fake git cannot fetch
+    assert failed.returncode == 3 and "git fetch failed" in failed.stderr, failed.stdout + failed.stderr
+    assert "Nothing was stopped or reloaded" in failed.stderr and "step 1/9" not in failed.stdout
+    failed = box.run("review-restart", "--run-id", APP_ID, "--update",  # it can fetch, but not merge
+                     extra={"FAKE_GIT_UPSTREAM": "2" * 40})
     assert failed.returncode == 1, failed.stdout + failed.stderr
-    assert "step 3/9 (update the checkout) failed: git fetch failed" in failed.stderr
+    assert "step 3/9 (update the checkout) failed: git merge failed" in failed.stderr
     assert "run the same review-restart command again" in failed.stderr
     assert "already ended; nothing to stop" in failed.stdout and box.lifecycle_calls() == []
     # A launch whose start was not confirmed is waited for, not stopped and launched a second time.
@@ -1546,7 +1627,68 @@ def test_review_restart_names_the_failed_step_and_can_continue(box: Sandbox) -> 
     resumed = box.run("review-restart", "--run-id", APP_ID, "--interval", "0.05")
     assert resumed.returncode == 0, resumed.stdout + resumed.stderr
     assert json.loads(receipt.read_text(encoding="utf-8"))["state"] == "STARTED"
-    assert box.dagster.calls("RecoverRun") == [] and launch_requests(box) == [] and box.lifecycle_calls() == []
+    assert box.dagster.calls("RecoverRun") == [] and box.lifecycle_calls() == []
+    assert {request["action"] for request in launch_requests(box)} == {"shape"}
+
+
+@pytest.mark.parametrize("status, boundary", [("CANCELED", "job_independent_review_club"),
+                                              ("FAILURE", "job_code_graph_index")], ids=["stopped-late", "failed-early"])
+def test_review_restart_runs_a_job_that_is_new_since_the_run_started(box: Sandbox, status: str, boundary: str) -> None:
+    restartable(box, status, boundary=boundary, added=(ADDED_JOB,))
+    result = box.run("review-restart", "--run-id", APP_ID, "--dry-run")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{ADDED_JOB}  {ops_restart.NEW_JOB}" in result.stdout
+    assert f"--restart-from-job {ADDED_JOB}" in result.stdout or boundary == "job_code_graph_index"
+    assert f"--restart-from-job {boundary}" in result.stdout and "--left-out-job" not in result.stdout
+    assert "the configuration fit the parent run" in result.stdout
+    assert box.dagster.calls("RecoverRun") == [] and box.lifecycle_calls() == []
+
+
+def test_review_restart_leaves_out_a_new_job_that_nothing_needs(box: Sandbox) -> None:
+    restartable(box, boundary="job_detailed_finding_report", added=(ADDED_JOB,), described=True)
+    preview = {key: value for key, value in _parent_preview().items() if key != "sha256"}
+    preview |= {"from_job": "job_detailed_finding_report", "left_out_jobs": [ADDED_JOB]}
+    answer_launch(box, {**preview, "sha256": hashlib.sha256(reexecute_run.canonical(preview)).hexdigest()})
+    started = run(UUID_TWO, "STARTED", app=APP_ID)
+    first = box.dagster.routes["OpsRun"][0]
+    box.dagster.script("OpsRun", *[first] * 2, run_data(started))
+    result = box.run("review-restart", "--run-id", APP_ID, "--interval", "0.05")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"left out (1): {ADDED_JOB} (add --rerun-job <job> to run one)" in result.stdout
+    requests = [request for request in launch_requests(box) if request["action"] == "preview"]
+    assert [request["left_out_jobs"] for request in requests] == [[ADDED_JOB]] * 2
+    receipt = json.loads(next((box.repo / "runs/metadata/review-restart" / APP_ID).glob("*.json")).read_text())
+    assert receipt["left_out"] == [ADDED_JOB] and receipt["new"] == [] and ADDED_JOB not in receipt["rerun"]
+
+
+def test_review_restart_runs_a_new_job_by_name(box: Sandbox) -> None:
+    restartable(box, boundary="job_detailed_finding_report", added=(ADDED_JOB,))
+    named = box.run("review-restart", "--run-id", APP_ID, "--rerun-job", ADDED_JOB, "--dry-run")
+    assert named.returncode == 0 and f"{ADDED_JOB}  {ops_restart.NEW_JOB}" in named.stdout, named.stderr
+
+
+@pytest.mark.parametrize("arguments", [(), ("--update",)], ids=["checkout", "update"])
+def test_review_restart_refuses_another_changed_step_before_the_stop(box: Sandbox, arguments: tuple[str, ...]) -> None:
+    restartable(box, "STARTED", end=None, added=(ADDED_JOB,), changed="target_catalog__finalize")
+    result = box.run("review-restart", "--run-id", APP_ID, *arguments, extra={"FAKE_GIT_UPSTREAM": "2" * 40})
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert "would not run again: target_catalog__finalize" in result.stderr
+    assert "Nothing was stopped or reloaded" in result.stderr
+    assert box.dagster.calls("RecoverRun") == [] and box.lifecycle_calls() == []
+    assert not (box.repo / "runs" / "metadata" / "review-restart").exists()
+
+
+def test_a_new_job_gets_its_settings_and_finished_jobs_stay_valid(box: Sandbox) -> None:
+    from appsec_review.runtime.configuration import (
+        base_configuration_sha256, configuration_matches, configuration_snapshot, persist_configuration_revision)
+
+    config = frozen_configuration(box, ADDED_JOB)
+    run_root = box.repo / "runs" / APP_ID
+    before = base_configuration_sha256(run_root)
+    assert ADDED_JOB not in configuration_snapshot(run_root).document["jobs"]
+    revision = persist_configuration_revision(config, run_root)
+    assert revision.document["jobs"][ADDED_JOB]["settings"]["enabled"] is True
+    assert configuration_matches(config, run_root, before) and base_configuration_sha256(run_root) == before
 
 
 # -- clean-temp -----------------------------------------------------------------------------------
@@ -2129,7 +2271,7 @@ def test_powershell_review_start_offers_the_same_restart_options() -> None:
     text = (SCRIPTS / "review-start.ps1").read_text(encoding="utf-8")
     usage = real("review-start", "--help").stdout
     for parameter, option in (("ParentRunId", "--parent-run-id"), ("RestartFromJob", "--restart-from-job"),
-                              ("RestartFromStep", "--restart-from-step")):
+                              ("RestartFromStep", "--restart-from-step"), ("LeftOutJob", "--left-out-job")):
         assert f"${parameter}" in text and option in usage
 
 

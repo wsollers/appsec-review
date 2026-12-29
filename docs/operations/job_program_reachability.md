@@ -351,8 +351,9 @@ starts after a query did can still take the memory away from it.
 - A changed query pack, changed code that builds the store, another database, other declared entry points, other accepted empty
   tables or other binary evidence need a new store. A changed query also runs again. None of them invalidates
   `job_codeql_analysis` or anything before it.
-- A run that was frozen before this job existed can be restarted. With `enabled = true`, this job, `job_inference_security_review`
-  and everything after it run; accepted jobs before that are kept. To keep the finished vetting too, set `enabled = false` in the
+- A run that was frozen before this job existed can be restarted with `review-restart`. With `enabled = true`, the plan shows this
+  job as `new in this version, runs for the first time` when a job that runs again reads it, or when you name it with
+  `--rerun-job`. The jobs that depend on it run again too, among them `job_inference_security_review`; accepted jobs before that are kept. To keep the finished vetting too, set `enabled = false` in the
   overlay of the host.
 - Runs with the same database share a store only if everything else it is made from is the same too. The first run builds it, and
   the others wait. The wait ends when the run is stopped, and says every ten minutes what it waits for.

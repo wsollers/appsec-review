@@ -1243,11 +1243,14 @@ def _review_start(args: argparse.Namespace) -> int:
     restart_steps = getattr(args, "restart_from_step", None) or []
     if isinstance(restart_steps, str):
         restart_steps = [restart_steps]
+    left_out_jobs = list(getattr(args, "left_out_job", None) or [])
     restart_from_job = restart_jobs[0] if restart_jobs else None
     if bool(parent_run_id) != bool(restart_from_job) or (parent_run_id and not args.run_id):
         raise OpsError("--parent-run-id and --restart-from-job require each other and --run-id", USAGE)
     if restart_steps and not restart_from_job:
         raise OpsError("--restart-from-step requires --parent-run-id and --restart-from-job", USAGE)
+    if left_out_jobs and not restart_from_job:
+        raise OpsError("--left-out-job requires --parent-run-id and --restart-from-job", USAGE)
     if parent_run_id and not DAGSTER_RUN_ID.fullmatch(parent_run_id):
         raise OpsError("--parent-run-id must be a Dagster UUID", USAGE)
     project = deployment_project()
@@ -1347,6 +1350,8 @@ def _review_start(args: argparse.Namespace) -> int:
         }
         if len(restart_jobs) > 1:
             request["additional_jobs"] = restart_jobs[1:]
+        if left_out_jobs:
+            request["left_out_jobs"] = left_out_jobs
         if restart_steps:
             request["from_steps"] = restart_steps
         preview = docker(*reexecute_run.container_command(code.id, request), timeout=600)
@@ -1358,6 +1363,7 @@ def _review_start(args: argparse.Namespace) -> int:
                 or reexecution.get("application_run_id") != args.run_id
                 or reexecution.get("from_job") != restart_from_job
                 or reexecution.get("additional_jobs", []) != restart_jobs[1:]
+                or reexecution.get("left_out_jobs", []) != left_out_jobs
                 or reexecution.get("from_steps", []) != restart_steps
                 or reexecution.get("sha256") != hashlib.sha256(reexecute_run.canonical(
                     {key: value for key, value in reexecution.items() if key != "sha256"})).hexdigest()
@@ -1373,6 +1379,8 @@ def _review_start(args: argparse.Namespace) -> int:
         }
         if len(restart_jobs) > 1:
             identity["parent_reexecution"]["additional_jobs"] = restart_jobs[1:]
+        if left_out_jobs:
+            identity["parent_reexecution"]["left_out_jobs"] = left_out_jobs
         if restart_steps:
             identity["parent_reexecution"]["from_steps"] = restart_steps
     safety_policy = None
@@ -1425,6 +1433,8 @@ def _review_start(args: argparse.Namespace) -> int:
             f"{reexecution['retained_step_count']} retained from the parent")
         if reexecution.get("changed_steps"):
             say("repeated steps with changed dependencies: " + ", ".join(reexecution["changed_steps"]))
+        if left_out_jobs:
+            say("new jobs left out: " + ", ".join(left_out_jobs))
         say(f"re-execution plan: {reexecution['sha256']}")
         if reexecution.get("source_repair") is not None:
             repair = reexecution["source_repair"]
@@ -2021,6 +2031,9 @@ def build_parser() -> argparse.ArgumentParser:
     review.add_argument("--parent-run-id", help="terminal Dagster parent whose successful outputs are retained")
     review.add_argument("--restart-from-job", action="append",
                         help="re-execute this entire job and descendants; repeat for independent failed jobs")
+    review.add_argument("--left-out-job", action="append",
+                        help="with --restart-from-job: a job this version added that the run never had and this restart "
+                             "doesn't run (review-restart passes it); repeatable")
     review.add_argument("--restart-from-step", action="append",
                         help="within --restart-from-job, start at these non-begin unit step keys and salvage prior steps/cells")
     review.add_argument("--stop-on-first-error", action="store_true",
