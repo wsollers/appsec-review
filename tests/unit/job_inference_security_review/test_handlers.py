@@ -587,31 +587,36 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
                        first_check=FirstCheckSettings(True, 4, model_profile="triage"),
                        reach_judgments=replace(base.reach_judgments, enabled=False))
     other_roles = _fast_infer(ScriptedInfer({"ids": ids}))
+    roles: Counter[str] = Counter()
 
     def infer(request, *, timeout_seconds):
+        roles[request.role] += 1
         if request.role != FIRST_CHECKER:
             return other_roles(request, timeout_seconds=timeout_seconds)
         return ModelResult({"schema": FIRST_CHECK_RESULT, "items": [
             {"lead_id": finding["lead_id"], "evidence": ["O1"], "reason": "Judged from the observation.", "answer": "looks_real",
              "severity": "high", "ceiling": None, "lines": []} for finding in request.task_input["findings"]]})
 
-    def admitted(*functions, attempt, stops_at=None):
-        store = tmp_path / f"{attempt}.sqlite"
-        with Builder(store, build="server", producer="test") as builder:
-            builder.add_functions(Function(*function, True, False) for function in functions)
-            builder.add_roots([Root("main", "main")])
-            builder.finish(complete=True)
-        monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.published_stores",
-                            lambda *_roots: PublishedStores((store,), ({"path": store.name},)))
+    def admitted(*functions, attempt, stops=None):
+        found = PublishedStores()
+        if functions:
+            store = tmp_path / f"{attempt}.sqlite"
+            with Builder(store, build="server", producer="test") as builder:
+                builder.add_functions(Function(*function, True, False) for function in functions)
+                builder.add_roots([Root("main", "main")])
+                builder.finish(complete=True)
+            found = PublishedStores((store,), ({"path": store.name},))
+        monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.published_stores", lambda *_roots: found)
         job = build_job(infer=infer, repository_root=ROOT)
         job_ctx = _make_job_ctx(run_root, config_path, _index_template.run_id, job, typed_settings=settings, attempt_id=attempt)
         outputs: dict[str, dict] = {}
-        for uid in EARLY_UNITS[:5]:
-            if uid == stops_at:
-                strict = replace(job_ctx, config=replace(job_ctx.config, vetting=VettingSettings()))
-                with pytest.raises(ReachabilityMissingError, match="no tree-sitter output"):
+        if stops:
+            strict = replace(job_ctx, config=replace(job_ctx.config, vetting=VettingSettings()))
+            for uid in ("scope.accept_manifest", "triage.lead_severity"):       # a restart can begin with the second one
+                with pytest.raises(ReachabilityMissingError, match=stops):
                     _run_unit(job, strict, uid, outputs)
-                return next(iter(json.loads(path.read_text()) for path in strict.attempt_root.rglob("lead-triage.json")))
+            return None
+        for uid in EARLY_UNITS[:5]:
             outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
         manifest = _read(job_ctx.run_root, outputs["packages.assemble_lead_packages"]["artifact"])
         packaged = {ids["sast_critical"] for package in manifest["packages"] if package["lane"] == "lead"
@@ -620,9 +625,10 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
         return next(row for row in manifest["admission"] if row["lead_id"] == ids["sast_critical"]), packaged, limits
 
     main, unused = ("main", "main", "server.cpp", 1, 9), ("unused", "unused", "native/src/parse.c", 2, 4)
-    scores = admitted(main, unused, attempt="attempt-stops", stops_at="triage.lead_severity")
-    score = next(row for row in scores["first_check"]["leads"] if row["lead_id"] == ids["sast_critical"])["score"]
-    assert score["status"] == "scored", score
+    # Nothing is paid for, not even the scores, without the parser's output or without a C++ database for the C file.
+    admitted(main, unused, attempt="attempt-stops", stops="no tree-sitter output")
+    admitted(attempt="attempt-no-database", stops=r"no C\+\+ database for the target's C and C\+\+ files")
+    assert not roles
 
     lead, packaged, limits = admitted(main, unused, attempt="attempt-not-parsed")
     assert lead["status"] == "admitted" and packaged

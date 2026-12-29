@@ -111,18 +111,19 @@ as `unknown` and says so in `reasons`.
 
 The step needs a program store for every C++ database of the run, and tree-sitter's output. Without them it can set nothing
 aside or hold it, and every C++ issue that is severe enough would be paid for. So the review stops with
-`ReachabilityMissingError` after the leads are scored and before anything is vetted, in each of these cases:
+`ReachabilityMissingError` before its first model call, also before the leads are scored, in each of these cases:
 
-- **No program store at all:** the run has C or C++ files but no C++ database, the database's store wasn't published, or
-  the store has a format that this version doesn't read.
+- **No C++ database:** the target has C or C++ files, but the run has no CodeQL result, or its result has no C++ database. That
+  happens when the native build failed, for example. Every C or C++ file counts, headers and third-party code too.
+- **No program store:** the database's store wasn't built or published, or it has a format that this version doesn't read.
 - **One of several C++ databases has no store:** the callers of a function could be in the missing one.
 - **No tree-sitter output:** nothing confirms that a line belongs to its function. If only some files have no usable output,
   the review goes on and holds their issues ([held issues](#held-issues)).
 
-The error names the database or the output that is missing and what to do:
-[make and publish the store](reachability-core.md#whole-program-export), or run the parser job again. The scores are kept
-(`lead-triage.json` of the attempt, and the stored answers), so a rerun doesn't pay for them again. A review of a target
-without C or C++ files needs no store.
+The error names the database or the output that is missing and which job to run again: `job_program_reachability` for a
+store, `job_tree_sitter_ast` for the parser's output. In a configuration without `job_program_reachability`, it says how to
+[make and publish the store](reachability-core.md#whole-program-export) by hand. If there is no C++ database, the summary of
+`job_codeql_analysis` says why. A review of a target without C or C++ files needs no database and no store.
 
 `[vetting] allow_missing_reachability = true` lets the review go on. It then vets every C++ issue that is severe enough,
 and says why in `reachability_limits` of its summary, as a named gap, in the metrics, and in the telemetry report above
@@ -130,7 +131,8 @@ the numbers.
 
 `plan-resume` and `plan-repair` print the same sentences before a run starts, under `vetting` with the severities that
 will apply, the program stores that will be used, and whether the review will stop. They do so whenever
-`job_inference_security_review` runs again.
+`job_inference_security_review` runs again. If the run builds the stores itself, `program_stores_note` says so. The plan
+doesn't read the list of source files. So if there is no C++ database, it says what happens if the target has C or C++ code.
 
 #### A configuration without the table
 

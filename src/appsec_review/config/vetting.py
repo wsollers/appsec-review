@@ -5,7 +5,7 @@ stages only take the ones whose severity reaches ``severities`` and, with ``reac
 can lead to. A tool's lead that has no valid score after all tries is held. Until ``not_reachable_is_proof`` is set,
 an issue to which the analysis found no route, or for which it lacks a named fact, is held: it isn't vetted, and
 nothing says that input can't get there. Where reachability can't be decided at all, because a C++ database has no
-program store or nothing is parsed, the review stops before it pays for vetting; ``allow_missing_reachability`` lets
+program store or nothing is parsed, the review stops before its first model call; ``allow_missing_reachability`` lets
 every issue that is severe enough go on instead. An issue in a C or C++ file that no analysed build has is held, too,
 unless ``allow_files_not_built`` is set. A configuration without the table, like that of a run frozen before
 it existed, isn't ``configured``: the review stops before it pays for anything.

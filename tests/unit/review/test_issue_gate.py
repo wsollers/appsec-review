@@ -160,7 +160,23 @@ def test_the_review_stops_before_vetting_when_reachability_cannot_be_decided(tmp
             stopped()
         assert all(reason in str(raised.value) for reason in missing) and is_fail_closed_exception(raised.value)
     assert judge.asked == [] and shared.limits == tuple(
-        f"the review stops before it pays for vetting: {reason}" for reason in missing)
+        f"the review stops before its first model call: {reason}" for reason in missing)
+
+
+@pytest.mark.parametrize(("store_job", "advice"), [
+    (True, "Run job_program_reachability again;"), (False, "Switch job_program_reachability on and run it;"),
+    (None, "Make and publish the program store of each C++ database (python -m appsec_review.reachability;"),
+], ids=["on", "off", "no-such-job"])
+def test_the_stop_says_what_to_do_in_this_configuration(tmp_path, store_job, advice) -> None:
+    def message(name: str, **missing) -> str:
+        with pytest.raises(ReachabilityMissingError, match="stopped before its first model call") as raised:
+            gate(tmp_path / name, Judge(), store_job=store_job, **missing).require_reachability()
+        return str(raised.value)
+
+    text = message("no-store", stores=PublishedStores(gaps=(OLD_FORMAT,)))
+    assert advice in text and ("python -m" in text) is (store_job is None) and "job_tree_sitter_ast" not in text
+    text = message("not-parsed", parsed=False)
+    assert "Run job_tree_sitter_ast again." in text and advice not in text
 
 
 @pytest.mark.parametrize(("stores", "parsed", "vetting"), [

@@ -25,6 +25,8 @@ MANIFEST = "manifest.json"
 SCHEMA = "appsec-review/program-stores/1"
 LANGUAGE = "cpp"
 NO_CODEQL_RESULT = "reachability: the run has no CodeQL result, so no C++ database"
+#: ``cpp_databases`` can't name this one: only the target's files say that a C++ database is missing.
+NO_CPP_DATABASE = "reachability: the run's CodeQL result has no C++ database for the target's C and C++ files"
 _IDENTITY = re.compile(r"[0-9a-f]{64}")
 
 

@@ -34,6 +34,7 @@ from appsec_review.config.inference_review import (
     JOB_ID, InferenceSecurityReviewSettings, semantic_settings_sha256,
 )
 from appsec_review.graph.contract import ADMISSIBILITY_RULE as GRAPH_FACT_ADMISSIBILITY_RULE, FACT_PREDICATES_RULE
+from appsec_review.graph.settings import run_configuration
 from appsec_review.guidance import load_persona_covers, load_registry
 from appsec_review.guidance.coverage import crosswalk_tags
 from appsec_review.guidance.compose import pin_bundle
@@ -85,7 +86,7 @@ from appsec_review.retrieval.core import (
 
 _REVIEW_RETRIEVAL_LIMITS = retrieval_limits(None)
 from appsec_review.retrieval.observations import SEVERITY_ORDER
-from appsec_review.reachability.published import NO_CODEQL_RESULT, PublishedStores, published_stores
+from appsec_review.reachability.published import published_stores
 from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review import hunt_plan, obligations, ship_block, tool_rules
 from appsec_review.review.adjudication import summarize_blue_adjudication
@@ -96,15 +97,13 @@ from appsec_review.review.budget import JobBudget
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.finding_links import AcceptedLinks
 from appsec_review.review.identity import sha256_hex
-from appsec_review.review.issue_gate import IssueGate, ReachStep, require_configured
-from appsec_review.review.line_owners import C_FAMILY
+from appsec_review.review.issue_gate import IssueGate, ReachStep, require_configured, store_job, stores_of_target
 from appsec_review.review.issue_stream import (
     LANES as ISSUE_LANES, RECORDS_FILE, gate_decisions, merge_records, read_records,
 )
 from appsec_review.review.lead_families import collect_leads
 from appsec_review.review.lead_first_check import (
-    ReachabilityMissingError, VettingStoppedError, first_check_gaps, first_check_states, load_first_check_guidance,
-    run_first_check,
+    VettingStoppedError, first_check_gaps, first_check_states, load_first_check_guidance, run_first_check,
 )
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, secret_paths
 from appsec_review.review.lead_gate import gate_leads
@@ -679,7 +678,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
 
     def _attempt_issue_gate(unit: UnitContext) -> IssueGate | None:
         """The gate every issue passes before vetting. One per attempt: the leads, both lanes and the club share it.
-        ``None`` when the run's ``[vetting]`` table filters nothing. Without the table the job stops."""
+        ``None`` when the run's ``[vetting]`` table filters nothing. Without the table, or when reachability can't be
+        decided, the job stops here: every step that pays for something asks for the gate first."""
         vetting = unit.job.config.vetting
         require_configured(vetting)
         if not vetting.filters:
@@ -688,7 +688,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         with issue_gates_lock:
             if attempt_key not in issue_gates:
                 issue_gates[attempt_key] = _open_issue_gate(unit, vetting)
-            return issue_gates[attempt_key]
+            gate = issue_gates[attempt_key]
+        gate.require_reachability()
+        return gate
 
     def _open_issue_gate(unit: UnitContext, vetting: Any) -> IssueGate:
         settings, scope = _settings(unit), _scope(unit)
@@ -696,9 +698,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             raise IntegrityError("rounds.max_rounds must be 1 while [vetting] filters issues: only the streaming review "
                                  "rates claims before it vets them")
         stores = published_stores(unit.job.run_root, unit.job.metadata_root)
-        if stores.gaps == (NO_CODEQL_RESULT,) and not any(
-                PurePosixPath(item.path).suffix.casefold() in C_FAMILY for item in scope.source_files):
-            stores = PublishedStores()          # nothing to build a C++ database from
+        stores = stores_of_target(stores, (item.path for item in scope.source_files))
 
         step = ReachStep(
             settings=settings, infer=infer or _default_infer(), repository_root=repo(unit),
@@ -708,8 +708,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             calls_settle=not stores.gaps, not_reachable_is_proof=vetting.not_reachable_is_proof,
             allow_files_not_built=vetting.allow_files_not_built)
         parsed = bool(scope.select(lambda shard: shard.get("producer", {}).get("job") == SYNTAX_JOB))
+        configured = run_configuration(unit.job.run_root, unit.job.resolved_config_sha256) if stores.gaps else None
         return IssueGate(unit.job.attempt_root, vetting=vetting, stores=stores, judge=step, parsed=parsed,
-                         record=unit.job.events.write, close=step.close)
+                         record=unit.job.events.write, close=step.close, store_job=store_job(configured))
 
     def _open_function_sources(
             unit: UnitContext, scope: AcceptedScope) -> Callable[[], tuple[AcceptedFunctionSources, Callable[[], None]]]:
@@ -746,6 +747,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         register = _settings(unit).bounded_club
         if register is not None and register.target_snapshot != scope.target_snapshot:
             raise IntegrityError("bounded club approval belongs to a different target snapshot")
+        # Asked for here and not only where it is used: the leads and the club's propositions are paid for side by side.
+        issue_gate = _attempt_issue_gate(unit)
         document = {"schema": "appsec-review/inference-review-accepted-scope/1", "run_id": scope.run_id,
                     "manifest_sha256": scope.manifest_sha256, "target_snapshot": scope.target_snapshot,
                     "manifest_path": scope.manifest_path.relative_to(unit.job.run_root.resolve()).as_posix(),
@@ -786,7 +789,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 repository_root=bg_repo,
                 infer=bg_infer,
                 schemas=bg_schemas,
-                issue_gate=_attempt_issue_gate(unit),
+                issue_gate=issue_gate,
                 open_sources=_open_function_sources(unit, scope),
             )
             with club_preverify_lock:
@@ -818,23 +821,16 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         admission would take them.
 
         An undecided lead stays unknown, a lead without an answer is recorded as such and held as not scored, each with a
-        named gap. Before the reviews are paid for, the job fails when no model can be reached
-        (``LeadCheckOutageError``), when too many answers can't be used (``UnusableAnswersError``) or when reachability
-        can't be decided (``ReachabilityMissingError``); the scores are written before that last one. A configuration
-        without a ``[vetting]`` table fails it before anything is asked (``VettingNotConfiguredError``).
-        ``lead_slots`` says how many reads and model calls either part may have in flight.
+        named gap. Before anything is asked, the job stops when the configuration has no ``[vetting]`` table
+        (``VettingNotConfiguredError``) or when reachability can't be decided (``ReachabilityMissingError``). Before the
+        reviews are paid for, it stops when no model can be reached (``LeadCheckOutageError``) or when too many answers
+        can't be used (``UnusableAnswersError``). ``lead_slots`` says how many reads and model calls either part may have
+        in flight.
         """
         settings, gate = _settings(unit), _attempt_issue_gate(unit)
         gaps = list(gate.limits) if gate is not None else []
 
-        def publish(document: dict[str, Any]) -> Mapping[str, Any]:
-            document.update(run_id=unit.job.run_id,
-                            manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"])
-            return _write(unit, "lead-triage.json", document, artifact=LEAD_TRIAGE)
-
         if not settings.triage.enabled and not settings.first_check.enabled:
-            if gate is not None:
-                gate.require_reachability()
             document = disabled_document(settings.triage)
             return {"artifact": _write(unit, "lead-triage.json", document, artifact=LEAD_TRIAGE), "enabled": False,
                     "counts": document["counts"], "gaps": gaps, "terminal_status": _status(gaps)}
@@ -874,13 +870,6 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             if settings.first_check.enabled:
                 checked = first_check(unit, collection, document, core, turn)
                 document["first_check"] = checked.document
-            if gate is not None:
-                try:
-                    gate.require_reachability()
-                except ReachabilityMissingError:
-                    publish(document)
-                    raise
-            if settings.first_check.enabled:
                 if gate is not None:
                     gate_leads(gate, collection.leads, checked.document, facts=_function_sources(core, collection).facts)
                 gaps.extend(first_check_gaps(checked.document))
@@ -889,7 +878,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     critical_types_set_aside=checked.document["critical_types_set_aside"])
         finally:
             core.close()
-        return {"artifact": publish(document), "enabled": settings.triage.enabled, "counts": document["counts"],
+        document.update(run_id=unit.job.run_id, manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"])
+        artifact = _write(unit, "lead-triage.json", document, artifact=LEAD_TRIAGE)
+        return {"artifact": artifact, "enabled": settings.triage.enabled, "counts": document["counts"],
                 **({"first_check": document["first_check"]["counts"]} if "first_check" in document else {}),
                 "gaps": gaps, "terminal_status": _status(gaps)}
 

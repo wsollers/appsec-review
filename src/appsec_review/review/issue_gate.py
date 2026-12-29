@@ -15,13 +15,15 @@ import json
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
-from appsec_review.reachability.published import NO_CODEQL_RESULT, PublishedStores, published_stores
+from appsec_review.reachability.published import (
+    NO_CODEQL_RESULT, NO_CPP_DATABASE, PublishedStores, cpp_databases, published_stores,
+)
 from appsec_review.reachability.sweep import VerifiedGraphs
 from appsec_review.storage import atomic_json
 from appsec_review.storage.shared import publication_scope_for_owner
@@ -44,6 +46,8 @@ Judge = Callable[[Sequence[Path], Sequence[Mapping[str, Any]], Path], Mapping[st
 Asked = Mapping[str, Any]
 Key = str
 
+#: The job that makes the program store of every C++ database of a run.
+STORE_JOB = "job_program_reachability"
 NO_STORE = "no_program_store"
 #: The run has a C++ database without a store, so callers may be missing and nothing can be ruled out.
 STORE_MISSING = "program_store_missing"
@@ -79,60 +83,97 @@ def require_configured(vetting: VettingSettings) -> None:
         raise VettingNotConfiguredError(f"the review stopped before its first model call: {NOT_CONFIGURED}")
 
 
-def missing_reachability(vetting: VettingSettings, stores: PublishedStores, *, parsed: bool) -> tuple[str, ...]:
-    """In plain words, what is missing to decide reachability: the program store of a C++ database, or the tree-sitter
-    output, without which no line's function can be confirmed (``parsed``). Empty for a run without a C++ database."""
+def store_job(configuration: Mapping[str, Any] | None) -> bool | None:
+    """Whether the job for the program stores is switched on in a resolved configuration. ``None``: it has no such job."""
+    from appsec_review.runtime.selection import resolved_job_is_enabled
+
+    job = ((configuration or {}).get("jobs") or {}).get(STORE_JOB)
+    return None if job is None else resolved_job_is_enabled(STORE_JOB, job)
+
+
+def stores_of_target(stores: PublishedStores, files: Iterable[str]) -> PublishedStores:
+    """The stores, with a gap when the target has C or C++ files and the run has no C++ database at all, for example
+    because its native build failed. A target without such files needs no database."""
+    if stores.paths or stores.gaps not in ((), (NO_CODEQL_RESULT,)):
+        return stores
+    if not any(PurePosixPath(path).suffix.casefold() in C_FAMILY for path in files):
+        return PublishedStores()
+    return stores if stores.gaps else PublishedStores(gaps=(NO_CPP_DATABASE,))
+
+
+def missing_reachability(vetting: VettingSettings, stores: PublishedStores, *, parsed: bool,
+                         built: bool = False) -> tuple[str, ...]:
+    """In plain words, what is missing to decide reachability: a C++ database, its program store, or the tree-sitter
+    output, without which no line's function can be confirmed (``parsed``). Empty for a target without C and C++ files.
+    ``built``: the run is going to make the stores itself."""
     if not vetting.reachable_only:
         return ()
     reasons = [gap.removeprefix("reachability: ") for gap in stores.gaps]
-    if (stores.paths or reasons) and not parsed:
+    if (stores.paths or reasons or built) and not parsed:
         reasons.append("the run has no tree-sitter output to check the lines with")
     return tuple(reasons)
 
 
-def reachability_limits(vetting: VettingSettings, stores: PublishedStores, *, parsed: bool) -> tuple[str, ...]:
+def reachability_limits(vetting: VettingSettings, stores: PublishedStores, *, parsed: bool,
+                        built: bool = False) -> tuple[str, ...]:
     """What the plan and the summary of a run say first about reachability. Empty: nothing stands in its way.
 
-    When something is missing, the review stops before it pays for vetting. With ``allow_missing_reachability``, it vets
+    When something is missing, the review stops before its first model call. With ``allow_missing_reachability``, it vets
     everything in C++ that is severe enough and costs accordingly.
     """
-    missing = missing_reachability(vetting, stores, parsed=parsed)
+    missing = missing_reachability(vetting, stores, parsed=parsed, built=built)
     if missing and not vetting.allow_missing_reachability:
-        return tuple(f"the review stops before it pays for vetting: {reason}" for reason in missing)
-    if vetting.reachable_only and not stores.paths:
+        return tuple(f"the review stops before its first model call: {reason}" for reason in missing)
+    if vetting.reachable_only and not stores.paths and not built:
         return tuple(f"reachability filters nothing, every issue that is severe enough goes on: {reason}"
                      for reason in missing or ("the run has no C++ database",))
     return tuple(f"reachability can't set any C++ finding aside: {reason}" for reason in missing)
 
 
-def planned_vetting(vetting: VettingSettings, run_root: Path, metadata_root: Path, *,
-                    again: Collection[str]) -> dict[str, Any]:
-    """What the plan of a run says about vetting: the setting that will apply, the program stores that will be used, and
-    ``reachability_limits``. A configuration without the table is named there first, because it stops the review, too.
+def planned_vetting(vetting: VettingSettings, run_root: Path, metadata_root: Path, *, again: Collection[str],
+                    store_job: bool | None = None) -> dict[str, Any]:
+    """What the plan of a run says about vetting: the setting that will apply, the program stores that will be used or
+    that the run makes itself (``program_stores_note``), and ``reachability_limits``. A configuration without the table is
+    named there first, because it stops the review, too.
 
     ``again``: the jobs that run again. Their present output is about to be replaced, so it doesn't count.
+    ``store_job``: what the function of that name says about the configuration.
     """
     from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY, TREE_SITTER_AST
     from appsec_review.runtime.artifacts import resolve_artifact_inputs
 
-    if CODEQL_PLAN_AND_SUMMARY.job in again:
-        stores = PublishedStores(gaps=(f"reachability: {CODEQL_PLAN_AND_SUMMARY.job} runs again, and a new C++ database "
-                                       "has no program store until one is published for it",))
+    codeql = CODEQL_PLAN_AND_SUMMARY.job
+    builds, built = bool(store_job) and (STORE_JOB in again or codeql in again), False
+    if codeql in again:
+        built, stores = builds, PublishedStores()
+        if not built:
+            stores = PublishedStores(gaps=(
+                f"reachability: {codeql} runs again, and a new C++ database has no program store until "
+                + (f"{STORE_JOB} is switched on" if store_job is False else "one is published for it"),))
+    elif builds:
+        databases, gaps = cpp_databases(run_root)
+        built, stores = bool(databases), PublishedStores(gaps=gaps)
     else:
         stores = published_stores(run_root, metadata_root)
+    if not (stores.paths or stores.gaps or built or vetting.allow_missing_reachability):
+        stores = PublishedStores(gaps=(NO_CPP_DATABASE,))
     parsed = TREE_SITTER_AST.job in again
     if not parsed:
         try:
             parsed = any(item.path.suffix == ".sqlite" for item in resolve_artifact_inputs(run_root, TREE_SITTER_AST))
         except FileNotFoundError:
             pass
-    limits = list(reachability_limits(vetting, stores, parsed=parsed))
-    # Without a CodeQL result, nothing says yet whether the target has any C++ code to need a store for.
-    if (CODEQL_PLAN_AND_SUMMARY.job in again or NO_CODEQL_RESULT in stores.gaps) and not vetting.allow_missing_reachability:
+    limits = list(reachability_limits(vetting, stores, parsed=parsed, built=built))
+    # The plan doesn't read the target's file list, so it can't say whether there is any C++ code to need a store for.
+    if not vetting.allow_missing_reachability and (
+            codeql in again or not {NO_CODEQL_RESULT, NO_CPP_DATABASE}.isdisjoint(stores.gaps)):
         limits = [f"if the target has C or C++ code, {text}" for text in limits]
     if not vetting.configured:
         limits.insert(0, f"the review stops before its first model call: {NOT_CONFIGURED}")
-    return {**vetting.view(), "program_stores": [dict(row) for row in stores.rows], "reachability_limits": limits}
+    note = (f"The program store of each C++ database will be built by this run ({STORE_JOB})."
+            if built and vetting.reachable_only else "")
+    return {**vetting.view(), "program_stores": [dict(row) for row in stores.rows], "program_stores_note": note,
+            "reachability_limits": limits}
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,8 +216,9 @@ class IssueGate:
 
     def __init__(self, attempt_root: Path, *, vetting: VettingSettings, stores: PublishedStores,
                  judge: Judge | None, parsed: bool = True, record: Callable[..., Any] | None = None,
-                 close: Callable[[], None] | None = None, pause: Callable[[float], Any] = time.sleep) -> None:
-        self.vetting, self.stores, self._parsed = vetting, stores, parsed
+                 close: Callable[[], None] | None = None, pause: Callable[[float], Any] = time.sleep,
+                 store_job: bool | None = None) -> None:
+        self.vetting, self.stores, self._parsed, self._store_job = vetting, stores, parsed, store_job
         self.limits = reachability_limits(vetting, stores, parsed=parsed)
         self._missing = () if vetting.allow_missing_reachability else missing_reachability(vetting, stores, parsed=parsed)
         self._root = Path(attempt_root)
@@ -206,13 +248,18 @@ class IssueGate:
     def require_reachability(self) -> None:
         """Call it before anything is paid for. Without a program store, every severe C++ issue would be vetted."""
         if self._missing:
+            advice = []
+            if self.stores.gaps:
+                advice.append({True: f"Run {STORE_JOB} again", False: f"Switch {STORE_JOB} on and run it"}.get(
+                    self._store_job, "Make and publish the program store of each C++ database (python -m "
+                                     "appsec_review.reachability; docs/architecture/reachability-core.md)")
+                    + "; if there's no C++ database, the summary of job_codeql_analysis says why.")
+            if not self._parsed:
+                advice.append("Run job_tree_sitter_ast again.")
             raise ReachabilityMissingError(
-                f"the review stopped before it paid for vetting, because reachability can't be decided: "
-                f"{'; '.join(self._missing)}. Every C++ database of the run needs a published program store (python -m "
-                "appsec_review.reachability export, load, publish; docs/architecture/reachability-core.md), and the lines "
-                "need the output of job_tree_sitter_ast. Add what is missing and restart this job: the scores so far are "
-                "stored. With [vetting] allow_missing_reachability = true, every issue that is severe enough is vetted "
-                "without it.")
+                f"the review stopped before its first model call, because reachability can't be decided: "
+                f"{'; '.join(self._missing)}. {' '.join(advice)} Then restart this job. With [vetting] "
+                "allow_missing_reachability = true, every issue that is severe enough is vetted without it.")
 
     def settle(self, lane: str, package_id: str, issues: Sequence[ScoredIssue], *, scope: str = "",
                ) -> dict[str, IssueRecord]:

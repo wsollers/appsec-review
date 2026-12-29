@@ -23,8 +23,8 @@ kept, without reasons. Report the job counts and reasons separately from any top
 runs still require the operator's explicit decision.
 
 When `job_inference_security_review` runs again, read `vetting` in the plan first. It shows which severities are vetted and
-whether reachability can be decided. If `reachability_limits` isn't empty, the review stops before it pays for vetting
-until what it names is there. With `[vetting] allow_missing_reachability = true` it goes on, vets more and costs more:
+whether reachability can be decided. `program_stores_note` says whether the run builds the program stores itself. If
+`reachability_limits` isn't empty, the review stops before its first model call until what it names is there. With `[vetting] allow_missing_reachability = true` it goes on, vets more and costs more:
 see [filtered issue stream](../architecture/filtered-issue-stream.md#when-reachability-cant-be-decided).
 
 A run that was frozen before the `[vetting]` table existed can't pay for a review with its old configuration, because it would

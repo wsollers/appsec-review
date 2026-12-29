@@ -11,9 +11,11 @@ import pytest
 from appsec_review.config.vetting import VettingSettings, parse_vetting
 from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY, TREE_SITTER_AST
 from appsec_review.reachability import Builder, Function, Root, StoreError
-from appsec_review.reachability.published import FOLDER, MANIFEST, publish_stores, published_stores
+from appsec_review.reachability.published import (
+    FOLDER, MANIFEST, NO_CODEQL_RESULT, NO_CPP_DATABASE, PublishedStores, publish_stores, published_stores,
+)
 from appsec_review.reachability.store import FORMAT
-from appsec_review.review.issue_gate import planned_vetting
+from appsec_review.review.issue_gate import STORE_JOB, planned_vetting, store_job, stores_of_target
 from appsec_review.runtime.artifacts import Artifact, INSTANCE_STATUS_SCHEMA
 
 SERVER, CLIENT = "a" * 64, "b" * 64
@@ -139,7 +141,30 @@ def test_a_run_without_a_codeql_result_says_so(tmp_path: Path) -> None:
     assert found.gaps == ("reachability: the run has no CodeQL result, so no C++ database",)
 
 
-STOPS = "the review stops before it pays for vetting: "
+@pytest.mark.parametrize("has_result", [True, False])
+def test_a_target_with_cpp_files_needs_a_cpp_database(tmp_path: Path, has_result: bool) -> None:
+    """For example because the native build failed: CodeQL's summary then lists only the other languages."""
+    run = tmp_path / "run"
+    run.mkdir()
+    if has_result:
+        _run(run, ("unit-2", "python", CLIENT, "SUCCEEDED"))
+    found = published_stores(run, tmp_path / "metadata")
+    assert found.gaps == (() if has_result else (NO_CODEQL_RESULT,))
+    for path in ("src/parse.c", "include/PARSE.HPP"):
+        assert stores_of_target(found, ["tools/run.py", path]).gaps == (NO_CPP_DATABASE if has_result else NO_CODEQL_RESULT,)
+    assert stores_of_target(found, ["tools/run.py", "docs/parse.md", "Makefile"]) == PublishedStores()
+
+
+def test_what_a_cpp_database_lacks_is_named_whatever_files_there_are(tmp_path: Path) -> None:
+    run = _run(tmp_path / "run", _cpp("unit-1", SERVER))
+    found = published_stores(run, tmp_path / "metadata")
+    assert found.gaps and stores_of_target(found, ["run.py"]) is found
+    publish_stores([_store(tmp_path / "s")], database_identity=SERVER, metadata_root=tmp_path / "metadata")
+    found = published_stores(run, tmp_path / "metadata")
+    assert found.paths and stores_of_target(found, ["src/parse.c"]) is found
+
+
+STOPS = "the review stops before its first model call: "
 NOTHING = "reachability filters nothing, every issue that is severe enough goes on: "
 NO_CPP = "reachability can't set any C++ finding aside: "
 
@@ -180,3 +205,49 @@ def test_the_plan_of_a_run_says_when_reachability_cannot_be_decided(tmp_path, mo
 
     no_table = planned_vetting(parse_vetting(None), run, metadata, again=again)["reachability_limits"]
     assert "has no [vetting] table" in no_table[0] and no_table[1:] == stops
+
+
+def test_the_plan_says_what_a_run_without_a_cpp_database_does(tmp_path: Path) -> None:
+    run = _run(tmp_path / "run", ("unit-2", "python", CLIENT, "SUCCEEDED"))
+    (_completed(run, TREE_SITTER_AST) / "part-0.sqlite").touch()
+    [limit] = planned_vetting(VettingSettings(), run, tmp_path / "metadata", again=())["reachability_limits"]
+    assert limit == f"if the target has C or C++ code, {STOPS}{NO_CPP_DATABASE.removeprefix('reachability: ')}"
+    [limit] = planned_vetting(VettingSettings(allow_missing_reachability=True), run, tmp_path / "metadata",
+                              again=())["reachability_limits"]
+    assert limit == f"{NOTHING}the run has no C++ database"
+
+
+@pytest.mark.parametrize(("settings", "enabled"), [({}, True), ({"enabled": True}, True), ({"enabled": False}, False)])
+def test_whether_the_run_builds_its_program_stores_is_read_from_its_configuration(settings, enabled) -> None:
+    assert store_job({"jobs": {STORE_JOB: {"settings": settings}}}) is enabled
+    assert store_job({"jobs": {"job_codeql_analysis": {}}}) is None and store_job(None) is None
+
+
+NEW_RUN = (CODEQL_PLAN_AND_SUMMARY.job, TREE_SITTER_AST.job, STORE_JOB)
+
+
+@pytest.mark.parametrize(("switched_on", "again", "note", "reason"), [
+    (True, NEW_RUN, True, None),
+    (True, (STORE_JOB,), True, None),
+    (True, (), False, f"no program store for the C++ database {SERVER[:12]} of unit-1"),
+    (False, NEW_RUN[:2], False, f"has no program store until {STORE_JOB} is switched on"),
+    (None, NEW_RUN[:2], False, "has no program store until one is published for it"),
+], ids=["new-run", "only-the-stores", "nothing-again", "switched-off", "no-such-job"])
+def test_the_plan_says_when_the_run_builds_the_program_stores_itself(tmp_path: Path, switched_on, again, note, reason) -> None:
+    run = _run(tmp_path / "run", _cpp("unit-1", SERVER))
+    (_completed(run, TREE_SITTER_AST) / "part-0.sqlite").touch()
+
+    planned = planned_vetting(VettingSettings(), run, tmp_path / "metadata", again=again, store_job=switched_on)
+    assert planned["program_stores_note"] == (
+        f"The program store of each C++ database will be built by this run ({STORE_JOB})." if note else "")
+    assert planned["program_stores"] == [] and len(planned["reachability_limits"]) == (reason is not None)
+    assert reason is None or planned["reachability_limits"][0].endswith(reason)
+
+
+def test_a_store_that_the_run_builds_does_not_make_up_for_a_database_that_failed(tmp_path: Path) -> None:
+    run = _run(tmp_path / "run", _cpp("unit-1", SERVER), _cpp("unit-2", None, "FAILED"))
+    planned = planned_vetting(VettingSettings(), run, tmp_path / "metadata", again=(STORE_JOB,), store_job=True)
+    assert planned["reachability_limits"] == [
+        f"{STOPS}the C++ database of unit-2 did not finish", f"{STOPS}the run has no tree-sitter output to check the lines with"]
+    severity_only = VettingSettings(reachable_only=False)
+    assert planned_vetting(severity_only, run, tmp_path / "metadata", again=NEW_RUN, store_job=True)["program_stores_note"] == ""

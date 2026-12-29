@@ -265,7 +265,7 @@ Ids are the rank of the key, or of the path, so the same facts give the same fil
 
 The code reads only stores of its own `format`. It refuses any other one and says so, because the same rows can mean
 something else to another version. The export stays usable: load it again. A review whose published store has another format
-[stops before it pays for vetting](filtered-issue-stream.md#when-reachability-cant-be-decided) and says so.
+[stops before its first model call](filtered-issue-stream.md#when-reachability-cant-be-decided) and says so.
 
 `calls` has one row per source. `targets` is a list of little-endian 32-bit ids, `kinds` one byte per target (the position
 in the table of edge kinds, from 0), `sites` a file id, a line and a `via` id per target. Targets are sorted by kind, then

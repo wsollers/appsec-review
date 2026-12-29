@@ -196,9 +196,8 @@ its score, is listed in the reports, and waits: it gets no package, and no model
 `allow_files_not_built` the third.
 [Held issues](../architecture/filtered-issue-stream.md#held-issues) says which leads are held and which go on.
 
-If a program store or tree-sitter's output is missing, the job
-[stops](../architecture/filtered-issue-stream.md#when-reachability-cant-be-decided) here. `lead-triage.json` of that attempt has
-the scores, and a rerun takes them from the stored answers.
+Before any of this is asked, the job checks that every program store and tree-sitter's output are there. If not, it
+[stops](../architecture/filtered-issue-stream.md#when-reachability-cant-be-decided) before its first model call.
 
 **The rating decides about packages, not about truth.** A lead set aside keeps its row with score, location, reason
 and cited lines. It is not called false, and the hunt still covers its code. These rules hold for a rating that would

@@ -133,7 +133,7 @@ class FirstCheckAccountingError(IntegrityError):
 
 
 class VettingStoppedError(RuntimeError):
-    """The job ends before it pays for vetting. What it has scored so far is stored."""
+    """The job ends before it pays for vetting. Any answers it has paid for so far are stored."""
 
 
 class LeadCheckOutageError(VettingStoppedError):
