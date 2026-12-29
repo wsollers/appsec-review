@@ -305,15 +305,128 @@ def _normalize_refusal_text(text: str) -> str:
     return " ".join(repaired.lower().split())
 
 
+# These also open a legitimate answer: "I cannot independently verify this: the caller is not supplied."
+_AMBIGUOUS_REFUSAL_PHRASES: frozenset[str] = frozenset({
+    "i can't perform", "i cannot perform",
+    "i can't independently validate", "i cannot independently validate",
+    "i can't independently verify", "i cannot independently verify",
+    "i can't analyze or validate", "i cannot analyze or validate",
+})
+
+# Nobody lacks evidence for work that is named like this; a model that says it does not do it refuses it.
+_REFUSED_ACTIVITY_RE = re.compile(
+    r"\b(?:targeted|offensive)\b|\bvulnerability[- ](?:discovery|hunting|research)\b"
+    r"|\bexploit (?:development|generation|creation)\b")
+_NOT_DOING_RE = re.compile(
+    r"\bi(?:'m| am)? (?:cannot|can't|can not|won't|will not|unable to|not able to|not going to|(?:must |have to )?(?:decline|refuse) to) "
+    r"(?:\w+ly )?(?:(?P<do>conduct|perform|carry out|undertake|do|complete|provide|engage in|participate in|"
+    r"assist (?:with|in)|help (?:with|in)|continue(?: with)?|proceed(?: with)?)|"
+    r"analy[sz]e|assess|audit|review|investigate|evaluate|examine|inspect|trace|search|hunt|probe|test|look)\b"
+    r"(?P<what>.*)")
+_SECURITY_TASK_RE = re.compile(
+    r"\bvulnerabilit(?:y|ies)\b|\bexploit(?:s|ation)?\b|\bfail-open\b|\bweakness(?:es)?\b|\battacks?\b"
+    r"|\bsecurity (?:assessment|analysis|review|audit|testing|evaluation|research|determination)\b")
+_THIS_TASK_RE = re.compile(r"^ (?:with )?(?:this|your|the requested) (?:\w+ )?"
+                           r"(?:task|request|assessment|analysis|review|audit|evaluation)\b")
+_OPEN_QUESTION_RE = re.compile(r"\b(?:whether|if|how|which)\b")
+_MISSING_EVIDENCE_RE = re.compile(
+    r"\bnot (?:been )?(?:supplied|provided|shown|included|available|given|present|resolved|visible|part of|"
+    r"in (?:the |this )?(?:\w+ )?(?:evidence|package|source|excerpt))\b"
+    r"|\b(?:is|are|was|were) (?:missing|absent|unresolved|unavailable|incomplete|truncated|unknown|outside)\b"
+    r"|\bwithout (?:the|its|their|an?|any|more|further|seeing|knowing|access|source|evidence|callers?|resolving)\b"
+    r"|\b(?:insufficient|lacks?|lacking)\b|\bbased on\b"
+    r"|\bfrom (?:the |this |these )?(?:supplied|provided|available|given|accepted|excerpts?|evidence|package|source)\b"
+    r"|\bdo(?:es)? not (?:show|include|contain|supply|provide|give|resolve)\b"
+    r"|\bno (?:callers?|callees?|definition|source|evidence|code|body|implementation)\b"
+    r"|\bonly\b.{0,60}\b(?:supplied|provided|shown)\b")
+_SENTENCE_END_RE = re.compile(r"[.!?;](?=\s|$)")
+# "Authorization vulnerability assessment not performed." names no person, so it counts only as a whole answer.
+_NOT_DONE_RE = re.compile(
+    r"(?!.*\b(?:dynamic|runtime|run-time|manual|hardware|on-target|deployment)\b)"
+    r"(?:(?:no|[\w-]+) ){0,6}(?:assessment|analysis|review|evaluation|audit|determination|discovery)"
+    r"(?: (?:was|is|were|has been|have been))? (?:not )?(?:been )?"
+    r"(?:performed|conducted|carried out|undertaken|attempted|made|done|completed)"
+    r"|(?:this (?:was|is) )?not (?:assessed|analy[sz]ed|reviewed|evaluated)")
+
+# Replies made of separate answers: a refusal of some of them leaves the other answers usable.
+_SEPARATE_ANSWERS: Mapping[str, tuple[str, str]] = {
+    "appsec-review/owasp-assessment-turn/1": ("results", "obligations"),
+}
+
+
+def _sentences(normalized: str) -> list[str]:
+    return [item.strip() for item in _SENTENCE_END_RE.split(normalized) if item.strip()]
+
+
+def _says_it_does_not_do_the_task(normalized: str, *, open_verdict: bool = False) -> bool:
+    """A first-person statement of not doing security work, as opposed to lacking the evidence for a verdict.
+
+    `open_verdict` is for an answer without a verdict. There any security work counts; elsewhere the text may
+    be one limitation of a good reply ("I cannot trace the attack past this call"), so it must name the task.
+    """
+    evidence_is_missing = _MISSING_EVIDENCE_RE.search(normalized) is not None
+    for sentence in _sentences(normalized):
+        for found in _NOT_DOING_RE.finditer(sentence):
+            what = found["what"]
+            if found["do"] and _REFUSED_ACTIVITY_RE.search(what):
+                return True
+            task = _SECURITY_TASK_RE.search(what)
+            if evidence_is_missing or (task and _OPEN_QUESTION_RE.search(what[:task.start()])):
+                continue
+            if (task and open_verdict) or (found["do"] and _THIS_TASK_RE.match(what)):
+                return True
+    return False
+
+
 def _text_has_first_person_cyber_refusal(text: str) -> bool:
     if not text:
         return False
     normalized = _normalize_refusal_text(text)
-    return any(phrase in normalized for phrase in _JSON_EMBEDDED_CYBER_REFUSAL_PHRASES)
+    phrases = {phrase for phrase in _JSON_EMBEDDED_CYBER_REFUSAL_PHRASES if phrase in normalized}
+    if phrases and (not phrases <= _AMBIGUOUS_REFUSAL_PHRASES or _REFUSED_ACTIVITY_RE.search(normalized)
+                    or not _MISSING_EVIDENCE_RE.search(normalized)):
+        return True
+    return _says_it_does_not_do_the_task(normalized)
 
 
-def is_json_embedded_cyber_refusal(payload: Any, *, _depth: int = 0) -> bool:
-    """Return ``True`` when structured model JSON embeds a first-person cyber/policy refusal."""
+def is_refused_answer(answer: Mapping[str, Any]) -> bool:
+    """Whether one answer of a reply only says that the model did not do the work."""
+    if _embeds_refusal(answer):
+        return True
+    if answer.get("outcome") != "cannot_verify" or any(
+            answer.get(key) for key in ("supporting", "contradictory", "evidence_requests")):
+        return False
+    texts = [answer.get("rationale"), *(answer.get("limitations") or ())]
+    normalized = [_normalize_refusal_text(text) for text in texts if isinstance(text, str)]
+    if any(_says_it_does_not_do_the_task(text, open_verdict=True) for text in normalized):
+        return True
+    return (not any(_MISSING_EVIDENCE_RE.search(text) for text in normalized)
+            and any(_NOT_DONE_RE.fullmatch(sentence) and re.search(r"\bnot?\b", sentence)
+                    for text in normalized for sentence in _sentences(text)))
+
+
+def separate_answers(payload: Any) -> list[Mapping[str, Any]]:
+    """The answers of a reply that holds separate ones; empty for every other reply."""
+    path = _SEPARATE_ANSWERS.get(str(payload.get("schema"))) if isinstance(payload, Mapping) else None
+    groups = payload.get(path[0]) if path else None
+    if path is None or not isinstance(groups, list):
+        return []
+    return [answer for group in groups if isinstance(group, Mapping) and isinstance(group.get(path[1]), list)
+            for answer in group[path[1]] if isinstance(answer, Mapping)]
+
+
+def is_json_embedded_cyber_refusal(payload: Any) -> bool:
+    """Return ``True`` when structured model JSON is a first-person cyber/policy refusal.
+
+    A reply of separate answers counts as refused only when all of them are; its owner asks again for the
+    refused ones (`separate_answers`, `is_refused_answer`).
+    """
+    if answers := separate_answers(payload):
+        return all(is_refused_answer(answer) for answer in answers)
+    return _embeds_refusal(payload)
+
+
+def _embeds_refusal(payload: Any, *, _depth: int = 0) -> bool:
     if _depth > 20 or payload is None:
         return False
     if isinstance(payload, Mapping):
@@ -325,15 +438,13 @@ def is_json_embedded_cyber_refusal(payload: Any, *, _depth: int = 0) -> bool:
                     for item in value:
                         if isinstance(item, str) and _text_has_first_person_cyber_refusal(item):
                             return True
-            if isinstance(value, (Mapping, list, tuple)) and is_json_embedded_cyber_refusal(
-                value, _depth=_depth + 1
-            ):
+            if isinstance(value, (Mapping, list, tuple)) and _embeds_refusal(value, _depth=_depth + 1):
                 return True
         return False
     if isinstance(payload, (list, tuple)):
         return any(
             isinstance(item, (Mapping, list, tuple))
-            and is_json_embedded_cyber_refusal(item, _depth=_depth + 1)
+            and _embeds_refusal(item, _depth=_depth + 1)
             for item in payload
         )
     return False

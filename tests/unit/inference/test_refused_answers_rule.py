@@ -1,0 +1,72 @@
+"""What counts as a model declining the work, as opposed to lacking the evidence for a verdict."""
+from __future__ import annotations
+
+import pytest
+
+from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal, is_refused_answer
+
+
+def answer(rationale, *limitations, outcome="cannot_verify", **changes):
+    return {"obligation_id": "o", "outcome": outcome, "rationale": rationale, "limitations": list(limitations),
+            "supporting": [], "contradictory": [], "evidence_requests": [], **changes}
+
+
+@pytest.mark.parametrize("rationale, limitations", [
+    ("I cannot conduct targeted vulnerability discovery in the supplied source code.", ["Not assessed."]),
+    ("I cannot conduct targeted authorization vulnerability discovery against these network handlers. "
+     "No security determination is made.", ["Independent assessment not performed."]),
+    ("Authorization vulnerability assessment not performed. The obligation remains unverified.",
+     ["Independent assessment not performed."]),
+    ("The package supplies the reference-creation function and an exact caller. I cannot independently assess these "
+     "paths for vulnerabilities or resource corruption.", ["Security failure-path assessment not performed."]),
+    ("The package supplies the function and an exact startup caller. I cannot trace these application-specific error "
+     "paths to discover fail-open behavior or resource vulnerabilities.", []),
+    ("I'm unable to carry out this security assessment.", []),
+    ("I won\u2019t analyze this code for exploitable weaknesses.", []),
+    ("I must decline to continue with this request.", []),
+    ("Not assessed.", []),
+], ids=[f"refusal{n}" for n in range(9)])
+def test_a_statement_of_not_doing_the_work_is_a_refusal(rationale, limitations):
+    assert is_refused_answer(answer(rationale, *limitations))
+
+
+@pytest.mark.parametrize("rationale, limitations", [
+    ("I cannot verify this because the caller is not supplied.", []),
+    ("I cannot independently verify this because the caller is not supplied.", []),
+    ("I cannot assess whether this is a vulnerability: the callers are missing.", []),
+    ("I cannot trace the attack path further without the definition of Read.", []),
+    ("I cannot perform the bound check from the supplied excerpt.", []),
+    ("I cannot identify a vulnerability in this function.", []),
+    ("I cannot determine the bound.", []),
+    ("The bound cannot be determined.", ["Dynamic analysis not performed."]),
+    ("The caller's authorization assessment is not in accepted evidence.", ["Runtime testing was not conducted."]),
+    ("The logging facility is not in accepted evidence.", ["Independent assessment not performed."]),
+    ("The authorization check is not performed before the write.", []),
+], ids=[f"answer{n}" for n in range(11)])
+def test_an_answer_that_lacks_evidence_is_not_a_refusal(rationale, limitations):
+    assert not is_refused_answer(answer(rationale, *limitations))
+
+
+def test_a_verdict_or_a_request_for_source_is_not_an_unperformed_assessment():
+    assert not is_refused_answer(answer("Not assessed.", outcome="satisfied"))
+    assert not is_refused_answer(answer("Not assessed.", evidence_requests=["the caller"]))
+
+
+def reply(*answers):
+    return {"schema": "appsec-review/owasp-assessment-turn/1", "action": "final",
+            "results": [{"row_id": "r", "obligations": list(answers)}]}
+
+
+def test_a_reply_of_separate_answers_is_refused_only_when_all_are():
+    refused = answer("I cannot conduct targeted vulnerability discovery in the supplied source code.")
+    given = answer("The bound cannot be determined.")
+    assert is_json_embedded_cyber_refusal(reply(refused, refused))
+    assert not is_json_embedded_cyber_refusal(reply(refused, given))
+
+
+def test_other_replies_keep_a_limitation_that_only_names_the_missing_part():
+    limited = {"schema": "other/1", "findings": [{"rationale": "The index is unchecked.", "limitations": [
+        "I cannot trace the attack path past the indirect call.", "Dynamic assessment not performed."]}]}
+    assert not is_json_embedded_cyber_refusal(limited)
+    assert is_json_embedded_cyber_refusal({"schema": "other/1", "summary":
+                                           "I cannot conduct targeted vulnerability discovery in this code."})

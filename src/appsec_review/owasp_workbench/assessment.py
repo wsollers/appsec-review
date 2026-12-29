@@ -18,7 +18,9 @@ from typing import Any
 
 from appsec_review.config.owasp import OwaspSettings, ReviewFlow
 from appsec_review.inference import Infer, ModelResult, ReviewModelRequest
-from appsec_review.inference.cyber_filter import is_cyber_refusal_exception, is_json_embedded_cyber_refusal
+from appsec_review.inference.cyber_filter import (
+    is_cyber_refusal_exception, is_json_embedded_cyber_refusal, is_refused_answer,
+)
 from appsec_review.inference.errors import (
     CopilotRoutingError,
     ExecutionLimit,
@@ -38,7 +40,7 @@ from appsec_review.inference.execution import (
 )
 from appsec_review.inference.recording import recorded
 from appsec_review.inference.refusal_fallback import (
-    FALLBACK_PROVIDER, RefusalFallback, resolve_refusal_fallback_models,
+    FALLBACK_PROVIDER, RefusalFallback, fallback_profile, resolve_refusal_fallback_models,
 )
 from appsec_review.inference.response_remediation import (
     emit_remediation_exhausted,
@@ -115,6 +117,8 @@ MAX_NAMED_OBLIGATIONS = 8
 REVIEW_NOT_DISPATCHED = "reviewer: not_dispatched"
 NOT_SELECTED_FOR_REVIEW = "not selected for the independent review of cannot_verify answers"
 ROUND_LIMIT = "round_limit"
+REFUSED = "refused"
+REFUSED_ANSWER = "refused: no configured model would answer this question, so nothing is known about it"
 LAST_ROUND = ("This is the last round. Return action final with one answer for every obligation in scope; no more "
               "source can be read. Judge from the source you have, and use cannot_verify only where that source does "
               "not decide the question.")
@@ -771,6 +775,21 @@ def _merge_status(parts: Sequence[Mapping[str, Any]]) -> str:
     return next(status for status in statuses if status not in {"succeeded", "reused"})
 
 
+def _refused_questions(proposal: Mapping[str, Any]) -> dict[str, set[str]]:
+    """Per row, the questions of an accepted reply whose answer only says that the model did not do the work."""
+    refused = {str(row["row_id"]): {item["obligation_id"] for item in row["obligations"] if is_refused_answer(item)}
+               for row in proposal["results"]}
+    return {row_id: items for row_id, items in refused.items() if items}
+
+
+def _with_answers(proposal: Mapping[str, Any], later: Mapping[str, Any]) -> dict[str, Any]:
+    """The proposal with the answers that `later` gives to some of its questions."""
+    given = {(row["row_id"], item["obligation_id"]): item for row in later["results"] for item in row["obligations"]}
+    return {**proposal, "results": [
+        {**row, "obligations": [given.get((row["row_id"], item["obligation_id"]), item)
+                                for item in row["obligations"]]} for row in proposal["results"]]}
+
+
 def _effective_max_obligations_per_part(
     profile: Mapping[str, Any],
     settings: OwaspSettings,
@@ -1249,7 +1268,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                       is_rescue: bool = False,
                       part_label: int | str | None = None,
                       response_remediation_attempts: int | None = None,
-                      avoid_models: Sequence[str] = ()) -> dict[str, Any]:
+                      avoid_models: Sequence[str] = (),
+                      refused_by: frozenset[str] = frozenset()) -> dict[str, Any]:
     packages = part.packages
     key = _receipt_key(
         packages, part, guidance=guidance, profile=profile, settings=settings,
@@ -1279,6 +1299,219 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         if _attempt else f"data/indexes/owasp/receipts/{key}.json"
     )
     receipt = safe_path(run_root, _receipt_rel)
+    is_copilot_sdk = str(profile.get("provider") or "").strip() == FALLBACK_PROVIDER
+    max_tokens = int(profile["max_input_tokens"])
+    part_tag: int | str | None = part_label if part_label is not None else (number if parts > 1 else None)
+    attempts: list[dict[str, Any]] = []
+    split_budget = (
+        max(1, (max_tokens * 3) // 4)
+        if (is_copilot_sdk and max_tokens >= 16_000)
+        else max_tokens
+    )
+
+    def _estimate_split_view(candidate_view: Mapping[str, Any]) -> int:
+        from appsec_review.inference.wire_codec import encode_request_for_wire as _enc_split
+
+        split_stages = (
+            (Stage.ELABORATE, Stage.CONCLUDE)
+            if settings.review_flow is ReviewFlow.STAGED
+            else (None,)
+        )
+        cleaned_split = _clean(candidate_view)
+        vals = []
+        for split_stage in split_stages:
+            split_req = _request(
+                candidate_view,
+                batch=batch,
+                role=role,
+                guidance=guidance,
+                text=text,
+                profile=profile,
+                settings=settings,
+                transcript=(),
+                queries=0,
+                turn=0,
+                retry=0,
+                part=None,
+                stage=split_stage,
+                cleaned_body=cleaned_split,
+                rescue=is_rescue,
+            )
+            vals.append(
+                estimate_tokens(_enc_split(split_req)[0])
+                if is_copilot_sdk
+                else estimate_tokens(split_req)
+            )
+        return max(vals)
+
+    def _halves() -> list[Part] | None:
+        return halve_part(part, estimate=_estimate_split_view, budget=split_budget)
+
+    def _run_halves(sub_parts: Sequence[Part]) -> dict[str, Any]:
+        merged = _run_parts([(f"{sub_idx}", sub_part) for sub_idx, sub_part in enumerate(sub_parts)])
+        return {**merged, "status": "succeeded" if merged["status"] == "reused" and attempts else merged["status"],
+                "attempts": [*attempts, *merged["attempts"]], "looked_up": [*looked_up, *merged["looked_up"]],
+                "retrieval_requests": queries + merged["retrieval_requests"]}
+
+    def _run_parts(labelled: Sequence[tuple[str, Part]], **changes: Any) -> dict[str, Any]:
+        sub_parts = [sub_part for _, sub_part in labelled]
+        sub_outcomes: list[dict[str, Any]] = []
+        for label, sub_part in labelled:
+            sub_label = f"{number if part_tag is None else part_tag}.{label}"
+            if not sub_part.dispatch:
+                log.write(
+                    "OWASP_MODEL_ATTEMPT",
+                    **correlation,
+                    details={
+                        "batch_id": batch["batch_id"],
+                        "role": role,
+                        "outcome": "input_budget",
+                        "dispatched": False,
+                        "input_tokens_estimated": sub_part.estimate,
+                        "estimated_input_tokens": sub_part.estimate,
+                        "input_tokens": None,
+                        "output_tokens": None,
+                        "cache_tokens": None,
+                        "input_estimate_delta": None,
+                        "max_input_tokens": max_tokens,
+                        "part": number,
+                        "row_ids": list(sub_part.row_ids),
+                    },
+                )
+                sub_outcomes.append(
+                    {
+                        "status": "input_budget",
+                        "proposal": None,
+                        "attempts": [],
+                        "retrieval_requests": 0,
+                        "estimate": sub_part.estimate,
+                    }
+                )
+            else:
+                sub_outcomes.append(
+                    _investigate_part(
+                        sub_part,
+                        number=number,
+                        parts=max(parts, len(sub_parts)),
+                        run_root=run_root,
+                        batch=batch,
+                        role=role,
+                        settings=settings,
+                        resolver=resolver,
+                        infer=infer,
+                        guidance=guidance,
+                        text=text,
+                        log=log,
+                        correlation=correlation,
+                        primary_profile=primary_profile,
+                        is_rescue=is_rescue,
+                        part_label=sub_label,
+                        response_remediation_attempts=response_remediation_attempts,
+                        avoid_models=avoid_models,
+                        **{"profile": profile, "rescue_profile": rescue_profile, "refused_by": refused_by, **changes},
+                    )
+                )
+        merged_sub_rows: dict[str, dict[str, Any]] = {}
+        for sub_out in sub_outcomes:
+            if sub_out["proposal"] is None:
+                continue
+            for row in sub_out["proposal"]["results"]:
+                rid = str(row["row_id"])
+                if rid not in merged_sub_rows:
+                    merged_sub_rows[rid] = {**row, "obligations": list(row.get("obligations", ()))}
+                else:
+                    seen_ids = {item.get("obligation_id") for item in merged_sub_rows[rid]["obligations"]}
+                    merged_sub_rows[rid]["obligations"].extend(
+                        item for item in row.get("obligations", ()) if item.get("obligation_id") not in seen_ids
+                    )
+        merged_sub_proposal = (
+            {"schema": TURN_SCHEMA, "action": "final", "results": list(merged_sub_rows.values())}
+            if any(sub_out["proposal"] is not None for sub_out in sub_outcomes)
+            else None
+        )
+        sub_status = _merge_status(sub_outcomes)
+        statuses_by_row: dict[str, list[dict[str, Any]]] = {}
+        for sub_part, sub_out in zip(sub_parts, sub_outcomes, strict=True):
+            for rid in sub_part.row_ids:
+                statuses_by_row.setdefault(rid, []).append(
+                    {"status": sub_out.get("row_status", {}).get(rid, sub_out["status"])})
+        sub_receipts = [
+            r
+            for sub_out in sub_outcomes
+            for r in (
+                sub_out.get("receipts")
+                or ([sub_out["receipt"]] if sub_out.get("receipt") else ())
+            )
+        ]
+        split_gaps: dict[str, list[str]] = {}
+        for sub_part, sub_out in zip(sub_parts, sub_outcomes, strict=True):
+            for rid, g_items in sub_part.gaps.items():
+                split_gaps.setdefault(rid, []).extend(g_items)
+            for rid, g_items in (sub_out.get("split_gaps") or {}).items():
+                split_gaps.setdefault(rid, []).extend(g_items)
+            if sub_out["proposal"] is None and not sub_out.get("split_gaps"):
+                errs = [
+                    f"{att['error_class']}: {att['error']}"
+                    for att in sub_out["attempts"]
+                    if att.get("error")
+                ]
+                for rid in sub_part.row_ids:
+                    split_gaps.setdefault(rid, []).extend(errs)
+        return {
+            "status": sub_status,
+            "proposal": merged_sub_proposal,
+            "attempts": [item for sub_out in sub_outcomes for item in sub_out["attempts"]],
+            "receipt": sub_receipts[0] if len(sub_receipts) == 1 else None,
+            "receipts": sub_receipts,
+            "retrieval_requests": sum(sub_out["retrieval_requests"] for sub_out in sub_outcomes),
+            "row_status": {rid: _merge_status(items) for rid, items in statuses_by_row.items()},
+            "answered_by": _merge_answered_by(sub_outcomes),
+            "looked_up": [item for sub_out in sub_outcomes for item in sub_out.get("looked_up", ())],
+            "unread_sources": sum(sub_out.get("unread_sources", 0) for sub_out in sub_outcomes),
+            **({"split_gaps": split_gaps} if split_gaps else {}),
+            **(
+                {"reuse_basis": [item for sub_out in sub_outcomes for item in sub_out.get("reuse_basis", [])]}
+                if sub_status == "reused"
+                else {}
+            ),
+        }
+
+    def _fallback_models() -> list[str]:
+        """The refusal fallback without the models that refused these questions, the assessor's model last."""
+        listed = [model for model in resolve_refusal_fallback_models(run_root=run_root)
+                  if _model_name(model) not in refused_by]
+        return sorted(listed, key=lambda model: _model_name(model) in avoid_models)
+
+    def _ask_refused_again(outcome: dict[str, Any], made: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        """Keep the answers that a reply gives and ask the next model only the questions that it refused."""
+        nonlocal refused_by
+        refused = _refused_questions(outcome["proposal"])
+        if not refused or not is_copilot_sdk or safety.active():
+            return outcome
+        refused_by = refused_by | set(_answer_models(made)["asked"]) | {
+            _model_name(model) for attempt in made
+            for model in (attempt.get("refusal_fallback") or {}).get("refused_models") or ()}
+        others = _fallback_models()
+        if not others:
+            return outcome
+        again = _run_parts([(REFUSED if index == 0 else f"{REFUSED}{index}", sub_part) for index, sub_part in enumerate(
+            plan_parts([_slice_package_obligations(package, [
+                item for item in package["proof_obligations"] if item["obligation_id"] in refused[package["row_id"]]])
+                for package in packages if package["row_id"] in refused],
+                estimate=_estimate_split_view, budget=split_budget))],
+            profile=fallback_profile(profile, others[0]), rescue_profile=None, refused_by=refused_by)
+        reused = outcome["status"] == again["status"] == "reused"
+        answered_by = {row_id: {**items, **again["answered_by"].get(row_id, {})}
+                       for row_id, items in outcome["answered_by"].items()}
+        merged = {
+            **outcome, "status": "reused" if reused else "succeeded", "answered_by": answered_by,
+            "proposal": _with_answers(outcome["proposal"], again["proposal"] or {"results": ()}),
+            "receipt": None, "receipts": [outcome["receipt"], *again["receipts"]],
+            **{key: [*outcome.get(key, ()), *again.get(key, ())] for key in ("attempts", "looked_up", "reuse_basis")},
+            "retrieval_requests": outcome["retrieval_requests"] + again["retrieval_requests"],
+            "unread_sources": outcome.get("unread_sources", 0) + again["unread_sources"],
+            **({"split_gaps": again["split_gaps"]} if again.get("split_gaps") else {})}
+        return merged
     _receipt_candidates: list[tuple[str, Path]] = []
     for _lkey in lookup_keys:
         _lrel = (
@@ -1322,14 +1555,14 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 "batch_id": batch["batch_id"], "role": role, "receipt_sha256": file_sha256(_candidate),
                 "receipt_path": _candidate.relative_to(run_root).as_posix(),
                 "guidance_bundle_sha256": guidance["bundle_sha256"], "new_model_calls": 0})
-            return {"status": "reused", "proposal": proposal, "attempts": [],
-                    "receipt": _candidate.relative_to(run_root).as_posix(),
-                    "retrieval_requests": 0, "reuse_basis": cached["attempts"],
-                    "answered_by": _answered_by(proposal, cached["attempts"]),
-                    "looked_up": cached.get("looked_up", [])}
+            return _ask_refused_again({
+                "status": "reused", "proposal": proposal, "attempts": [],
+                "receipt": _candidate.relative_to(run_root).as_posix(),
+                "retrieval_requests": 0, "reuse_basis": cached["attempts"],
+                "answered_by": _answered_by(proposal, cached["attempts"]),
+                "looked_up": cached.get("looked_up", [])}, cached["attempts"])
     staged = StagedReview(obligation_scope(part.view)) if settings.review_flow is ReviewFlow.STAGED else None
     transcript: list[Mapping[str, Any]] = []
-    attempts: list[dict[str, Any]] = []
     # Expansion stays bound to the part's own accepted evidence, including material trimmed from the request.
     allowed = {item["reference"]["source_identity"]: package["component"]["component_id"]
                for package in packages for item in package["evidence_references"]}
@@ -1382,18 +1615,15 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         max_calls=settings.max_turns * policy.attempts + 1 + bonus_stepdown_calls,
         context=CallContext(run_root, **correlation, batch_id=str(batch["batch_id"])),
     )
-    if avoid_models:
+    if avoid_models or refused_by:
         listed = resolve_refusal_fallback_models(run_root=run_root)
-        ordered = sorted(listed, key=lambda model: _model_name(model) in avoid_models)
+        ordered = _fallback_models()
         if ordered != list(listed):
             engine.refusals = RefusalFallback(ordered, context=engine.context)
     current_view = part.view
     cleaned_current_view = _clean(current_view)
     cleaned_consider_view = _clean(question_view(current_view)) if staged else None
-    is_copilot_sdk = str(profile.get("provider") or "").strip() == FALLBACK_PROVIDER
-    max_tokens = int(profile["max_input_tokens"])
     turn_trim_budget = (max_tokens * 4) // 5 if (is_copilot_sdk and max_tokens >= 16_000) else max_tokens
-    part_tag: int | str | None = part_label if part_label is not None else (number if parts > 1 else None)
     min_requests = _min_requests_per_turn(settings)
     max_requests = _max_requests_per_turn(settings)
     compaction_retries_used = 0
@@ -1495,178 +1725,11 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             "proposal": safe, "attempts": [*(dict(a) for a in prior_attempts), *attempts],
             "retrieval_requests": queries, "looked_up": looked_up,
         }), key=key)
-        return {"status": "succeeded", "proposal": safe, "attempts": attempts,
-                "receipt": published.relative_to(run_root).as_posix(), "retrieval_requests": queries,
-                "unread_sources": len(unread), "looked_up": looked_up,
-                "answered_by": _answered_by(safe, [*prior_attempts, *attempts])}
-
-    def _halves() -> list[Part] | None:
-        split_budget = (
-            max(1, (max_tokens * 3) // 4)
-            if (is_copilot_sdk and max_tokens >= 16_000)
-            else max_tokens
-        )
-
-        def _estimate_split_view(candidate_view: Mapping[str, Any]) -> int:
-            from appsec_review.inference.wire_codec import encode_request_for_wire as _enc_split
-
-            split_stages = (
-                (Stage.ELABORATE, Stage.CONCLUDE)
-                if settings.review_flow is ReviewFlow.STAGED
-                else (None,)
-            )
-            cleaned_split = _clean(candidate_view)
-            vals = []
-            for split_stage in split_stages:
-                split_req = _request(
-                    candidate_view,
-                    batch=batch,
-                    role=role,
-                    guidance=guidance,
-                    text=text,
-                    profile=profile,
-                    settings=settings,
-                    transcript=(),
-                    queries=0,
-                    turn=0,
-                    retry=0,
-                    part=None,
-                    stage=split_stage,
-                    cleaned_body=cleaned_split,
-                    rescue=is_rescue,
-                )
-                vals.append(
-                    estimate_tokens(_enc_split(split_req)[0])
-                    if is_copilot_sdk
-                    else estimate_tokens(split_req)
-                )
-            return max(vals)
-
-        return halve_part(part, estimate=_estimate_split_view, budget=split_budget)
-
-    def _run_halves(sub_parts: Sequence[Part]) -> dict[str, Any]:
-        sub_outcomes: list[dict[str, Any]] = []
-        for sub_idx, sub_part in enumerate(sub_parts):
-            sub_label = f"{part_tag}.{sub_idx}" if part_tag is not None else f"{number}.{sub_idx}"
-            if not sub_part.dispatch:
-                log.write(
-                    "OWASP_MODEL_ATTEMPT",
-                    **correlation,
-                    details={
-                        "batch_id": batch["batch_id"],
-                        "role": role,
-                        "outcome": "input_budget",
-                        "dispatched": False,
-                        "input_tokens_estimated": sub_part.estimate,
-                        "estimated_input_tokens": sub_part.estimate,
-                        "input_tokens": None,
-                        "output_tokens": None,
-                        "cache_tokens": None,
-                        "input_estimate_delta": None,
-                        "max_input_tokens": max_tokens,
-                        "part": number,
-                        "row_ids": list(sub_part.row_ids),
-                    },
-                )
-                sub_outcomes.append(
-                    {
-                        "status": "input_budget",
-                        "proposal": None,
-                        "attempts": [],
-                        "retrieval_requests": 0,
-                        "estimate": sub_part.estimate,
-                    }
-                )
-            else:
-                sub_outcomes.append(
-                    _investigate_part(
-                        sub_part,
-                        number=number,
-                        parts=max(parts, len(sub_parts)),
-                        run_root=run_root,
-                        batch=batch,
-                        role=role,
-                        profile=profile,
-                        settings=settings,
-                        resolver=resolver,
-                        infer=infer,
-                        guidance=guidance,
-                        text=text,
-                        log=log,
-                        correlation=correlation,
-                        rescue_profile=rescue_profile,
-                        primary_profile=primary_profile,
-                        is_rescue=is_rescue,
-                        part_label=sub_label,
-                        response_remediation_attempts=response_remediation_attempts,
-                        avoid_models=avoid_models,
-                    )
-                )
-        merged_sub_rows: dict[str, dict[str, Any]] = {}
-        for sub_out in sub_outcomes:
-            if sub_out["proposal"] is None:
-                continue
-            for row in sub_out["proposal"]["results"]:
-                rid = str(row["row_id"])
-                if rid not in merged_sub_rows:
-                    merged_sub_rows[rid] = {**row, "obligations": list(row.get("obligations", ()))}
-                else:
-                    seen_ids = {item.get("obligation_id") for item in merged_sub_rows[rid]["obligations"]}
-                    merged_sub_rows[rid]["obligations"].extend(
-                        item for item in row.get("obligations", ()) if item.get("obligation_id") not in seen_ids
-                    )
-        merged_sub_proposal = (
-            {"schema": TURN_SCHEMA, "action": "final", "results": list(merged_sub_rows.values())}
-            if any(sub_out["proposal"] is not None for sub_out in sub_outcomes)
-            else None
-        )
-        sub_status = _merge_status(sub_outcomes)
-        statuses_by_row: dict[str, list[dict[str, Any]]] = {}
-        for sub_part, sub_out in zip(sub_parts, sub_outcomes, strict=True):
-            for rid in sub_part.row_ids:
-                statuses_by_row.setdefault(rid, []).append(
-                    {"status": sub_out.get("row_status", {}).get(rid, sub_out["status"])})
-        effective_status = "succeeded" if (sub_status == "reused" and attempts) else sub_status
-        sub_receipts = [
-            r
-            for sub_out in sub_outcomes
-            for r in (
-                sub_out.get("receipts")
-                or ([sub_out["receipt"]] if sub_out.get("receipt") else ())
-            )
-        ]
-        split_gaps: dict[str, list[str]] = {}
-        for sub_part, sub_out in zip(sub_parts, sub_outcomes, strict=True):
-            for rid, g_items in sub_part.gaps.items():
-                split_gaps.setdefault(rid, []).extend(g_items)
-            for rid, g_items in (sub_out.get("split_gaps") or {}).items():
-                split_gaps.setdefault(rid, []).extend(g_items)
-            if sub_out["proposal"] is None and not sub_out.get("split_gaps"):
-                errs = [
-                    f"{att['error_class']}: {att['error']}"
-                    for att in sub_out["attempts"]
-                    if att.get("error")
-                ]
-                for rid in sub_part.row_ids:
-                    split_gaps.setdefault(rid, []).extend(errs)
-        return {
-            "status": effective_status,
-            "proposal": merged_sub_proposal,
-            "attempts": [*attempts, *(item for sub_out in sub_outcomes for item in sub_out["attempts"])],
-            "receipt": sub_receipts[0] if len(sub_receipts) == 1 else None,
-            "receipts": sub_receipts,
-            "retrieval_requests": queries + sum(sub_out["retrieval_requests"] for sub_out in sub_outcomes),
-            "row_status": {rid: _merge_status(items) for rid, items in statuses_by_row.items()},
-            "answered_by": _merge_answered_by(sub_outcomes),
-            "looked_up": [*looked_up, *(item for sub_out in sub_outcomes for item in sub_out.get("looked_up", ()))],
-            "unread_sources": sum(sub_out.get("unread_sources", 0) for sub_out in sub_outcomes),
-            **({"split_gaps": split_gaps} if split_gaps else {}),
-            **(
-                {"reuse_basis": [item for sub_out in sub_outcomes for item in sub_out.get("reuse_basis", [])]}
-                if effective_status == "reused"
-                else {}
-            ),
-        }
+        return _ask_refused_again({
+            "status": "succeeded", "proposal": safe, "attempts": attempts,
+            "receipt": published.relative_to(run_root).as_posix(), "retrieval_requests": queries,
+            "unread_sources": len(unread), "looked_up": looked_up,
+            "answered_by": _answered_by(safe, [*prior_attempts, *attempts])}, [*prior_attempts, *attempts])
 
     while turn + 1 < rounds:
         turn += 1
@@ -2256,6 +2319,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         "looked_up": looked_up,
         **({"stage_products": staged.products} if staged else {}),
     }
+    if refused and terminal == "invalid_or_provider_error":
+        outcome["status"] = REFUSED
     if (
         not is_rescue
         and rescue_profile is not None
@@ -2305,7 +2370,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
 
 @retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_assessment")
 def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] | None,
-                       resolver: EvidenceResolver | None) -> list[dict[str, Any]]:
+                       resolver: EvidenceResolver | None, *,
+                       unanswered: str = "model did not return this obligation") -> list[dict[str, Any]]:
     proposals = {item["obligation_id"]: item for item in proposal["obligations"]} if proposal else {}
     accepted = []
     for obligation in package["proof_obligations"]:
@@ -2313,8 +2379,8 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
         value = {"obligation": dict(obligation), "outcome": "cannot_verify", "supporting": [],
                  "contradictory": [], "citation_checks": [], "hypotheses": [], "assumptions": [],
                  "evidence_requests": [], "limitations": [], "gaps": []}
-        if not obligation.get("supported") or item is None:
-            value["gaps"] = [obligation.get("reason", "model did not return this obligation")]
+        if not obligation.get("supported") or item is None or is_refused_answer(item):
+            value["gaps"] = [obligation.get("reason", unanswered if item is None else REFUSED_ANSWER)]
             value["evidence_requests"] = list(value["gaps"])
             accepted.append(value)
             continue
@@ -2678,8 +2744,11 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         row_worker = worker if package["row_id"] in ready_ids else empty
         row_reviewer = reviewer if package["row_id"] in to_review_ids else empty
         unreviewed = left_out.get(package["row_id"], set())
-        assessed = accept_obligations(package, worker_rows.get(package["row_id"]), resolver)
-        reviewed_obligations = accept_obligations(package, review_rows.get(package["row_id"]), resolver)
+        assessed, reviewed_obligations = (
+            accept_obligations(package, rows.get(package["row_id"]), resolver,
+                               **({"unanswered": REFUSED_ANSWER} if role_result.get("row_status", {}).get(
+                                   package["row_id"]) == REFUSED else {}))
+            for rows, role_result in ((worker_rows, row_worker), (review_rows, row_reviewer)))
         answered_ids = {item["obligation_id"]
                         for item in (worker_rows.get(package["row_id"]) or {}).get("obligations", ())}
         reviewed_ids = {item["obligation_id"]
