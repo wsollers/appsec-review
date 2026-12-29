@@ -2069,6 +2069,37 @@ workers = 2
 workers = 1
 [jobs.job_svf_alias_analysis.steps.acceptance.tasks.publish_handoff]
 
+# The program store of each finished C++ CodeQL database, which vetting.reachable_only reads
+# (docs/operations/job_program_reachability.md). If it can't be built, the review stops before the paid part.
+# Threads and the memory to start with come from job_codeql_analysis. The defaults fit small programs and
+# programs with more than a million functions.
+[jobs.job_program_reachability]
+name = "program_reachability"
+workers = 1
+
+[jobs.job_program_reachability.settings]
+enabled = true
+# Tries of a query within one attempt of the job. The next try gets max_memory_mb. On Linux it also has to fit
+# into [review_policy.resources]; a Windows container takes nothing from there.
+attempts = 2
+max_memory_mb = 12288
+query_timeout_seconds = 7200
+# The process that turns the results into the store.
+build_memory_mb = 8192
+build_timeout_seconds = 14400
+# The job starts only with this much free disk space plus twice the size of the database. A query is stopped when
+# half of it is left, or when CodeQL's working files have grown by database_growth_mb.
+free_disk_mb = 20480
+database_growth_mb = 25600
+
+[jobs.job_program_reachability.steps.analyse]
+workers = 1
+[jobs.job_program_reachability.steps.analyse.tasks.databases]
+
+[jobs.job_program_reachability.steps.acceptance]
+workers = 1
+[jobs.job_program_reachability.steps.acceptance.tasks.publish_handoff]
+
 # Known vulnerabilities of bundled libraries, and whether the product's own code reaches them
 # (docs/operations/job_library_reachability.md). Off by default: a run frozen without this job can be
 # restarted only while it stays off. Reads finished evidence; builds and runs nothing.

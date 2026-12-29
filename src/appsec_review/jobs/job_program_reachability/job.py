@@ -1,0 +1,287 @@
+"""Builds the program store of each finished C++ CodeQL database, which the vetting of issues reads.
+
+The analysis is ``appsec_review.reachability``; this job runs its CodeQL pack on a copy of the database and publishes the
+store for the database's identity. If it can't, the job fails and the paid review doesn't start.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass
+import hashlib
+import json
+import math
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from typing import Any
+
+from appsec_review.config.declared_entry_points import DeclaredEntryPoint
+from appsec_review.interchange import GapCode, ProducerStatus
+from appsec_review.jobs.artifacts import (
+    ARTIFACTS_BY_JOB, CODEQL_DATABASE, CODEQL_GRAPH_EXPORT, CODEQL_PLAN_AND_SUMMARY, PROGRAM_REACHABILITY_SUMMARY,
+)
+from appsec_review.jobs.job_evidence_collection.job import load_target_catalog
+from appsec_review.jobs.job_lean_finding_verification.candidates import run_relative_ref
+from appsec_review.reachability.identity import BinaryEvidence, binary_evidence, builder_identity, producer
+from appsec_review.reachability.pack import FOLDER as PACK_FOLDER, Pack, read_pack
+from appsec_review.reachability.published import FOLDER as STORES, MANIFEST, cpp_databases, matching_stores, publish_stores
+from appsec_review.reachability.store import FORMAT
+from appsec_review.reachability.tables import KEY_VERSION
+from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.artifacts import sanitize_instance_slug
+from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.runtime.job import JobContext
+from appsec_review.runtime.resources import Reservation, ResourceAdmission
+from appsec_review.storage import canonical_json
+from appsec_review.storage.lock import bounded_file_lock
+
+from .container import Database, codeql_settings, open_database
+from .queries import FOLDER as RESULTS, Limits, Outcome, ResultCache, run_pack
+
+JOB_ID = "job_program_reachability"
+JOB_SCHEMA = "appsec-review/program-reachability-job/1"
+SCHEMA = "appsec-review/program-reachability/1"
+SUMMARY_FILENAME, DATABASE_FILENAME = "program-reachability.json", "database.json"
+ANALYSE, PUBLISH = "analyse.databases", "acceptance.publish_handoff"
+PRODUCES = (PROGRAM_REACHABILITY_SUMMARY,)
+CONSUMES = (*ARTIFACTS_BY_JOB["job_target_catalog"], *ARTIFACTS_BY_JOB["job_language_build"],
+            CODEQL_DATABASE, CODEQL_PLAN_AND_SUMMARY, CODEQL_GRAPH_EXPORT)
+_MIB = 1024 * 1024
+# What the container gets besides CodeQL's own memory.
+_CONTAINER_MB = 1024
+_FAILURES = (ValueError, OSError, RuntimeError, sqlite3.Error, subprocess.SubprocessError)
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    enabled: bool
+    attempts: int
+    max_memory_mb: int
+    query_timeout_seconds: int
+    build_memory_mb: int
+    build_timeout_seconds: int
+    free_disk_mb: int
+    database_growth_mb: int
+
+
+def validated(settings: Mapping[str, Any]) -> Settings:
+    where = f"jobs.{JOB_ID}.settings"
+    names = set(Settings.__dataclass_fields__)
+    if set(settings) != names:
+        raise ValueError(f"{where} needs exactly these keys: {', '.join(sorted(names))}")
+    if type(settings["enabled"]) is not bool:
+        raise ValueError(f"{where}.enabled must be a boolean")
+    for key in sorted(names - {"enabled"}):
+        if type(settings[key]) is not int or settings[key] < 1:
+            raise ValueError(f"{where}.{key} must be a positive integer")
+    return Settings(**settings)
+
+
+def external_input_identity(_target: Path | None, run_root: Path, repository_root: Path) -> str:
+    """The pack, the code that builds stores, and the binary evidence of the run's own C++ databases."""
+    try:
+        resolved = json.loads((Path(run_root) / "data/configuration/resolved.json").read_text(encoding="utf-8"))
+        folder = Path((resolved.get("runtime") or {}).get("metadata_dir") or "runs/metadata")
+    except (OSError, ValueError):
+        folder = Path("runs/metadata")
+    metadata_root = folder if folder.is_absolute() else Path(repository_root) / folder
+    evidence: dict[str, Any] = {}
+    for identity in cpp_databases(Path(run_root))[0]:
+        try:
+            evidence[identity] = binary_evidence(metadata_root, identity).identity()
+        except (OSError, ValueError) as exc:
+            evidence[identity] = str(exc)       # The job itself reports it.
+    return hashlib.sha256(canonical_json({
+        "pack": read_pack(Path(repository_root) / PACK_FOLDER).sha256, "builder": builder_identity(),
+        "format": FORMAT, "keys": KEY_VERSION, "evidence": evidence})).hexdigest()
+
+
+def _size(folder: Path) -> int:
+    return sum(path.lstat().st_size for path in folder.rglob("*"))
+
+
+def _require_disk(places: tuple[Path, ...], database_bytes: int, settings: Settings) -> None:
+    """The working copy, the results and the store take about twice the database's size."""
+    needed = settings.free_disk_mb + 2 * database_bytes // _MIB
+    for place in places:
+        if (free := shutil.disk_usage(place).free // _MIB) < needed:
+            raise ValueError(f"{place} has {free} MB of free disk space, but {needed} MB are needed: free_disk_mb = "
+                             f"{settings.free_disk_mb}, and twice the {database_bytes // _MIB} MB of the database")
+
+
+def _limits(job: JobContext, settings: Settings, database: Database) -> Limits:
+    ceiling = settings.max_memory_mb
+    if not database.windows:            # A Windows container has its own limit and takes nothing from this budget.
+        budget = job.review_policy.resources
+        ceiling = min(ceiling, budget.memory_mb - _CONTAINER_MB - budget.staging_memory_mb)
+    return Limits(min(database.settings.ram_mb, ceiling), ceiling, settings.attempts)
+
+
+def _build_store(unit: UnitContext, settings: Settings, database: Database, identity: str, outcomes: Mapping[str, Outcome],
+                 declared: tuple[DeclaredEntryPoint, ...], evidence: BinaryEvidence, work: Path) -> tuple[Path, dict[str, Any]]:
+    job = unit.job
+    folder = work / "store"
+    results = folder / "results"
+    results.mkdir(parents=True)
+    for outcome in outcomes.values():
+        for path in sorted(outcome.folder.iterdir()) if outcome.folder else ():
+            (results / path.name).symlink_to(path.resolve())
+    if job.target_root is None:
+        raise ValueError("the run has no source to compare the database with")
+    files = [row["path"] for row in load_target_catalog(job.run_root, intake_target_root=False).files]
+    (folder / "source-files.txt").write_text("\n".join(files), encoding="utf-8")
+    if (compiled := database.compiled_files()) is not None:
+        (folder / "compiled-files.txt").write_text("\n".join(compiled), encoding="utf-8")
+    archive = database.folder / "src.zip"
+    memory = min(settings.build_memory_mb, job.review_policy.resources.memory_mb)
+    request = folder / "request.json"
+    request.write_text(json.dumps({
+        "folder": str(folder), "results": str(results), "source_files": str(folder / "source-files.txt"),
+        "source_archive": str(archive) if archive.is_file() else None,
+        "compile_list": str(folder / "compiled-files.txt") if compiled is not None else None,
+        "database_identity": identity, "source_root": str(job.target_root), "windows_paths": database.windows_paths,
+        "build": database.scope.scope_id, "declared": [asdict(entry) for entry in declared],
+        "evidence": [str(path) for path in evidence.files], "binaries": list(evidence.binaries), "memory_mb": memory,
+    }), encoding="utf-8")
+    with ResourceAdmission(job.metadata_root, job.review_policy.resources).reserve(
+            Reservation(1, memory), events=job.events, action="program_reachability.build",
+            timeout_seconds=settings.build_timeout_seconds, unit_id=unit.unit_id, scope_id=database.scope.scope_id):
+        started = time.monotonic()
+        try:
+            done = subprocess.run([sys.executable, "-m", "appsec_review.jobs.job_program_reachability.build", str(request)],
+                                  capture_output=True, text=True, errors="replace", check=False,
+                                  timeout=settings.build_timeout_seconds)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"building the store took longer than {settings.build_timeout_seconds} s "
+                               "(build_timeout_seconds)") from exc
+    if done.returncode != 0:
+        raise RuntimeError(f"the store could not be built: {done.stderr.strip()[-600:] or f'exit code {done.returncode}'}")
+    job.events.write("PROGRAM_STORE_BUILT", unit_id=unit.unit_id, scope_id=database.scope.scope_id,
+                     seconds=round(time.monotonic() - started, 1))
+    return folder / "program.sqlite", json.loads((folder / "result.json").read_text(encoding="utf-8"))
+
+
+def _document(identity: str, scope_id: str, folder: Path, *, reused: bool, evidence: BinaryEvidence,
+              outcomes: Mapping[str, Outcome], rows: Mapping[str, Any]) -> dict[str, Any]:
+    manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
+    made_from = manifest["producer"]
+    gaps = [f"the query {name} has no result: {outcomes[name].reason if name in outcomes else 'unknown'}"
+            for name in made_from["missing"]]
+    gaps += made_from["warnings"]
+    if not evidence.files:
+        gaps.append("no binary evidence: what the linked binaries say about calls isn't used")
+    return {"schema": SCHEMA, "database_identity": identity, "scope_id": scope_id, "reused": reused,
+            "stores": manifest["stores"], "producer": {key: value for key, value in made_from.items() if key != "warnings"},
+            "evidence_files": len(evidence.files), "rows": dict(rows),
+            "queries": [{"query": name, "finished": outcome.folder is not None, "reused": outcome.reused,
+                         "seconds": outcome.seconds, "attempts": outcome.attempts, "reason": outcome.reason}
+                        for name, outcome in outcomes.items()],
+            "gaps": [f"reachability of {scope_id}: {gap}" for gap in gaps]}
+
+
+def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, scope_id: str) -> dict[str, Any]:
+    job = unit.job
+    declared = tuple(job.config.declared_entry_points.entries) if job.config.declared_entry_points else ()
+    evidence = binary_evidence(job.metadata_root, identity)
+    codeql, _raw = codeql_settings(job.run_root)
+    made_from = producer(pack_sha256=pack.sha256, release=f"{codeql.version} {codeql.commit}",
+                         source_fingerprint=job.source_fingerprint, declared=declared, evidence=evidence)
+    published = job.metadata_root / STORES / identity
+    try:
+        matching_stores(published, identity, made_from)
+        job.events.write("PROGRAM_STORE_REUSED", unit_id=unit.unit_id, scope_id=scope_id, database_identity=identity)
+        return _document(identity, scope_id, published, reused=True, evidence=evidence, outcomes={}, rows={})
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+        job.events.write("PROGRAM_STORE_NEEDED", unit_id=unit.unit_id, scope_id=scope_id, database_identity=identity,
+                         reason="none is published" if isinstance(exc, FileNotFoundError) else str(exc)[:300])
+    work = unit.unit_root / "work"
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    try:
+        database = open_database(unit, scope_id)
+        _require_disk((work, job.metadata_root), _size(database.folder), settings)
+        cache = ResultCache(job.metadata_root, identity, database.release)
+
+        def execute(queries: Any, ram_mb: int, output: Path) -> str:
+            return database.execute(pack, queries, scratch=work, threads=min(codeql.threads, job.review_policy.resources.cpu),
+                                    ram_mb=ram_mb, query_seconds=settings.query_timeout_seconds,
+                                    growth_mb=settings.database_growth_mb, free_disk_mb=settings.free_disk_mb // 2, output=output)
+
+        def event(name: str, **fields: Any) -> None:
+            job.events.write(name, unit_id=unit.unit_id, scope_id=scope_id, **fields)
+
+        outcomes = run_pack(pack, cache, execute, _limits(job, settings, database), work, event)
+        failed = [outcome for outcome in outcomes.values() if outcome.folder is None]
+        if required := [outcome for outcome in failed if outcome.query.required]:
+            raise RuntimeError("; ".join(f"the query {outcome.query.name} failed {outcome.attempts} times: {outcome.reason}"
+                                         for outcome in required))
+        store, built = _build_store(unit, settings, database, identity, outcomes, declared, evidence, work)
+        publish_stores([store], database_identity=identity, metadata_root=job.metadata_root, producer={
+            **made_from, "missing": sorted(outcome.query.name for outcome in failed),
+            "warnings": [*built["warnings"], *(str(row) for row in built["declared_problems"])]})
+        cache.remove_superseded(pack)
+        return _document(identity, scope_id, published, reused=False, evidence=evidence, outcomes=outcomes, rows=built["rows"])
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _analyse(unit: UnitContext) -> dict[str, Any]:
+    job, settings = unit.job, validated(unit.job.config.settings)
+    databases, gaps = cpp_databases(job.run_root)
+    if not settings.enabled:
+        return {"enabled": False, "databases": [], "gaps": []}
+    pack = read_pack(job.repository_root / PACK_FOLDER)
+    documents, failures = [], []
+    for identity, scope_id in databases.items():
+        lock = job.metadata_root / RESULTS / f"{identity}.lock"
+        try:
+            # Another run with the same database is building this store. Then it is finished here as well.
+            with bounded_file_lock(lock, math.inf):
+                documents.append(_database(unit, settings, pack, identity, scope_id))
+        except _FAILURES as exc:
+            job.events.write("PROGRAM_STORE_FAILED", unit_id=unit.unit_id, scope_id=scope_id, error=f"{type(exc).__name__}: {exc}"[:2000])
+            failures.append(f"{scope_id}: {exc}")
+    if failures:
+        raise RuntimeError(f"no program store for {len(failures)} of {len(databases)} C++ databases: {'; '.join(failures)}"[:4000])
+    return {"enabled": True, "databases": documents, "gaps": list(gaps)}
+
+
+def _status(analysed: Mapping[str, Any]) -> ProducerStatus:
+    if any(document["gaps"] for document in analysed["databases"]) or analysed["gaps"]:
+        return ProducerStatus.COMPLETED_WITH_GAPS
+    return ProducerStatus.SUCCEEDED if analysed["databases"] else ProducerStatus.NOT_APPLICABLE
+
+
+def _publish(unit: UnitContext) -> dict[str, Any]:
+    job, analysed = unit.job, unit.output(ANALYSE)
+    for document in analysed["databases"]:
+        instance = sanitize_instance_slug(document["scope_id"])
+        job.write_json(PROGRAM_REACHABILITY_SUMMARY, DATABASE_FILENAME, document, instance=instance)
+        for gap in document["gaps"]:
+            unit.record_gap(gap, scope_id=document["scope_id"], code=GapCode.PRODUCER_REPORTED_GAP)
+    for gap in analysed["gaps"]:
+        unit.record_gap(gap, code=GapCode.OUTPUT_MISSING)
+    status = _status(analysed)
+    path = job.write_json(PROGRAM_REACHABILITY_SUMMARY, SUMMARY_FILENAME, {
+        "schema": SCHEMA, "run_id": job.run_id, "status": status.value, "enabled": analysed["enabled"],
+        "databases": analysed["databases"], "gaps": analysed["gaps"]})
+    return {"schema": JOB_SCHEMA, "artifact": run_relative_ref(job.run_root, path), "terminal_status": status.value}
+
+
+def _finalize(_job: JobContext, raw: Mapping[str, Any]) -> dict[str, Any]:
+    published = raw["outputs"][PUBLISH]
+    terminal = published["terminal_status"]
+    return {**raw, "schema": JOB_SCHEMA, "artifact": published["artifact"], "status": terminal, "terminal_status": terminal}
+
+
+def build_job() -> Job:
+    units = (Unit(ANALYSE, _analyse), Unit(PUBLISH, _publish, dependencies=(ANALYSE,)))
+    return Job(
+        job_id=JOB_ID, name="program_reachability", handler=UnitExecutor(units, workers=1).execute, produces=PRODUCES,
+        consumes=CONSUMES, dispatch=DispatchClass.REVIEW_GRAPH, target_access=TargetAccess.CHECKOUT, strict_gaps=True,
+        stop_on_fault=True, schema_identity=JOB_SCHEMA, units=units, result_transform=_finalize,
+        external_input_identity=external_input_identity)

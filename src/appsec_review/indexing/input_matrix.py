@@ -17,12 +17,13 @@ from __future__ import annotations
 from typing import Any, Iterable, Mapping
 
 
-# Standalone visual reporting jobs that depend only on pre-indexing producers and run
-# asynchronously alongside midstream indexing, package assembly, and Hunt Club without blocking
-# ``job_review_data_indexing`` (rejoining downstream at reporting).
+# Jobs that depend only on pre-indexing producers and run asynchronously alongside midstream indexing,
+# package assembly, and Hunt Club without blocking ``job_review_data_indexing`` (rejoining downstream,
+# at vetting or reporting).
 ASYNC_NON_INDEXED_JOBS: frozenset[str] = frozenset({
     "job_threat_model_report",
     "job_lean_formalization",
+    "job_program_reachability",
 })
 
 
@@ -148,6 +149,8 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
     ("protected_runtime_material", ("runtime",), "protected", (), ("query_datasets", "coverage")),
     ("independent_review_club_propositions", ("job_independent_review_club",), "artifact_only", (), ("coverage",)),
     ("independent_review_club_audit", ("job_independent_review_club",), "protected", (), ("coverage",)),
+    # The whole-program stores lie in the metadata folder; the gate opens them there, no query server does.
+    ("program_reachability_stores", ("job_program_reachability",), "artifact_only", (), ("coverage",)),
     ("review_decisions", ("job_inference_security_review",), "extend", ("review_package",), ("coverage",)),
     ("attack_chains", ("job_inference_security_review",), "artifact_only", (), ("coverage",)),
     ("remediation_plans", ("job_remediation_planning",), "artifact_only", (), ("coverage",)),

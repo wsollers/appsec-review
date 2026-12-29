@@ -802,7 +802,7 @@ class JobConfig:
     risk_exceptions: RiskExceptions | None = None
     # The host's list of functions that receive outside data (config/declared_entry_points.py); set only
     # on DECLARED_ENTRY_POINT_JOB and, when it has entries, on DECLARED_ENTRY_POINT_GRAPH_JOB and an enabled
-    # job_library_reachability.
+    # job_library_reachability or job_program_reachability.
     declared_entry_points: DeclaredEntryPoints | None = None
     # The run's shared limits, for calls that have no setting of their own (config/timeouts.py).
     timeouts: TimeoutSettings = TimeoutSettings()
@@ -3049,9 +3049,10 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         for declared_job_id in (DECLARED_ENTRY_POINT_JOB, *((DECLARED_ENTRY_POINT_GRAPH_JOB,) if declared.entries else ())):
             if declared_job_id in jobs:
                 jobs[declared_job_id] = _replace_declared(jobs[declared_job_id], declared_entry_points=declared)
-        library_job = jobs.get("job_library_reachability")
-        if declared.entries and library_job is not None and library_job.settings["enabled"]:
-            jobs["job_library_reachability"] = _replace_declared(library_job, declared_entry_points=declared)
+        for reader_job_id in ("job_library_reachability", "job_program_reachability"):
+            reader_job = jobs.get(reader_job_id)
+            if declared.entries and reader_job is not None and reader_job.settings["enabled"]:
+                jobs[reader_job_id] = _replace_declared(reader_job, declared_entry_points=declared)
     openvex_job = jobs.get("job_openvex_export")
     if openvex_job is not None and openvex_job.settings["enabled"]:
         for prerequisite in ("job_final_publication_gate", "job_inference_security_review"):

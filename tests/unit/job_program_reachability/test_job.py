@@ -1,0 +1,204 @@
+"""``job_program_reachability`` in a run: from finished CodeQL databases to the stores that the vetting reads."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import shutil
+from types import SimpleNamespace
+
+import pytest
+
+from appsec_review.reachability import Program
+from appsec_review.reachability.evidence import SCHEMA as EVIDENCE
+from appsec_review.reachability.identity import EVIDENCE_FOLDER
+from appsec_review.reachability.pack import ORDER, read_pack
+from appsec_review.reachability.published import published_stores
+from appsec_review.reachability.tables import KEY_VERSION
+from appsec_review.runtime.artifacts import unseal_tree
+
+from .support import CLIENT, JOB, ROOT, SERVER, Run, module
+
+
+@pytest.fixture(autouse=True)
+def _unseal(tmp_path: Path):
+    yield
+    unseal_tree(tmp_path)
+
+
+def _contents(folder: Path) -> dict[str, bytes]:
+    return {str(path.relative_to(folder)): path.read_bytes() for path in sorted(folder.rglob("*")) if path.is_file()}
+
+
+@pytest.mark.parametrize("windows", [False, True], ids=["linux", "windows"])
+def test_a_finished_database_gets_a_store_in_both_kinds_of_container(tmp_path, monkeypatch, windows):
+    run = Run(tmp_path, monkeypatch, windows=windows)
+    before = _contents(run.databases[0])
+    summary = run.go()
+
+    (path,) = published_stores(run.root, run.metadata).paths
+    with Program(path) as program:
+        assert program.build == "server"
+        assert {row[0] for row in program.store.execute("SELECT name FROM functions")} >= {"main", "parse"}
+    # What is missing is said: there is neither binary evidence nor a list of the files that the build compiled.
+    assert run.outcome["status"]["terminal_status"] == "COMPLETED_WITH_GAPS"
+    (database,) = summary["databases"]
+    assert [gap.split(":")[1].strip() for gap in database["gaps"]] == ["no compile list", "no binary evidence"]
+    assert len(run.gaps()) == len(database["gaps"])
+    assert [(row["query"], row["finished"], row["attempts"]) for row in database["queries"]] == [(name, True, 1) for name in ORDER]
+
+    assert [(platform, names) for platform, names, _ram in run.containers.runs] == [
+        ("windows" if windows else "linux", list(group)) for group in (ORDER[:5], ORDER[5:])]
+    assert _contents(run.databases[0]) == before
+    assert not [path for path in run.root.rglob("work") if path.is_dir()], "the copy of the database is deleted"
+    commands = [words for words in run.containers.commands if "export" in words]
+    assert len(commands) == 2
+    for words in commands:
+        if windows:
+            assert "--network=offline" in words and "--isolation=process" in words
+        else:
+            assert words[words.index("--network") + 1] == "none" and "--read-only" in words
+            assert any(word.endswith("dst=/ro-database,readonly") for word in words)
+
+
+def test_a_store_that_is_already_published_is_used_without_a_container(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch)
+    run.go()
+    run.containers.runs.clear()
+    assert [row["reused"] for row in run.go()["databases"]] == [True]
+    assert run.containers.runs == [] and len(run.events("PROGRAM_STORE_REUSED")) == 1
+
+
+def test_a_failed_query_stops_the_review_and_a_restart_runs_only_what_is_missing(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch, attempts=1)
+    run.containers.fail("roots")
+    with pytest.raises(Exception, match="roots failed 1 times: Error: the evaluator ran out of memory"):
+        run.go()
+    assert not run.store().exists()
+    assert not [path for path in run.root.rglob("work") if path.is_dir()]
+
+    run.containers.repair()
+    run.containers.runs.clear()
+    summary = run.go()
+    assert run.containers.queries() == ["roots", *ORDER[5:]]
+    assert [row["query"] for row in summary["databases"][0]["queries"] if row["reused"]] == ["gaps", "functions", "calls", "shapes"]
+
+
+@pytest.mark.parametrize("windows, kept", [(False, ["gaps", "functions"]), (True, [])], ids=["linux", "windows"])
+def test_a_container_that_is_killed_leaves_its_finished_results_where_that_is_possible(tmp_path, monkeypatch, windows, kept):
+    run = Run(tmp_path, monkeypatch, windows=windows, attempts=1)
+    run.containers.kill.add("calls")
+    with pytest.raises(Exception, match="the query .* failed 1 times"):
+        run.go()
+    run.containers.repair()
+    summary = run.go()
+    assert [row["query"] for row in summary["databases"][0]["queries"] if row["reused"]] == kept
+
+
+def test_a_query_that_the_store_can_do_without_is_a_named_gap_and_is_tried_again_by_the_next_run(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch)
+    run.containers.fail("inputs")
+    summary = run.go()
+    assert any("the query inputs has no result: Error: the evaluator ran out of memory" in gap for gap in run.gaps())
+    assert summary["databases"][0]["producer"]["missing"] == ["inputs"]
+    assert len(published_stores(run.root, run.metadata).paths) == 1
+
+    run.containers.repair()
+    run.containers.runs.clear()
+    assert run.go()["databases"][0]["producer"]["missing"] == []
+    assert run.containers.queries() == ["inputs"]
+
+
+def test_every_database_of_the_run_is_tried_before_the_job_fails(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch, databases={"server": SERVER, "client": CLIENT})
+    build = module._database
+
+    def one_fails(unit, settings, pack, identity, scope_id):
+        if identity == SERVER:
+            raise ValueError("not this one")
+        return build(unit, settings, pack, identity, scope_id)
+    monkeypatch.setattr(module, "_database", one_fails)
+    with pytest.raises(Exception, match="no program store for 1 of 2 C.. databases: server: not this one"):
+        run.go()
+    assert run.store(CLIENT).is_dir() and not run.store(SERVER).exists()
+
+
+def test_too_little_disk_space_is_said_before_anything_starts(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch, free_disk_mb=300)
+    monkeypatch.setattr(module, "shutil", SimpleNamespace(rmtree=shutil.rmtree, disk_usage=lambda _path: SimpleNamespace(free=200 * 2**20)))
+    with pytest.raises(Exception, match="has 200 MB of free disk space, but 300 MB are needed: free_disk_mb = 300"):
+        run.go()
+    assert run.containers.runs == []
+
+
+@pytest.mark.parametrize("options", [{"databases": {}}, {"enabled": False}], ids=["no_cpp_database", "switched_off"])
+def test_without_a_database_or_switched_off_there_is_nothing_to_do(tmp_path, monkeypatch, options):
+    run = Run(tmp_path, monkeypatch, **options)
+    assert run.go()["databases"] == []
+    assert run.outcome["status"]["terminal_status"] == "NOT_APPLICABLE"
+    assert run.containers.runs == []
+
+
+def test_the_store_is_built_again_only_if_what_it_is_made_from_changes(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch)
+    repository = tmp_path / "repository"
+    shutil.copytree(ROOT / module.PACK_FOLDER, repository / module.PACK_FOLDER)
+
+    configuration = run.root / "data/configuration"
+    configuration.mkdir(parents=True, exist_ok=True)
+    (configuration / "resolved.json").write_bytes(run.config.resolved_json)
+
+    def identity() -> str:
+        return module.external_input_identity(None, run.root, repository)
+    first = identity()
+    evidence = run.metadata / EVIDENCE_FOLDER
+    (evidence / CLIENT).mkdir(parents=True)
+    (evidence / CLIENT / "facts.jsonl").write_text("{}\n")
+    assert identity() == first, "facts about a database that the run doesn't have"
+    (evidence / SERVER).mkdir()
+    (evidence / SERVER / "facts.jsonl").write_text("{}\n")
+    with_evidence = identity()
+    assert with_evidence != first
+
+    pack = read_pack(repository / module.PACK_FOLDER)
+    with (repository / module.PACK_FOLDER / "roots.ql").open("a") as stream:
+        stream.write("// changed\n")
+    changed = read_pack(repository / module.PACK_FOLDER)
+    assert identity() != with_evidence
+    assert [new.name for old, new in zip(pack.queries, changed.queries, strict=True) if old.sha256 != new.sha256] == ["roots"]
+
+
+def test_binary_evidence_becomes_part_of_a_new_store(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch)
+    run.go()
+    run.containers.runs.clear()
+    folder = run.metadata / EVIDENCE_FOLDER / SERVER
+    folder.mkdir(parents=True)
+    binary = "1" * 64
+    (folder / "binaries.txt").write_text(f"{binary}\n")
+    (folder / "server.jsonl").write_text("".join(json.dumps(row) + "\n" for row in (
+        {"schema": EVIDENCE, "build": "server", "key_version": KEY_VERSION, "database_sha256": SERVER, "tool": "reader",
+         "tool_version": "4", "binary": "bin/server", "binary_sha256": binary, "symbols_sha256": None}, {"kind": "end", "rows": 0})))
+    summary = run.go()
+    assert summary["databases"][0]["evidence_files"] == 1 and not any("no binary evidence" in gap for gap in run.gaps())
+    assert run.containers.runs == [], "only the store is built again"
+    (path,) = published_stores(run.root, run.metadata).paths
+    with Program(path) as program:
+        assert binary in json.dumps(program.meta["evidence"])
+
+    (folder / "binaries.txt").write_text("not a hash\n")
+    with pytest.raises(Exception, match="must have one SHA-256 per line"):
+        run.go()
+
+@pytest.mark.parametrize("change, message", [
+    ({"attempts": 0}, "attempts must be a positive integer"), ({"attempts": True}, "attempts must be a positive integer"),
+    ({"enabled": 1}, "enabled must be a boolean"), ({"other": 1}, "needs exactly these keys")])
+def test_settings_that_are_refused(change, message):
+    good = dict.fromkeys(module.Settings.__dataclass_fields__, 1) | {"enabled": True}
+    assert module.validated(good).attempts == 1
+    with pytest.raises(ValueError, match=f"jobs.{JOB}.settings.*{message}"):
+        module.validated(good | change)
+
+
+def test_the_summary_is_json_without_paths_of_this_computer(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch)
+    assert str(tmp_path) not in json.dumps(run.go())

@@ -526,6 +526,14 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_source_history_analysis', ('settings', 'symbols', 'max_file_bytes'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_source_history_analysis', ('settings', 'symbols', 'max_files'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_source_history_analysis', ('settings', 'symbols', 'max_nodes_per_file'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_program_reachability', ('settings', 'enabled'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_program_reachability', ('settings', 'attempts'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_program_reachability', ('settings', 'build_memory_mb'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_program_reachability', ('settings', 'build_timeout_seconds'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_program_reachability', ('settings', 'database_growth_mb'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_program_reachability', ('settings', 'free_disk_mb'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_program_reachability', ('settings', 'max_memory_mb'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_program_reachability', ('settings', 'query_timeout_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_library_reachability', ('settings', 'max_paths'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_library_reachability', ('settings', 'memory_mib'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_library_reachability', ('settings', 'processes'), category='execution', value_type='positive_integer'),
@@ -1052,6 +1060,25 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "max_output_tokens": 8_000,
             "timeout_seconds": 120,
             "retries": 1,
+        },
+        # A run frozen before this job existed.
+        ("jobs", "job_program_reachability"): {
+            "name": "program_reachability",
+            "workers": 1,
+            "settings": {
+                "enabled": False,
+                "attempts": 2,
+                "max_memory_mb": 12_288,
+                "query_timeout_seconds": 7200,
+                "build_memory_mb": 8192,
+                "build_timeout_seconds": 14_400,
+                "free_disk_mb": 20_480,
+                "database_growth_mb": 25_600,
+            },
+            "steps": {
+                "analyse": {"workers": 1, "tasks": {"databases": {}}},
+                "acceptance": {"workers": 1, "tasks": {"publish_handoff": {}}},
+            },
         },
         # A run frozen before this job existed: the same as the job switched off.
         ("jobs", "job_library_reachability"): {
