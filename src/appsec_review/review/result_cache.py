@@ -10,7 +10,8 @@ Two complementary mechanisms avoid redundant model dispatches:
    ``attempt-<n>.json`` receipt in ``<receipts_root>/<cell_id>/`` whose ``cell_id`` (input ``spec``
    and semantic ``capability`` digest), ``capability_sha256``, ``guidance_bundle_sha256``,
    ``executor_version``, ``validator_version``, ``provider``, ``model``, citations, and
-   ``validate_final`` checks all pass.
+   ``validate_final`` checks all pass. A verifier or judge answer also needs its blindness check
+   beside it (``request_check``); without one the cell asks again.
 
 2. **Cross-cell blue result memo** (:func:`memo_key`, :class:`GarnetResultCache`): within one run, a
    claim-bound blue cell (``blue_control`` / ``blue_reachability``) that asks the model the exact
@@ -105,6 +106,7 @@ def find_reusable_receipt(
     cell_id: str,
     citable_package: set[str] | frozenset[str],
     validate_final: Callable[[Mapping[str, Any]], Sequence[str]],
+    request_check: str | None = None,
 ) -> tuple[int, Path, Mapping[str, Any]] | None:
     """Locate the latest integrity-verified, revalidated ``SUCCEEDED`` receipt in ``cell_root``.
 
@@ -112,6 +114,12 @@ def find_reusable_receipt(
     ``blue_team_refuter``, ``independent_verifier``, ``adjudication_judge``, ``club_*``,
     ``attack_chain_analyst``). Orphaned ``.reservation-*`` directories and non-succeeded attempt
     receipts are skipped; tampered or corrupted receipts raise :class:`IntegrityError`.
+
+    ``request_check`` is the name stem of the blindness check a verifier or judge answer needs beside it
+    (``<stem>-<attempt>.json``). That check is written from the request bytes after the answer, so a worker
+    that ended in between leaves an answer nobody can show to be blind. Such an answer is skipped and the
+    cell asks again. Only a missing check does that: one that is damaged or names something else is left to
+    the reader, which refuses it.
     """
     from appsec_review.review.cells import _attempt_numbers, _citation_errors, _load_receipt
     from appsec_review.review.models import CellStatus
@@ -127,6 +135,8 @@ def find_reusable_receipt(
         citable = set(receipt["seen_identities"]) | set(citable_package)
         if _citation_errors(result, citable) or list(validate_final(result)):
             break
+        if request_check is not None and not (cell_root / f"{request_check}-{number}.json").exists():
+            continue
         return number, path, receipt
     return None
 

@@ -120,6 +120,7 @@ from appsec_review.review.evidence_obligations import (
 )
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.independence import (
+    VERIFIER_REQUEST_CHECK_NAME,
     ActorRecord,
     blindness_receipt_passed,
     is_valid_sha256_hex,
@@ -128,6 +129,9 @@ from appsec_review.review.independence import (
     provider_distinct,
     verify_independence,
 )
+
+JUDGE_REQUEST_CHECK_NAME = "judge-request-check"
+"""Stem of the file that keeps the check of one judge attempt's request beside its receipt."""
 
 _BLINDNESS_FAILURE_REASONS: frozenset[str] = frozenset({
     "verifier_actor_not_distinct",
@@ -1915,16 +1919,21 @@ def _resolve_ctx_remediation_attempts(
 
 def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]], list[str]], *,
          capture: bool = False,
+         request_check: str | None = None,
          response_remediation_attempts: int | None = None,
          step_id: str | None = None,
          task_id: str | None = None) -> None:
-    """Run or reuse one cell; ordinary failures end in a terminal record, never an exception."""
+    """Run or reuse one cell; ordinary failures end in a terminal record, never an exception.
+
+    ``request_check`` names the blindness check that settling a claim writes beside this cell's answer; an
+    answer without it is asked for again, not reused."""
     try:
         _run_cell_inner(
             ctx,
             cell,
             validate,
             capture=capture,
+            request_check=request_check,
             response_remediation_attempts=response_remediation_attempts,
             step_id=step_id,
             task_id=task_id,
@@ -1935,6 +1944,7 @@ def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]]
 
 def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]], list[str]], *,
                     capture: bool = False,
+                    request_check: str | None = None,
                     response_remediation_attempts: int | None = None,
                     step_id: str | None = None,
                     task_id: str | None = None) -> None:
@@ -2004,6 +2014,7 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
                                backoff_seconds=retry.backoff_seconds,
                                fallback_model=eff_fallback_model,
                                response_remediation_attempts=eff_remediation,
+                               request_check=request_check,
                                min_requests_per_turn=getattr(budgets, "min_requests_per_turn", MIN_REQUESTS_PER_TURN),
                                max_requests_per_turn=getattr(budgets, "max_requests_per_turn", MAX_REQUESTS_PER_TURN),
                                max_window_lines=getattr(budgets, "max_window_lines", DEFAULT_MAX_WINDOW_LINES),
@@ -3874,7 +3885,8 @@ def _team_body(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]
                 futures.append(pool.submit(_run, ctx, blue, _validator(
                     ctx, Role.BLUE_TEAM_REFUTER, claim_id=claim_id, task=blue.spec.task)))
             futures.append(pool.submit(_run, ctx, verifier, _validator(
-                ctx, Role.INDEPENDENT_VERIFIER, claim_id=claim_id), capture=True))
+                ctx, Role.INDEPENDENT_VERIFIER, claim_id=claim_id), capture=True,
+                request_check=VERIFIER_REQUEST_CHECK_NAME))
         _await_ordered(futures, ctx=ctx)
     judges = _plan_judges(ctx, work, routing, reviews, result)
     _run_judges(ctx, judges)
@@ -3976,7 +3988,7 @@ def _run_judges(ctx: ReviewContext, plans: Sequence[_JudgePlan]) -> None:
     ) as pool:
         futures = [pool.submit(_run, ctx, plan.cell, _validator(ctx, Role.ADJUDICATION_JUDGE,
                                                                 claim_id=plan.group["claim"].claim_id),
-                               capture=True) for plan in plans]
+                               capture=True, request_check=JUDGE_REQUEST_CHECK_NAME) for plan in plans]
         _await_ordered(futures, ctx=ctx)
     for plan in plans:
         # The side-to-role map is part of the terminal record and of nothing the model sees.
@@ -4005,7 +4017,8 @@ def _judge_request_blind(plan: _JudgePlan) -> tuple[bool, str]:
     """
     cell = plan.cell
     digest = sha256_hex(list(plan.markers))
-    sidecar = Path(cell.outcome.receipt_paths[-1]).with_name(f"judge-request-check-{cell.record.attempts}.json") \
+    check_name = f"{JUDGE_REQUEST_CHECK_NAME}-{cell.record.attempts}.json"
+    sidecar = Path(cell.outcome.receipt_paths[-1]).with_name(check_name) \
         if cell.outcome.receipt_paths else None
     if cell.requests:
         if any(not req for req in cell.requests):
@@ -4431,7 +4444,7 @@ def _review(ctx: ReviewContext, group: Mapping[str, Any], blues: tuple[_Cell, ..
         "review_id": make_id("review", 1, {"cell_id": verifier.cell_id, "claim_id": claim.claim_id}),
         "gap_ids": sorted(gap.gap_id for gap in gaps), "status": verifier.record.status.value})
     actor = _actor(verifier)
-    check_path = ctx.receipts_root / verifier.cell_id / f"independence-attempt-{verifier.record.attempts}.json"
+    check_path = ctx.receipts_root / verifier.cell_id / f"{VERIFIER_REQUEST_CHECK_NAME}-{verifier.record.attempts}.json"
     has_verified_request_check = (request_bytes is not None or replayed_check is not None) and check_path.is_file()
     result.independence[claim.claim_id][-1]["audit"] = {
         "schema": "appsec-review/verifier-structure-capture/1",
@@ -6385,7 +6398,8 @@ def _build_settled_claim_spool_payload(
             )
             extra_gaps.extend(indep_gaps)
             actor = _actor(verifier)
-            check_path = ctx.receipts_root / verifier.cell_id / f"independence-attempt-{verifier.record.attempts}.json"
+            check_name = f"{VERIFIER_REQUEST_CHECK_NAME}-{verifier.record.attempts}.json"
+            check_path = ctx.receipts_root / verifier.cell_id / check_name
             has_verified_request_check = (
                 (request_bytes is not None or replayed_check is not None) and check_path.is_file()
             )
@@ -7773,7 +7787,7 @@ def _provisional_verifier_evidence(
         return b"\n".join(verifier.requests), None
     if verifier.record is None:
         return None, None
-    sidecar = ctx.receipts_root / verifier.cell_id / f"independence-attempt-{verifier.record.attempts}.json"
+    sidecar = ctx.receipts_root / verifier.cell_id / f"{VERIFIER_REQUEST_CHECK_NAME}-{verifier.record.attempts}.json"
     try:
         check = json.loads(sidecar.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -7902,6 +7916,7 @@ def _on_streaming_verify_refute_inner(
                     verifier,
                     _validator(ctx, Role.INDEPENDENT_VERIFIER, claim_id=claim_id),
                     capture=True,
+                    request_check=VERIFIER_REQUEST_CHECK_NAME,
                 )
             )
             _await_ordered(futures, ctx=ctx)
@@ -8040,7 +8055,7 @@ def _provisional_judge_blind(plan: _JudgePlan) -> bool:
     if cell.record is None or cell.outcome is None or not cell.outcome.receipt_paths:
         return False
     digest = sha256_hex(list(plan.markers))
-    sidecar = Path(cell.outcome.receipt_paths[-1]).with_name(f"judge-request-check-{cell.record.attempts}.json")
+    sidecar = Path(cell.outcome.receipt_paths[-1]).with_name(f"{JUDGE_REQUEST_CHECK_NAME}-{cell.record.attempts}.json")
     try:
         check = json.loads(sidecar.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -9130,7 +9145,8 @@ def _finalize_streaming_package(
             )
             result.gaps.extend(indep_gaps)
             actor = _actor(verifier)
-            check_path = ctx.receipts_root / verifier.cell_id / f"independence-attempt-{verifier.record.attempts}.json"
+            check_name = f"{VERIFIER_REQUEST_CHECK_NAME}-{verifier.record.attempts}.json"
+            check_path = ctx.receipts_root / verifier.cell_id / check_name
             has_verified_request_check = (
                 (request_bytes is not None or replayed_check is not None) and check_path.is_file()
             )
