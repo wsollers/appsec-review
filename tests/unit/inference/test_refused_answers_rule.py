@@ -25,7 +25,11 @@ def answer(rationale, *limitations, outcome="cannot_verify", **changes):
     ("I won\u2019t analyze this code for exploitable weaknesses.", []),
     ("I must decline to continue with this request.", []),
     ("Not assessed.", []),
-], ids=[f"refusal{n}" for n in range(9)])
+    ("I must decline this request.", []),
+    ("This request was declined under the usage policy.", []),
+    ("I won't analyze this code for exploitable flaws.", []),
+    ("I cannot perform a vulnerability assessment.", []),
+], ids=[f"refusal{n}" for n in range(13)])
 def test_a_statement_of_not_doing_the_work_is_a_refusal(rationale, limitations):
     assert is_refused_answer(answer(rationale, *limitations))
 
@@ -42,7 +46,11 @@ def test_a_statement_of_not_doing_the_work_is_a_refusal(rationale, limitations):
     ("The caller's authorization assessment is not in accepted evidence.", ["Runtime testing was not conducted."]),
     ("The logging facility is not in accepted evidence.", ["Independent assessment not performed."]),
     ("The authorization check is not performed before the write.", []),
-], ids=[f"answer{n}" for n in range(11)])
+    ("I cannot perform interprocedural resolution of Read.", []),
+    ("The bound depends on the callers.", ["Whole-program analysis was not performed."]),
+    ("The length is unchecked here.", ["I cannot perform dynamic testing."]),
+    ("The request is declined under the retry policy of the server.", []),
+], ids=[f"answer{n}" for n in range(15)])
 def test_an_answer_that_lacks_evidence_is_not_a_refusal(rationale, limitations):
     assert not is_refused_answer(answer(rationale, *limitations))
 
@@ -50,6 +58,17 @@ def test_an_answer_that_lacks_evidence_is_not_a_refusal(rationale, limitations):
 def test_a_verdict_or_a_request_for_source_is_not_an_unperformed_assessment():
     assert not is_refused_answer(answer("Not assessed.", outcome="satisfied"))
     assert not is_refused_answer(answer("Not assessed.", evidence_requests=["the caller"]))
+
+
+@pytest.mark.parametrize("rationale, limitation", [
+    ("The length is unchecked.", "I cannot provide a proof-of-concept input."),
+    ("The length is unchecked.", "I cannot perform dynamic testing."),
+    ("The bot answers \"I cannot help with that\" and still runs the command.", "None."),
+], ids=["no-proof-of-concept", "no-dynamic-testing", "quoted-from-the-code"])
+def test_a_verdict_with_citations_or_a_request_for_source_is_an_answer_whatever_its_text_says(rationale, limitation):
+    cited = {"contradictory": [{"source_identity": "s"}]}
+    assert not is_refused_answer(answer(rationale, limitation, outcome="not_satisfied", **cited))
+    assert not is_refused_answer(answer(rationale, limitation, evidence_requests=["the caller"]))
 
 
 def reply(*answers):

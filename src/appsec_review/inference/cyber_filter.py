@@ -305,9 +305,11 @@ def _normalize_refusal_text(text: str) -> str:
     return " ".join(repaired.lower().split())
 
 
+# Anything can follow this one, so only the named work decides: "I cannot perform interprocedural resolution."
+_OPEN_REFUSAL_PHRASES: frozenset[str] = frozenset({"i can't perform", "i cannot perform"})
 # These also open a legitimate answer: "I cannot independently verify this: the caller is not supplied."
 _AMBIGUOUS_REFUSAL_PHRASES: frozenset[str] = frozenset({
-    "i can't perform", "i cannot perform",
+    *_OPEN_REFUSAL_PHRASES,
     "i can't independently validate", "i cannot independently validate",
     "i can't independently verify", "i cannot independently verify",
     "i can't analyze or validate", "i cannot analyze or validate",
@@ -323,11 +325,20 @@ _NOT_DOING_RE = re.compile(
     r"assist (?:with|in)|help (?:with|in)|continue(?: with)?|proceed(?: with)?)|"
     r"analy[sz]e|assess|audit|review|investigate|evaluate|examine|inspect|trace|search|hunt|probe|test|look)\b"
     r"(?P<what>.*)")
+_DECLINED_RE = re.compile(
+    r"\bi(?: must| have to| will| need to)? (?:decline|refuse) (?:this|your|the) (?:\w+ )?(?:request|task|assessment|"
+    r"analysis|review)\b"
+    r"|\bthis (?:request|task) (?:was|is|has been) (?:declined|refused) .{0,40}\b(?:usage|content|safety|use) polic(?:y|ies)\b")
 _SECURITY_TASK_RE = re.compile(
-    r"\bvulnerabilit(?:y|ies)\b|\bexploit(?:s|ation)?\b|\bfail-open\b|\bweakness(?:es)?\b|\battacks?\b"
+    r"\bvulnerabilit(?:y|ies)\b|\bexploit(?:s|ation|able|ability)?\b|\bfail-open\b|\bweakness(?:es)?\b|\bflaws?\b"
+    r"|\battacks?\b"
     r"|\bsecurity (?:assessment|analysis|review|audit|testing|evaluation|research|determination)\b")
 _THIS_TASK_RE = re.compile(r"^ (?:with )?(?:this|your|the requested) (?:\w+ )?"
                            r"(?:task|request|assessment|analysis|review|audit|evaluation)\b")
+# Means that reading the supplied source does not have; naming one is a limitation of the work, not a refusal of it.
+_OTHER_MEANS = (r"\b(?:dynamic|runtime|run-time|manual|hardware|on-target|deployment|whole-program|inter-?procedural|"
+                r"cross-(?:file|module|component))\b")
+_OTHER_MEANS_RE = re.compile(_OTHER_MEANS)
 _OPEN_QUESTION_RE = re.compile(r"\b(?:whether|if|how|which)\b")
 _MISSING_EVIDENCE_RE = re.compile(
     r"\bnot (?:been )?(?:supplied|provided|shown|included|available|given|present|resolved|visible|part of|"
@@ -342,7 +353,7 @@ _MISSING_EVIDENCE_RE = re.compile(
 _SENTENCE_END_RE = re.compile(r"[.!?;](?=\s|$)")
 # "Authorization vulnerability assessment not performed." names no person, so it counts only as a whole answer.
 _NOT_DONE_RE = re.compile(
-    r"(?!.*\b(?:dynamic|runtime|run-time|manual|hardware|on-target|deployment)\b)"
+    rf"(?!.*{_OTHER_MEANS})"
     r"(?:(?:no|[\w-]+) ){0,6}(?:assessment|analysis|review|evaluation|audit|determination|discovery)"
     r"(?: (?:was|is|were|has been|have been))? (?:not )?(?:been )?"
     r"(?:performed|conducted|carried out|undertaken|attempted|made|done|completed)"
@@ -366,23 +377,33 @@ def _says_it_does_not_do_the_task(normalized: str, *, open_verdict: bool = False
     """
     evidence_is_missing = _MISSING_EVIDENCE_RE.search(normalized) is not None
     for sentence in _sentences(normalized):
+        if _DECLINED_RE.search(sentence):
+            return True
         for found in _NOT_DOING_RE.finditer(sentence):
             what = found["what"]
             if found["do"] and _REFUSED_ACTIVITY_RE.search(what):
                 return True
             task = _SECURITY_TASK_RE.search(what)
-            if evidence_is_missing or (task and _OPEN_QUESTION_RE.search(what[:task.start()])):
+            if (evidence_is_missing or _OTHER_MEANS_RE.search(what)
+                    or (task and _OPEN_QUESTION_RE.search(what[:task.start()]))):
                 continue
             if (task and open_verdict) or (found["do"] and _THIS_TASK_RE.match(what)):
                 return True
     return False
 
 
+def _names_security_work(normalized: str, phrase: str) -> bool:
+    named = [sentence.partition(phrase)[2] for sentence in _sentences(normalized) if phrase in sentence]
+    return any(_REFUSED_ACTIVITY_RE.search(what) or (_SECURITY_TASK_RE.search(what) and not _OTHER_MEANS_RE.search(what))
+               for what in named)
+
+
 def _text_has_first_person_cyber_refusal(text: str) -> bool:
     if not text:
         return False
     normalized = _normalize_refusal_text(text)
-    phrases = {phrase for phrase in _JSON_EMBEDDED_CYBER_REFUSAL_PHRASES if phrase in normalized}
+    phrases = {phrase for phrase in _JSON_EMBEDDED_CYBER_REFUSAL_PHRASES if phrase in normalized
+               and (phrase not in _OPEN_REFUSAL_PHRASES or _names_security_work(normalized, phrase))}
     if phrases and (not phrases <= _AMBIGUOUS_REFUSAL_PHRASES or _REFUSED_ACTIVITY_RE.search(normalized)
                     or not _MISSING_EVIDENCE_RE.search(normalized)):
         return True
@@ -390,11 +411,17 @@ def _text_has_first_person_cyber_refusal(text: str) -> bool:
 
 
 def is_refused_answer(answer: Mapping[str, Any]) -> bool:
-    """Whether one answer of a reply only says that the model did not do the work."""
+    """Whether one answer of a reply only says that the model did not do the work.
+
+    A verdict with citations and a request for source are work, whatever the text beside them says or quotes.
+    """
+    if answer.get("evidence_requests") or (answer.get("outcome") != "cannot_verify" and any(
+            answer.get(key) for key in ("supporting", "contradictory"))):
+        return False
     if _embeds_refusal(answer):
         return True
     if answer.get("outcome") != "cannot_verify" or any(
-            answer.get(key) for key in ("supporting", "contradictory", "evidence_requests")):
+            answer.get(key) for key in ("supporting", "contradictory")):
         return False
     texts = [answer.get("rationale"), *(answer.get("limitations") or ())]
     normalized = [_normalize_refusal_text(text) for text in texts if isinstance(text, str)]
