@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -77,6 +78,45 @@ def test_related_translation_unit_does_not_change_selected_patch_build(tmp_path,
     assert {row["path"] for row in reviewer.requests[0].task_input["task"]["source_files"]} == {PRIMARY, OTHER}
     assert all(call["argv"][-1] == f"/workspace/{PRIMARY}" for call in executor.calls)
     assert env.src_file.read_text() == SOURCE
+
+
+ODD_NAMES = {"data/maps/Gold Mine.map": "map\n", "data/languages/fran\u00e7ais.txt": "\u00e7\n"}
+
+
+def test_workspace_file_the_patch_does_not_touch_never_rejects_the_patch(tmp_path, monkeypatch):
+    env = _seed_env(tmp_path, monkeypatch, extra_files=ODD_NAMES, builds_fn=_builds)
+    record, reviewer, executor = _validate(env)
+    assert record["status"] == "build_checked", record["reason"]
+    assert len(reviewer.requests) == 1 and len(executor.calls) == 2
+
+
+def test_copy_keeps_accepted_names_that_a_patch_may_not_use(tmp_path, monkeypatch):
+    env = _seed_env(tmp_path, monkeypatch, extra_files=ODD_NAMES, builds_fn=_builds)
+    copy = env.root / "scratch-copy"
+    materialize(env.builds.locate(PRIMARY).unit, copy, support.bounds(), run_root=env.root)
+    assert manifest(copy, support.bounds()) == env.manifest
+    assert {name: (copy / name).read_text() for name in ODD_NAMES} == ODD_NAMES
+
+
+@pytest.mark.parametrize("name", ["../outside.c", "sub/../../outside.c", "/etc/outside.c", "sub\\outside.c", "link.c"])
+def test_copy_still_refuses_names_that_could_leave_the_workspace(tmp_path, monkeypatch, name):
+    env = _seed_env(tmp_path, monkeypatch, builds_fn=_builds)
+    outside = env.workspace.parent / "outside.c"
+    outside.write_text(SOURCE)
+    (env.workspace / "link.c").symlink_to(outside)
+    unit = replace(env.builds.locate(PRIMARY).unit,
+                   workspace_manifest={name: hashlib.sha256(SOURCE.encode()).hexdigest()})
+    copy = env.root / "scratch-copy"
+    with pytest.raises(IntegrityError, match="outside the workspace|substituted symlink"):
+        materialize(unit, copy, support.bounds(), run_root=env.root)
+    assert not any(copy.iterdir())
+
+
+def test_context_path_the_patch_rule_refuses_needs_manual_validation(tmp_path, monkeypatch):
+    env = _seed_env(tmp_path, monkeypatch, extra_files=ODD_NAMES, builds_fn=_builds)
+    with pytest.raises(WorkspaceLimit, match="source_context_path_not_supported"):
+        admit_source_context([{"path": "data/maps/Gold Mine.map", "text": "map\n"}], env.builds, support.bounds(),
+                             run_root=env.root)
 
 
 def test_foreign_build_context_is_not_merged_into_selected_workspace(tmp_path, monkeypatch):
@@ -245,7 +285,7 @@ def test_workspace_reads_are_bounded_even_if_file_grows_after_stat(tmp_path, mon
 
     monkeypatch.setattr(Path, "open", growing_open)
     if operation == "materialize":
-        with pytest.raises(IntegrityError, match="accepted workspace bytes changed"):
+        with pytest.raises(IntegrityError, match="accepted build workspace file changed after acceptance"):
             materialize(unit, env.root / "scratch-copy", settings, run_root=env.root)
     else:
         assert manifest(env.workspace, settings) != unit.workspace_manifest

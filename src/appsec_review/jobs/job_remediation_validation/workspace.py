@@ -2,15 +2,15 @@
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 from typing import Any, Mapping
 
 from appsec_review.config.remediation import RemediationBounds
 from appsec_review.jobs.job_poc_generation.buildctx import (
-    AcceptedBuilds, BuildUnit, CopyDoesNotFit, workspace_bytes, workspace_sizes,
+    AcceptedBuilds, BuildUnit, CopyDoesNotFit, accepted_files, workspace_bytes,
 )
-from appsec_review.jobs.job_remediation_planning.patches import safe_file, relative_path
+from appsec_review.jobs.job_remediation_planning.patches import PatchError, relative_path
 from appsec_review.review.models import IntegrityError
 
 
@@ -30,7 +30,11 @@ def admit_source_context(files: Any, builds: AcceptedBuilds, bounds: Remediation
     for source in files:
         if not isinstance(source, Mapping) or not isinstance(source.get("text"), str):
             raise IntegrityError("proposal source context file is malformed")
-        name = relative_path(source.get("path"))
+        try:
+            name = relative_path(source.get("path"))
+        except PatchError as exc:
+            # The context was chosen by planning, not by the proposed patch, so this says nothing about the patch.
+            raise WorkspaceLimit("source_context_path_not_supported") from exc
         if name in admitted:
             raise IntegrityError("proposal source context contains duplicate paths")
         try:
@@ -68,20 +72,14 @@ def materialize(build: BuildUnit, destination: Path, bounds: RemediationBounds, 
     if destination.exists():
         raise IntegrityError("remediation scratch workspace already exists")
     destination.mkdir(parents=True)
-    for relative in build.workspace_manifest:
-        relative_path(relative)
+    # The build accepted these files, so its path rule applies. The stricter patch rule is for the paths of a patch.
     try:
-        sizes = workspace_sizes(build.workspace, build.workspace_manifest, destination)
+        for relative, data in accepted_files(build.workspace, build.workspace_manifest, destination):
+            target = destination.joinpath(*PurePosixPath(relative).parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
     except CopyDoesNotFit as exc:
         raise WorkspaceLimit(str(exc)) from exc
-    for relative, size in sizes.items():
-        with safe_file(build.workspace, relative).open("rb") as stream:
-            data = stream.read(size + 1)
-        if hashlib.sha256(data).hexdigest() != build.workspace_manifest[relative]:
-            raise IntegrityError(f"accepted workspace bytes changed: {relative}")
-        target = safe_file(destination, relative, missing=True)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data)
 
 
 def manifest(root: Path, bounds: RemediationBounds) -> dict[str, str]:
