@@ -12,7 +12,7 @@ from appsec_review.observability import PipelineLog
 from appsec_review.orchestration.dagster import adapter
 from appsec_review.orchestration.dagster.adapter import build_definitions
 from appsec_review.review.models import IntegrityError
-from appsec_review.runtime import Job, TargetAccess, Unit
+from appsec_review.runtime import Job, JobRunner, TargetAccess, Unit
 from appsec_review.runtime.artifacts import resolve_current_attempt, unit_step_dir
 from tests.capture_fakes import build_capture_toml
 
@@ -52,7 +52,7 @@ def test_real_completion_graph_certifies_every_producer_before_gate_only_report(
     graph = definitions.get_job_def("wave1_review").graph
     expected_ancestors = {
         "poc_generation": ("inference_security_review",),
-        "remediation_planning": ("inference_security_review", "poc_generation"),
+        "remediation_planning": ("inference_security_review",),
         "remediation_validation": ("remediation_planning",),
         "dossier_publication": (
             "inference_security_review",
@@ -115,7 +115,8 @@ def _execute_terminal_fixture(
     )
     attempts = {job_id: "attempt_0001" for job_id in job_ids}
     run_root = tmp_path / "runs" / "2026-10-28-0001"
-    finalized: list[str] = []
+    # Finalize runs in the fault guard's child process, so only a file shows it to the parent.
+    finalized = tmp_path / "finalized.log"
     metrics: list[Path] = []
 
     def assert_incomplete() -> None:
@@ -152,8 +153,9 @@ def _execute_terminal_fixture(
         def finalize_attempt(self, job, claim):
             assert_incomplete()
             if job.job_id == failed_job:
-                raise ValueError("terminal failed")
-            finalized.append(job.job_id)
+                raise IntegrityError("terminal failed")
+            with finalized.open("a", encoding="utf-8") as stream:
+                stream.write(f"{job.job_id}\n")
             return {
                 "status": {
                     "run_id": claim["run_id"],
@@ -167,7 +169,7 @@ def _execute_terminal_fixture(
             }
 
     def write_metrics(path: Path) -> None:
-        assert set(finalized) == set(job_ids)
+        assert sorted(finalized.read_text(encoding="utf-8").split()) == sorted(job_ids)
         assert path == run_root
         metrics.append(path)
 
@@ -219,6 +221,52 @@ def test_failed_terminal_never_publishes_success_or_final_metrics(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _execute_terminal_fixture(tmp_path, monkeypatch, failed_job="job_export")
+
+
+def _run_real_graph(tmp_path: Path, finalize=None):
+    import dagster
+
+    job_ids = ("job_gate", "job_export")
+    source = '[runtime]\nruns_dir = "runs"\ndata_dir = "data"\n' + build_capture_toml()
+    for job_id in job_ids:
+        source += (
+            f'\n[jobs.{job_id}]\nname = "{job_id}"\nworkers = 1\n'
+            f"[jobs.{job_id}.steps.work]\nworkers = 1\n"
+            f"[jobs.{job_id}.steps.work.tasks.execute]\nworkers = 1\n"
+        )
+    config_path = tmp_path / "appsec-review.toml"
+    config_path.write_text(source, encoding="utf-8")
+    config = load_config(config_path)
+    jobs = tuple(
+        Job(job_id, job_id, lambda _: {}, units=(Unit("work.execute", lambda _: {"value": 1}),),
+            target_access=TargetAccess.NONE, result_transform=finalize if job_id == "job_export" else None)
+        for job_id in job_ids
+    )
+    graph = adapter._build_dagster_graph(
+        "wave1_review", jobs, config, JobRunner,
+        job_dependencies={"job_gate": (), "job_export": ("job_gate",)})
+    with dagster.instance_for_test() as instance:
+        result = graph.execute_in_process(instance=instance, raise_on_error=False)
+    root, = config.runtime.runs_dir.glob("20*")
+    records, _ = PipelineLog(root).read()
+    receipt = json.loads((root / f"data/orchestration/dagster/{result.run_id}.json").read_bytes())
+    return result, root, [record["event_type"] for record in records], receipt
+
+
+def test_ordinary_finalize_fault_is_a_recorded_gap_and_never_a_clean_success(tmp_path: Path) -> None:
+    def finalize(_context, _result):
+        raise ValueError("terminal failed")
+
+    result, root, events, receipt = _run_real_graph(tmp_path, finalize)
+    assert result.success
+    assert receipt["completion_status"] == "COMPLETED_WITH_GAPS"
+    assert events.count("GRAPH_COMPLETED_WITH_GAPS") == events.count("RUN_COMPLETED") == 1
+    assert "GRAPH_SUCCEEDED" not in events
+    attempt = resolve_current_attempt(root, "job_export", "default")
+    assert attempt is not None
+    status = json.loads((attempt / "status.json").read_bytes())
+    assert status["terminal_status"] == "COMPLETED_WITH_GAPS" and status["gap_count"] == 1
+    assert "terminal failed" in (attempt / "gaps.jsonl").read_text(encoding="utf-8")
 
 
 def test_real_split_failure_records_live_step_then_terminal_run_once(tmp_path: Path) -> None:
