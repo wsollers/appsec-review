@@ -574,6 +574,14 @@ def _import(path: str, *, guard: str = "") -> str:
     return _items("main.cpp").replace("</Project>", f'<Import Project="{path}"{condition} /></Project>')
 
 
+def _group(condition: str, after: str = "", *, end: str = "></ImportGroup>") -> str:
+    """An import group with a condition and, unless ``after`` it, the import of a settings file."""
+    path = '<Import Project="..\\Build\\net.props" />'
+    group = f'<ImportGroup Label="Sheets" Condition="{condition}"{end}'
+    group = group + path if after else group.replace("></", f">{path}</")
+    return _items("main.cpp").replace("</Project>", f"{group}</Project>")
+
+
 @pytest.mark.parametrize("client, settings, files, names", [
     (_import(r"..\Build\net.props"), {"build/net.props": _NET_SETTINGS}, {"net/net.cpp"}, ()),
     (_import(r"..\build\all.props"), {
@@ -593,8 +601,20 @@ def _import(path: str, *, guard: str = "") -> str:
     (_import(r"$(VCTargetsPath14)\Microsoft.Cpp.targets"), None, set(), ()),
     (_import(r"$(MSBuildExtensionsPath32)\Microsoft\x.targets"), None, set(), ()),
     (_import(r"$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props"), None, set(), ()),
+    (_import(r"$(ProgramFiles(x86))\Kit\kit.props"), None, set(), ()),
+    (_import(r"$(TargetPlatformSdkPath)\DesignTime\x.props"), None, set(), ()),
+    (_import(r"$(NuGetPackageRootOfOurs)\x.props"), None, set(), ("*",)),
+    (_group("exists('../build/net.props')"), {}, set(), ()),
+    (_group(r"'$(P)' != 'x' and (Exists('..\Build\net.props'))"), {}, set(), ()),
+    (_group(r"'$(P)' == 'x' or exists('..\Build\net.props')"), {}, set(), ("*",)),
+    (_group(r"!exists('..\Build\net.props')"), {}, set(), ("*",)),
+    (_group("'$(P)' == 'x'"), {}, set(), ("*",)),
+    (_group(r"exists('..\Build\net.props')", "after"), {}, set(), ("*",)),
+    (_group(r"exists('..\Build\net.props')", "after", end=" />"), {}, set(), ("*",)),
 ], ids=["read", "nested", "folder", "macro", "macro-no-sources", "absent", "undecoded", "unknown", "outside", "guarded",
-        "guarded-inventory-unknown", "guard-of-another", "toolchain", "toolchain-version", "extensions", "user"])
+        "guarded-inventory-unknown", "guard-of-another", "toolchain", "toolchain-version", "extensions", "user",
+        "program-files", "kit", "macro-like-a-known-one", "group-guarded", "group-guarded-and", "group-or",
+        "group-negated", "group-of-a-platform", "group-ended", "group-empty"])
 def test_a_project_that_imports_settings_has_their_files_or_stays_open(
         client: str, settings: dict[str, str] | None, files: set[str], names: tuple[str, ...]) -> None:
     view = _described({"Client": (client, ("client/main.cpp",)),

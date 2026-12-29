@@ -164,18 +164,21 @@ def _importing(path):
     return msbuild("main.cpp").replace("</Project>", f'<Import Project="{path}" /></Project>')
 
 
-@pytest.mark.parametrize("path, owners, open_list", [
-    ("..\\Build\\gen.props", ("client",), False),
-    ("$(SolutionDir)build\\gen.props", (), True),
-    ("..\\build\\none.props", (), True),
-    ("$(VCTargetsPath)\\Microsoft.Cpp.props", (), False),
+@pytest.mark.parametrize("path, owners, reason", [
+    ("..\\Build\\gen.props", ("client",), ""),
+    ("$(SolutionDir)build\\gen.props", (), "1 source-list entries use build macros"),
+    ("..\\build\\none.props", (), "1 imported settings files are not in the reviewed source"),
+    ("$(VCTargetsPath)\\Microsoft.Cpp.props", (), ""),
 ], ids=["read", "macro", "absent", "toolchain"])
-def test_sources_of_an_imported_settings_file_are_the_projects_or_leave_its_list_open(path, owners, open_list):
+def test_sources_of_an_imported_settings_file_are_the_projects_or_a_named_gap(path, owners, reason):
     _, scoped, gaps = product({"game/client.vcxproj": _importing(path), "game/main.cpp": PLAIN, "gen/x.cpp": PLAIN,
                                "build/gen.props": msbuild("..\\gen\\x.cpp")}, {"client": "game/client.vcxproj"})
     assert scoped.listing.owners.get("gen/x.cpp", ()) == owners
-    assert (scoped.listing.explicit == frozenset()) is open_list
-    assert bool([gap for gap in gaps if "unavailable imported files" in gap]) is open_list
+    named = [gap for gap in gaps if gap.startswith("project-sources:")]
+    assert reason in named[0] if reason else not named
+    # The project still states its own sources, so file ownership and paid answers built on it do not change.
+    assert scoped.listing.explicit == {"client"}
+    assert (scoped.listing.unfollowed_entries, scoped.listing.unfollowed_manifests) == (0, 0)
 
 
 def test_each_project_file_is_read_once():

@@ -32,17 +32,25 @@ _FOLDER_SETTINGS = ("Directory.Build.props", "Directory.Build.targets")
 _VALUES = r"""((?:"[^"]*"|'[^']*'|[^<>"'])*)"""
 _ITEM = re.compile(r"<(?:ClCompile|ClInclude|Compile|None|FxCompile)\s" + _VALUES + r">")
 _FILE = re.compile(r"<File\s" + _VALUES + r">")
-_IMPORT = re.compile(r"<Import\s" + _VALUES + r">")
+_IMPORT = re.compile(r"<(/ImportGroup|ImportGroup|Import)\b" + _VALUES + r">")
 _ATTRIBUTE = re.compile(r"\b(Include|Exclude|RelativePath|Project|Condition|Sdk)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
 _COMMENT = re.compile(r"<!--.*?-->", re.S)
 _SDK = re.compile(r"<(?:Project|Import)\s[^<>]*\bSdk\s*=|<Sdk\s")
 _THIS_FOLDER = re.compile(r"\$\(MSBuildThisFileDirectory\)[\\/]?", re.I)
 _PROJECT_FOLDER = re.compile(r"\$\((?:ProjectDir|MSBuildProjectDirectory|MSBuildThisFileDirectory)\)[\\/]?", re.I)
 _MACRO = re.compile(r"[$%@]\([^()]*\)")
-# Imports of the installed build tools: rules and machine settings, never sources of the project.
-_TOOLCHAIN = re.compile(r"\$\((?:VCTargetsPath|UserRootDir|VSToolsPath|FSharpTargetsPath|"
-                        r"MSBuild(?:Tools|Bin|SDKs|Extensions|UserExtensions|Framework|ProgramFiles))\w*\)", re.I)
-_EXISTS = re.compile(r"\s*exists\s*\(\s*'([^']*)'\s*\)\s*", re.I)
+# Imports of the installed build tools, kits and packages: rules and machine settings, never sources of the project.
+_TOOLCHAIN = re.compile(
+    r"\$\((?:(?:VCTargetsPath|UserRootDir|VSToolsPath|FSharpTargetsPath|"
+    r"MSBuild(?:Tools|Bin|SDKs|Extensions|UserExtensions|Framework|ProgramFiles))\w*"
+    r"|VSInstallDir|VSInstallRoot|DevEnvDir|VCInstallDir|VCToolsInstallDir|VCIDEInstallDir"
+    r"|WindowsSdkDir(?:_\w+)?|TargetPlatformSdkPath|UniversalCRTSdkDir|UCRTContentRoot|NETFXKitsDir|FrameworkSdkDir"
+    r"|NuGetPackageRoot|NuGetPropsFile|NuGetTargets|NuGetRestoreTargets"
+    r"|ProgramFiles(?:\(x86\))?|ProgramW6432|AppData|LocalAppData"
+    r"|CUDAPropsPath|CUDA_PATH(?:_\w+)?"
+    r"|GameDK|GameDKLatest|GRDKLatest|GXDKLatest|DurangoXDKInstallPath"
+    r"|SCE_(?:ORBIS|PROSPERO)_SDK_DIR|SCE_ROOT_DIR|NINTENDO_SDK_ROOT)\)", re.I)
+_EXISTS = re.compile(r"[\s(]*exists\s*\(\s*'([^']*)'\s*\)[\s)]*", re.I)
 _FILE_ABOVE = re.compile(r"GetPathOfFileAbove\(\s*'([^'$/\\]+)'", re.I)
 # An SDK-style project also compiles the files of its language below its folder.
 _IMPLICIT_SOURCES = {".csproj": ".cs", ".vbproj": ".vb", ".fsproj": ".fs"}
@@ -64,7 +72,8 @@ class ProjectListing:
 
     ``explicit`` names the components whose project states every source it compiles. An SDK-style
     project also compiles its folder implicitly, and a list with entries that could not be followed is
-    incomplete, so neither is explicit.
+    incomplete, so neither is explicit. A settings file it imports (``.props``, ``.targets``) adds the sources
+    it names, but one that is not there or not certain only leaves a problem: the project still states its own.
     """
     owners: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     explicit: frozenset[str] = frozenset()
@@ -97,8 +106,8 @@ class ProjectListing:
                          "the source bound; their source lists are unknown and their files keep folder ownership")
         if self.unfollowed_entries:
             found.append(f"accepted project manifests: {self.unfollowed_entries} source-list entries in "
-                         f"{self.unfollowed_manifests} projects use build macros, exclusions or unavailable "
-                         "imported files and were not followed; files named only there keep folder ownership")
+                         f"{self.unfollowed_manifests} projects use build macros, exclusions or unavailable shared "
+                         "items and were not followed; files named only there keep folder ownership")
         return found
 
 
@@ -203,13 +212,18 @@ def _parse(path: str, text: str, project_folder: str | None = None) -> _Manifest
                 entries.append(target)
             else:
                 outside += 1
-    for value in map(_attributes, _IMPORT.findall(text)):
+    group = ""  # the condition of the ImportGroup around an import
+    for tag, attributes in _IMPORT.findall(text):
+        value = _attributes(attributes)
+        if tag != "Import":
+            group = value.get("Condition", "") if tag == "ImportGroup" and not attributes.endswith("/") else ""
+            continue
         written = value.get("Project", "")
         folder, name = place(written, own)
         if not name.lower().endswith(SHARED_ITEMS_SUFFIX):
             if written and "Sdk" not in value and not _TOOLCHAIN.match(written):
-                guard = _EXISTS.fullmatch(value.get("Condition", ""))
-                settings[_Settings(_settings_name(folder, name), guard is not None and guard[1] == written)] = None
+                settings[_Settings(_settings_name(folder, name), any(
+                    _asks_for(condition, written) for condition in (value.get("Condition", ""), group)))] = None
             continue
         target = _norm(folder, name.replace("\\", "/")) if "$(" not in name else None
         if target is None:
@@ -220,6 +234,16 @@ def _parse(path: str, text: str, project_folder: str | None = None) -> _Manifest
             imports.append(target)
     return _Manifest(tuple(entries), tuple(imports), unfollowed, _SDK.search(text) is None,
                      outside, well_formed, tuple(open_names), tuple(settings))
+
+
+def _asks_for(condition: str, written: str) -> bool:
+    """Whether the condition holds only if the ``written`` path exists."""
+    if re.search(r"\bor\b|!(?!=)", re.sub(r"'[^']*'", "''", condition), re.I):
+        return False
+    def plain(path: str) -> str:
+        return path.replace("\\", "/").lower()
+    return any((asked := _EXISTS.fullmatch(part)) is not None and plain(asked[1]) == plain(written)
+               for part in re.split(r"\band\b(?=(?:[^']*'[^']*')*[^']*$)", condition, flags=re.I))
 
 
 def _settings_name(folder: str, value: str) -> str:
@@ -390,49 +414,58 @@ def project_listing(manifests: Sequence[tuple[str, str, str]], paths: Iterable[s
     for component_id, manifest, sha256 in sorted(manifests):
         if not manifest.lower().endswith(PROJECT_SUFFIXES):
             continue
-        pending: list[tuple[str, str | None, bool]] = [
-            (manifest, sha256, True), *((path, None, sure) for path, sure in _folder_settings(manifest, inventory))]
+        # 2: the project and its shared items; 1: settings files they import for certain; 0: possibly.
+        pending: list[tuple[str, str | None, int]] = [
+            (manifest, sha256, 2), *((path, None, int(sure)) for path, sure in _folder_settings(manifest, inventory))]
         seen: set[str] = set()
-        stated, found, sdk, matched, missing = True, False, False, False, 0
+        stated, named, found, sdk, matched, missing = True, False, False, False, False, 0
         while pending:
-            path, expected, certain = pending.pop()
+            pending.sort(key=lambda item: item[2])
+            path, expected, standing = pending.pop()
             if path in seen:
                 continue
             seen.add(path)
             value = parse(path, expected, _importer_folder(path, manifest))
             if value is None:
-                unread.add(path)
                 problems.add((path, "the project file could not be read; its source list is unknown"))
-                stated = False
+                if standing == 2:
+                    unread.add(path)
+                    stated = False
                 continue
             followed, missing_settings = _settings_files(value.settings, inventory, complete=True)
-            unfollowed = value.unfollowed + missing_settings + (0 if certain else len(value.entries))
-            for name, sure in (*((inventory.match(name), True) for name in value.imports), *followed):
+            unfollowed = value.unfollowed + (0 if standing else len(value.entries))
+            for name, rank in (*((inventory.match(name), 2) for name in value.imports),
+                               *((name, int(sure)) for name, sure in followed)):
                 if name is None or len(seen) + len(pending) > _MAX_IMPORTS:
                     unfollowed += 1
                 elif name not in seen:
-                    # Certain files are read first, so one that is also only possible counts as certain.
-                    pending.insert(len(pending) if certain and sure else 0, (name, None, certain and sure))
+                    pending.append((name, None, min(standing, rank)))
+            if missing_settings:
+                problems.add((path, f"{missing_settings} imported settings files are not in the reviewed source; "
+                                    "sources that only they name are unknown"))
             if unfollowed:
-                unfollowed_entries += unfollowed
-                unfollowed_manifests.add(manifest)
                 problems.add((path, f"{unfollowed} source-list entries use build macros, exclusions or unavailable "
-                                    "imported files and were not followed"))
+                                    "shared items and were not followed"))
+                if standing == 2:
+                    unfollowed_entries += unfollowed
+                    unfollowed_manifests.add(manifest)
             if value.outside:
                 problems.add((path, f"{value.outside} source-list entries leave the target and were refused"))
             if not value.well_formed:
                 problems.add((path, "the project file is not well-formed XML; its source list may be incomplete"))
-            sdk = sdk or not value.explicit
-            stated = stated and value.explicit and not unfollowed
+            if standing == 2:
+                sdk = sdk or not value.explicit
+                stated = stated and value.explicit and not unfollowed
+                named = named or bool(value.entries)
             found = found or bool(value.entries)
-            for entry in value.entries if certain else ():
+            for entry in value.entries if standing else ():
                 targets = inventory.expand(entry)
                 matched, missing = matched or bool(targets), missing + (not targets)
                 for target in targets:
                     # A manifest is a component's own record, never another project's source.
                     if target not in own:
                         owners.setdefault(target, set()).add(component_id)
-        if stated and found:
+        if stated and named:
             explicit.add(component_id)
         if manifest in unread:
             continue
