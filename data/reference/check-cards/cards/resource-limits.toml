@@ -1,0 +1,72 @@
+schema = "appsec-review/check-card/1"
+id = "resource-limits"
+version = 1
+title = "Using up memory, time and connections"
+intent = "One caller must not be able to use up what all others need."
+cwes = ["CWE-400", "CWE-405", "CWE-410", "CWE-770", "CWE-789", "CWE-835", "CWE-1333"]
+capecs = ["CAPEC-125", "CAPEC-130", "CAPEC-147", "CAPEC-229", "CAPEC-230", "CAPEC-231", "CAPEC-492"]
+languages = ["any"]
+applies_to = [
+  "recognizer:c_input_entry/1", "recognizer:c_allocation_size/1", "interaction:network_listen",
+  "interaction:network_receive", "tag:func:data:regex", "tag:func:net:graphql", "tag:surface:entry:remote-input",
+]
+
+[[items]]
+id = "memory-per-request"
+owner = "inference"
+question = "Is the memory that one message or caller can make the program reserve limited?"
+problem = "A size or count from outside reserves memory without a sensible upper limit."
+ruled_out = "A fixed limit lies before the reservation."
+facts = ["function", "sizes", "value_source"]
+controls = ["V15.2.2", "V5.2.1"]
+cwes = ["CWE-789", "CWE-770"]
+
+[[items]]
+id = "work-per-request"
+owner = "inference"
+question = "Can a small message cause a large amount of work?"
+problem = "Loops, recursion, sorting, search or patterns grow much faster than the input."
+ruled_out = "Input size or number of steps is limited."
+attacker = "Find the smallest message that takes the longest."
+facts = ["function", "callees", "sizes"]
+controls = ["V15.2.2", "V1.3.12", "V4.3.1"]
+cwes = ["CWE-405", "CWE-1333", "CWE-835"]
+
+[[items]]
+id = "before-sign-in"
+owner = "inference"
+question = "Is the costly part done only after cheap checks of the sender?"
+problem = "Anyone can cause memory, key exchange or database work before being known."
+ruled_out = "Cheap checks and a limit per address come first."
+facts = ["callers"]
+cwes = ["CWE-405"]
+
+[[items]]
+id = "number-per-caller"
+owner = "inference"
+question = "Is the number of connections, requests and stored items per caller limited?"
+problem = "One caller can open or queue any number."
+ruled_out = "A counted limit is enforced and released on end."
+facts = ["function", "callers", "configuration"]
+controls = ["V17.3.1"]
+cwes = ["CWE-770", "CWE-400"]
+
+[[items]]
+id = "waiting"
+owner = "inference"
+question = "Does every wait for a peer end?"
+problem = "A read, connect or lock waits for ever, and a slow peer keeps a thread."
+ruled_out = "A time limit applies to the whole exchange."
+facts = ["function", "callees", "configuration"]
+controls = ["V13.2.6", "V15.4.4"]
+cwes = ["CWE-400", "CWE-410"]
+
+[[items]]
+id = "full-queue"
+owner = "inference"
+question = "What happens when a queue, pool or disk is full?"
+problem = "It grows without limit, blocks everyone, or drops security events unnoticed."
+ruled_out = "A limit with a defined and visible reaction exists."
+facts = ["function", "callees"]
+controls = ["V15.4.4"]
+cwes = ["CWE-770", "CWE-410"]

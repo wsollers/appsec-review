@@ -1,0 +1,73 @@
+schema = "appsec-review/check-card/1"
+id = "deserialisation"
+version = 1
+title = "Turning received data back into objects"
+intent = "Received data may only become the expected kinds of object, with limited size and depth."
+cwes = ["CWE-502", "CWE-611", "CWE-674", "CWE-776"]
+capecs = ["CAPEC-197", "CAPEC-221", "CAPEC-586"]
+languages = ["any"]
+applies_to = [
+  "interaction:deserialize", "tag:func:data:deserialize-native", "tag:func:data:parse-xml", "sink:deserialization",
+  "sink:xml_external_entity",
+]
+
+[always_ask]
+area = "deserialisation"
+reason = "Rebuilding objects from outside data can run code or exhaust memory with one message."
+
+[notes]
+python = "pickle, marshal, shelve and unrestricted YAML loading run code."
+java = "Native object streams and polymorphic type names choose classes."
+csharp = "Binary formatters and type names in JSON choose classes."
+javascript = "Revived objects may carry special property names."
+
+[[items]]
+id = "listed-types"
+owner = "inference"
+question = "Can the data choose which type is built?"
+problem = "A type name or number from outside selects any class or function."
+ruled_out = "A fixed list of types is enforced before an object is built."
+facts = ["function", "callees", "types", "value_source"]
+controls = ["V1.5.2"]
+cwes = ["CWE-502"]
+
+[[items]]
+id = "count-and-depth"
+owner = "inference"
+question = "Are the counts, sizes and nesting stated in the data limited before memory is reserved?"
+problem = "A stated count reserves memory at once, or nesting is followed without a limit."
+ruled_out = "They are compared with the bytes present and a fixed limit."
+attacker = "State a very large count in a short message."
+facts = ["function", "sizes", "value_source"]
+controls = ["V1.5.2"]
+cwes = ["CWE-674", "CWE-789"]
+
+[[items]]
+id = "outside-references"
+owner = "inference"
+question = "Does an XML reader fetch outside references or expand nested entities?"
+problem = "Entities or document types from the data are processed."
+ruled_out = "Both are switched off for this reader."
+facts = ["function", "configuration"]
+controls = ["V1.5.1"]
+cwes = ["CWE-611", "CWE-776"]
+
+[[items]]
+id = "finished-object"
+owner = "inference"
+question = "Are the rules of the object checked again after it was rebuilt?"
+problem = "It is used although fields may break rules that its constructor enforces."
+ruled_out = "A check runs after rebuilding and before use."
+facts = ["function", "types"]
+controls = ["V1.5.2", "V2.2.1"]
+cwes = ["CWE-20", "CWE-502"]
+
+[[items]]
+id = "links-between"
+owner = "inference"
+question = "Are references between rebuilt objects checked for range, kind and cycles?"
+problem = "An index or id in the data becomes a pointer without a check."
+ruled_out = "Each reference is looked up in a table with a check of kind."
+facts = ["function", "types"]
+controls = ["V1.5.2"]
+cwes = ["CWE-502", "CWE-125"]

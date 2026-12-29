@@ -1,0 +1,87 @@
+schema = "appsec-review/check-card/1"
+id = "sessions"
+version = 1
+title = "Sessions"
+intent = "A session belongs to one user, cannot be guessed, and ends when it should."
+cwes = ["CWE-340", "CWE-384", "CWE-488", "CWE-613"]
+capecs = ["CAPEC-21", "CAPEC-39", "CAPEC-59", "CAPEC-60", "CAPEC-61", "CAPEC-196"]
+languages = ["any"]
+applies_to = [
+  "recognizer:c_session_state/1", "recognizer:c_sign_in/1", "tag:func:session:cookie",
+  "tag:func:session:server-store", "tag:func:session:token-refresh", "tag:data:session-token",
+]
+
+[always_ask]
+area = "authentication"
+reason = "A session stands for the signed-in user, so one mistake works like a stolen password."
+
+[[items]]
+id = "unguessable"
+owner = "inference"
+question = "Is the session id made from enough random bytes for this session only?"
+problem = "It is a counter, a time, a user id or a fixed value."
+ruled_out = "The system's random source makes it at sign-in."
+facts = ["function", "callees", "value_source"]
+controls = ["V7.2.2", "V7.2.3"]
+cwes = ["CWE-340", "CWE-330"]
+
+[[items]]
+id = "new-at-sign-in"
+owner = "inference"
+question = "Is a new id given at sign-in and the old one ended?"
+problem = "The id from before the sign-in goes on."
+ruled_out = "It is replaced in the same step."
+attacker = "Give the victim an id that you know."
+facts = ["function", "callees"]
+controls = ["V7.2.4"]
+cwes = ["CWE-384"]
+
+[[items]]
+id = "checked-by-server"
+owner = "inference"
+question = "Is the session looked up on the server for each request?"
+problem = "A statement of the client is enough."
+ruled_out = "The server finds the user from its own table."
+facts = ["callers", "value_source"]
+controls = ["V7.2.1"]
+cwes = ["CWE-602", "CWE-287"]
+
+[[items]]
+id = "ends"
+owner = "inference"
+question = "Does it end after idle time, after a longest time and at sign-out, on the server?"
+problem = "It is only forgotten by the client, or has no limit."
+ruled_out = "Both limits and the sign-out remove it on the server."
+facts = ["function", "callees", "configuration"]
+controls = ["V7.3.1", "V7.3.2", "V7.4.1"]
+cwes = ["CWE-613"]
+
+[[items]]
+id = "ends-with-account"
+owner = "inference"
+question = "Do sessions end when the account is closed or its password changed?"
+problem = "Old sessions go on."
+ruled_out = "All sessions of the user are ended in that step."
+facts = ["callees"]
+controls = ["V7.4.2", "V7.4.3"]
+cwes = ["CWE-613"]
+
+[[items]]
+id = "mixed-up"
+owner = "inference"
+question = "Can one user get the state of another?"
+problem = "A shared variable, a reused id or a race gives the wrong session."
+ruled_out = "State is reached only through the checked id and cleared before reuse."
+facts = ["function", "callers", "locks"]
+controls = ["V7.2.3"]
+cwes = ["CWE-488"]
+
+[[items]]
+id = "asked-again"
+owner = "inference"
+question = "Is the user asked again before a very sensitive change?"
+problem = "An old session is enough to change mail address, password or factors."
+ruled_out = "A fresh check is seen before the change."
+facts = ["function", "callers"]
+controls = ["V7.5.1", "V7.5.3"]
+cwes = ["CWE-304"]

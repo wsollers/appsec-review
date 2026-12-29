@@ -1,0 +1,63 @@
+schema = "appsec-review/check-card/1"
+id = "outbound-requests"
+version = 1
+title = "Requests that the program sends"
+intent = "Outside data must not decide where the program connects, and an answer is outside data as well."
+cwes = ["CWE-598", "CWE-601", "CWE-918"]
+capecs = ["CAPEC-178", "CAPEC-664"]
+languages = ["any"]
+applies_to = [
+  "interaction:network_connect", "tag:func:net:http-client", "tag:func:net:redirect", "tag:func:net:dns",
+  "tag:surface:boundary:egress", "sink:server_side_request", "sink:url_redirect",
+]
+
+[[items]]
+id = "target-listed"
+owner = "inference"
+question = "Can outside data choose host, port or scheme of a request?"
+problem = "An address from outside is used without a list."
+ruled_out = "The final address is compared with a fixed list."
+attacker = "Name an address inside the network."
+facts = ["function", "value_source", "configuration"]
+controls = ["V1.3.6", "V13.2.4", "V13.2.5"]
+cwes = ["CWE-918"]
+
+[[items]]
+id = "final-address"
+owner = "inference"
+question = "Is the address checked again after name lookup and after a redirect?"
+problem = "Only the first text is checked."
+ruled_out = "Redirects are off or each step is checked, and the checked address is the one used."
+facts = ["function", "callees", "configuration"]
+controls = ["V15.3.2"]
+cwes = ["CWE-918"]
+
+[[items]]
+id = "answer-checked"
+owner = "inference"
+question = "Are size, form and origin of the answer checked before use?"
+problem = "The answer is trusted, or read without limit."
+ruled_out = "It is handled like any other input."
+facts = ["function", "callees", "sizes"]
+controls = ["V1.3.3"]
+cwes = ["CWE-20", "CWE-770"]
+
+[[items]]
+id = "sent-data"
+owner = "inference"
+question = "Does the request carry only what this receiver should get?"
+problem = "Credentials, cookies or private data go to a changed target, or into the address."
+ruled_out = "Only fields meant for this receiver are sent."
+facts = ["function", "value_source"]
+controls = ["V14.2.3", "V10.1.1", "V14.2.1"]
+cwes = ["CWE-201", "CWE-598"]
+
+[[items]]
+id = "user-redirect"
+owner = "inference"
+question = "Can outside data send the user to a foreign address?"
+problem = "The target of a redirect is taken as given."
+ruled_out = "Only own or listed targets are used."
+facts = ["function", "value_source"]
+controls = ["V3.7.2"]
+cwes = ["CWE-601"]

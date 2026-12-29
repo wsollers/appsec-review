@@ -59,7 +59,7 @@ class Settings:
     sample_above: int = 50
     sample_share: Mapping[str, float] = field(default_factory=dict)
     max_locations: int | None = None
-    max_items: int = 40
+    max_items: int = 60
 
     def __post_init__(self) -> None:
         for name in ("min_places", "min_places_per_component", "sample_above", "max_items"):

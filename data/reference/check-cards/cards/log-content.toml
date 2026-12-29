@@ -1,0 +1,63 @@
+schema = "appsec-review/check-card/1"
+id = "log-content"
+version = 1
+title = "What goes into the log"
+intent = "A log must help an investigation without giving away secrets or being forged."
+cwes = ["CWE-117", "CWE-223", "CWE-532", "CWE-778"]
+capecs = ["CAPEC-81", "CAPEC-93", "CAPEC-268"]
+languages = ["any"]
+applies_to = [
+  "recognizer:c_log_sink/1", "tag:func:telemetry:app-log", "tag:func:telemetry:audit-log", "sink:log_output",
+  "tag:func:telemetry:tracing",
+]
+
+[[items]]
+id = "secret-values"
+owner = "inference"
+question = "Can a password, key, token, session id or private data be written here?"
+problem = "Such a value, or a whole object or message that holds one, is written."
+ruled_out = "The written fields are listed and none is of that kind, or they are masked."
+facts = ["function", "types", "value_source"]
+controls = ["V16.2.5", "V14.2.4"]
+cwes = ["CWE-532"]
+
+[[items]]
+id = "forged-lines"
+owner = "inference"
+question = "Can outside text add lines or control characters to the log?"
+problem = "Text from outside is written with its line ends."
+ruled_out = "The log format encodes them, or they are removed."
+attacker = "Send a name that holds a line end and an invented log entry."
+facts = ["function", "callees", "value_source"]
+controls = ["V16.4.1"]
+cwes = ["CWE-117"]
+
+[[items]]
+id = "who-what-when"
+owner = "inference"
+question = "Do entries about security events say who, what, where, when and with which result?"
+problem = "A sign-in, a refusal or a change of rights is recorded without one of these, or with a time that cannot be placed."
+ruled_out = "The fields are seen in the entry or added by the logger."
+facts = ["function", "callees"]
+controls = ["V16.2.1", "V16.2.2"]
+cwes = ["CWE-223"]
+
+[[items]]
+id = "event-recorded"
+owner = "inference"
+question = "Is the security event recorded on both the success and the failure path?"
+problem = "One of the paths ends without a record."
+ruled_out = "Both paths write one."
+facts = ["function", "callers"]
+controls = ["V16.3.1", "V16.3.3"]
+cwes = ["CWE-778"]
+
+[[items]]
+id = "log-access"
+owner = "inference"
+question = "Can only the intended accounts read and change the log?"
+problem = "The file is created with wide rights or in a shared place."
+ruled_out = "Rights are set explicitly, or the log service protects it."
+facts = ["callees", "configuration"]
+controls = ["V16.4.2"]
+cwes = ["CWE-732"]

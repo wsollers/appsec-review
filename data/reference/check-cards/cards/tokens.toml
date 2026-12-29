@@ -1,0 +1,97 @@
+schema = "appsec-review/check-card/1"
+id = "tokens"
+version = 1
+title = "Signed tokens and login through another service"
+intent = "A token counts only if it was made by the expected issuer, for this program, for this purpose, and now."
+cwes = ["CWE-347", "CWE-351", "CWE-451", "CWE-666", "CWE-672", "CWE-1023", "CWE-1390"]
+capecs = ["CAPEC-21", "CAPEC-218", "CAPEC-463", "CAPEC-475"]
+languages = ["any"]
+applies_to = [
+  "tag:func:authn:jwt", "tag:func:authn:oauth2-client", "tag:func:authn:oauth2-server", "tag:func:authn:oidc",
+  "tag:func:authn:saml", "interaction:auth_verify", "recognizer:c_login_check/1",
+]
+
+[always_ask]
+area = "authentication"
+reason = "The check of a token is one place that decides who everybody is."
+
+[[items]]
+id = "signature"
+owner = "inference"
+question = "Is the signature checked before any content of the token is used?"
+problem = "Content is read first, or a missing or failed signature is accepted."
+ruled_out = "One checking call comes before every use."
+facts = ["function", "callers", "callees"]
+controls = ["V9.1.1", "V6.8.2"]
+cwes = ["CWE-347"]
+
+[[items]]
+id = "method-and-key"
+owner = "inference"
+question = "Do method and key come from the program, not from the token?"
+problem = "The token names its own method, key or key address."
+ruled_out = "A fixed list of methods and preset keys is used."
+attacker = "Change the method named in the token."
+facts = ["function", "value_source", "configuration"]
+controls = ["V9.1.2", "V9.1.3"]
+cwes = ["CWE-345", "CWE-347"]
+
+[[items]]
+id = "audience-and-purpose"
+owner = "inference"
+question = "Is the token checked to be meant for this service and this use?"
+problem = "A token for another service, or of another kind, is accepted."
+ruled_out = "Recipient and kind are compared with fixed values."
+facts = ["function"]
+controls = ["V9.2.2", "V9.2.3", "V10.3.1", "V10.5.4"]
+cwes = ["CWE-1023", "CWE-351"]
+
+[[items]]
+id = "issuer"
+owner = "inference"
+question = "Is the issuer compared, and is the user looked up by issuer and id together?"
+problem = "Two issuers can name the same user."
+ruled_out = "Both are part of the key."
+facts = ["function", "value_source"]
+controls = ["V6.8.1", "V10.5.2", "V10.5.3"]
+cwes = ["CWE-290", "CWE-694"]
+
+[[items]]
+id = "time"
+owner = "inference"
+question = "Are start and end of validity checked, and withdrawn tokens refused?"
+problem = "An old, early or withdrawn token works."
+ruled_out = "Both times are checked, and withdrawal is looked up or the life is short."
+facts = ["function", "configuration"]
+controls = ["V9.2.1", "V10.4.8", "V10.4.9"]
+cwes = ["CWE-672", "CWE-666"]
+
+[[items]]
+id = "strength"
+owner = "inference"
+question = "Is the required strength or age of the sign-in checked?"
+problem = "A weaker or old sign-in is accepted for a sensitive action."
+ruled_out = "The statement in the token is compared with the requirement."
+facts = ["function"]
+controls = ["V6.8.4", "V10.3.4"]
+cwes = ["CWE-1390"]
+
+[[items]]
+id = "answer-belongs"
+owner = "inference"
+question = "Does the answer of the login service belong to the request that this browser started?"
+problem = "A code or answer from another start is accepted, or the return address is compared only in part."
+ruled_out = "A random value tied to the session is compared, and the return address exactly."
+facts = ["function", "callees"]
+controls = ["V10.1.2", "V10.2.1", "V10.4.1", "V10.4.6"]
+cwes = ["CWE-352", "CWE-345", "CWE-601"]
+
+[[items]]
+id = "consent"
+owner = "inference"
+question = "Does the user see and confirm what access is given to whom?"
+problem = "Access is given without a question, or under a name that the applicant chose."
+ruled_out = "The question names the program and the rights."
+facts = ["function", "callers"]
+controls = ["V10.7.1", "V10.7.2"]
+cwes = ["CWE-451", "CWE-862"]

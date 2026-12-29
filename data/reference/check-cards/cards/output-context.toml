@@ -1,0 +1,67 @@
+schema = "appsec-review/check-card/1"
+id = "output-context"
+version = 1
+title = "Outside text in pages, headers and files"
+intent = "Text must keep its meaning as text wherever it is put."
+cwes = ["CWE-79", "CWE-93", "CWE-113", "CWE-116", "CWE-155", "CWE-1236"]
+capecs = ["CAPEC-15", "CAPEC-31", "CAPEC-34", "CAPEC-63", "CAPEC-81", "CAPEC-85", "CAPEC-105", "CAPEC-209"]
+languages = ["any"]
+applies_to = [
+  "tag:func:net:http-response", "tag:func:net:http-header", "tag:func:data:template-render",
+  "interaction:network_send", "sink:html_output", "sink:header_injection", "sink:regex_injection",
+  "sink:network_output",
+]
+
+[always_ask]
+area = "injection"
+reason = "Text shown as a page or header can act with the rights of whoever reads it."
+
+[[items]]
+id = "fits-context"
+owner = "inference"
+question = "Is outside text encoded for the exact place where it lands?"
+problem = "It lands in markup, an attribute, a script, an address or a style without the matching encoding."
+ruled_out = "The template engine or a function for that place encodes it."
+facts = ["function", "callees", "value_source"]
+controls = ["V1.2.1", "V1.2.2", "V1.2.3", "V1.1.2", "V3.2.2"]
+cwes = ["CWE-79", "CWE-116"]
+
+[[items]]
+id = "line-ends"
+owner = "inference"
+question = "Can outside text add a header, a line or a message in a protocol made of lines?"
+problem = "Line ends are not removed."
+ruled_out = "The library refuses them, or they are removed."
+facts = ["function", "callees", "value_source"]
+controls = ["V4.2.4", "V1.3.11", "V1.3.9", "V5.4.2"]
+cwes = ["CWE-113", "CWE-93"]
+
+[[items]]
+id = "raw-markup"
+owner = "inference"
+question = "Is markup from outside cleaned by a library made for it?"
+problem = "Own patterns or none are used."
+ruled_out = "A maintained library with a list of allowed elements is used at output."
+facts = ["function", "callees"]
+controls = ["V1.3.1", "V1.3.4"]
+cwes = ["CWE-79"]
+
+[[items]]
+id = "table-cells"
+owner = "inference"
+question = "Can a value become a formula in an exported table?"
+problem = "It may start with a sign that a spreadsheet runs."
+ruled_out = "Such signs are escaped."
+facts = ["function"]
+controls = ["V1.2.10"]
+cwes = ["CWE-1236"]
+
+[[items]]
+id = "pattern-signs"
+owner = "inference"
+question = "Is outside text escaped before it becomes part of a pattern?"
+problem = "Its signs change what the pattern matches."
+ruled_out = "An escape function is used."
+facts = ["function", "value_source"]
+controls = ["V1.2.9"]
+cwes = ["CWE-155"]

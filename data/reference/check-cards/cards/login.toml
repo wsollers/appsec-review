@@ -1,0 +1,120 @@
+schema = "appsec-review/check-card/1"
+id = "login"
+version = 1
+title = "Signing in and recovering access"
+intent = "Only the right person gets in, on every way in, and guessing does not pay."
+cwes = [
+  "CWE-178", "CWE-203", "CWE-283", "CWE-287", "CWE-288", "CWE-304", "CWE-307", "CWE-308", "CWE-521", "CWE-620",
+  "CWE-640",
+]
+capecs = ["CAPEC-16", "CAPEC-49", "CAPEC-50", "CAPEC-114", "CAPEC-115", "CAPEC-560", "CAPEC-565", "CAPEC-600"]
+languages = ["any"]
+applies_to = [
+  "recognizer:c_login_check/1", "recognizer:c_sign_in/1", "recognizer:python_password_comparison/1",
+  "tag:func:authn:password", "tag:func:authn:mfa", "tag:func:authn:webauthn", "tag:func:authn:credential-recovery",
+  "interaction:auth_verify",
+]
+
+[always_ask]
+area = "authentication"
+reason = "These are a handful of places and each decides who gets in."
+
+[[items]]
+id = "every-way-in"
+owner = "inference"
+question = "Do all ways to sign in, old and internal ones included, apply the same checks?"
+problem = "Another path, version or test account skips a check."
+ruled_out = "All paths go through one function, or each is seen to apply the checks."
+facts = ["callers", "configuration"]
+controls = ["V6.3.4"]
+cwes = ["CWE-288", "CWE-287"]
+
+[[items]]
+id = "fails-closed"
+owner = "inference"
+question = "Does every outcome other than explicit success refuse?"
+problem = "An error, an empty value or an unknown state signs the user in."
+ruled_out = "Success is set in one place, after all checks."
+attacker = "Send an empty password."
+facts = ["function", "callees"]
+controls = ["V16.5.3"]
+cwes = ["CWE-287", "CWE-636"]
+
+[[items]]
+id = "guessing"
+owner = "inference"
+question = "Is guessing slowed down per account and per sender?"
+problem = "Any number of tries is possible, or the limit is kept by the client."
+ruled_out = "Failed tries are counted on the server and lead to a delay or block."
+facts = ["function", "callers", "configuration"]
+controls = ["V6.3.1", "V6.6.3"]
+cwes = ["CWE-307"]
+
+[[items]]
+id = "second-factor"
+owner = "inference"
+question = "Is a required second factor checked on the server and bound to this sign-in?"
+problem = "The step can be left out, answered by the client or used for another account."
+ruled_out = "The session gets its rights only after both checks for the same account."
+facts = ["function", "callers"]
+controls = ["V6.3.3", "V6.6.2"]
+cwes = ["CWE-308"]
+
+[[items]]
+id = "default-accounts"
+owner = "inference"
+question = "Are there built-in accounts or passwords?"
+problem = "A known name and password work."
+ruled_out = "None exist, or they are disabled until a password is set."
+facts = ["value_source", "configuration"]
+controls = ["V6.3.2"]
+cwes = ["CWE-1392", "CWE-798"]
+
+[[items]]
+id = "existence"
+owner = "inference"
+question = "Do answers and their timing hide whether an account exists?"
+problem = "Text, code or time differ for unknown accounts."
+ruled_out = "The same answer and similar work are seen for both."
+facts = ["function", "callees"]
+controls = ["V6.3.8"]
+cwes = ["CWE-203", "CWE-208"]
+
+[[items]]
+id = "recovery"
+owner = "inference"
+question = "Is recovering or changing access as strongly checked as signing in?"
+problem = "A guessable question, a long-lived code, or no check of the current password is enough."
+ruled_out = "A random code for one use, with a short life, goes to a confirmed address, and the current password is asked for a change."
+facts = ["function", "callees"]
+controls = ["V6.4.3", "V6.2.3", "V6.4.2", "V6.4.4"]
+cwes = ["CWE-640", "CWE-620", "CWE-304", "CWE-283"]
+
+[[items]]
+id = "password-rules"
+owner = "inference"
+question = "Are too short and commonly used passwords refused, and long ones accepted?"
+problem = "There is no lower limit or list, or long ones are cut."
+ruled_out = "Both limits and a list are enforced on the server."
+facts = ["function", "configuration"]
+controls = ["V6.2.1", "V6.2.4", "V6.2.9", "V6.2.12"]
+cwes = ["CWE-521"]
+
+[[items]]
+id = "one-name"
+owner = "inference"
+question = "Can two ways of writing a name reach one account, or one name two accounts?"
+problem = "Case, similar letters or spaces are treated differently at registration, sign-in and recovery."
+ruled_out = "One form is made in one place and used everywhere."
+facts = ["callers", "callees"]
+cwes = ["CWE-178"]
+
+[[items]]
+id = "recorded"
+owner = "inference"
+question = "Are successful and failed sign-ins recorded?"
+problem = "One of them leaves no record."
+ruled_out = "Both paths write one."
+facts = ["function", "callees"]
+controls = ["V16.3.1"]
+cwes = ["CWE-778"]

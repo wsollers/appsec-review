@@ -1,0 +1,98 @@
+schema = "appsec-review/check-card/1"
+id = "object-lifetime"
+version = 1
+title = "Lifetime and ownership of memory and handles"
+intent = "Every object has one clear owner, is released exactly once, and is not used afterwards."
+cwes = ["CWE-401", "CWE-404", "CWE-415", "CWE-416", "CWE-476", "CWE-562", "CWE-772", "CWE-825"]
+languages = ["c", "cpp", "rust", "csharp", "go"]
+applies_to = [
+  "recognizer:c_memory_release/1", "tag:func:memory:release", "tag:func:memory:allocate",
+  "tag:func:exec:unmanaged-memory",
+]
+
+[notes]
+cpp = "Smart pointers answer who owns, not who still holds a raw pointer, reference, view or iterator."
+rust = "Ask this for unsafe blocks, raw pointers and foreign calls."
+csharp = "Ask this for native handles, pinned memory and disposed objects."
+go = "Ask this for cgo memory, and for files, connections and goroutines that are never ended."
+
+[[items]]
+id = "use-after-release"
+owner = "inference"
+question = "Can anything still use the object after it is released here?"
+problem = "Another pointer, reference, view, table entry or later statement reaches the released object."
+ruled_out = "Every holder is known and is cleared or ended before the release, or shared ownership keeps the object alive."
+facts = ["function", "callers", "callees"]
+controls = ["V1.4.3"]
+cwes = ["CWE-416"]
+
+[[items]]
+id = "release-twice"
+owner = "inference"
+question = "Can the same object be released a second time?"
+problem = "An error path, a second owner or a repeated message releases it again."
+ruled_out = "One owner releases it, and the pointer or state is changed so that a second release cannot happen."
+facts = ["function", "callers"]
+controls = ["V1.4.3"]
+cwes = ["CWE-415"]
+
+[[items]]
+id = "pending-work"
+owner = "inference"
+question = "Can a callback, timer, queued task or other thread run after the object it uses is gone?"
+problem = "Work is registered with a plain pointer or reference and is neither cancelled nor awaited before the release."
+ruled_out = "The work holds its own share of the object, or is cancelled and awaited first."
+attacker = "End the connection while its request is still being worked on."
+facts = ["function", "callers", "callees", "locks"]
+controls = ["V1.4.3"]
+cwes = ["CWE-416", "CWE-825"]
+
+[[items]]
+id = "moved-storage"
+owner = "inference"
+question = "Can a pointer, reference or iterator into a container be used after the container has grown, shrunk or been moved?"
+problem = "An element is inserted or removed, directly or in a callee, while an old position into the container is still used."
+ruled_out = "The position is fetched again after each change, or the container guarantees that it stays valid."
+facts = ["function", "callees", "types"]
+controls = ["V1.4.3"]
+cwes = ["CWE-416", "CWE-825"]
+
+[[items]]
+id = "short-lived-address"
+owner = "inference"
+question = "Does the address of a local or temporary object outlive that object?"
+problem = "It is returned, stored or captured beyond the block in which the object lives."
+ruled_out = "Only a copy or an owning handle leaves the block."
+facts = ["function", "callers", "types"]
+controls = ["V1.4.3"]
+cwes = ["CWE-562", "CWE-825"]
+
+[[items]]
+id = "error-path-release"
+owner = "inference"
+question = "Is everything that was acquired released on early returns and on errors?"
+problem = "A path leaves without releasing memory, a file, a socket or a lock, and it can be repeated from outside."
+ruled_out = "Release is tied to the end of the block, or every exit is seen to release it."
+facts = ["function", "callees"]
+controls = ["V1.4.3"]
+cwes = ["CWE-401", "CWE-404", "CWE-772"]
+
+[[items]]
+id = "missing-object"
+owner = "inference"
+question = "Is a failed allocation or lookup noticed before the result is used?"
+problem = "A null result, or null plus an offset, is used on some path."
+ruled_out = "The result is tested before the first use, or the function is documented never to return null."
+facts = ["function", "callees"]
+controls = ["V1.4.3"]
+cwes = ["CWE-476"]
+
+[[items]]
+id = "allocator"
+owner = "inference"
+question = "Where a private pool or arena hands out memory, does it separate and clear what it reuses?"
+problem = "A block is handed out again while an old holder exists, with the old content, or without a check of its size."
+ruled_out = "The general allocator is used, or the pool checks size and state and clears reused blocks."
+facts = ["callees", "sizes"]
+controls = ["V1.4.3"]
+cwes = ["CWE-416"]

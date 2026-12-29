@@ -1,0 +1,83 @@
+schema = "appsec-review/check-card/1"
+id = "query-injection"
+version = 1
+title = "Data inside database and directory queries"
+intent = "Data must stay data in every query language."
+cwes = ["CWE-89", "CWE-90", "CWE-99", "CWE-564", "CWE-643", "CWE-943"]
+capecs = ["CAPEC-7", "CAPEC-66", "CAPEC-108", "CAPEC-109", "CAPEC-110", "CAPEC-136"]
+languages = ["any"]
+applies_to = [
+  "recognizer:c_sql_execution/1", "recognizer:python_sql_call/1", "interaction:datastore_query",
+  "tag:func:data:sql-query", "tag:func:data:orm", "tag:func:data:nosql-query", "tag:func:data:ldap-query",
+  "sink:sql_query", "sink:ldap_query", "sink:xpath_query",
+]
+
+[always_ask]
+area = "injection"
+reason = "One query built from outside data can expose or change the whole store."
+
+[notes]
+java = "Look for joined text in prepared statements and in persistence queries."
+csharp = "Interpolated text is only turned into parameters by the methods made for it."
+python = "Parameters must be passed to the driver, not formatted into the text."
+
+[[items]]
+id = "values-bound"
+owner = "inference"
+question = "Is every value passed as a parameter, never joined into the text?"
+problem = "Text from outside, even indirectly, is joined or formatted into the query."
+ruled_out = "All values are bound; the text consists of constants."
+attacker = "Put a quote and a further condition into the value."
+facts = ["function", "callers", "value_source"]
+controls = ["V1.2.4", "V1.2.6", "V1.2.7"]
+cwes = ["CWE-89", "CWE-564", "CWE-90", "CWE-643"]
+
+[[items]]
+id = "names-listed"
+owner = "inference"
+question = "Are table, column, sort and naming-service names from outside limited to a fixed list?"
+problem = "A name from outside becomes part of the query or lookup."
+ruled_out = "The name is chosen from constants."
+facts = ["function", "value_source"]
+controls = ["V1.2.4", "V1.3.8"]
+cwes = ["CWE-89", "CWE-99"]
+
+[[items]]
+id = "stored-text"
+owner = "inference"
+question = "Is text that was stored earlier bound as well when it is used in a later query?"
+problem = "Stored text is trusted because it comes from the database."
+ruled_out = "It is bound like any other value, also inside stored procedures."
+facts = ["function", "callees", "value_source"]
+controls = ["V1.2.4"]
+cwes = ["CWE-89"]
+
+[[items]]
+id = "operators"
+owner = "inference"
+question = "Can a structured value from outside bring in operators or wildcards?"
+problem = "An object or pattern sign in the value changes the condition."
+ruled_out = "The value is converted to a plain type, and pattern signs are escaped."
+facts = ["function", "types", "value_source"]
+controls = ["V1.2.4"]
+cwes = ["CWE-943"]
+
+[[items]]
+id = "result-size"
+owner = "inference"
+question = "Is the number of rows that one request can fetch limited?"
+problem = "The caller can ask for everything."
+ruled_out = "A fixed upper limit is part of the query."
+facts = ["function", "configuration"]
+controls = ["V4.3.1"]
+cwes = ["CWE-770"]
+
+[[items]]
+id = "account-rights"
+owner = "inference"
+question = "Does the database account have only the rights this program needs?"
+problem = "The connection uses an owner or administrator account."
+ruled_out = "The configured account is limited."
+facts = ["configuration", "value_source"]
+controls = ["V13.2.2"]
+cwes = ["CWE-250"]

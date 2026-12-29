@@ -103,7 +103,7 @@ the node. `locations_from_tags` reads the places from the tag assignments.
 | `min_places` | 1 | The same for the whole target |
 | `sample_share` | none | Per card: the share of places asked in a large group |
 | `sample_above` | 50 | A group is large above this number of places |
-| `max_locations`, `max_items` | none, 40 | Hard limits, reported as `limit` |
+| `max_locations`, `max_items` | none, 60 | Hard limits, reported as `limit` |
 
 A small group is asked in full when one of these reasons holds, and the reasons are recorded:
 
@@ -111,7 +111,8 @@ A small group is asked in full when one of these reasons holds, and the reasons 
 - a place takes outside input, or is reachable or possibly reachable from it. Unknown reachability counts as a reason;
 - the card is `always_ask`: authentication, authorisation, cryptography, secrets, injection, command execution,
   deserialisation, or memory safety on received data. These controls often have fewer than ten places, so a plain
-  minimum would drop the important questions and save almost nothing.
+  minimum would drop the important questions and save almost nothing. Integer arithmetic and object lifetime are not
+  marked: they apply to every allocation and release, and the reason above keeps the places outside input can reach.
 
 Most of the volume is in large groups such as logging and error handling. There a sample share can be set. The
 sample is taken by a hash of card and place, so the same input gives the same places. A place with a reason is always
@@ -159,9 +160,20 @@ and source hash.
 
 ## Cost
 
-One item is about 80 to 110 input tokens and 60 to 90 output tokens; the fixed part of a question is about 350 input
-tokens. `Limits` caps the locations and the items per question. What a cap leaves out is `not_checked: limit`. The source is
-already in the conversation for the follow-up turn; with prompt caching it is read again at the cached price.
+`estimate` gives the numbers for a selection. With the cards of release `check-cards-r1` one item is about 80 to 100
+input tokens, and 75 output tokens are assumed for its answer. The fixed part of a question is about 230 input tokens.
+
+| Place | Items | Input tokens | Output tokens |
+| --- | --- | --- | --- |
+| Format string call | 3 | 480 | 230 |
+| File path | 6 | 730 | 450 |
+| Buffer copy | 11 | 1,240 | 830 |
+| Input entry | 19 | 1,820 | 1,430 |
+| Network receive | 29 | 2,760 | 2,180 |
+| Remote request handler | 31 | 2,780 | 2,330 |
+
+`max_locations` and `max_items` cap the cost. What a cap leaves out is `not_checked: limit`. The source is already in the
+conversation for the follow-up turn; with prompt caching it is read again at the cached price.
 
 ## What this does not guarantee
 
@@ -170,3 +182,5 @@ already in the conversation for the follow-up turn; with prompt caching it is re
   excluded files can be missed. The denominator is what the recognisers found.
 - That a model followed the order of thought. Code guarantees only that the reading was recorded first.
 - Design flaws that no single place shows.
+- Build pipelines, containers, cloud and deployment files. No card applies to `infra:` tags; their places are listed as
+  places without a card.

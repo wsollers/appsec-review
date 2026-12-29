@@ -1,0 +1,66 @@
+schema = "appsec-review/check-card/1"
+id = "code-and-templates"
+version = 1
+title = "Data that is run as code"
+intent = "Outside data must never become code, an expression or a template."
+cwes = ["CWE-94", "CWE-95", "CWE-917", "CWE-1321", "CWE-1336"]
+capecs = ["CAPEC-35", "CAPEC-77", "CAPEC-242"]
+languages = ["any"]
+applies_to = [
+  "tag:func:exec:dynamic-eval", "tag:func:data:template-render", "tag:func:ai:tool-execution",
+  "sink:code_injection", "sink:template_injection", "sink:unsafe_reflection", "tag:func:ai:llm-call",
+]
+
+[always_ask]
+area = "injection"
+reason = "Any single place that runs outside text as code gives full control."
+
+[[items]]
+id = "run-as-code"
+owner = "inference"
+question = "Can outside data reach an evaluator, script engine or expression language?"
+problem = "Text from outside is evaluated, compiled or added to a script."
+ruled_out = "The text is constant, or the engine has no access to anything beyond the given values."
+facts = ["function", "callees", "value_source"]
+controls = ["V1.3.2", "V1.3.5"]
+cwes = ["CWE-94", "CWE-95", "CWE-917"]
+
+[[items]]
+id = "template-source"
+owner = "inference"
+question = "Can outside data become part of a template rather than a value in it?"
+problem = "The template text itself is built from outside data."
+ruled_out = "Templates are constant and values are passed separately."
+facts = ["function", "value_source"]
+controls = ["V1.3.7"]
+cwes = ["CWE-1336"]
+
+[[items]]
+id = "chosen-target"
+owner = "inference"
+question = "Can outside data choose which class, function, script or property is used?"
+problem = "A name from outside is looked up without a fixed list."
+ruled_out = "The name is compared with a fixed list."
+facts = ["function", "callees", "value_source"]
+controls = ["V1.3.2"]
+cwes = ["CWE-94"]
+
+[[items]]
+id = "inherited-properties"
+owner = "inference"
+question = "Can a key from outside change properties that all objects share?"
+problem = "Keys are copied into objects without excluding the special names."
+ruled_out = "A map type is used, or the special names are refused."
+facts = ["function", "types"]
+controls = ["V15.3.6"]
+cwes = ["CWE-1321"]
+
+[[items]]
+id = "generated-actions"
+owner = "inference"
+question = "Are commands proposed by a model or script checked before they run?"
+problem = "A generated call runs with full rights and without a check of its arguments."
+ruled_out = "Only listed actions with checked arguments run."
+facts = ["function", "callees", "configuration"]
+controls = ["V1.3.2"]
+cwes = ["CWE-94"]

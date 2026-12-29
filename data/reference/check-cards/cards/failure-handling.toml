@@ -1,0 +1,70 @@
+schema = "appsec-review/check-card/1"
+id = "failure-handling"
+version = 1
+title = "What happens when something fails"
+intent = "A failure must be noticed, must not open a way through, and must not tell outsiders about the inside."
+cwes = ["CWE-209", "CWE-248", "CWE-390", "CWE-460", "CWE-636"]
+capecs = ["CAPEC-54", "CAPEC-215"]
+languages = ["any"]
+applies_to = ["recognizer:c_error_path/1", "tag:func:telemetry:error-report"]
+
+[[items]]
+id = "result-used"
+owner = "inference"
+question = "Is the result of every call that can fail looked at?"
+problem = "A failure is ignored and the work goes on as if it had succeeded."
+ruled_out = "Each result is tested, or a failure cannot matter here and the reason is visible."
+facts = ["function", "callees"]
+controls = ["V16.5.2"]
+cwes = ["CWE-390"]
+
+[[items]]
+id = "stays-closed"
+owner = "inference"
+question = "Does an error in a check end in refusal?"
+problem = "An exception, a time-out or an unknown value leads to the allowed path."
+ruled_out = "The default is refusal and only explicit success allows."
+attacker = "Make the checking service fail and try again."
+facts = ["function", "callers"]
+controls = ["V16.5.3", "V11.2.5"]
+cwes = ["CWE-636"]
+
+[[items]]
+id = "failure-recorded"
+owner = "inference"
+question = "Is an unexpected error or a failed protection recorded?"
+problem = "It is dropped without a record."
+ruled_out = "A record with the cause is written on the failing path."
+facts = ["function", "callees"]
+controls = ["V16.3.4"]
+cwes = ["CWE-778"]
+
+[[items]]
+id = "state-restored"
+owner = "inference"
+question = "Is changed state put back when the work is broken off?"
+problem = "A half-finished change, a kept lock or a raised right stays."
+ruled_out = "The undo is tied to the end of the block."
+facts = ["function", "callees"]
+controls = ["V16.5.3", "V2.3.3"]
+cwes = ["CWE-460"]
+
+[[items]]
+id = "last-handler"
+owner = "inference"
+question = "Can an error from outside data end the whole process?"
+problem = "An exception or an assertion leaves the last handler and stops the service for everyone."
+ruled_out = "It is caught at the edge of one request or connection."
+facts = ["callers"]
+controls = ["V16.5.4"]
+cwes = ["CWE-248"]
+
+[[items]]
+id = "told-outside"
+owner = "inference"
+question = "Does the caller learn only what it needs?"
+problem = "Paths, queries, stack traces, versions or memory addresses are sent back."
+ruled_out = "A general message is sent and details stay in the log."
+facts = ["function", "callees"]
+controls = ["V16.5.1"]
+cwes = ["CWE-209"]

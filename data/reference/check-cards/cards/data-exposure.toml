@@ -1,0 +1,74 @@
+schema = "appsec-review/check-card/1"
+id = "data-exposure"
+version = 1
+title = "Data that leaves or stays longer than needed"
+intent = "Only what is needed is sent, kept and cached, and only as long as needed."
+cwes = ["CWE-200", "CWE-201", "CWE-315", "CWE-459", "CWE-524", "CWE-525", "CWE-922"]
+capecs = ["CAPEC-37", "CAPEC-204", "CAPEC-612"]
+languages = ["any"]
+applies_to = [
+  "interaction:datastore_query", "interaction:http_request_handle", "interaction:network_send",
+  "tag:func:net:http-response", "tag:func:mobile:local-storage", "sink:network_output", "tag:data:pii",
+  "tag:data:pii-flow", "tag:data:financial", "tag:data:health",
+]
+
+[[items]]
+id = "needed-only"
+owner = "inference"
+question = "Does the answer hold only the fields that this caller needs?"
+problem = "Whole objects are sent, with internal or other people's fields."
+ruled_out = "Fields are chosen one by one."
+facts = ["function", "types", "callers"]
+controls = ["V14.2.6", "V15.3.1"]
+cwes = ["CWE-200", "CWE-201"]
+
+[[items]]
+id = "hidden-state"
+owner = "inference"
+question = "Does a client get information that it only hides from the user?"
+problem = "The state of others or of the server is sent and left to the client to hide."
+ruled_out = "It is sent only when this user may see it."
+attacker = "Read the traffic instead of the display."
+facts = ["function", "types"]
+controls = ["V14.2.6"]
+cwes = ["CWE-200", "CWE-201"]
+
+[[items]]
+id = "caches"
+owner = "inference"
+question = "Can private answers stay in shared or browser caches?"
+problem = "They may be cached, or the key of the cache leaves out the user."
+ruled_out = "Caching is off, or the user is part of the key."
+facts = ["function", "configuration"]
+controls = ["V14.2.2", "V14.3.2", "V14.2.5"]
+cwes = ["CWE-524", "CWE-525"]
+
+[[items]]
+id = "client-store"
+owner = "inference"
+question = "Is private data kept on the user's machine protected or left out?"
+problem = "It lies there in readable form."
+ruled_out = "Only what is needed is kept, in protected storage."
+facts = ["function", "callees"]
+controls = ["V14.3.3", "V14.3.1"]
+cwes = ["CWE-922", "CWE-315"]
+
+[[items]]
+id = "protected-at-rest"
+owner = "inference"
+question = "Is private data encrypted or limited in access where it is stored?"
+problem = "It is stored in readable form though the rules ask for protection."
+ruled_out = "Protection of the store is visible."
+facts = ["function", "configuration"]
+controls = ["V14.2.4"]
+cwes = ["CWE-312"]
+
+[[items]]
+id = "removed"
+owner = "inference"
+question = "Is it removed when no longer needed, copies included?"
+problem = "Nothing ever removes it."
+ruled_out = "A rule removes it, together with its copies."
+facts = ["callees", "configuration"]
+controls = ["V14.2.7"]
+cwes = ["CWE-459"]

@@ -1,0 +1,92 @@
+schema = "appsec-review/check-card/1"
+id = "received-sizes"
+version = 1
+title = "Sizes and indexes from outside"
+intent = "Every read and write of memory must stay inside the object, also when the length, the index or the data comes from outside."
+cwes = ["CWE-119", "CWE-120", "CWE-121", "CWE-122", "CWE-125", "CWE-131", "CWE-130", "CWE-787"]
+capecs = ["CAPEC-47"]
+languages = ["c", "cpp", "rust", "csharp", "go"]
+applies_to = [
+  "recognizer:c_copy_sink/1", "recognizer:c_input_entry/1", "interaction:network_receive",
+  "tag:func:net:raw-socket", "sink:memory_write", "sink:memory_read",
+]
+
+[always_ask]
+area = "memory safety on received data"
+reason = "One wrong length or index from outside can overwrite memory, however few such places there are."
+
+[notes]
+rust = "Ask this for unsafe blocks, raw pointers and foreign calls; checked slices stop the program instead."
+csharp = "Ask this for unsafe code, stackalloc, Marshal calls and native calls."
+go = "Ask this for the unsafe package and cgo; checked slices stop the goroutine instead."
+
+[[items]]
+id = "destination-size"
+owner = "inference"
+question = "Can the number of bytes or elements written ever exceed the space left in the destination?"
+problem = "A length, count or string longer than the space left reaches the write on some path."
+ruled_out = "A limit derived from the real destination size, in the same unit, holds on every path to the write."
+facts = ["function", "callers", "sizes"]
+controls = ["V1.4.1"]
+cwes = ["CWE-787", "CWE-119", "CWE-120", "CWE-121", "CWE-122"]
+
+[[items]]
+id = "source-size"
+owner = "inference"
+question = "Is no more read from the source than it really holds?"
+problem = "The read length comes from a field or an expected size, while fewer bytes were received or stored."
+ruled_out = "The length is compared with the number of bytes actually present before the read."
+attacker = "State a length in the message that is larger than the message."
+facts = ["function", "callers", "sizes", "value_source"]
+controls = ["V1.4.1"]
+cwes = ["CWE-125", "CWE-130"]
+
+[[items]]
+id = "index-range"
+owner = "inference"
+question = "Is every index or offset taken from data checked against both ends before it is used?"
+problem = "An index can be negative, or equal to or above the element count, when it is used."
+ruled_out = "Both limits are checked for this very index and this very array, or its type cannot hold another value."
+facts = ["function", "types", "sizes", "value_source"]
+controls = ["V1.4.1"]
+cwes = ["CWE-787", "CWE-125"]
+
+[[items]]
+id = "element-or-byte"
+owner = "inference"
+question = "Do length, limit and destination use the same unit: bytes, elements or characters?"
+problem = "A count of elements limits a write counted in bytes or in wide characters, or the size of a pointer is used for the size of the buffer."
+ruled_out = "The unit of each value is visible and they agree, or are converted."
+facts = ["function", "types", "sizes"]
+controls = ["V1.4.1"]
+cwes = ["CWE-131", "CWE-787"]
+
+[[items]]
+id = "terminator"
+owner = "inference"
+question = "Is there room for the end marker of a string, and is it written on every path?"
+problem = "The copy may fill the buffer completely, or a cut copy stays without an end marker and is later read as a string."
+ruled_out = "The space includes the end marker and it is set after every copy, or a length is carried with the text."
+facts = ["function", "callees", "sizes"]
+controls = ["V1.4.1"]
+cwes = ["CWE-787", "CWE-125"]
+
+[[items]]
+id = "loop-end"
+owner = "inference"
+question = "Does every loop that walks or fills a buffer stop at the end of that buffer?"
+problem = "The loop ends only on a value in the data, or counts one step too far."
+ruled_out = "The end of the buffer ends the loop, whatever the data holds."
+facts = ["function", "sizes", "value_source"]
+controls = ["V1.4.1"]
+cwes = ["CWE-787", "CWE-125"]
+
+[[items]]
+id = "later-use"
+owner = "inference"
+question = "Do later users of the same length or pointer rely on a check that was made for something else?"
+problem = "A callee or a later message uses the value for another buffer or after the buffer has changed."
+ruled_out = "The callee checks again, or gets the checked size of its own buffer."
+facts = ["function", "callers", "callees", "sizes"]
+controls = ["V1.4.1"]
+cwes = ["CWE-787", "CWE-125"]

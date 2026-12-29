@@ -1,0 +1,87 @@
+schema = "appsec-review/check-card/1"
+id = "privileges"
+version = 1
+title = "Rights of the program"
+intent = "The program runs with as few rights as possible and gives them up reliably."
+cwes = ["CWE-250", "CWE-266", "CWE-269", "CWE-653", "CWE-654"]
+capecs = ["CAPEC-58", "CAPEC-69", "CAPEC-104", "CAPEC-122", "CAPEC-233"]
+languages = ["any"]
+applies_to = [
+  "interaction:privilege_change", "tag:func:fs:permissions", "tag:surface:priv:elevated", "tag:surface:priv:host",
+  "tag:surface:priv:sandboxed", "tag:surface:priv:cloud-admin", "tag:surface:priv:cluster-admin",
+]
+
+[always_ask]
+area = "authorisation"
+reason = "A mistake where rights change hands over the higher right."
+
+[[items]]
+id = "needed-rights"
+owner = "inference"
+question = "Does this part need the higher rights it runs with?"
+problem = "Work on outside data runs with administrator or system rights."
+ruled_out = "A small part keeps them and the rest runs without."
+facts = ["callers", "configuration"]
+controls = ["V13.2.2", "V13.3.2"]
+cwes = ["CWE-250", "CWE-266"]
+
+[[items]]
+id = "given-up"
+owner = "inference"
+question = "Are rights dropped completely, in the right order, with the result checked?"
+problem = "A failed drop is ignored, or groups or saved ids remain."
+ruled_out = "Each step is checked and the program ends on failure."
+facts = ["function", "callees"]
+controls = ["V13.2.2"]
+cwes = ["CWE-269", "CWE-250"]
+
+[[items]]
+id = "input-first"
+owner = "inference"
+question = "Is outside data checked before it is used with higher rights?"
+problem = "A path, name or command from a lower-privileged caller is used directly."
+ruled_out = "It is checked, or opened with the caller's own rights."
+attacker = "Ask the service to work on a file that you may not read."
+facts = ["function", "value_source"]
+controls = ["V8.3.3"]
+cwes = ["CWE-269"]
+
+[[items]]
+id = "granted-role"
+owner = "inference"
+question = "Can a caller obtain a higher role or wider right than intended?"
+problem = "The wanted role or right is taken from the request."
+ruled_out = "It is limited by what the giver has and what policy allows."
+facts = ["function", "value_source"]
+controls = ["V10.4.11"]
+cwes = ["CWE-269", "CWE-266"]
+
+[[items]]
+id = "separated"
+owner = "inference"
+question = "Is a risky part kept apart from the rest?"
+problem = "A mistake in it reaches all data of the program."
+ruled_out = "A separate process or account holds it."
+facts = ["configuration"]
+controls = ["V15.2.5"]
+cwes = ["CWE-653"]
+
+[[items]]
+id = "several-conditions"
+owner = "inference"
+question = "Does access to administration rest on more than one condition?"
+problem = "One signal such as an address is enough."
+ruled_out = "A strong sign-in and a further condition are both needed."
+facts = ["callers", "configuration"]
+controls = ["V8.4.2"]
+cwes = ["CWE-654"]
+
+[[items]]
+id = "change-recorded"
+owner = "inference"
+question = "Is a change of rights recorded?"
+problem = "It leaves no record."
+ruled_out = "A record with who and what is written."
+facts = ["function", "callees"]
+controls = ["V16.3.3"]
+cwes = ["CWE-778"]

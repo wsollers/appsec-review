@@ -1,0 +1,47 @@
+schema = "appsec-review/check-card/1"
+id = "format-strings"
+version = 1
+title = "Format strings"
+intent = "The format is written by the programmer. Outside data is only a value in it."
+cwes = ["CWE-134"]
+capecs = ["CAPEC-67", "CAPEC-135"]
+languages = ["c", "cpp", "python", "go", "rust"]
+applies_to = ["recognizer:c_format_sink/1", "sink:format_string", "tag:func:data:format-string"]
+
+[always_ask]
+area = "injection"
+reason = "A format string from outside reads and writes memory directly."
+
+[notes]
+python = "A format text from outside can reach attributes of the given objects."
+
+[[items]]
+id = "constant-format"
+owner = "inference"
+question = "Is the format itself a constant on every path, through wrapper functions too?"
+problem = "Outside data is passed as the format."
+ruled_out = "The format is a constant, or outside text is passed as a value to a fixed format."
+attacker = "Send text that holds format signs."
+facts = ["function", "callers", "value_source"]
+controls = ["V1.3.10"]
+cwes = ["CWE-134"]
+
+[[items]]
+id = "matching-values"
+owner = "inference"
+question = "Do number, type and size of the values fit the format?"
+problem = "A value is missing, has another size, or a text has no end marker."
+ruled_out = "The compiler checks this wrapper, or each value is seen to fit."
+facts = ["function", "types"]
+controls = ["V1.3.10"]
+cwes = ["CWE-134", "CWE-704"]
+
+[[items]]
+id = "result-length"
+owner = "inference"
+question = "Is the result limited to the buffer, and is a cut result noticed?"
+problem = "The output is unlimited, or the returned length is used though the text was cut."
+ruled_out = "The size of the buffer is passed and the returned length is compared with it."
+facts = ["function", "sizes"]
+controls = ["V1.4.1"]
+cwes = ["CWE-787"]
