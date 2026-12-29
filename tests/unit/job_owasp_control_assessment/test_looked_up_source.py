@@ -10,7 +10,7 @@ from appsec_review.inference import ModelResult
 from appsec_review.inference.wire_codec import encode_request_for_wire
 from appsec_review.owasp_workbench import assessment
 from appsec_review.owasp_workbench.batching import _slice_package_obligations, assemble, estimate_tokens, trim
-from appsec_review.owasp_workbench.looked_up import with_looked_up
+from appsec_review.owasp_workbench.looked_up import DID_NOT_FIT, with_gaps, with_looked_up
 from tests.unit.job_owasp_control_assessment.test_audit_assessment import (
     BATCH, PROFILE, ROOT, SQL, assessment_package, unknown_turn,
 )
@@ -107,6 +107,15 @@ def test_looked_up_source_has_a_share_of_the_input_and_goes_first_when_room_is_s
     assert paths(given(40_000)) == ["app.py", "large.py", "helper.py"]
     assert paths(given(5_000)) == ["app.py", "helper.py"]
     assert paths(given(100)) == ["app.py"] and paths(package) == ["app.py"]
+    assert not any(DID_NOT_FIT in text for text in given(40_000).get("limitations", []))
+    assert f"{DID_NOT_FIT}: 1 piece(s)" in given(5_000)["limitations"]
+    lookups.append({"component_id": "api", "obligation_ids": [question], "context": {
+        "kind": "macro", "name": "KEEP_LINE", "further_definitions": 0, "definitions": [], "primary_evidence_ids": [
+            package["evidence_references"][0]["evidence_id"]]}})
+    small = given(100)
+    assert not small.get("call_context") and f"{DID_NOT_FIT}: 3 piece(s)" in small["limitations"]
+    assert with_gaps({"row_gaps": {"other": ["b"]}}, [small])["row_gaps"] == {
+        "other": ["b"], small["row_id"]: [f"{DID_NOT_FIT}: 3 piece(s)"]}
     kept = _slice_package_obligations(given(40_000), package["proof_obligations"])
     assert paths(kept) == ["app.py", "large.py", "helper.py"]
     view = assemble([kept])

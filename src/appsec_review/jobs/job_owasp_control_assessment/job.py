@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter, deque
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_EXCEPTION, wait
 from contextlib import suppress
 from contextvars import copy_context
@@ -123,6 +123,7 @@ from appsec_review.owasp_workbench.evidence import EvidenceResolver, accepted_in
 from appsec_review.owasp_workbench.observations import DISPUTED, NOT_APPLICABLE, REVIEWER_ONLY
 from appsec_review.owasp_workbench.control_groups import asked_beyond_sample, leave_out
 from appsec_review.owasp_workbench.not_asked import set_aside
+from appsec_review.owasp_workbench.recorded_expansions import load as load_macro_facts
 from appsec_review.owasp_workbench.repeats import ask_once, is_repeat, record_repeats
 from appsec_review.owasp_workbench.versions import implemented_parser_versions
 from appsec_review.review.scope import accept_manifest
@@ -529,9 +530,23 @@ def _is_ready(batch: Mapping[str, Any], packages: Mapping[str, Sequence[Mapping[
 
 def _batches_not_run(batches: Sequence[Mapping[str, Any]], packages: Mapping[str, Sequence[Mapping[str, Any]]],
                      settings: OwaspSettings) -> set[str]:
-    """The batches with questions that ``max_batches`` keeps back."""
+    """The batches with questions that ``only_batches`` or ``max_batches`` keeps back."""
     ready = [batch for batch in batches if _is_ready(batch, packages, settings)]
-    return {batch["batch_id"] for batch in ready} - set(admit_batches(ready, packages, settings.max_batches))
+    return {batch["batch_id"] for batch in ready} - set(
+        settings.only_batches or admit_batches(ready, packages, settings.max_batches))
+
+
+def _limited_run(ready: Iterable[str], not_run: Collection[str], settings: OwaspSettings) -> dict[str, Any] | None:
+    """What a run that kept back batches with questions says about itself; None when it kept back none."""
+    if not not_run:
+        return None
+    return {"setting": "only_batches" if settings.only_batches else "max_batches",
+            "batches_run": sorted(set(ready) - set(not_run)), "batches_not_run": len(not_run)}
+
+
+def _refuse_batches(names: Collection[str], problem: str) -> None:
+    if names:
+        raise ValueError(f"only_batches: {problem}: {', '.join(sorted(names))}")
 
 
 def _batch_metric(batches: Iterable[Mapping[str, Any]], name: str) -> int:
@@ -610,14 +625,20 @@ def _fixture_or_accepted_inputs(unit: UnitContext) -> dict[str, Any]:
                 "limitations": ["qualification input is synthetic and cannot establish customer target safety"]}
     if fixture.exists():
         raise ValueError("qualification input is not accepted in assessment mode")
+    # Read before anything else, so that a wrong setting fails in a moment.
+    recorded = (load_macro_facts(unit.job.repository_root, typed.macro_facts, typed.macro_facts_sha256)
+                if typed.macro_facts else None)
+    unused = [f"macro_facts: {typed.macro_facts} has another sha256 than macro_facts_sha256, so it was not used and "
+              "macros have only their possible definitions"] if typed.macro_facts and recorded is None else []
     core, path = _core(unit)
     try:
         expected = unit.job.evidence_target_snapshot
         if expected is not None and core.manifest["target_snapshot"] != expected:
             raise ValueError("OWASP accepted evidence target differs from the job's authenticated target")
         builds, unknown_builds = accepted_build_files(unit.job)
-        inputs = accepted_inputs(core, typed, manifest_path=path, builds=builds)
-        return {**inputs, "limitations": [*inputs["limitations"], *unknown_builds], "assessment_mode": "assessment"}
+        inputs = accepted_inputs(core, typed, manifest_path=path, builds=builds, recorded=recorded)
+        return {**inputs, "limitations": [*inputs["limitations"], *unknown_builds], "gaps": [*inputs["gaps"], *unused],
+                "assessment_mode": "assessment"}
     finally:
         core.close()
 
@@ -637,11 +658,13 @@ def _core(unit: UnitContext) -> tuple[RetrievalCore, Path]:
 def _resolver(unit: UnitContext) -> EvidenceResolver:
     core, path = _core(unit)
     typed = parse_settings(unit.job.config.settings)
-    return EvidenceResolver(core, accept_manifest(unit.job.run_root, manifest_path=path,
-                                                  manifest_sha256=core.manifest_sha256,
-                                                  dispositions=typed.source_dispositions,
-                                                  selection=core.selection),
-                            max_source_lines=typed.max_source_lines)
+    resolver = EvidenceResolver(core, accept_manifest(unit.job.run_root, manifest_path=path,
+                                                      manifest_sha256=core.manifest_sha256,
+                                                      dispositions=typed.source_dispositions,
+                                                      selection=core.selection),
+                                max_source_lines=typed.max_source_lines)
+    resolver.definitions = (unit.outputs.get("batching.build_packages") or {}).get("definitions")
+    return resolver
 
 
 def _characterization_gaps(unit: UnitContext) -> list[str]:
@@ -1508,8 +1531,11 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         work = partition_work(unit.output("applicability.build_matrix")["rows"],
             unit.job.repository_root, max_batch_size=_effective_max_batch_size(settings),
             max_components=int(settings["max_components_per_batch"]))
-        return {"work": work, "artifact": _artifact(unit, "validation-work.json", work),
-                "batch_count": len(work["batches"])}
+        # Written before the check, so that a refused list still leaves the ids to choose from.
+        artifact = _artifact(unit, "validation-work.json", work)
+        _refuse_batches(set(parse_settings(settings).only_batches) - {batch["batch_id"] for batch in work["batches"]},
+                        "this run has no such batch")
+        return {"work": work, "artifact": artifact, "batch_count": len(work["batches"])}
 
     def packages(unit: UnitContext) -> Mapping[str, Any]:
         catalogs = _catalogs(unit)
@@ -1531,7 +1557,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         ) * 4
         # Callers from the code graph have a bound of their own, per question.
         callers = (CallContext(lambda: _resolver(unit), loaded["evidence"],
-                               not_in_builds=loaded.get("not_in_builds", ()))
+                               not_in_builds=loaded.get("not_in_builds", ()), macros=loaded.get("macros"))
                    if loaded["assessment_mode"] == "assessment" else None)
         built = {}
         try:
@@ -1574,10 +1600,16 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             for obligation in value["proof_obligations"]})) or "no supported subject"})
             output[batch["batch_id"]] = values
         value = {"schema": "appsec-review/finding-package-set/1", "batches": output}
-        waiting = sum(_questions(output[batch_id]) for batch_id in _batches_not_run(
-            unit.output("batching.partition_work")["work"]["batches"], output, settings))
-        return {"packages": output, "artifact": _artifact(unit, "finding-packages.json", value),
+        batches = unit.output("batching.partition_work")["work"]["batches"]
+        ready = {batch["batch_id"] for batch in batches if _is_ready(batch, output, settings)}
+        not_run = _batches_not_run(batches, output, settings)
+        waiting = sum(_questions(output[batch_id]) for batch_id in not_run)
+        artifact = _artifact(unit, "finding-packages.json", value)
+        _refuse_batches(set(settings.only_batches) - ready, "nothing to ask in")
+        return {"packages": output, "artifact": artifact,
+                "limited_run": _limited_run(ready, not_run, settings),
                 "non_dispatch_dispositions": sorted(nondispatch, key=lambda item: item["row_id"]),
+                **({"definitions": loaded["macros"]} if loaded.get("macros") else {}),
                 "gaps": _gap_records(unit, callers.gaps() if callers is not None else {}),
                 "question_count": total, "questions_not_run": waiting,
                 "questions_asked": sum(map(_questions, output.values())) - waiting,
@@ -1603,6 +1635,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                         "gaps": [], "failed_batch_count": 0, "terminal_status": _status(False)}
             ready_positions = {pos for pos, batch in enumerate(batches) if _is_ready(batch, packages_by_batch, typed)}
             not_run = _batches_not_run(batches, packages_by_batch, typed)
+            kept_back = "not in only_batches" if typed.only_batches else "max_batches cap"
 
             def _is_launched(pos: int) -> bool:
                 return (pos in ready_positions and batches[pos]["batch_id"] not in not_run
@@ -1652,7 +1685,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 if ready and not is_admitted:
                     result["terminal_state"] = "not_dispatched"
                     for row in result["results"]:
-                        row["gaps"] = ["batch not launched: max_batches cap; row remains accounted and unresolved"]
+                        row["gaps"] = [f"batch not launched: {kept_back}; row remains accounted and unresolved"]
                         row["execution_completion"] = "not_dispatched"
                 return {"schema": _VALIDATION_BATCH_SPOOL_SCHEMA, "key_sha256": key_sha,
                         "position": pos, "batch_id": batch["batch_id"], "launched": launched, "result": result}
@@ -2618,8 +2651,10 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         left_out = unit.output("batching.build_packages").get("questions_left_out_by_control", {})
         set_aside_questions = unit.output("batching.build_packages").get("questions_not_asked_by_reason", {})
         assessed_batches = unit.output("verification.independent_review").get("batch_results", [])
+        limited_run = unit.output("batching.build_packages").get("limited_run")
         value["coverage"] = {
-            # total = asked + the questions of batches that the cap kept back + repeated + left out + not asked.
+            "limited_run": limited_run,
+            # total = asked + the questions of batches that were kept back + repeated + left out + not asked.
             "questions": unit.output("batching.build_packages").get("question_count", 0),
             "questions_asked": unit.output("batching.build_packages").get("questions_asked", 0),
             "questions_in_batches_not_run": unit.output("batching.build_packages").get("questions_not_run", 0),
@@ -2658,6 +2693,9 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 unit.output("verification.independent_review").get("batch_results", [])),
         }
         value["limitations"] = [
+            *([f"Limited run: {limited_run['setting']} kept back {limited_run['batches_not_run']} batches with "
+               f"{value['coverage']['questions_in_batches_not_run']} questions, which are not assessed."]
+              if limited_run else []),
             *unit.output("standards_selection.ingest_catalogs")["manifest"]["gaps"],
             *unit.output("characterization.load_inputs").get("limitations", []),
             "Source procedures establish only their named subjects, not complete control or component safety.",

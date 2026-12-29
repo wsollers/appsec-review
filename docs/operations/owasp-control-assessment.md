@@ -166,7 +166,7 @@ values. `max_discovery_files`, `max_discovery_bytes`, `max_tag_records`,
 `min_requests_per_turn`, `max_requests_per_turn`, `max_text_chars`, `max_list_items`,
 `max_citations`, `max_hypotheses`, `max_obligations_per_batch`,
 `high_reasoning_tokens_per_subject`, `standard_tokens_per_subject`, `max_assessor_rounds`,
-`cannot_verify_review_share`, `first_pass_profile`, `control_groups` and `source_dispositions` are optional and receive their typed defaults (`min_requests_per_turn`
+`cannot_verify_review_share`, `first_pass_profile`, `control_groups`, `only_batches`, `macro_facts`, `macro_facts_sha256` and `source_dispositions` are optional and receive their typed defaults (`min_requests_per_turn`
 and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the job section).
 
 | Key | Default | Allowed | Meaning |
@@ -188,6 +188,8 @@ and `max_requests_per_turn` inherit from `[turn_limits]` when omitted from the j
 | `max_subjects_per_control` | 8 (`32` in `copilot-prod-hybrid`) | 1–64 | Named proof subjects per control |
 | (derived) package evidence budget | `model.max_input_tokens` × 4 ÷ 2 ÷ rows in the batch | bytes | Linked caller/callee excerpts carried per package beside the records its questions cite, which are always carried; the rest through expansion |
 | `max_batches` | 10000 | 1–100000 | Admitted validation batches (dispatched via dynamic `deque` work-stealing across `validation.cell_01..cell_04` with parallel request-part execution, one more try of a timed-out or failed worker part with the reviewer profile's model when that is a different one, opposing-polarity dissent gating, and as many calls at once as the [shared capacity](job-tuning.md#pools-for-model-calls) allows). When fewer than the batches with questions, the [most valuable questions](job_owasp_control_assessment.md#validation) come first; among equals the next one is of the control chapter asked about least so far, then of the component asked about least, then the one with the most new controls. Which batches are admitted never changes what a batch asks. The rest stay `cannot_verify` / `not_dispatched` with a gap, also where they repeat a question of a batch left out |
+| `only_batches` | empty (all) | batch ids, each once | Ask only the questions of [these batches](job_owasp_control_assessment.md#validation), for a trial. Not together with a `max_batches` other than 10000 |
+| `macro_facts`, `macro_facts_sha256` | empty (none) | a file below `data/` and its SHA-256, both or neither | [What a compiler front end recorded](../architecture/owasp-control-workbench.md#what-the-compiler-recorded) for macro uses |
 | `max_turns` | 4 | 4–16 staged assessment; 1–16 otherwise | Model-turn ceiling per role and part, excluding bounded same-turn retries |
 | `max_assessor_rounds` | 2 | 1?16 | Rounds the assessor of the direct flow gets for a part (an answer, or a request for more source); a repair or retry is not a round. The effective limit is the smaller of this and `max_turns`. The model is told how many rounds are left, and that the last one accepts only verdicts. A part that asks for source in its last round gets one more turn that asks for the verdicts. If it still gives none, it ends as `round_limit`: its rows stay `cannot_verify`, no other model is tried, the row gap says so and the batch ends as `incomplete` instead of `succeeded`. An answer that calls readable source missing gets one more round after the reading, also when it was the last one. No effect on the reviewer or on the staged flow, whose turns are its stages. A run resolved before this setting existed counts as 16 |
 | `cannot_verify_review_share` | 0.0 | 0?1 | Share of the obligations without a verdict (the assessor answered `cannot_verify` or gave no answer) that the independent reviewer answers too. `satisfied` and `not_satisfied` are always reviewed. The sample is drawn from the row and obligation identity, so it does not depend on order, batch or host. An obligation left out stays `cannot_verify`; the row gap, the `unreviewed_cannot_verify` batch metric and the published `coverage.unreviewed_cannot_verify_obligations` count them. A run resolved before this setting existed counts as 1 |
@@ -363,6 +365,9 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.max_assessor_rounds` | `2` | coverage | 1..16 |
 | `settings.max_batch_size` | `12` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_batches` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.only_batches` | `[]` | coverage | list of batch ids; not together with a `max_batches` other than 10000 |
+| `settings.macro_facts` | `""` | coverage | empty or a file below `data/`; together with `macro_facts_sha256` |
+| `settings.macro_facts_sha256` | `""` | coverage | empty or 64 hexadecimal digits |
 | `settings.max_citations` | `24` | coverage | 1..100; exact parser/cross-field bounds† |
 | `settings.max_components` | `10000` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.max_components_per_batch` | `5` | coverage | positive integer; exact parser/cross-field bounds† |

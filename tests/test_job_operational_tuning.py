@@ -851,6 +851,12 @@ def test_shipped_resolved_config_supports_operational_settings_including_seeded_
             node[leaf] = f"{current or 'any'}-other"
         elif setting.value_type == "control_list":
             node[leaf] = [*current, "V99.1.1"]
+        elif setting.value_type == "batch_list":
+            node[leaf] = [*current, "batch-" + "a" * 20]
+        elif setting.value_type == "data_file_or_empty":
+            node[leaf] = "data/other.jsonl"
+        elif setting.value_type == "sha256_or_empty":
+            node[leaf] = "a" * 64
         elif setting.value_type == "group_effort":
             node[leaf] = "off" if current != "off" else "full"
         elif setting.value_type == "first_check_admitted":

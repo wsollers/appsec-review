@@ -382,6 +382,9 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_openvex_export', ('settings', 'max_packages'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_batch_size'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_batches'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'only_batches'), category='coverage', value_type='batch_list'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'macro_facts'), category='coverage', value_type='data_file_or_empty'),
+    OperationalSetting('job_owasp_control_assessment', ('settings', 'macro_facts_sha256'), category='coverage', value_type='sha256_or_empty'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_components'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_components_per_batch'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_discovery_bytes'), category='coverage', value_type='positive_integer'),
@@ -856,6 +859,9 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[s
     ('jobs', 'job_owasp_control_assessment', 'settings', 'max_assessor_rounds'): 16,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'cannot_verify_review_share'): 1.0,
     ('jobs', 'job_owasp_control_assessment', 'settings', 'first_pass_profile'): '',
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'only_batches'): [],
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'macro_facts'): '',
+    ('jobs', 'job_owasp_control_assessment', 'settings', 'macro_facts_sha256'): '',
     # 0: a run frozen before the stall limit had only the total cap.
     ('jobs', 'job_independent_review_club', 'settings', 'deadlines', 'stage_stall_seconds'): 0,
     ('jobs', 'job_inference_security_review', 'settings', 'budgets', 'stage_stall_seconds'): 0,
@@ -1064,6 +1070,17 @@ def _valid_operational_value(setting: OperationalSetting, value: Any) -> bool:
         return isinstance(value, str) and value in CHECK_ADMITTED
     if setting.value_type == "control_list":
         return isinstance(value, (list, tuple)) and all(isinstance(item, str) and item for item in value)
+    if setting.value_type == "batch_list":
+        from .owasp import batch_names
+        try:
+            return batch_names(value) is not None
+        except ValueError:
+            return False
+    if setting.value_type == "data_file_or_empty":
+        from .owasp import macro_facts_path
+        return isinstance(value, str) and macro_facts_path(value)
+    if setting.value_type == "sha256_or_empty":
+        return isinstance(value, str) and re.fullmatch(r"(?:[0-9a-f]{64})?", value) is not None
     if setting.value_type == "group_effort":
         from .owasp import GroupEffort
         return isinstance(value, str) and value in {item.value for item in GroupEffort}

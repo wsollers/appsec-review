@@ -27,13 +27,15 @@ from appsec_review.review.scope import AcceptedScope, accept_manifest
 from appsec_review.review.secret_redaction import REDACTION_RULE, placeholder, redact_source_text
 from appsec_review.storage.validation import validation_scope
 from .standards import digest
-from . import c_subjects
+from . import c_subjects, macros as macro_code
 from .obligations import PROCEDURES
 from .build_files import COMPILED, NOT_COMPILED, NOT_IN_BUILDS, UNKNOWN, BuildFiles, is_header
 from .linked_classes import apply_linked_classes
+from .macros import Macros
 from .not_asked import library_files
 from .preprocessor import Range, compiled_definitions, overlap, without_lines
 from .read_focus import SourceText
+from .recorded_expansions import Expansions, Recorded
 from .subject_selection import (
     LANGUAGE_LABELS, SELECTION_RULE, SourceSubject, max_excerpt_chars, parse_gaps, parse_subjects, select_subjects,
     subject_language,
@@ -179,9 +181,24 @@ def redact(text: str) -> tuple[str, bool]:
     return _redact_short(text) if len(text) <= _SHORT_TEXT_CHARS else _redact_long(text)
 
 
+_CONTINUED = re.compile(r"(?m)^(?:[^\n]*\\\r?\n)+[^\r\n]*")
+_LINE_JOIN = re.compile(r"\\(\r?\n)")
+
+
 def _redact_once(text: str) -> tuple[str, bool]:
-    clean, changed = redact_source_text(text, named_credentials=True, keep=_is_taxonomy_tag)
-    return (clean, True) if changed else (text, False)
+    def hide(part: str) -> str:
+        return redact_source_text(part, named_credentials=True, keep=_is_taxonomy_tag)[0]
+
+    def joined(match: re.Match[str]) -> str:
+        """Continued lines are one line of code, so a credential can be on another line than its name."""
+        whole = _LINE_JOIN.sub("", match[0])
+        hidden = hide(whole)
+        return match[0] if hidden == whole else hidden + "".join(f" \\{end}" for end in _LINE_JOIN.findall(match[0]))
+
+    clean = hide(text)
+    if "\\\n" in clean or "\\\r\n" in clean:
+        clean = _CONTINUED.sub(joined, clean)
+    return (clean, True) if clean != text else (text, False)
 
 
 _SHORT_TEXT_CHARS = 512
@@ -1379,7 +1396,7 @@ def _context_record(row: Mapping[str, Any]) -> dict[str, Any]:
     location = row.get("location") or {}
     record = _routing_record(row)
     if row.get("name"):
-        record["label"] = _redact_data(" ".join(str(row["name"]).split())[:_MAX_CONTEXT_LABEL])
+        record["label"] = _redact_data(" ".join(str(row["name"]).split()))[:_MAX_CONTEXT_LABEL]
     if location.get("path"):
         record["location"] = {"path": location["path"],
                               "lines": [location.get("start_line"), location.get("end_line")]}
@@ -1543,6 +1560,60 @@ def _coalesce_classifying(records: list[dict[str, Any]]) -> list[dict[str, Any]]
     return [item for _, item in coalesced] + passthrough
 
 
+def _macros(resolver: EvidenceResolver, files: Sequence[Any], builds: BuildFiles | None) -> Macros | None:
+    """The macros of the reviewed builds, or ``None`` when no build has usable compiler records."""
+    if builds is None or not builds.recorded:
+        return None
+    known = {source.path: source for source in files}
+
+    def read(path: str) -> str | None:
+        if path not in known:
+            return None
+        try:
+            return workbench_text(resolver._source(resolver._entity(known[path].identity)))
+        except (ValueError, UnicodeError):
+            return None
+
+    return Macros(builds.recorded, paths=known, read=read, unrecorded=builds.unrecorded, accepted=[
+        path for path, item in known.items()
+        if getattr(item, "disposition", FIRST_PARTY) == FIRST_PARTY and supported_source(item)])
+
+
+MAX_INCLUDED = 24  # reviewed files searched around one file for a definition that an answer calls missing
+
+
+def _macro_table(resolver: EvidenceResolver, files: Sequence[Any], macros: Macros, evidence: Sequence[Mapping[str, Any]],
+                 recorded: Recorded | None = None) -> tuple[dict[str, Any], list[str]]:
+    """The macros of the asked functions, and what the compiler's own records of them settled."""
+    known = {source.path: source for source in files
+             if getattr(source, "disposition", FIRST_PARTY) == FIRST_PARTY and supported_source(source)}
+
+    def source(path: str) -> SourceText | None:
+        try:
+            return resolver.source_text(known[path].identity) if path in known else None
+        except (ValueError, UnicodeError):
+            return None
+
+    def hide(text: str) -> str:
+        return redact(text)[0]
+
+    expansions = None if recorded is None else Expansions(recorded, macros, hide)
+    found = macro_code.table(macros, evidence, source=source, hide=hide, expansions=expansions)
+    files: dict[str, int] = {}
+    around: dict[str, list[int]] = {}
+    for path in sorted({record["reference"]["locator"]["path"] for record in evidence
+                        if (record.get("source_subject") or {}).get("language") == c_subjects.LANGUAGE}):
+        numbers = [files.setdefault(known[other].identity, len(files)) for other in macros.included(path)
+                   if other in known][:MAX_INCLUDED]
+        if numbers:
+            around[path] = numbers
+    asked = {record["reference"]["locator"]["path"] for record in evidence
+             if (record.get("source_subject") or {}).get("language") == c_subjects.LANGUAGE}
+    near = asked | {path for path, item in known.items() if item.identity in files}
+    return {**found, "files": list(files), "around": around, "readers": {path: macros.labels(path) for path in sorted(asked)},
+            "defined": macro_code.indexed(macros, near, hide), "constants": macros.constants(near)}, [] if expansions is None else expansions.summary()
+
+
 def _library_files(resolver: EvidenceResolver, components: Sequence[Mapping[str, Any]],
                    names: Mapping[str, str]) -> dict[str, dict[str, str]]:
     """The accepted source files of bundled libraries whose release the dependency analysis identified and looked up."""
@@ -1564,7 +1635,7 @@ def _library_files(resolver: EvidenceResolver, components: Sequence[Mapping[str,
 
 
 def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_path: Path,
-                    builds: BuildFiles | None = None) -> dict[str, Any]:
+                    builds: BuildFiles | None = None, recorded: Recorded | None = None) -> dict[str, Any]:
     scope = accept_manifest(core.run_root, manifest_path=manifest_path,
                             manifest_sha256=core.manifest_sha256, dispositions=settings.source_dispositions,
                             selection=getattr(core, "selection", None))
@@ -1573,6 +1644,7 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
     if keep_open := getattr(core, "keep_every_shard_open", None):
         keep_open()
     components, evidence, limitations = [], [], []
+    macros = _macros(resolver, scope.source_files, builds)
     for (index, shard_id), shard in sorted(resolver.shards.items()):
         limitations.extend(f"{index}/{shard_id}: {redact(str(gap))[0]}" for gap in shard.get("gaps", ()))
     # Read the manifests before any record: a changed manifest fails here, not once per record.
@@ -1763,6 +1835,12 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
     limitations.extend(apply_linked_classes(resolver, components))
     absent = sorted({source.path for source in scope.source_files if builds is not None
                      and builds.leaves_out(source.path)})
+    found: dict[str, Any] = {}
+    if macros is not None:
+        found, settled = _macro_table(resolver, scope.source_files, macros, evidence, recorded)
+        limitations.extend(settled)
+    elif recorded is not None:
+        gaps.append("recorded macro expansions are not used: no reviewed build has usable compiler records to compare them with")
     libraries = _library_files(resolver, components, component_names)
     scope.verify()
     return {
@@ -1777,5 +1855,6 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
                                   if getattr(scope, "selection", None) is not None else {})},
         "limitations": limitations, "gaps": gaps, "retrieval_metrics": dict(resolver.metrics),
         **({"not_in_builds": absent} if absent else {}),
+        **({"macros": found} if any(found.get(key) for key in ("entries", "around", "defined")) else {}),
         **({"library_files": libraries} if libraries else {}),
     }

@@ -116,7 +116,7 @@ If the validation code has changed, the repair request differs and is asked live
   `MODEL_RECORDING_FAULT`, and that answer is asked again after a restart.
 - An answer belongs to its job and unit. The validation and verification cells of `job_owasp_control_assessment`
   use each other's answers, because the cell that starts first asks for all of them. An attempt without a
-  `max_batches` cap reuses everything that a capped one of the same run paid for. A run started with `appsec-review` and one started with Dagster don't share
+  `max_batches` cap and without `only_batches` reuses everything that a limited one of the same run paid for. A run started with `appsec-review` and one started with Dagster don't share
   answers for jobs with units.
 - A restarted `job_independent_review_club` reuses its answers for an area even if another team takes it this time.
   Which areas are still free, and which team's question has arrived, depends on timing, so the choice of an area or an

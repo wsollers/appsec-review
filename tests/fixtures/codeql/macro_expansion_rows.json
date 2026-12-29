@@ -1,0 +1,871 @@
+{
+ "one unit": {
+  "schema": "appsec-review/macro-expansion/2",
+  "path": "app/main.cpp",
+  "line": 3,
+  "column": 5,
+  "macro": "REPORT_ERROR",
+  "builds": [
+   {
+    "build": "client",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": {
+     "compiled": 1,
+     "expanded": 1
+    },
+    "reasons": [],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 3,
+       "head": "REPORT_ERROR(...)",
+       "body": "do { (void)sizeof(note(__VA_ARGS__)); } while (0)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [],
+       "argument_calls": [
+        "note"
+       ],
+       "never_run_calls": [],
+       "calls_virtual": [],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": true,
+    "not_settled_because": []
+   },
+   {
+    "build": "server",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": {
+     "compiled": 1,
+     "expanded": 1
+    },
+    "reasons": [],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 5,
+       "head": "REPORT_ERROR(...)",
+       "body": "ops::write(__FILE__, __LINE__, __VA_ARGS__)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [
+        "ops::write"
+       ],
+       "argument_calls": [],
+       "never_run_calls": [],
+       "calls_virtual": [
+        "ops::write"
+       ],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": true,
+    "not_settled_because": []
+   }
+  ]
+ },
+ "included file not explained": {
+  "schema": "appsec-review/macro-expansion/2",
+  "path": "app/main.cpp",
+  "line": 3,
+  "column": 5,
+  "macro": "REPORT_ERROR",
+  "builds": [
+   {
+    "build": "client",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": {
+     "compiled": 1,
+     "expanded": 1
+    },
+    "reasons": [],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 3,
+       "head": "REPORT_ERROR(...)",
+       "body": "do { (void)sizeof(note(__VA_ARGS__)); } while (0)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [],
+       "argument_calls": [
+        "note"
+       ],
+       "never_run_calls": [],
+       "calls_virtual": [],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": false,
+    "not_settled_because": [
+     "included_source_missing"
+    ]
+   },
+   {
+    "build": "server",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": {
+     "compiled": 1,
+     "expanded": 1
+    },
+    "reasons": [],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 5,
+       "head": "REPORT_ERROR(...)",
+       "body": "ops::write(__FILE__, __LINE__, __VA_ARGS__)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [
+        "ops::write"
+       ],
+       "argument_calls": [],
+       "never_run_calls": [],
+       "calls_virtual": [
+        "ops::write"
+       ],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": true,
+    "not_settled_because": []
+   }
+  ]
+ },
+ "included file left out": {
+  "schema": "appsec-review/macro-expansion/2",
+  "path": "app/main.cpp",
+  "line": 3,
+  "column": 5,
+  "macro": "REPORT_ERROR",
+  "builds": [
+   {
+    "build": "client",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": {
+     "compiled": 1,
+     "expanded": 1
+    },
+    "reasons": [],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 3,
+       "head": "REPORT_ERROR(...)",
+       "body": "do { (void)sizeof(note(__VA_ARGS__)); } while (0)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [],
+       "argument_calls": [
+        "note"
+       ],
+       "never_run_calls": [],
+       "calls_virtual": [],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": false,
+    "not_settled_because": [
+     "included_source_not_reviewed"
+    ]
+   },
+   {
+    "build": "server",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": {
+     "compiled": 1,
+     "expanded": 1
+    },
+    "reasons": [],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 5,
+       "head": "REPORT_ERROR(...)",
+       "body": "ops::write(__FILE__, __LINE__, __VA_ARGS__)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [
+        "ops::write"
+       ],
+       "argument_calls": [],
+       "never_run_calls": [],
+       "calls_virtual": [
+        "ops::write"
+       ],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": true,
+    "not_settled_because": []
+   }
+  ]
+ },
+ "included file left out, several units": {
+  "schema": "appsec-review/macro-expansion/2",
+  "path": "app/main.cpp",
+  "line": 3,
+  "column": 5,
+  "macro": "REPORT_ERROR",
+  "builds": [
+   {
+    "build": "client",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": null,
+    "reasons": [],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 3,
+       "head": "REPORT_ERROR(...)",
+       "body": "do { (void)sizeof(note(__VA_ARGS__)); } while (0)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [],
+       "argument_calls": [
+        "note"
+       ],
+       "never_run_calls": [],
+       "calls_virtual": [],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": false,
+    "not_settled_because": [
+     "units_unknown",
+     "included_source_not_reviewed"
+    ]
+   },
+   {
+    "build": "server",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": {
+     "compiled": 1,
+     "expanded": 1
+    },
+    "reasons": [],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 5,
+       "head": "REPORT_ERROR(...)",
+       "body": "ops::write(__FILE__, __LINE__, __VA_ARGS__)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [
+        "ops::write"
+       ],
+       "argument_calls": [],
+       "never_run_calls": [],
+       "calls_virtual": [
+        "ops::write"
+       ],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": true,
+    "not_settled_because": []
+   }
+  ]
+ },
+ "several units": {
+  "schema": "appsec-review/macro-expansion/2",
+  "path": "app/main.cpp",
+  "line": 3,
+  "column": 5,
+  "macro": "REPORT_ERROR",
+  "builds": [
+   {
+    "build": "client",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": null,
+    "reasons": [],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 3,
+       "head": "REPORT_ERROR(...)",
+       "body": "do { (void)sizeof(note(__VA_ARGS__)); } while (0)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [],
+       "argument_calls": [
+        "note"
+       ],
+       "never_run_calls": [],
+       "calls_virtual": [],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": false,
+    "not_settled_because": [
+     "units_unknown"
+    ]
+   },
+   {
+    "build": "server",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": {
+     "compiled": 1,
+     "expanded": 1
+    },
+    "reasons": [],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 5,
+       "head": "REPORT_ERROR(...)",
+       "body": "ops::write(__FILE__, __LINE__, __VA_ARGS__)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [
+        "ops::write"
+       ],
+       "argument_calls": [],
+       "never_run_calls": [],
+       "calls_virtual": [
+        "ops::write"
+       ],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": true,
+    "not_settled_because": []
+   }
+  ]
+ },
+ "left out in some units": {
+  "schema": "appsec-review/macro-expansion/2",
+  "path": "app/main.cpp",
+  "line": 3,
+  "column": 5,
+  "macro": "REPORT_ERROR",
+  "builds": [
+   {
+    "build": "client",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": null,
+    "reasons": [
+     "switched_off_in_some_units"
+    ],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 3,
+       "head": "REPORT_ERROR(...)",
+       "body": "do { (void)sizeof(note(__VA_ARGS__)); } while (0)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [],
+       "argument_calls": [
+        "note"
+       ],
+       "never_run_calls": [],
+       "calls_virtual": [],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": false,
+    "not_settled_because": [
+     "units_unknown",
+     "switched_off_in_some_units"
+    ]
+   },
+   {
+    "build": "server",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": {
+     "compiled": 1,
+     "expanded": 1
+    },
+    "reasons": [],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 5,
+       "head": "REPORT_ERROR(...)",
+       "body": "ops::write(__FILE__, __LINE__, __VA_ARGS__)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [
+        "ops::write"
+       ],
+       "argument_calls": [],
+       "never_run_calls": [],
+       "calls_virtual": [
+        "ops::write"
+       ],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": true,
+    "not_settled_because": []
+   }
+  ]
+ },
+ "another name in some units": {
+  "schema": "appsec-review/macro-expansion/2",
+  "path": "app/main.cpp",
+  "line": 3,
+  "column": 5,
+  "macro": "REPORT_ERROR",
+  "builds": [
+   {
+    "build": "client",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": null,
+    "reasons": [
+     "function_or_variable"
+    ],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 3,
+       "head": "REPORT_ERROR(...)",
+       "body": "do { (void)sizeof(note(__VA_ARGS__)); } while (0)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [],
+       "argument_calls": [
+        "note"
+       ],
+       "never_run_calls": [],
+       "calls_virtual": [],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": false,
+    "not_settled_because": [
+     "units_unknown",
+     "function_or_variable"
+    ]
+   },
+   {
+    "build": "server",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": {
+     "compiled": 1,
+     "expanded": 1
+    },
+    "reasons": [],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 5,
+       "head": "REPORT_ERROR(...)",
+       "body": "ops::write(__FILE__, __LINE__, __VA_ARGS__)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [
+        "ops::write"
+       ],
+       "argument_calls": [],
+       "never_run_calls": [],
+       "calls_virtual": [
+        "ops::write"
+       ],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": true,
+    "not_settled_because": []
+   }
+  ]
+ },
+ "error": {
+  "schema": "appsec-review/macro-expansion/2",
+  "path": "app/main.cpp",
+  "line": 3,
+  "column": 5,
+  "macro": "REPORT_ERROR",
+  "builds": [
+   {
+    "build": "client",
+    "state": "incomplete",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 1,
+    "errors": {
+     "in_file": 1,
+     "in_units": 1,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": null,
+    "reasons": [
+     "compile_errors",
+     "errors_in_unit"
+    ],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 3,
+       "head": "REPORT_ERROR(...)",
+       "body": "do { (void)sizeof(note(__VA_ARGS__)); } while (0)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [],
+       "argument_calls": [
+        "note"
+       ],
+       "never_run_calls": [],
+       "calls_virtual": [],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": false,
+    "not_settled_because": [
+     "incomplete",
+     "units_unknown",
+     "compile_errors",
+     "errors_in_unit"
+    ]
+   },
+   {
+    "build": "server",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": {
+     "compiled": 1,
+     "expanded": 1
+    },
+    "reasons": [],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 5,
+       "head": "REPORT_ERROR(...)",
+       "body": "ops::write(__FILE__, __LINE__, __VA_ARGS__)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [
+        "ops::write"
+       ],
+       "argument_calls": [],
+       "never_run_calls": [],
+       "calls_virtual": [
+        "ops::write"
+       ],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": true,
+    "not_settled_because": []
+   }
+  ]
+ },
+ "not used": {
+  "schema": "appsec-review/macro-expansion/2",
+  "path": "app/main.cpp",
+  "line": 3,
+  "column": 5,
+  "macro": "REPORT_ERROR",
+  "builds": [
+   {
+    "build": "client",
+    "state": "no_invocation",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": {
+     "compiled": 1,
+     "expanded": 0
+    },
+    "reasons": [
+     "switched_off"
+    ],
+    "expansions": [],
+    "settled": false,
+    "not_settled_because": [
+     "no_invocation",
+     "units_differ",
+     "switched_off"
+    ]
+   },
+   {
+    "build": "server",
+    "state": "expanded",
+    "source_sha256": "7b8b87828564edd6ad075495e7e0422499c2dece8833ecf2d4183be0a3561f7a",
+    "source_matches": true,
+    "extraction_errors": 0,
+    "errors": {
+     "in_file": 0,
+     "in_units": 0,
+     "elsewhere": 0,
+     "other_files": []
+    },
+    "units": {
+     "compiled": 1,
+     "expanded": 1
+    },
+    "reasons": [],
+    "expansions": [
+     {
+      "definition": {
+       "origin": "file",
+       "path": "app/report.h",
+       "line": 5,
+       "head": "REPORT_ERROR(...)",
+       "body": "ops::write(__FILE__, __LINE__, __VA_ARGS__)"
+      },
+      "nested": [],
+      "generated": {
+       "statements": 1,
+       "expressions": 1,
+       "calls": [
+        "ops::write"
+       ],
+       "argument_calls": [],
+       "never_run_calls": [],
+       "calls_virtual": [
+        "ops::write"
+       ],
+       "calls_through_pointer": false
+      }
+     }
+    ],
+    "settled": true,
+    "not_settled_because": []
+   }
+  ]
+ }
+}

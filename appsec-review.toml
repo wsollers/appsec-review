@@ -3010,6 +3010,11 @@ max_discovery_bytes = 8388608
 max_tag_records = 500000
 max_subjects_per_control = 8
 max_batches = 10000
+# Ask only the questions of these batches, for a small trial ("batch-..." ids). Empty = all. Not together with a cap.
+only_batches = []
+# What a compiler front end recorded for macro uses: a JSON Lines file below data/ and its SHA-256. Empty = none.
+macro_facts = ""
+macro_facts_sha256 = ""
 max_turns = 4
 # Direct flow only: the assessor's rounds (requests answered with a read or a verdict). The last one must give verdicts.
 max_assessor_rounds = 2

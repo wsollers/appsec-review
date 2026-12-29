@@ -28,7 +28,7 @@ symbol of several words stays readable even when it mixes digits and letter case
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 import math
 import re
@@ -39,7 +39,7 @@ from appsec_review.review.credential_context import (
     names_credential,
     presented_as_credential,
 )
-from appsec_review.review.named_credentials import named_credential_values
+from appsec_review.review.named_credentials import NamedValue, defined_credential_values, named_credential_values
 from appsec_review.review.readable_names import (
     reads_as_name,
     reads_as_symbol,
@@ -823,10 +823,10 @@ def _redact_pem_line_preserving_syntax(body: str, *, is_begin: bool, is_end: boo
     return placeholder(len(body))
 
 
-def _redact_named_credentials(body: str, keep: Callable[[str], bool] | None) -> str:
+def _redact_named_credentials(body: str, values: Iterable[NamedValue]) -> str:
     pieces: list[str] = []
     cursor = 0
-    for found in named_credential_values(body, keep):
+    for found in values:
         value = body[found.start:found.end]
         if (
             _already(value)
@@ -841,6 +841,11 @@ def _redact_named_credentials(body: str, keep: Callable[[str], bool] | None) -> 
     return "".join((*pieces, body[cursor:])) if pieces else body
 
 
+def _defined(body: str, named_credentials: bool) -> Iterator[NamedValue]:
+    return (found for found in defined_credential_values(body) if named_credentials
+            or _is_genuine_code_secret_literal(body[found.start:found.end], on_secret_lhs=True))
+
+
 def _redact_single_code_line(
     body: str,
     *,
@@ -852,7 +857,9 @@ def _redact_single_code_line(
     out = _apply_scanner_secrets(body, secrets) if secrets else body
     out = _redact_url_logins(out)
     if named_credentials:
-        out = _redact_named_credentials(out, keep)
+        out = _redact_named_credentials(out, named_credential_values(out, keep))
+    # A definition has no sign between name and value, so the rules for assignments do not see it.
+    out = _redact_named_credentials(out, _defined(out, named_credentials))
 
     def code_bearer(match: re.Match[str]) -> str:
         val = match.group("value")

@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
 
-from .preprocessor import Range, SwitchedOff
+from .preprocessor import Build, Range, SwitchedOff
 
 # What evidence selection says about code it leaves out. Only the recorded builds are known, so never "not shipped".
 NOT_IN_BUILDS = "not in the reviewed builds"
@@ -21,7 +21,8 @@ class BuildFiles:
     A file in neither set is ``unknown``: no scope planned it, or a scope that did has no complete list.
     ``left_out`` are the files of ``not_compiled`` that no build without usable records may contain; nobody is asked
     about them. The plan does not list every kind of included file (``.inl``). One beside a planned file, in
-    ``planned_folders``, that no build read is left out too.
+    ``planned_folders``, that no build read is left out too. ``recorded`` are the builds with usable compiler records,
+    by the name a reader knows them by, and ``unrecorded`` counts the reviewed builds without them.
     """
 
     read_by_scope: Mapping[str, frozenset[str]] = field(default_factory=dict)
@@ -29,6 +30,8 @@ class BuildFiles:
     left_out: frozenset[str] = frozenset()
     planned_folders: frozenset[str] = frozenset()
     switched_off: SwitchedOff | None = None
+    recorded: Mapping[str, Build] = field(default_factory=dict)
+    unrecorded: int = 0
 
     def membership(self, path: str) -> str:
         if any(path in files for files in self.read_by_scope.values()):

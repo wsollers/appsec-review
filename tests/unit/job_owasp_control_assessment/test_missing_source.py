@@ -6,10 +6,15 @@ from dataclasses import replace
 import pytest
 
 from appsec_review.inference import ModelResult
-from appsec_review.owasp_workbench import assessment
+from appsec_review.owasp_workbench import assessment, macros, missing_source, side_context, subject_selection
 from appsec_review.owasp_workbench.assessment import ModelOutputError
+from appsec_review.owasp_workbench.macros import Macros
 from tests.unit.job_owasp_control_assessment.test_audit_assessment import (
     BATCH, PROFILE, ROOT, assessment_package, unknown_turn,
+)
+from tests.unit.job_owasp_control_assessment.test_preprocessor import LINUX, build
+from tests.unit.job_owasp_control_assessment.test_refused_answers import (  # noqa: F401
+    COPILOT, REFUSAL, asked, fallbacks,
 )
 
 LISTED = "def clean_name(name):\n    return name.strip()\n\n\ndef unrelated():\n    return 1\n"
@@ -66,7 +71,7 @@ def test_source_called_missing_is_read_before_the_answer_counts(case, tmp_path, 
     assert not read(first) and [given in text for text in read(second)] == [True]
     if not reason.startswith("names.py"):
         assert "unrelated" not in read(second)[0] and "def other" not in read(second)[0]
-    assert second.transcript[0] == {"read_first": assessment.READ_FIRST}
+    assert second.transcript[0] == {"read_first": missing_source.READ_FIRST}
     assert rationale.endswith("(answer 2)") and result["worker"]["status"] == "succeeded"
     assert result["worker"]["retrieval_requests"] == 1
 
@@ -94,3 +99,168 @@ def test_the_first_answer_stands_when_the_turn_after_it_fails(case, tmp_path):
     calls, result, rationale = assess(case, tmp_path, "The body of clean_name is not in the evidence", fail_after=1)
     assert len(calls) > 1 and rationale.endswith("(answer 1)")
     assert result["worker"]["status"] == "succeeded"
+
+
+def test_a_refusal_reads_nothing_and_the_next_model_may_read_once(case, tmp_path, fallbacks):  # noqa: F811
+    boundary, package, settings = case
+    supported = next(item for item in package["proof_obligations"] if item["supported"])
+    package["proof_obligations"].append({**supported, "obligation_id": "another-question"})
+    calls = []
+
+    def infer(request, **_):
+        calls.append(request)
+        turn = unknown_turn(request)
+        for item in turn["results"][0]["obligations"]:
+            if item["obligation_id"] != "another-question":
+                item["rationale"] = "The name may be unsafe."
+            elif request.model == PROFILE["model"]:
+                item.update(REFUSAL, evidence_requests=[])
+                item["rationale"] += " The body of clean_name is not in the evidence."
+            else:
+                item["rationale"] = "The body of clean_name is not in the evidence."
+        return ModelResult(turn, served_model=request.model)
+
+    result = assessment.run_batch(
+        repository_root=ROOT, run_root=tmp_path, batch=BATCH, packages=[package], settings=settings, infer=infer,
+        worker_profile=COPILOT["worker_profile"], reviewer_profile=None, resolver=boundary.resolver)
+    assert [(call.model, bool(read(call)), len(asked(call))) for call in calls] == [
+        (PROFILE["model"], False, 2), ("third", False, 1), ("third", True, 1)]
+    row, = result["results"]
+    assert result["terminal_state"] == "succeeded" and not [gap for gap in row["gaps"] if "refused" in gap]
+
+
+HEADER = """#pragma once
+#define KEEP_LINE(x) \\
+    keep(__FILE__, \\
+         x)
+static constexpr int kMaxRows =
+    16;
+enum Mode {
+    kFast = 1,
+};
+char lastName[kMaxRows];
+typedef int RowId;
+void other() {
+    const int kInner = 2;
+}
+int total = kMaxRows;
+"""
+
+
+@pytest.mark.parametrize("name, lines", [
+    ("KEEP_LINE", None), ("kMaxRows", [5, 6]), ("kFast", [8, 8]), ("lastName", [10, 10]), ("RowId", [11, 11]),
+    ("kInner", None), ("total_rows", None),
+])
+def test_constants_and_array_sizes_are_found_where_they_are_defined(accepted, name, lines):
+    header = accepted({"app/rows.h": HEADER}, languages={"app/rows.h": "C++"})
+    source = header.resolver.source_text(header.files[0].identity)
+    assert missing_source._spans(source, {name}, set()) == ([tuple(lines)] if lines else [])
+
+
+def test_a_macro_without_room_is_named_first_and_given_in_the_extra_turn():
+    macro = {"kind": "macro", "name": "KEEP_LINE", "further_definitions": 1, "definitions": [
+        {"path": "app/rows.h", "line": 2, "definition": "#define KEEP_LINE(x) keep(x)"}]}
+    large = {**macro, "name": "KEEP_ALL", "definitions": [
+        {**macro["definitions"][0], "definition": "#define KEEP_ALL " + "a" * missing_source.MAX_DEFINITION_BYTES}]}
+    record = {"evidence_id": "e", "source_subject": {"language": missing_source.C_CPP, "name": "run"},
+              "reference": {"source_identity": "main", "locator": {"path": "app/main.cpp", "lines": [1, 4]}}}
+    package = {"row_id": "r", "component": {"component_id": "c"}, "evidence_references": [record],
+               "proof_obligations": [{"obligation_id": "o", "evidence_ids": ["e"]}], "call_context": {"context": [
+                   {**side_context.only_named(macro), "primary_evidence_ids": ["e"]}]}}
+    answer = {"obligation_id": "o", "outcome": "cannot_verify", "evidence_requests": [], "limitations": [],
+              "rationale": "The definitions of KEEP_LINE and KEEP_ALL are missing."}
+    found = missing_source.missing_definitions(
+        {"results": [{"row_id": "r", "obligations": [answer]}]}, [package],
+        {"entries": {"k": macro, "l": large}, "used": {"e": {"KEEP_LINE": ["k"], "KEEP_ALL": ["l"]}}, "files": [],
+         "around": {}}, open_source=lambda _: None, listed=())
+    assert [(entry["name"], len(entry["definitions"]), entry["further_definitions"]) for entry in found] == [
+        ("KEEP_LINE", 1, 1), ("KEEP_ALL", 0, 2)]
+
+
+LIMITED = {
+    "app/main.cpp": '#include "names.h"\nvoid run(char *name) {\n    keep(name);\n}\n',
+    "app/names.h": "#ifdef SMALL_BUILD\n#define NAME_LIMIT 16\n#endif\n"
+                   "#ifdef SMALL_BUILD\nstatic const int kRows = 4;\n#endif\n",
+    "app/sizes.h": "#define NAME_LIMIT 65536\n",
+}
+
+
+class Read:
+    language = missing_source.C_CPP
+
+    def __init__(self, path):
+        self.path, self.lines = path, LIMITED[path].splitlines()
+        self.subjects = subject_selection.parse_subjects(LIMITED[path], language=self.language)
+
+
+def limited(said, definitions, listed=()):
+    record = {"evidence_id": "e", "source_subject": {"language": missing_source.C_CPP, "name": "run"},
+              "reference": {"source_identity": "app/main.cpp", "locator": {"path": "app/main.cpp", "lines": [2, 4]}}}
+    package = {"row_id": "r", "component": {"component_id": "c"}, "evidence_references": [record],
+               "proof_obligations": [{"obligation_id": "o", "evidence_ids": ["e"]}]}
+    answer = {"obligation_id": "o", "outcome": "cannot_verify", "evidence_requests": [], "limitations": [],
+              "rationale": f"The value of {said} is missing."}
+    return missing_source.missing_definitions({"results": [{"row_id": "r", "obligations": [answer]}]}, [package],
+                                              definitions, open_source=Read, listed=listed)
+
+
+def test_a_macro_called_missing_is_given_with_its_conditions_builds_and_other_definitions(tmp_path):
+    known = Macros({"small": build(tmp_path / "small", LINUX, LIMITED, options="-DSMALL_BUILD"),
+                    "large": build(tmp_path / "large", LINUX, {**LIMITED, "app/names.h": "\n"}),
+                    "tool": build(tmp_path / "tool", LINUX, {
+                        "app/main.cpp": "int a;\n", "app/tool.h": "#define NAME_LIMIT 1\n"})}, paths=LIMITED, read=LIMITED.get)
+    table = {"entries": {}, "used": {}, "files": ["app/names.h"], "around": {"app/main.cpp": [0]},
+             "readers": {"app/main.cpp": ["large", "small"]}, "defined": macros.indexed(known, {"app/names.h"}, str)}
+    entry, = limited("NAME_LIMIT", table)
+    first, second = entry["definitions"]
+    assert first == {"path": "app/names.h", "line": 2, "definition": "#define NAME_LIMIT 16", "read_by": ["small"],
+                     "conditions": ["defined(SMALL_BUILD)"]}
+    assert (second["definition"], second["read_by"]) == ("#define NAME_LIMIT 65536", ["large", "small"])
+    assert entry["further_definitions"] == 0 and entry["includes_not_followed"]
+    table["readers"] = {"app/main.cpp": ["large"]}
+    table["defined"]["NAME_LIMIT"]["definitions"][1]["read_by"] = ["small"]
+    table["defined"]["NAME_LIMIT"]["further_definitions"] = 1
+    assert (limited("NAME_LIMIT", table)[0]["further_definitions"], limited("NAME_LIMIT", table)[0]["definitions"]) == (1, [])
+    constant, = limited("kRows", table)
+    assert constant["conditions"] == ["defined(SMALL_BUILD)"] and constant["text"] == "static const int kRows = 4;"
+
+
+def test_a_macro_in_a_readable_file_is_never_given_as_a_bare_line():
+    entry, = limited("NAME_LIMIT", None, listed=["app/names.h", "app/sizes.h"])
+    assert [(item["definition"], item.get("conditions")) for item in entry["definitions"]] == [
+        ("#define NAME_LIMIT 16", ["defined(SMALL_BUILD)"]), ("#define NAME_LIMIT 65536", None)]
+    assert entry["list_may_be_incomplete"] == [macros.FILES_ONLY] and entry["other_meaning"] == macros.NOT_SEARCHED
+
+
+def test_a_macro_that_was_not_followed_is_given_from_the_builds(tmp_path):
+    known = Macros({"small": build(tmp_path, LINUX, LIMITED)})
+    table = {"entries": {"k": {"kind": "macro", "name": "NAME_LIMIT", "definitions": [], "further_definitions": 2,
+                               "not_followed": True}}, "used": {"e": {"NAME_LIMIT": ["k"]}}, "files": [], "around": {},
+             "readers": {"app/main.cpp": ["small"]}, "defined": macros.indexed(known, {"app/names.h"}, str)}
+    entry, = limited("NAME_LIMIT", table)
+    assert [item["definition"] for item in entry["definitions"]] == ["#define NAME_LIMIT 16", "#define NAME_LIMIT 65536"]
+    assert "not_followed" not in entry
+
+
+def test_a_long_definition_is_cut_after_its_credentials_were_hidden():
+    key = "hunter2hunter2hunter"
+    text = "#define NAME_LIMIT " + "a" * 552 + f' api_key = "{key}"\n'
+    entry = macros.in_files({"app/names.h": text}, {"NAME_LIMIT"}, missing_source._hide)[0]
+    assert "hunter" not in str(entry)
+    LIMITED["app/long.h"] = text
+    try:
+        entry, = limited("NAME_LIMIT", None, listed=["app/long.h"])
+    finally:
+        del LIMITED["app/long.h"]
+    assert "NAME_LIMIT" in str(entry) and "hunter" not in str(entry)
+
+
+def test_a_constant_that_is_also_defined_elsewhere_says_so(tmp_path):
+    files = {**LIMITED, **{f"far/rows{number}.h": f"\nconstexpr int kRows = {number};\n" for number in range(4)}}
+    known = Macros({"small": build(tmp_path, LINUX, files)}, paths=files, read=files.get)
+    table = {"entries": {}, "used": {}, "files": ["app/names.h"], "around": {"app/main.cpp": [0]}, "readers": {}, "defined": {},
+             "constants": known.constants({"app/names.h"})}
+    entry, = limited("kRows", table)
+    assert entry["also_defined_at"] == [{"path": f"far/rows{number}.h", "line": 2} for number in range(3)]
+    assert entry["further_places"] == 1 and "`also_defined_at`" in side_context.rule([{"kind": missing_source.DEFINITION}])
+    assert known.constants({"app/main.cpp"}) == {}

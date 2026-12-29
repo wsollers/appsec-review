@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 from array import array
+import codecs
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
-from pathlib import Path, PurePosixPath
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 import re
 import shlex
 from typing import Any
 
 from appsec_review.container_runtime import codeql_extractor_logs as extractor_logs
-from appsec_review.indexing.compile_facts import C_FAMILY_SOURCES, PathMap, split_windows
-from appsec_review.jobs.job_codeql_analysis.source_coverage import archived_contents, database_source_location_prefix
+from appsec_review.indexing.compile_facts import PathMap, split_windows
+from appsec_review.jobs.job_codeql_analysis.source_coverage import archived_members, database_source_location_prefix
 from appsec_review.owasp_workbench.preprocessor import (
     UNKNOWN_VALUE, Build, Compilation, ReadFile, pack, replacements,
 )
@@ -22,8 +23,8 @@ _PROCESSED = re.compile(r"^\[[^\]]*\] Processed command line: (.+)$", re.M)
 _FILE_NAME = re.compile(r"[\w+-][\w+.-]*")
 _WITH_VALUE = frozenset({"--trapfolder", "--src_archive", "--object_filename", "--import_dir", "--error_limit",
                          "--use_pch", "--create_pch", "--microsoft_pch_filename", "--microsoft_version", "--target",
-                         "--gnu_version", "--clang_version", "--default_calling_convention", "--preinclude", "-I",
-                         "-isystem"})
+                         "--gnu_version", "--clang_version", "--default_calling_convention", "--preinclude",
+                         "--preinclude_macros", "--sys_include", "-I", "-isystem", "-iquote", "-idirafter"})
 
 
 class NotRecorded(ValueError):
@@ -48,6 +49,7 @@ def recorded_build(database: Path, *, source_prefix: str | None, extraction: Map
     numbers: dict[Any, int] = {}
     compilations: list[Compilation] = []
     compiled: dict[str, list[int]] = {}
+    first: set[str] = set()
     problems: Counter[str] = Counter()
     logs = 0
     for path in extractor_logs.log_files(database / "log" / "extractor", problems):
@@ -55,6 +57,8 @@ def recorded_build(database: Path, *, source_prefix: str | None, extraction: Map
         directory, argv, system = _command(path, windows)
         end = len(argv) - 1 - argv[::-1].index("--") if "--" in argv else len(argv)
         compilation = _compilation(argv[1:end], system)
+        first |= {re.split(r"[\\/]", value)[-1] for option, value in zip(argv[1:end], argv[2:end])
+                  if option in {"--preinclude", "--preinclude_macros"}}
         shape = (tuple(compilation.defines.items()), compilation.removed, system, compilation.compiler_version,
                  compilation.clang)
         if shape not in numbers:
@@ -70,22 +74,33 @@ def recorded_build(database: Path, *, source_prefix: str | None, extraction: Map
         raise NotRecorded("its extractor logs are not the ones that were accepted")
     files: list[ReadFile] = []
     sites: dict[str, array[int]] = {}
-    included: set[str] = set()
+    # A compiled file that another one includes, or that a command line includes first, is not read by its own command
+    # lines only. It can have any name: a header can be compiled by itself as well.
+    alone = {_folded(item.rsplit("/", 1)[-1], windows) for item in compiled}
+    included = alone & {_folded(name, windows) for name in first}
     computed: set[str] = set()
-    for name, data in archived_contents(database, source_prefix=source_prefix):
-        packed, names, includes, by_macro = pack(data.decode("utf-8", "replace"))
+    archived: set[str] = set()
+    for name, member, data in archived_members(database, source_prefix=source_prefix):
+        archived.add(member.rsplit("/", 1)[-1])
+        packed, names, includes, by_macro = pack(_text(data))
         for macro in names:
             sites.setdefault(macro, array("L")).append(len(files))
-        included |= _source_files(includes)
+        included |= alone & {_folded(item, windows) for item in includes}
         computed |= by_macro
         files.append(ReadFile(name, packed))
     for text in replacements(computed, compilations, files, sites):
-        included |= _source_files(_FILE_NAME.findall(text))
-    return Build(compilations, compiled, files, sites, included, folds_case=windows)
+        included |= alone & {_folded(item, windows) for item in _FILE_NAME.findall(text)}
+    return Build(compilations, compiled, files, sites, included, folds_case=windows, names=archived,
+                 complete=extraction.get("logs_with_failures") == 0)
 
 
-def _source_files(names: Iterable[str]) -> set[str]:
-    return {name for name in names if PurePosixPath(name).suffix.lower() in C_FAMILY_SOURCES}
+def _folded(name: str, windows: bool) -> str:
+    return name.casefold() if windows else name
+
+
+def _text(data: bytes) -> str:
+    wide = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    return data.decode("utf-16" if wide else "utf-8", "replace")
 
 
 def _command(path: Path, windows: bool) -> tuple[str, list[str], str]:

@@ -25,6 +25,7 @@ from .timeouts import TimeoutSettings, apply_shared_timeouts, names_timeout_clas
 from .turn_limits import TurnLimitSettings, parse_turn_limits
 from .capacity import CapacitySettings, parse_capacity
 from .limits import parse_count_limit, parse_count_or_auto
+from .owasp import batch_names, macro_facts_path
 from .exclusions import (
     INVENTORY_FILE_BYTES_DEFAULT, PathExclusions, asset_class_rules, global_exclusions,
     inventory_max_file_bytes, job_exclusions,
@@ -1668,7 +1669,7 @@ _LATE_JOB_LIMIT_KEYS = {
     }),
     "job_review_data_indexing": frozenset({"max_facts_per_product", "fts_max_records", "fts_max_input_bytes"}),
     "job_owasp_control_assessment": frozenset({
-        "max_batches", "max_discovery_bytes", "max_discovery_files", "max_evidence_per_component", "max_tag_records",
+        "max_batches", "only_batches", "macro_facts", "macro_facts_sha256", "max_discovery_bytes", "max_discovery_files", "max_evidence_per_component", "max_tag_records",
     }),
     "job_review_package_assembly": frozenset({
         "max_sinks_per_package", "max_guards_per_package", "max_findings_per_package", "max_dependencies_per_package",
@@ -1981,7 +1982,14 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                             f"local exclusions [jobs.{job_id}.settings] may set only " + ", ".join(sorted(allowed_limits))
                         )
                     for lk, lv in sorted(jset.items()):
-                        if type(lv) is not int or lv <= 0:
+                        if lk == "only_batches":
+                            batch_names(lv)
+                        elif lk in {"macro_facts", "macro_facts_sha256"}:
+                            pattern = "(?:[0-9a-f]{64})?" if lk == "macro_facts_sha256" else "[^\n]*"
+                            if not isinstance(lv, str) or not re.fullmatch(pattern, lv) or (
+                                    lk == "macro_facts" and not macro_facts_path(lv)):
+                                raise ValueError(f"jobs.{job_id}.settings.{lk} must name a file below data/, or its sha256")
+                        elif type(lv) is not int or lv <= 0:
                             raise ValueError(f"jobs.{job_id}.settings.{lk} must be a positive integer")
                         keys.add(f"jobs.{job_id}.settings.{lk}")
                 elif job_id == "job_project_build":
