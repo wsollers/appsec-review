@@ -10,10 +10,11 @@ are still unknown after that get one question about their function (``item``). O
 about which the export really knows too little, one that is in no build, one whose weakness does harm without any input
 (``without_input``), and one whose line isn't confirmed as a line of the function in the store (``line_owners``).
 
-Unless ``not_reachable_is_proof`` is set, two kinds of items neither go on nor are ruled out. One to which nothing leads is
-``no_route_found``. One whose functions all lack a named fact (``reachability.unknowns``) is ``missing_fact``, its reasons
-are the facts, and no question is asked for it. Both have the decision ``held``, whatever the type of weakness is. Only a line
-that isn't confirmed lets such an item go on.
+An item neither goes on nor is ruled out (decision ``held``) if tree-sitter has no usable output for its file, so that nothing
+confirms its line: ``file_not_parsed``. Only a proven path lets it go on. Unless ``not_reachable_is_proof`` is set, two more
+kinds are held. One to which nothing leads is ``no_route_found``. One whose functions all lack a named fact
+(``reachability.unknowns``) is ``missing_fact``, its reasons are the facts. No question is asked for a held item, and its type
+of weakness makes no difference. A line that the output contradicts lets it go on.
 
 A yes keeps an item in scope with the basis ``model_judged``. A no counts only when the evidence was shown whole, a second
 request that doesn't mention the first answer says no as well, and both cite lines that were shown. Everything else, also
@@ -73,9 +74,10 @@ TASK = "judge_reachability_step"
 YES, NO, CANNOT_TELL = ANSWERS = ("yes", "no", "cannot_tell")
 HAND_BACK, CALL, GAP, ITEM = "hand_back", "call", "gap", "item"
 ONLY_WHOLE = (GAP, ITEM)                    # only a no helps here, so they aren't asked if a no couldn't count
-NO_ROUTE_FOUND, MISSING_FACT = "no_route_found", "missing_fact"
-STATES = ("reachable", "model_judged", "unknown", "set_aside_by_model", "not_reachable", NO_ROUTE_FOUND, MISSING_FACT)
-DECISIONS = {"set_aside_by_model": "set_aside", "not_reachable": "set_aside", NO_ROUTE_FOUND: "held", MISSING_FACT: "held"}
+NO_ROUTE_FOUND, MISSING_FACT, UNPARSED = "no_route_found", "missing_fact", "file_not_parsed"
+STATES = ("reachable", "model_judged", "unknown", "set_aside_by_model", "not_reachable", NO_ROUTE_FOUND, MISSING_FACT, UNPARSED)
+DECISIONS = {"set_aside_by_model": "set_aside", "not_reachable": "set_aside",
+             **dict.fromkeys((NO_ROUTE_FOUND, MISSING_FACT, UNPARSED), "held")}
 NO_ROUTE_MEANING = "No route from untrusted input was found in the analysed builds. This doesn't rule one out."
 UNPROVED = "ruled_out_without_proof"         # a fault: the answers that count as noes aren't all known, so the item goes on
 ASKED_REASON_CHARS = 240
@@ -457,6 +459,13 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
     return summary
 
 
+class _Held(NamedTuple):
+    """Why an item waits without a question."""
+
+    state: str
+    reasons: tuple[str, ...]
+
+
 class _Step:
     def __init__(self, check: _Judge, sources: FunctionSources, items: list[Mapping[str, Any]],
                  graphs: list[Graph], output: Path, log: Callable[[str], None], answers: _Answers):
@@ -474,7 +483,7 @@ class _Step:
         self.missing: list[set[str]] = []   # per item: why no function was found there, if that hides something
         self.own: list[set[str]] = []       # per item: why a no about its function says nothing about the item
         self.proof = False                                  # whether the core's ``not_reachable`` rules an item out
-        self.facts: list[tuple[str, ...]] = [() for _ in items]     # per item: the missing facts that hold it
+        self.held: list[_Held | None] = [None for _ in items]
         self.gap_room = 0                                   # how many more questions about gaps may be asked
         self.raised: list[set[Subject]] = [set() for _ in items]
         self.gap_steps: set[Subject] = set()                # not asked about: only items that a gap keeps in wait for them
@@ -501,10 +510,16 @@ class _Step:
                 *(set(answer["reasons"]) - NOT_HERE if all(not_here(build["reasons"]) for build in answer["builds"]) else ()),
                 *(reason for functions, reasons in found if not functions and not not_here(reasons) for reason in reasons)})
         checked = ("unknown", "not_reachable") if asks else ("not_reachable",)
-        named = [self._named_facts(number, facts) if facts is not None else () for number in range(len(self.results))]
-        self.own = [self._own_reasons(number, bool(names)) if result in checked or names else set()
-                    for number, (result, names) in enumerate(zip(self.results, named, strict=True))]
-        self.facts = [names if not own else () for names, own in zip(named, self.own, strict=True)]
+        for number, result in enumerate(self.results):
+            names = self._named_facts(number, facts) if facts is not None else ()
+            doubts = self._line_doubts(number) if result in ("unknown", "not_reachable") else set()
+            unparsed = FILE_NOT_PARSED in doubts
+            own = self._own_reasons(number, doubts, bool(names)) if not unparsed and (result in checked or names) else set()
+            self.own.append(own)
+            if unparsed:
+                self.held[number] = _Held(UNPARSED, tuple(sorted(doubts)))
+            elif names and not own:
+                self.held[number] = _Held(MISSING_FACT, names)
 
     def _named_facts(self, number: int, facts: MissingFacts) -> tuple[str, ...]:
         """The missing facts of an unknown item. None if a path without one leads to a function of it, or if a build
@@ -537,7 +552,7 @@ class _Step:
             fresh = self._questions(wanted)
         rest: dict[Subject, tuple[int, set[int]]] = {}
         for number in range(len(self.items)):
-            if not self._reached(number) and not self._gaps(number) and not self.facts[number]:
+            if not self._reached(number) and not self._gaps(number) and not self.held[number]:
                 for subject in self._rest(number):
                     self.raised[number].add(subject)
                     rest.setdefault(subject, (0, set()))[1].add(number)
@@ -569,7 +584,7 @@ class _Step:
         wanted: dict[Subject, tuple[int, set[int]]] = {}
         steps: dict[tuple[int, int], tuple[Subject, int] | None] = {}
         for number, places in enumerate(self.places):
-            if self._reached(number) or self.facts[number]:
+            if self._reached(number) or self.held[number]:
                 continue
             kept_in = self._gaps(number)                    # whatever the answer, this item goes on
             for place in places:
@@ -629,7 +644,7 @@ class _Step:
         """The functions, with their items, that nothing but gaps keeps in."""
         found: dict[tuple[int, int], set[int]] = {}
         for number, places in enumerate(self.places):
-            if self._reached(number) or self._gaps(number) or self.facts[number]:
+            if self._reached(number) or self._gaps(number) or self.held[number]:
                 continue
             for at, function in places:
                 view = self.builds[at].view
@@ -687,10 +702,8 @@ class _Step:
         no answer would be about the item."""
         return self.nowhere[number] or bool(self.own[number] or self._incomplete(number))
 
-    def _own_reasons(self, number: int, lacks_facts: bool) -> set[str]:
-        """Why a no about the item's functions says nothing about the item. Found before any question, so no stored answer
-        gets past it. The type of weakness only answers a model: code that nothing is known to run does no known harm of
-        any type."""
+    def _line_doubts(self, number: int) -> set[str]:
+        """Why the item's line isn't confirmed as a line of its functions."""
         item, found = self.items[number], set()
         functions: dict[int, list[int]] = defaultdict(list)
         for at, function in self.places[number]:
@@ -704,10 +717,15 @@ class _Step:
                 [Function(row["name"], row["start_line"], row["end_line"]) for row in rows],
                 lambda first, last, program=program, numbers=numbers: any(
                     first <= line <= last for function in numbers for line in program.call_lines(function))))
-        found.discard(None)
-        if functions and self.results[number] == "unknown" and (found or not lacks_facts):
-            found.add(reason_without_input(item.get("weaknesses") or ()))
         return found - {None}
+
+    def _own_reasons(self, number: int, doubts: set[str], lacks_facts: bool) -> set[str]:
+        """Why a no about the item's functions says nothing about the item. Found before any question, so no stored answer
+        gets past it. The type of weakness only answers a model: code that nothing is known to run does no known harm of
+        any type."""
+        if not self.places[number] or self.results[number] != "unknown" or lacks_facts and not doubts:
+            return doubts
+        return (doubts | {reason_without_input(self.items[number].get("weaknesses") or ())}) - {None}
 
     def _incomplete(self, number: int) -> set[str]:
         return self.missing[number].union(
@@ -1048,13 +1066,11 @@ class _Step:
         asked = [question for question in questions if question.status is None]
         tokens = [question.tokens for question in asked]
         calls = self._calls(tokens)
-        held = sum(map(bool, self.facts))
-        states = Counter({**Counter(self.results), MISSING_FACT: held})
-        states["unknown"] -= held
-        if not self.proof:
-            states[NO_ROUTE_FOUND] = states.pop("not_reachable", 0)
+        held = sum(map(bool, self.held))
+        states = Counter(one.state if one else NO_ROUTE_FOUND if result == "not_reachable" and not self.proof else result
+                         for result, one in zip(self.results, self.held, strict=True))
         waiting = [number for number, result in enumerate(self.results)
-                   if result == "unknown" and not self._reached(number) and not self.facts[number]]
+                   if result == "unknown" and not self._reached(number) and not self.held[number]]
         judgeable = [number for number in waiting if not self._gaps(number)]
         nowhere = sum(self.nowhere)
         own = sum(bool(self.own[number]) and not self.nowhere[number] and not self._incomplete(number) for number in waiting)
@@ -1080,7 +1096,7 @@ class _Step:
         _publish(self._beside("estimate.json"), [self.estimate], indent=2)
         self.log(f"reachability questions: {len(self.items)} items, {states['unknown']} unknown, {nowhere} of them in no "
                  f"build and {gaps + own} kept in whatever a model says, which wait for {len(self.gap_steps)} more steps "
-                 f"that aren't asked about; {held} are held for a missing fact; level 1 has {len(asked)} questions in about "
+                 f"that aren't asked about; {held} are held without a question; level 1 has {len(asked)} questions in about "
                  f"{calls} calls, at most {2 * calls} with second looks; later levels depend on the answers; then at most "
                  f"{self.gap_room} questions about missing callers and {at_most} about single items")
 
@@ -1089,7 +1105,7 @@ class _Step:
         if not self.builds:
             return dict(sorted(Counter(chain.from_iterable(self.own)).items()))
         return dict(sorted(Counter(reason for number in range(len(self.places))
-                                   if not self._reached(number) and not self.facts[number]
+                                   if not self._reached(number) and not self.held[number]
                                    for reason in self._incomplete(number) | self.own[number]).items()))
 
     def write(self, views: Sequence[View], started: float) -> dict[str, Any]:
@@ -1130,8 +1146,8 @@ class _Step:
         subjects, known = set(self.raised[number]), True
         if basis == "model_judged":
             state = basis
-        elif self.facts[number]:
-            state, reasons = MISSING_FACT, list(self.facts[number])
+        elif (held := self.held[number]) is not None:
+            state, reasons = held.state, list(held.reasons)
         elif state == "not_reachable" and self.own[number]:
             state, reasons = "unknown", sorted(self.own[number])
         elif state == "not_reachable" and not self.proof:

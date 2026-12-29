@@ -7,12 +7,12 @@ from typing import Any
 
 from appsec_review.config import VettingSettings
 from appsec_review.observability.issue_gate import issue_gate_metrics
-from appsec_review.reporting.model import Box, BoxKind, Fields, Table
+from appsec_review.reporting.model import Box, BoxKind, Fields, Para, Table
 from appsec_review.reporting.telemetry import TelemetryInputs
 from appsec_review.reporting.telemetry.overview import overview_sections
 from appsec_review.review.issue_stream import Rating, record_reachability_limits
 from tests.issue_stream_support import (
-    KEPT, NOT_REACHABLE, USUALLY_CRITICAL, AcceptedReview, every_case, gate_record, lead_record,
+    FILE_NOT_PARSED, KEPT, NOT_REACHABLE, USUALLY_CRITICAL, AcceptedReview, every_case, gate_record, lead_record,
 )
 
 
@@ -48,6 +48,16 @@ def test_each_step_is_counted_for_the_leads_the_hunt_and_the_club(tmp_path: Path
         "– missing fact, high": (1, 0, 1, 0, 1),
         "Went on to vetting": (5, 0, 5, 3, 7),
         "rated below the setting, kept for its weakness type": (0, 0, 0, 0, 0)}
+
+
+def test_issues_that_wait_for_a_parsed_file_have_rows_of_their_own(tmp_path: Path) -> None:
+    review = AcceptedReview(tmp_path / "2026-11-02-0001")
+    review.gate(gate_record("waits", reachability=FILE_NOT_PARSED), gate_record("waits too", lane="club", reachability=FILE_NOT_PARSED))
+    (box,) = boxes(json.loads(json.dumps(issue_gate_metrics(review.publish()))))
+    table = next(item for item in box.items if isinstance(item, Table))
+    rows = {row[0].text.removeprefix("\u2013 "): tuple(int(cell.text) for cell in row[1:]) for row in table.rows}
+    assert rows["held: route not checked, file not parsed"] == rows["\u2013 file not parsed, high"] == (1, 0, 1, 1, 2)
+    assert next(item for item in box.items if isinstance(item, Para)).text.startswith("2 issues are held because tree-sitter")
 
 
 def test_a_review_that_takes_the_cores_answer_as_proof_has_no_held_issues(tmp_path: Path) -> None:

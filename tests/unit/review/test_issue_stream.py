@@ -21,7 +21,7 @@ from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore,
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from tests.issue_stream_support import (
-    HIGH_AND_ABOVE, KEPT, MISSING_FACT, MODEL_JUDGED, NO_PATH_BY_MODEL, NO_ROUTE_FOUND, NOT_REACHABLE, REACHABLE, UNKNOWN,
+    FILE_NOT_PARSED, HIGH_AND_ABOVE, KEPT, MISSING_FACT, MODEL_JUDGED, NO_PATH_BY_MODEL, NO_ROUTE_FOUND, NOT_REACHABLE, REACHABLE, UNKNOWN,
     USUALLY_CRITICAL, AcceptedReview, claim_id, gate_record, lead_id, lead_record, rows,
 )
 
@@ -102,7 +102,7 @@ def _decision(state: str, *builds: dict, **changes) -> dict:
         state, "unknown")
     return {"schema": "appsec-review/reachability-decision/1", "item": "a", "state": state,
             "decision": {"not_reachable": "set_aside", "set_aside_by_model": "set_aside", "no_route_found": "held",
-                         "missing_fact": "held"}.get(state, "goes_on"),
+                         "missing_fact": "held", "file_not_parsed": "held"}.get(state, "goes_on"),
             "basis": None, "reasons": [], "judgments": [], "open": [],
             "answer": _core_answer(result, *(builds or [_core_build("server", result)])), **changes}
 
@@ -115,6 +115,7 @@ def _decision(state: str, *builds: dict, **changes) -> dict:
     ("not_reachable", "not_reachable", ()),
     ("no_route_found", "no_route_found", ()),
     ("missing_fact", "missing_fact", ()),
+    ("file_not_parsed", "file_not_parsed", ()),
 ])
 def test_every_state_of_a_decision_row(state, outcome, marks) -> None:
     open_question = {"question": "question-2", "status": "disagreement"}
@@ -193,17 +194,18 @@ def test_every_total_adds_up_and_names_its_reasons(tmp_path) -> None:
         gate_record("d", lane="hunt", reachability=NO_PATH_BY_MODEL),
         gate_record("e", lane="hunt", rating=UNRATED, reachability=UNKNOWN),
         gate_record("f", lane="club", rating=LOW), gate_record("g", lane="club", reachability=MODEL_JUDGED),
-        gate_record("h", reachability=NO_ROUTE_FOUND), gate_record("i", lane="club", reachability=MISSING_FACT))
-    assert [row["issue_id"] for row in found] == sorted(claim_id(name) for name in "abcdefghi")
+        gate_record("h", reachability=NO_ROUTE_FOUND), gate_record("i", lane="club", reachability=MISSING_FACT),
+        gate_record("j", lane="club", reachability=FILE_NOT_PARSED))
+    assert [row["issue_id"] for row in found] == sorted(claim_id(name) for name in "abcdefghij")
     for counts in (*summary["lanes"].values(), summary["sast"], summary["total"]):
         assert counts["in"] == sum(counts[outcome.value] for outcome in Outcome)
         steps = counts["steps"]
         assert steps["severity"]["passed"] == steps["reachability"]["in"]
         assert steps["reachability"]["in"] == sum(steps["reachability"][state] for state in REACHABILITY_STATES)
     total = summary["total"]
-    assert (total["in"], total["passed"], total["below_severity"]) == (9, 3, 2)
+    assert (total["in"], total["passed"], total["below_severity"]) == (10, 3, 2)
     reached = total["steps"]["reachability"]
-    assert [reached[state] for state in REACHABILITY_STATES] == [1] * 7
+    assert [reached[state] for state in REACHABILITY_STATES] == [1] * 8
     assert reached["basis"] == {"call_path": 1, "model_judged": 2}
     assert reached["unknown_because"] == {"unresolved_calls": 1}
     assert total["marks"] == {
@@ -223,8 +225,9 @@ def test_held_issues_are_counted_by_reason_severity_and_step(tmp_path) -> None:
     assert Counter(row["outcome"] for row in found) == {"no_route_found": 3, "missing_fact": 2, "passed": 1}
 
     def held(name: str) -> dict:
-        return {reason: {level: count for level, count in levels.items() if count}
-                for reason, levels in _counts(summary, name)["steps"]["reachability"]["held"].items()}
+        held = _counts(summary, name)["steps"]["reachability"]["held"]
+        assert not any(held.pop("file_not_parsed").values())
+        return {reason: {level: count for level, count in levels.items() if count} for reason, levels in held.items()}
 
     without_a_route = {"critical": 1, "high": 1, "not_rated": 1}
     assert held("lead") == {"no_route_found": without_a_route, "missing_fact": {}}
@@ -251,6 +254,19 @@ def test_a_review_names_only_the_outcomes_that_its_setting_allows(tmp_path, proo
     text = "".join(files).replace("not_reachable_is_proof", "")
     assert [word in text for word in ("not reachable", "not_reachable")] == [proof, proof]
     assert [word in text for word in ("not ruled out", "no_route_found", "missing_fact", "missing fact")] == [not proof] * 4
+
+
+@pytest.mark.parametrize("proof", [False, True])
+def test_the_limits_of_a_review_say_how_many_issues_wait_for_a_parsed_file(tmp_path, proof) -> None:
+    vetting = VettingSettings(not_reachable_is_proof=proof)
+    for name, lane, reached in (("a", "lead", FILE_NOT_PARSED), ("a", "hunt", FILE_NOT_PARSED), ("b", "club", FILE_NOT_PARSED),
+                                ("c", "hunt", REACHABLE)):
+        IssueGateWriter(tmp_path, lane).add(gate_record(name, lane=lane, reachability=reached, vetting=vetting))
+    summary = merge_records(tmp_path, tmp_path / "out", vetting=vetting)
+    assert summary["reachability_limits"] == ["2 issues are held because tree-sitter has no usable output for their files"]
+    assert (summary["total"]["passed"], summary["total"]["file_not_parsed"]) == (1, 2)
+    held = summary["total"]["steps"]["reachability"]["held"]["file_not_parsed"]
+    assert (held["high"], sum(held.values())) == (2, 2)
 
 
 def test_the_label_of_a_held_issue_names_the_missing_facts() -> None:

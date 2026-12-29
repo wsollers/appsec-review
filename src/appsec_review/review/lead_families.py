@@ -293,6 +293,7 @@ FIRST_CHECK_NOT_REACHABLE = "not_reachable"         # goes on by its rating, but
 FIRST_CHECK_NO_INPUT_PATH = "set_aside_by_model"    # the same, and a model answered part of that question
 FIRST_CHECK_NO_ROUTE_FOUND = "no_route_found"       # goes on by its rating; no route to it was found, and none ruled out
 FIRST_CHECK_MISSING_FACT = "missing_fact"           # goes on by its rating; every route to it lacks a named fact
+FIRST_CHECK_FILE_NOT_PARSED = "file_not_parsed"     # goes on by its rating; tree-sitter has no usable output for its file
 FIRST_CHECK_LOOKS_REAL = "looks_real"
 FIRST_CHECK_HARMLESS = "true_but_harmless"          # the remark is right, without an effect on security or stability
 FIRST_CHECK_HARMLESS_SET_ASIDE = "true_but_harmless_not_admitted"   # the same, and admit_true_but_harmless is off
@@ -304,8 +305,8 @@ FIRST_CHECK_SET_ASIDE = "undecided_not_admitted"    # undecided with its code sh
 FIRST_CHECK_UNCHECKED = "unchecked"                 # no valid answer or no readable source; never a rejection
 FIRST_CHECK_STATES = (FIRST_CHECK_ADMITTED, FIRST_CHECK_RATED, FIRST_CHECK_UNRATED, FIRST_CHECK_RATED_BELOW,
                       FIRST_CHECK_NOT_REACHABLE, FIRST_CHECK_NO_INPUT_PATH, FIRST_CHECK_NO_ROUTE_FOUND,
-                      FIRST_CHECK_MISSING_FACT, FIRST_CHECK_LOOKS_REAL, FIRST_CHECK_HARMLESS,
-                      FIRST_CHECK_HARMLESS_SET_ASIDE, FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED,
+                      FIRST_CHECK_MISSING_FACT, FIRST_CHECK_FILE_NOT_PARSED, FIRST_CHECK_LOOKS_REAL,
+                      FIRST_CHECK_HARMLESS, FIRST_CHECK_HARMLESS_SET_ASIDE, FIRST_CHECK_REJECTED, FIRST_CHECK_REJECTED_ADMITTED,
                       FIRST_CHECK_UNDECIDED, FIRST_CHECK_NO_SOURCE, FIRST_CHECK_SET_ASIDE, FIRST_CHECK_UNCHECKED)
 # Why the first check lets a lead into lane A: the report holds, nobody could tell, or the settings want the rejected
 # ones too.
@@ -321,12 +322,13 @@ FIRST_CHECK_RESIDUALS = {FIRST_CHECK_RATED_BELOW: "first_check_rated_below_vetti
                          FIRST_CHECK_NO_INPUT_PATH: "first_check_no_input_path",
                          FIRST_CHECK_NO_ROUTE_FOUND: "first_check_no_route_found",
                          FIRST_CHECK_MISSING_FACT: "first_check_missing_fact",
+                         FIRST_CHECK_FILE_NOT_PARSED: "first_check_file_not_parsed",
                          FIRST_CHECK_HARMLESS_SET_ASIDE: "first_check_true_but_harmless",
                          FIRST_CHECK_REJECTED: "first_check_does_not_look_real",
                          FIRST_CHECK_SET_ASIDE: "first_check_undecided"}
 # Left out by the reachability step of the filter before vetting. That is about one place, not about others like it.
 STOPPED_BY_REACHABILITY = frozenset({FIRST_CHECK_NOT_REACHABLE, FIRST_CHECK_NO_INPUT_PATH, FIRST_CHECK_NO_ROUTE_FOUND,
-                                     FIRST_CHECK_MISSING_FACT})
+                                     FIRST_CHECK_MISSING_FACT, FIRST_CHECK_FILE_NOT_PARSED})
 # Left out by that filter: by reachability or by severity. No admission rule undoes that.
 SET_ASIDE_BY_GATE = STOPPED_BY_REACHABILITY | {FIRST_CHECK_RATED_BELOW}
 

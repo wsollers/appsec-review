@@ -23,6 +23,7 @@ REACHABLE = Reachability("reachable", "call_path")
 NOT_REACHABLE = Reachability("not_reachable")
 NO_ROUTE_FOUND = Reachability("no_route_found")
 MISSING_FACT = Reachability("missing_fact", reasons=("class_of_the_object",))
+FILE_NOT_PARSED = Reachability("file_not_parsed", reasons=("line_check_file_not_parsed",))
 UNKNOWN = Reachability("unknown", reasons=("unresolved_calls",))
 MODEL_JUDGED = Reachability("model_judged", "model_judged", judgments=("question-1",))
 #: A model rated it low although its weakness type is usually critical: kept for that, or set aside all the same.

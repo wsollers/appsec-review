@@ -89,6 +89,7 @@ are counted separately.
 | `set_aside_by_model` | set aside | A model answered no for every way in, twice and with cited lines |
 | `no_route_found` | held | The analysis found nothing in the analysed builds that leads to the function |
 | `missing_fact` | held | Every path to the function lacks a fact that the analysis can name. `reasons` has the names |
+| `file_not_parsed` | held | tree-sitter has no usable output for the file, so nothing confirms which function the line is in |
 | `not_reachable` | set aside | The same as `no_route_found`, but only with `not_reachable_is_proof = true` |
 
 None of these states shows that input arrives unchanged. A missing decision, or one that can't be read, counts
@@ -103,7 +104,8 @@ aside or hold it, and every C++ issue that is severe enough would be paid for. S
 - **No program store at all:** the run has C or C++ files but no C++ database, the database's store wasn't published, or
   the store has a format that this version doesn't read.
 - **One of several C++ databases has no store:** the callers of a function could be in the missing one.
-- **No tree-sitter output:** nothing confirms that a line belongs to its function.
+- **No tree-sitter output:** nothing confirms that a line belongs to its function. If only some files have no usable output,
+  the review goes on and holds their issues ([held issues](#held-issues)).
 
 The error names the database or the output that is missing and what to do:
 [make and publish the store](reachability-core.md#whole-program-export), or run the parser job again. The scores are kept
@@ -132,6 +134,11 @@ of an object whose virtual function is called (`class_of_the_object`). `FACTS` i
 | No route found | held as `no_route_found` | set aside as `not_reachable` |
 | Every path lacks a named fact | held as `missing_fact`; no model is asked about it | a model is asked about the steps that aren't known; without a clear answer the issue goes on |
 
+With either value, an issue is held as `file_not_parsed` if tree-sitter's output has nothing for its file, or was made from
+another version of it. Nothing confirms its line then, so no model is asked about it. `reachability_limits` in the summary
+says how many issues this holds. Only a proven path lets such an issue go on (`reachable`). An issue on a line that no
+function of the program contains isn't affected.
+
 A held issue is scored and listed, isn't vetted, and reaches no later stage. The totals say how many issues are held for
 each reason, how many of them are critical or high, and how often each fact is missing. So the reports show what a better
 analysis could still bring into vetting.
@@ -140,7 +147,7 @@ The type of weakness makes no difference to a held issue: nothing shows that its
 exception, because they skip the reachability step and always go on.
 
 An issue is only held as `missing_fact` if the program store itself is complete enough to say so. These issues go on as
-`unknown`, as they do with `true`:
+`unknown`, as they do with `true`, if tree-sitter parsed their file:
 
 - untrusted input possibly reaches the function, or the function that starts the path is only possibly an entry point;
 - a path to the function exists that lacks no named fact;
@@ -227,10 +234,10 @@ with the claim's id.
 For each lane (`lead`, `hunt`, `club`), for SAST together (`sast`) and for all (`total`):
 
 ```text
-in = passed + below_severity + set_aside_by_model + no_route_found + missing_fact
+in = passed + below_severity + set_aside_by_model + no_route_found + missing_fact + file_not_parsed
 ```
 
-With `not_reachable_is_proof = true`, `not_reachable` takes the place of the last two.
+With `not_reachable_is_proof = true`, `not_reachable` takes the place of `no_route_found` and `missing_fact`.
 
 An issue that two lanes found counts in the column of each lane, but only once in `sast` and in `total`. So the
 columns don't add up to the total.
@@ -259,9 +266,9 @@ The view has:
 
 - the totals for SAST leads, SAST hunt, SAST together, the club, and all issues once;
 - a list for each group: not vetted, no input path found (model-judged), no route found (not ruled out), a fact is
-  missing, severity not rated, rated below the setting but kept for its weakness type, reachable by model judgement,
+  missing, file not parsed, severity not rated, rated below the setting but kept for its weakness type, reachable by model judgement,
   reachability unknown, vetted without a record of the filter, and severity after vetting below the setting;
-- for each of the two reasons to hold an issue, how many are held and how many of them are critical or high;
+- for each reason to hold an issue, how many are held and how many of them are critical or high;
 - how many issues were not vetted although their weakness type is usually critical, by type, for the SAST leads and
   the club;
 - how many attack chains the review made. They combine issues that were already vetted, so they have no record of the

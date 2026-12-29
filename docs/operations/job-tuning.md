@@ -231,8 +231,8 @@ An issue gets there in two steps:
    does an issue without a valid score. It is never treated as low. A SAST claim that only a model rated lower
    also goes on if its weakness type is usually critical. All others stay in the report as "not vetted".
 2. **Reachability.** An issue that untrusted input can reach goes on. So does one for which this can't be decided,
-   unless the analysis can name the fact that it lacks. All others stay in the report as "no route found, not ruled
-   out", with the missing fact if there is one, or as "no input path found (model-judged)" (a model ruled out every way in).
+   unless the analysis can name the fact that it lacks, or tree-sitter has no usable output for the file. All others stay
+   in the report as "no route found, not ruled out", with the missing fact if there is one, as "route not checked", or as "no input path found (model-judged)" (a model ruled out every way in).
 
 | Setting under `[vetting]` | Default | Meaning |
 | --- | --- | --- |

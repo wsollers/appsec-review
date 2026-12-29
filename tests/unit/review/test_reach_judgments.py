@@ -287,7 +287,8 @@ def test_an_item_goes_on_when_the_noes_that_rule_it_out_are_not_known(tmp_path, 
     for item in ("late0", "late1"):
         assert states(decisions)[item] == KEPT and decisions[item]["reasons"] == [UNPROVED]
         assert "ruled_out_by" not in decisions[item] and decisions[item]["judgments"]
-    assert summary["states"] == {"reachable": 1, "model_judged": 0, "unknown": 2, "set_aside_by_model": 0, "not_reachable": 0}
+    assert summary["states"] == {"reachable": 1, "model_judged": 0, "unknown": 2, "set_aside_by_model": 0, "not_reachable": 0,
+                                 "file_not_parsed": 0}
     assert summary["kept_in_by_reason"][UNPROVED] == 2 and summary["items_settled"] == 0
 
 
@@ -384,7 +385,7 @@ def test_a_no_counts_only_for_a_line_that_the_parser_puts_in_the_same_function(t
         assert summary["kept_in_by_reason"] == {"line_check_other_function": 2}
 
         decisions, _ = judge(store, model, "parse0", items[0], shared=shared, sources=Sources(files={"parse0.cpp": None}))
-        assert set(states(decisions).values()) == {KEPT} and len(model.asked) == 4
+        assert set(states(decisions).values()) == {("held", "file_not_parsed", None)} and len(model.asked) == 4
         assert decisions["parse0"]["reasons"][0] == decisions["line 2"]["reasons"][0] == "line_check_file_not_parsed"
 
     decisions, summary = judge(store, model, *items[1:], sources=Sources(files=callback))
@@ -937,7 +938,7 @@ def test_only_the_estimate_is_made_without_a_model(tmp_path):
                                      "reader": ("goes_on", "reachable", "call_path")}
         estimate = json.loads((tmp_path / "decisions.estimate.json").read_text())
         assert summary["estimate"] == estimate and summary["calls"] == 0
-        assert estimate["states"] == {"reachable": 1, "not_reachable": 1, "unknown": 4}
+        assert estimate["states"] == {"reachable": 1, "not_reachable": 1, "unknown": 4, "file_not_parsed": 0}
         assert estimate["items_kept_in_by_gaps"] == 1 and estimate["item_questions_at_most"] == 3
         assert estimate["level_1_questions"] == {"hand_back": 1, "call": 0} and estimate["level_1_calls"] == 1
         assert decisions["parse0"]["open"][0]["status"] == "not_asked"

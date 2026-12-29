@@ -44,9 +44,12 @@ Key = str
 NO_STORE = "no_program_store"
 #: The run has a C++ database without a store, so callers may be missing and nothing can be ruled out.
 STORE_MISSING = "program_store_missing"
+#: The run has no tree-sitter output at all, so no line's function can be confirmed.
+NOTHING_PARSED = "no_tree_sitter_output"
 SWITCHED_OFF = "reachability_not_required"
 #: An issue with several places is as reachable as the best of them.
-BEST = ("reachable", "model_judged", "unknown", "missing_fact", "no_route_found", "set_aside_by_model", "not_reachable")
+BEST = ("reachable", "model_judged", "unknown", "file_not_parsed", "missing_fact", "no_route_found", "set_aside_by_model",
+        "not_reachable")
 #: Hard-coded credentials and keys do harm without any input, so no path to them is asked for.
 SECRETS = frozenset({"CWE-259", "CWE-321", "CWE-798"})
 #: Seconds to wait before a pass that got no answer at all is tried again.
@@ -158,7 +161,7 @@ class IssueGate:
     def __init__(self, attempt_root: Path, *, vetting: VettingSettings, stores: PublishedStores,
                  judge: Judge | None, parsed: bool = True, record: Callable[..., Any] | None = None,
                  close: Callable[[], None] | None = None, pause: Callable[[float], Any] = time.sleep) -> None:
-        self.vetting, self.stores = vetting, stores
+        self.vetting, self.stores, self._parsed = vetting, stores, parsed
         self.limits = reachability_limits(vetting, stores, parsed=parsed)
         self._missing = () if vetting.allow_missing_reachability else missing_reachability(vetting, stores, parsed=parsed)
         self._root = Path(attempt_root)
@@ -281,11 +284,12 @@ class IssueGate:
         return found
 
     def _sure(self, found: Reachability, asked: Asked, row: Mapping[str, Any]) -> Reachability:
-        if not self.stores.gaps or REACHABILITY_STATES[found.state] == "goes_on":
+        reason = STORE_MISSING if self.stores.gaps else NOTHING_PARSED if not self._parsed else None
+        if reason is None or REACHABILITY_STATES[found.state] == "goes_on":
             return found
         if row.get("outside") and PurePosixPath(asked.get("path", "")).suffix.casefold() not in C_FAMILY:
             return found                    # a missing C++ program says nothing about a workflow or a script
-        return replace(found, state="unknown", reasons=(STORE_MISSING,))
+        return replace(found, state="unknown", reasons=(reason,))
 
     def _folder(self) -> Path:
         """A folder of its own for each pass; the lanes of one attempt may run in several processes."""

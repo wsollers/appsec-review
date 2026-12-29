@@ -944,6 +944,7 @@ asked (`source_unreadable`) and its items stay in scope.
 | `set_aside_by_model` | `set_aside` | confirmed noes closed every way in, or the item's own question got one. Never for an item that an incomplete export keeps in, or that no answer is about. An item that no build has, or that is outside every function, can only get it from its question in "Issues outside functions". |
 | `no_route_found` | `held` | the core's `not_reachable`, for a line that a second parser puts in the same function, while `[vetting] not_reachable_is_proof` is `false` |
 | `missing_fact` | `held` | with the same setting: the core's `unknown` whose every path lacks a named fact; `reasons` has the names |
+| `file_not_parsed` | `held` | tree-sitter has no usable output for the item's file (`line_check_file_not_parsed`), and no path to it is proven. With either value of the setting, and also if questions are switched off |
 | `not_reachable` | `set_aside` | the same as `no_route_found`, with `not_reachable_is_proof = true` |
 
 A held item isn't vetted and gets no question ([held issues](filtered-issue-stream.md#held-issues)).
@@ -1019,7 +1020,7 @@ the function around it must both be in the store. If not, the reason says why:
 | `line_check_macro_definition` | the line is in a `#define`, whose code runs somewhere else |
 | `line_check_conditional_code` | the line is under an `#if` inside the function, and the store has no call of that function from the same side of it, so the build may have left it out |
 | `line_check_parse_incomplete` | a syntax error around the line, or a file that was parsed only in part |
-| `line_check_file_not_parsed` | tree-sitter has nothing for this version of the file, such as generated or third-party code |
+| `line_check_file_not_parsed` | tree-sitter has nothing for this version of the file, such as generated or third-party code. The item is held (`file_not_parsed`) |
 
 A lambda in the body of a macro isn't seen where the macro is used, and a condition with nothing but assignments under it is
 never confirmed.

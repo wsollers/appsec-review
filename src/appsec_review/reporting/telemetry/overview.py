@@ -583,12 +583,17 @@ _GATE_ROWS = (
     ("– held: no route found, not ruled out (missing fact)", ("steps", "reachability", "missing_fact")),
     ("– – missing fact, critical", ("steps", "reachability", "held", "missing_fact", "critical")),
     ("– – missing fact, high", ("steps", "reachability", "held", "missing_fact", "high")),
+    ("– held: route not checked, file not parsed", ("steps", "reachability", "file_not_parsed")),
+    ("– – file not parsed, critical", ("steps", "reachability", "held", "file_not_parsed", "critical")),
+    ("– – file not parsed, high", ("steps", "reachability", "held", "file_not_parsed", "high")),
     ("Went on to vetting", ("passed",)),
     ("– rated below the setting, kept for its weakness type",
      ("marks", "rated below the setting, kept for its weakness type")),
 )
 #: Reachability states that the setting of a run may rule out. Its numbers don't name those.
 _GATE_BY_SETTING = {"not_reachable", "no_route_found", "missing_fact"}
+#: Reachability states that few runs have.
+_GATE_IF_ANY = {"file_not_parsed"}
 CLUB_TITLE = "Independent Review Club"
 _CLUB_LIFECYCLE_ORDER = (
     "unstarted",
@@ -638,7 +643,8 @@ def _issue_gate(inputs: TelemetryInputs) -> tuple[Block, ...]:
 
     rows = tuple(
         (Cell(title), *(Cell(fmt.count(number(numbers, keys))) for numbers in sources)) for title, keys in _GATE_ROWS
-        if _GATE_BY_SETTING.isdisjoint(keys) or any(number(numbers, keys) is not None for numbers in sources))
+        if (_GATE_BY_SETTING.isdisjoint(keys) or any(number(numbers, keys) is not None for numbers in sources))
+        and (_GATE_IF_ANY.isdisjoint(keys) or any(number(numbers, keys) for numbers in sources)))
     leads = _mapping(section, "lead_scoring")
     details = [_field("Severities that are vetted", ", ".join(section.get("severities") or ())),
                Field("Scanner leads rated before the review", fmt.count(leads.get("in"))),

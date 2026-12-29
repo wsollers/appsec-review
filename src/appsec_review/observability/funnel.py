@@ -69,7 +69,7 @@ SCANNER_JOBS: tuple[str, ...] = (
 # policy or the first check left out.
 _FIRST_CHECK_OUTCOMES = ("first_check_true_but_harmless", "first_check_does_not_look_real", "first_check_undecided",
                          "first_check_rated_below_vetting", "first_check_not_reachable", "first_check_no_input_path",
-                         "first_check_no_route_found", "first_check_missing_fact")
+                         "first_check_no_route_found", "first_check_missing_fact", "first_check_file_not_parsed")
 SEVERITY_POLICY_REASONS = ("severity_policy", "exploration_cutoff", *_FIRST_CHECK_OUTCOMES)
 SEVERITY_POLICY_RESIDUALS = ("outside_admission_policy", "exploration_reserve_cutoff", "exploration_cutoff",
                              *_FIRST_CHECK_OUTCOMES)

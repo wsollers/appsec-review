@@ -51,6 +51,8 @@ MEASURES = (
     (f"{Outcome.NO_ROUTE_FOUND}_severe", "– no route found, critical or high"),
     (Outcome.MISSING_FACT.value, "Held: no route found, not ruled out (missing fact)"),
     (f"{Outcome.MISSING_FACT}_severe", "– missing fact, critical or high"),
+    (Outcome.FILE_NOT_PARSED.value, "Held: route not checked, file not parsed"),
+    (f"{Outcome.FILE_NOT_PARSED}_severe", "– file not parsed, critical or high"),
     (Outcome.PASSED.value, "Went on to vetting"),
     (SEVERITY_NOT_RATED, "– severity not rated"),
     (KEPT_FOR_TYPE, "– rated below the setting, kept for its weakness type"),
@@ -62,7 +64,8 @@ MEASURES = (
     (FINAL_BELOW, "Severity after vetting below the setting"),
     ("goes_on", "Handed to the later stages"),
 )
-ONLY_IF_ANY = (FROM_CVSS, USUALLY_CRITICAL, KEPT_FOR_TYPE, "not_vetted_yet", NO_RECORD)
+ONLY_IF_ANY = (FROM_CVSS, USUALLY_CRITICAL, Outcome.FILE_NOT_PARSED.value, f"{Outcome.FILE_NOT_PARSED}_severe", KEPT_FOR_TYPE,
+               "not_vetted_yet", NO_RECORD)
 #: The lists: what is in each one, and why.
 GROUPS: Mapping[str, tuple[str, str]] = {
     Outcome.BELOW_SEVERITY.value: (
@@ -79,6 +82,10 @@ GROUPS: Mapping[str, tuple[str, str]] = {
         "Held: no route found, not ruled out (missing fact)",
         "The analysis found no complete route to them, because the program data lacks a fact that every route needs. Each "
         "issue names what is missing. Input may still get there."),
+    Outcome.FILE_NOT_PARSED.value: (
+        "Held: route not checked, file not parsed",
+        "tree-sitter has no usable output for their files, so nothing confirms which function their lines belong to. Input "
+        "may still get there."),
     SEVERITY_NOT_RATED: (
         "Vetted with severity not rated", "They have no valid score, so they went on."),
     KEPT_FOR_TYPE: (
@@ -196,7 +203,7 @@ def _issues(source: Any, run_root: Path) -> dict[str, Any] | None:
 def _summary(totals: Mapping[str, Mapping[str, int]]) -> str:
     return (f"{totals['in']['total']:,} potential issues: {totals[Outcome.PASSED.value]['total']:,} went on to vetting, "
             + ", ".join(f"{totals[outcome.value]['total']:,} {label}" for outcome, label in LABELS.items()
-                        if outcome.value in totals))
+                        if outcome.value in totals and (outcome.value not in ONLY_IF_ANY or totals[outcome.value]["total"])))
 
 
 def _held(counts: Mapping[str, Any]) -> Mapping[str, Mapping[str, int]]:
@@ -222,15 +229,18 @@ def _notes(summary: Mapping[str, Any] | None, chains: int, records: str | None) 
     if summary is None:
         return ["This review vetted every issue: it ran without the filter for severity and reachability."]
     held = _held(summary["total"])
+    exceptions = " or ".join(text for outcome, text in (
+        (Outcome.FILE_NOT_PARSED, "tree-sitter has no usable output for its file"),
+        (Outcome.MISSING_FACT, "the program data lacks a named fact about it")) if outcome.value in held)
     lines = [f"This review vets issues of severity {' or '.join(summary['severities'])} that untrusted input can reach. "
-             + ("An issue without a severity or with unknown reachability is vetted too." if not held else
-                "An issue without a severity is vetted too, and so is one with unknown reachability, unless the program "
-                "data lacks a named fact about it."), NOTE]
+             + ("An issue without a severity or with unknown reachability is vetted too." if not exceptions else
+                "An issue without a severity is vetted too, and so is one with unknown reachability, unless "
+                f"{exceptions}."), NOTE]
     if any(sum(levels.values()) for levels in held.values()):
         lines.append("Some issues are held: they were not vetted, although untrusted input may reach them. " + " ".join(
             f"{label.capitalize()}: {sum(held[outcome.value].values()):,}, of them {_severe(held[outcome.value])[0]:,} "
             f"critical and {_severe(held[outcome.value])[1]:,} high." for outcome, label in LABELS.items()
-            if outcome.value in held))
+            if outcome.value in held and (outcome.value not in ONLY_IF_ANY or any(held[outcome.value].values()))))
     leads = summary["lead_scoring"]
     if leads["in"]:
         lines.append(f"{leads['in']:,} leads of the scanners were rated before the review looked at them. "

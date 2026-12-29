@@ -511,7 +511,7 @@ def test_further_sites_share_the_answer_when_the_first_check_sets_every_represen
     assert {alerts[entry["lead_id"]] for entry in sites} == {"incomplete:first_check_does_not_look_real"}
 
 
-@pytest.mark.parametrize("state", ["no_route_found", "missing_fact"])
+@pytest.mark.parametrize("state", ["no_route_found", "missing_fact", "file_not_parsed"])
 def test_what_reaches_a_representative_says_nothing_about_the_further_sites(repeated_run, state) -> None:
     scope, collection, _ = repeated_run
     [pattern] = collection.repeated_patterns

@@ -17,7 +17,7 @@ from appsec_review.inference.errors import ProviderError
 from appsec_review.reachability.published import PublishedStores
 from appsec_review.reachability.store import Gap, Program
 from appsec_review.review.issue_gate import (
-    NO_STORE, PAUSES, SILENT_QUESTIONS, STORE_MISSING, SWITCHED_OFF, IssueGate, ReachStep, ScoredIssue, reach_totals,
+    NO_STORE, NOTHING_PARSED, PAUSES, SILENT_QUESTIONS, STORE_MISSING, SWITCHED_OFF, IssueGate, ReachStep, ScoredIssue, reach_totals,
 )
 from appsec_review.review.issue_stream import LEAD_SCOPE, Rating, merge_records, read_records
 from appsec_review.review.lead_first_check import OUTAGE_LEADS, LeadCheckOutageError, ReachabilityMissingError
@@ -204,7 +204,32 @@ def test_the_real_core_rules_out_only_what_nothing_calls(tmp_path) -> None:
                       for name in ("parse", "dead2", "absent")])
     assert outcomes(records) == {"parse": "passed", "dead2": "not_reachable", "absent": "passed"}
     assert reach_totals(tmp_path / "attempt")["states"] == {
-        "model_judged": 0, "not_reachable": 1, "reachable": 1, "set_aside_by_model": 0, "unknown": 1}
+        "file_not_parsed": 0, "model_judged": 0, "not_reachable": 1, "reachable": 1, "set_aside_by_model": 0, "unknown": 1}
+
+
+@pytest.mark.parametrize("questions", [True, False])
+def test_an_issue_in_a_file_that_was_not_parsed_is_held_unless_a_path_to_it_is_proven(tmp_path, questions) -> None:
+    """``dead2`` is never called, and ``fork`` is only called through a pointer. No model is asked about either."""
+    store = build(tmp_path / "s.sqlite", [("main", "startup"), ("reader", "parse"), ("reader", "fork", "pointer_call"), ("dead", "dead2")])
+    sources = SimpleNamespace(parsed=lambda path, *, name: SAME_FUNCTIONS.parsed(path, name=name) if path == "other.cpp" else None)
+
+    def judge(stores, items, output):
+        summary = judge_reachability(stores, items, output, settings=ReachJudgmentSettings(enabled=questions), profile=PROFILE,
+                                     infer=_no_call, guidance=load_reach_judgment_guidance(ROOT), schemas=None, sources=sources,
+                                     not_reachable_is_proof=False)
+        return {**summary, "items_without_a_function": 0, "outside": {}}
+
+    def settle(name: str, **options):
+        return gate(tmp_path / name, judge, stores=PublishedStores((store,), ({"build": "server"},)), **options).settle("hunt", "p", [
+            ScoredIssue(name, (), name, ({"path": f"{name}.cpp", "start_line": 3},), HIGH) for name in ("parse", "fork", "dead2", "absent")])
+
+    records = settle("attempt")
+    assert outcomes(records) == {"parse": "passed", "fork": "file_not_parsed", "dead2": "file_not_parsed", "absent": "passed"}
+    assert records["dead2"].reachability.reasons[0] == "line_check_file_not_parsed" and not records["dead2"].goes_on
+
+    # The review was told to go on without any tree-sitter output: then no file is an exception.
+    records = settle("without", parsed=False, vetting=WITHOUT_REACHABILITY)
+    assert set(outcomes(records).values()) == {"passed"} and records["dead2"].reachability.reasons == (NOTHING_PARSED,)
 
 
 def test_issues_that_the_real_core_holds_do_not_go_on(tmp_path) -> None:
@@ -483,4 +508,5 @@ def test_an_issue_that_is_ruled_out_without_proof_goes_on_and_the_review_too(tmp
     assert (records["script"].reachability.state, records["script"].reachability.reasons) == ("unknown", (UNPROVED,))
     event, = events
     assert event["kept_in_by_reason"] == reach_totals(tmp_path / "attempt")["kept_in_by_reason"] == {UNPROVED: 1}
-    assert event["states"] == {"reachable": 1, "model_judged": 0, "unknown": 1, "set_aside_by_model": 0, "not_reachable": 0}
+    assert event["states"] == {"reachable": 1, "model_judged": 0, "unknown": 1, "file_not_parsed": 0, "set_aside_by_model": 0,
+                               "not_reachable": 0}

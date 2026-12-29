@@ -176,20 +176,22 @@ reachability step let through, set aside and held. It has the numbers of the rev
 - `status`: `published`, `not_in_this_run` (the review ran without the filter) or `review_not_published`.
 - `severities`: the severities that were vetted. `not_reachable_is_proof`: the setting with which the review ran.
 - `reachability_limits`: why reachability couldn't set any issue, or any C++ finding, aside
-  in a review that went on without it (`allow_missing_reachability`). Empty if nothing stood in its way.
+  in a review that went on without it (`allow_missing_reachability`), and how many issues are held because their files
+  weren't parsed. Empty if nothing stood in its way.
 - `lanes`: one entry each for `lead` and `hunt` (SAST) and for `club`. `sast` has both SAST lanes together, and
   `total` has all. An issue that two lanes found counts in both of them, but once in `sast` and in `total`.
-- Each entry has `in` = `passed` + `below_severity` + `set_aside_by_model` + `no_route_found` + `missing_fact`, and
+- Each entry has `in` = `passed` + `below_severity` + `set_aside_by_model` + `no_route_found` + `missing_fact` +
+  `file_not_parsed`, and
   `marks` for issues that went on although something about them isn't known, or only because of their weakness type.
-  With `not_reachable_is_proof = true`, `not_reachable` takes the place of the last two outcomes.
+  With `not_reachable_is_proof = true`, `not_reachable` takes the place of `no_route_found` and `missing_fact`.
 - `steps.severity`: issues per level (`by_severity`, with `not_rated`), and `from_cvss`, the number whose level is a
   published CVSS score instead of a model's. `usually_critical` counts, by weakness type (the CWE, or the
   review's own type when there is none), the issues that a model's rating set aside although that type is usually
   critical. It differs from the first check's `critical_types_set_aside`. That one also has leads that were set aside
   for other reasons, and it counts a lead with two such CWEs under both.
 - `steps.reachability`: issues per state, and why it stayed `unknown`. `held` counts the issues that weren't vetted and
-  aren't ruled out, by severity: `no_route_found` and, if every route lacks a named fact, `missing_fact`. `missing_facts` counts the
-  facts by name.
+  aren't ruled out, by severity: `no_route_found`, `missing_fact` if every route lacks a named fact, and `file_not_parsed` if
+  tree-sitter has no usable output for the file. `missing_facts` counts the facts by name.
 - `lead_scoring`: all leads that were scored without a lead package.
 - `proposals`: rows before issues found several times were joined, and how many of those were set aside although the
   same issue went on elsewhere.

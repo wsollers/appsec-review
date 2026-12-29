@@ -24,7 +24,7 @@ from appsec_review.review.issue_stream import Rating
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage import atomic_json
 from tests.issue_stream_support import (
-    KEPT, MISSING_FACT, NO_ROUTE_FOUND, NOT_REACHABLE, USUALLY_CRITICAL, AcceptedReview, claim_id, claim_ids, complete,
+    FILE_NOT_PARSED, KEPT, MISSING_FACT, NO_ROUTE_FOUND, NOT_REACHABLE, USUALLY_CRITICAL, AcceptedReview, claim_id, claim_ids, complete,
     every_case, gate_record, lead_id, lead_record,
 )
 
@@ -130,7 +130,8 @@ def test_a_held_issue_is_listed_with_its_reason_and_never_called_unreachable(tmp
     review = AcceptedReview(tmp_path / "2026-11-02-0001")
     critical = Rating("high", "critical", "cheap-model", "writes past the end")
     review.gate(gate_record("no_route", rating=critical, reachability=NO_ROUTE_FOUND),
-                gate_record("fact_missing", lane="club", reachability=MISSING_FACT))
+                gate_record("fact_missing", lane="club", reachability=MISSING_FACT),
+                gate_record("not_parsed", reachability=FILE_NOT_PARSED))
     report = attached(review.publish())
     issues = report["review_scope"]["issues"]
     text = "\n".join(issue_markdown(report, str))
@@ -141,6 +142,8 @@ def test_a_held_issue_is_listed_with_its_reason_and_never_called_unreachable(tmp
     assert "class of the object" in row
     assert ("No route found, not ruled out: 1, of them 1 critical and 0 high. No route found, not ruled out (missing fact): 1, "
             "of them 0 critical and 1 high.") in text
+    assert "### Held: route not checked, file not parsed (1)" in text and claim_id("not_parsed") in text
+    assert "Route not checked, tree-sitter has no usable output for the file: 1, of them 0 critical and 1 high." in text
     said = (text + json.dumps(issues) + summary_line(report) + str(issue_box(report)) + str(short_box(report))).lower()
     for word in ("not reachable", "not_reachable", "unreachable", "excluded", "dismissed", "refuted", "false positive"):
         assert word not in said
