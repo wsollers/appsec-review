@@ -942,7 +942,7 @@ The unit of review capacity is the **review team**. The checked-in recipe has `r
 `blue_per_team = 1` and `verifier_per_team = 1`. These settings are not interchangeable task counts:
 discovery uses up to `red_per_team` routed cells (at most three lead lenses); a positive blue setting
 commissions both blue tasks, zero commissions neither; one verifier task is commissioned per admitted
-claim. The blue and verifier settings sum to the shared review executor's capacity. The verifier
+claim and entry of `verification.independent_verifiers` (one when it is empty). The blue and verifier settings sum to the shared review executor's capacity. The verifier
 role's `workers` field does not create another executor or extra verifiers. Judge multiplicity and
 capacity come separately from `judges_per_claim` and judge `workers`.
 
@@ -951,7 +951,7 @@ capacity come separately from `judges_per_claim` and judge `workers`.
   order is red, then package-local normalization (and triage in lane B), then blue and the
   verifier concurrently, for each admitted claim. Adjudication runs afterwards over the claims
   merged from all packages; it is deterministic and holds no team. The
-  selected red cells run once per package; the optional blue pair and one verifier run once per admitted
+  selected red cells run once per package; the optional blue pair and each configured verifier run once per admitted
   claim.
 - **Distinct lenses.**
   - *Lane A reds* use the lead's assigned persona with a configured prefix of three lenses: the stack
@@ -2447,7 +2447,8 @@ part of independence either: R6 and the R5 confirmation row are unchanged by it.
 separate, recorded condition. For every claim the team records
 `independence.verifier_model_distinct`, which is true when the verifier cell's model profile
 (provider and model) differs from every red cell's on the claim (`review/independence.py::
-model_distinct`). Each finding package records it next to `independence.provider_distinct`.
+model_distinct`). With [several verifiers](../operations/inference-security-review.md#two-independent-verifiers) it is
+true when at least one of those that confirmed differs from every finder. Each finding package records it next to `independence.provider_distinct`.
 `ship-block-policy/1` consumes it: with
 `settings.verification.require_distinct_model_for_ship_blocking = true` (the default), a confirmed
 finding that would block but was verified on a red cell's model is published as
