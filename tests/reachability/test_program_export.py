@@ -388,13 +388,15 @@ def test_a_template_whose_body_the_database_has_is_not_written_for_a_library(tmp
 @pytest.mark.parametrize(("declared", "written", "expected"), [
     ("kit::convert<T>(T)", "kit::convert<int>(int)", True), ("kit::Keep<T>::name()", "kit::Keep<int>::name()", True),
     ("kit::Keep<T>::operator()(T) const", "kit::Keep<int>::operator()(int) const", True),
-    ("kit::Keep<T>::operator T()", "kit::Keep<int>::operator int()", True), ("kit::Keep<T>::operator<(T)", "kit::Keep<int>::operator<(int)", True),
+    ("kit::Keep<T>::operator T()", "kit::Keep<int>::operator int()", True), ("kit::App::operator()<T>(T)", "kit::App::operator()<int>(int)", True),
+    ("kit::App::operator()<T>(T)", "kit::App::operator()(int)", True), ("kit::App::operator T()", "kit::App::operator int()", True),
+    ("kit::App::fill<T>(T)", "kit::App::fill(int)", False), ("kit::Keep<T>::operator<(T)", "kit::Keep<int>::operator<(int)", True),
     ("kit::Keep<T>::operator<(T)", "kit::Keep<int>::operator<<(int)", False), ("kit::convert<T>(T)", "kit::convert<game::Item>(game::Item)", False),
     ("kit::convert<T>(T)", "kit::other<int>(int)", False), ("kit::convert<T>(T)", "kit::convert(char *)", False)])
 def test_a_library_may_call_the_body_that_the_program_writes_for_arguments_of_a_template(tmp_path, declared, written, expected):
     """The library's header only declares the template. ``functions`` has no row for a template with an instance."""
     kit, key = "deps/kit/kit.h", f"k2|src/parse.cpp:50:3:{written}"
-    row = named(key, "template_instance" if "<" in written.partition("(")[0] else "function")
+    row = named(key, "template_instance" if written.startswith("kit::App::operator()(") or "<" in written.replace("()", "").partition("(")[0] else "function")
     row[1] = re.sub(r"(convert|other)<.*", r"\1", written[:written.rindex("(")])
     start = declaration("k2|kit::start()", kit)
     for library in (True, False):
@@ -558,7 +560,7 @@ def test_an_ordinary_declaration_on_the_line_of_a_body_does_not_change_the_answe
 def test_a_member_of_a_class_that_errors_may_have_cut_from_its_base_can_override_something(tmp_path):
     draw, size = "k2|src/shape.cpp:4:6:Shape::draw()", "k2|src/shape.cpp:14:6:Plain::size()"
     case = Case(tmp_path, {"src/shape.h": "struct Shape;"}, functions__functions=[function(MAIN), function(draw), function(size)],
-                gaps__faulty_classes=[[draw, "src/shape.h", 2]], gaps__damage=[["nowhere", "src/shape.h", *[""] * 7, "src/main.cpp"]])
+                gaps__faulty_classes=[[draw, "src/shape.h", 2]], gaps__damage=[["error", "src/shape.h", "", 0, 0, 0, 2, 2, "", "src/main.cpp"]])
     assert case.states("src/shape.cpp:4", "src/shape.cpp:14") == {
         "src/shape.cpp:4": ("unknown", "callers_not_recorded"), "src/shape.cpp:14": ("not_reachable",)}
     assert case.missing_facts() == {"class_with_compile_errors": 1}
@@ -707,7 +709,7 @@ def test_a_file_that_the_database_has_only_in_part_is_a_gap_with_what_its_text_n
 def test_every_compile_error_keeps_what_the_file_names(tmp_path, errors):
     source = {"src/main.cpp": "static_assert(ok());\nint main() { parse(0); }\n"}
     case = Case(tmp_path, source, gaps__gaps=[["compile_error", "src/main.cpp", *error] for error in errors],
-                gaps__damage=[["nowhere", "src/main.cpp", *[""] * 7, "src/main.cpp"]])      # an error that has no message in a file
+                gaps__damage=[["error", "src/main.cpp", "", 0, 0, 0, 2, 2, "", "src/main.cpp"]])
     assert case.states("src/parse.cpp:3", "src/parse.cpp:20") == {
         "src/parse.cpp:3": ("unknown", "callers_not_recorded"), "src/parse.cpp:20": ("not_reachable",)}
 
@@ -757,7 +759,16 @@ def test_a_macro_in_a_file_that_nobody_can_read_may_call_anything_after_an_error
     known = ruled_out or text == b"#define KEY(c) parse(c)\n"
     assert [row[:2] for row in case.gaps() if row[0] == "caller_files_missing"] == [("caller_files_missing", "src/k.h")] * (not known)
     # Without an error, the database has every call.
+    options["gaps__command_macros"] = [["@@-"]]
     assert Case(tmp_path / "clean", source, **options).states("src/parse.cpp:3") == {"src/parse.cpp:3": ("not_reachable",)}
+
+
+def test_the_gap_says_which_argument_of_the_build_nobody_knows(tmp_path):
+    case = Case(tmp_path, gaps__command_macros=[["@@C:/work/a.rsp"]],
+                gaps__damage=[["expression", "src/main.cpp", "function", 1, 1, 1, 1, 1, "", "src/main.cpp"]])
+    assert case.states("src/parse.cpp:3") == {"src/parse.cpp:3": ("unknown", "caller_files_missing")}
+    details = [json.loads(line) for line in (case.output / "gaps.jsonl").read_text().splitlines()]
+    assert any("@C:/work/a.rsp" in str(row) for row in details)
 
 
 @pytest.mark.parametrize("in_source", ["true", "false"])
