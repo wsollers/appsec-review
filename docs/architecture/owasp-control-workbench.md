@@ -529,6 +529,15 @@ This is missing information, not evidence that nothing calls the function. The g
 source text that more than 4 functions could be meant by, links a call through a base class only to that class, and
 does not follow every pointer or macro. The same causes are counted in the job's gaps. The question is still asked.
 
+The calls that no linked caller shows are listed one a line in a `call_sites` entry of `context`: place, calling function
+and the statement around the call, with credentials hidden. The statement says what is passed and what is done with the
+result, which often settles a question about a path or an error without the whole caller. A caller that passes its own
+parameter on, or returns the result as it is, decides nothing itself, so its calls are listed as well (`toward` names the
+asked function). Up to 8 calls of the asked function, 4 each of up to 3 such callers, and 3,000 bytes go with a question.
+A known call whose source cannot be read is listed last, by its place alone. `recorded` counts the calls the graph knows
+and `not_listed` those of them that neither the list nor a linked function shows. Calls matched by name only are counted in `by_name_only` and not listed. A
+listed call is no evidence record, and what its function checks before the call is not shown; the package says so.
+
 Questions of every other control get near functions within smaller bounds, to spare a round of asking for them. Up
 to 3 functions that the asked one calls and 6,000 bytes, checks first, then functions that change something, then the
 rest, but logging functions before all others for questions about logging. A function that many questions share is in
@@ -540,16 +549,41 @@ the same order: called checks, callers, called functions that change something, 
 passed over and the next is tried.
 
 The access control questions (V8.2.1, V8.2.2 and V8.3.1) get the same callers and also what the asked function
-calls (`relation: callee`), because the check is often one call away. Up to 4 called functions go with a question,
-in turns: one that by its name checks or decides something, then one that changes something. Calls matched by name
-only are not sent. The caller bounds, labels and gap causes apply; the gaps are counted apart as `callee context`.
+calls (`relation: callee`), because the check is often a call or two away. Up to 8 called functions and 28,000 bytes go
+with a question, in this order:
+
+1. In turns, one that checks or decides something (by its name, or because a condition of the asked function rests on
+   it) and one that changes something.
+2. What stands behind a function that only passes its work on: one with few statements and no loop, such as an
+   interface that calls its implementation. `through` lists the functions on the way.
+3. The checks that a check itself calls.
+4. While there is room, up to 3 other called functions, first those that are called for what they do, then those whose
+   value is used.
+
+Calls matched by name only are not sent, so an ambiguous one never looks established; if one step on the way is only
+possible, the end is `match: possible`. A long function is sent as an excerpt in `context`. A name that the asked function
+calls like a check and that the graph does not know is listed as `unfound`: it can be a macro or a function outside the
+source. The labels and gap causes of the callers apply; the gaps are counted apart as `callee context`.
 V6.3.1, V6.3.4 and V6.8.2 get callers and called functions in the same way, V11.3.2 and V11.5.1 callers only.
 
 Some code helps to answer a question but cannot be its evidence, because a citation has to resolve inside the
 request's own component. It is sent as plain lines in `context` (`side_context.py`), each entry with the questions it is
 for: callers and called functions of another component, the head of a long caller with the lines around its call, macro
-definitions and small logging helpers. The answer names their path and lines in its rationale and still cites the asked
+definitions, small logging helpers and logged objects. The answer names their path and lines in its rationale and still cites the asked
 function. The bounds above count them too.
+
+A logged object (`logged_object`) is what a log line passes on without showing what is in it: a member of the class, or
+what a small function returns that only returns a member. For it, the package has the line that declares the member and
+up to 16 lines that put values into it, from the files of its own class (`.Add...(`, `[...] =` and the like), with
+credentials hidden. It says what an entry can hold, not that every line runs. Code outside those files that fills the
+object is not searched, and the package says so.
+
+What V16.2.5 counts as sensitive is written in its question (`static_limits`), after the standard: credentials and payment
+data, which must not be logged, and session and access tokens, which may be logged only hashed or masked. Internal
+identifiers, counts, positions, fixed text and names of the product's content are not. Personal data such as an account
+name is no failure unless a rule of the product is shown, but it leaves the control open: the answer names it and is
+`cannot_verify`, so that a person can decide. An agreed `satisfied` would be a fact for other jobs, which do not read the
+rationale.
 
 ### Macros and the builds that use them
 
@@ -576,6 +610,10 @@ read. Definitions count when a build that read the asked file also has them.
   `cannot_verify` only because the use as a macro is not proven: a `LOG_X` that every build defines. In all other cases it
   says `only a hint: none found`, and the conclusion must also hold for an ordinary function or variable. A `#define` with
   an `#else` branch is such a case. That nothing was found is never a reason for `satisfied`.
+- An include counts as certain only when the file lies beside the including file and is named in quotes, or when it is
+  the only file with that path ending and no file outside of the target has the same name. Otherwise the build may have
+  read another file, and what the include brings is only possible. Saving a macro and bringing it back (`push_macro`,
+  `pop_macro`) counts like `#undef`: the definition may no longer be in force after it.
 - The condition of an include guard is left out only when the guard covers the whole file and nothing else sets or
   removes its name. Every other condition is given.
 - `list_may_be_incomplete` gives the reasons why a definition can be missing: a build without usable records, an
@@ -616,10 +654,13 @@ has one JSON line per use (`appsec-review/macro-expansion/2`, no other version),
 the definition, the macros used inside it and what the resulting code calls. `recorded_expansions.py` reads it.
 
 Whether a use is settled for a build is the producer's judgement: `settled` is true or false, and `not_settled_because`
-says why not. The job does not work it out again from other fields, and a file without `settled` is refused. One reason
-is accepted when it is the only one: `included_source_not_reviewed`, which says that the compiler read files whose source
-was not reviewed and that the run's own settings explain each of them. The item then has `included_files`, and the
-limitations count these uses. A missing file without such an explanation (`included_source_missing`) keeps the use open.
+says why not. The job does not work it out again from other fields, and a file without `settled` is refused. Two reasons are accepted when
+there is no other: `included_source_not_reviewed` says that the compiler read files whose source was not reviewed and that
+the run's own settings explain each of them, `definition_source_not_reviewed` that a definition is in such a file. The item
+then has `included_files`, a definition in such a file is named without its text and as left out of the review, and the
+limitations count these uses. A missing file without such an explanation (`included_source_missing`) keeps the use
+open, and so does a definition in left-out source whose text the record lacks. Such a use supports what the call does in
+this build; it is never the only reason for `not_applicable` or `satisfied`.
 
 A settled use counts only when the record was made from the reviewed text of the file and the build's own files have
 that definition at that place. The text that is sent always comes from the reviewed source, not from the records.
@@ -628,7 +669,19 @@ The settled definitions go in an entry `macro_expansion` with their lines and bu
 reviewed build that reads the file, it replaces the possible definitions. Otherwise both are sent, `not_established`
 names the builds and lines that are open with the reason, and the instructions ask for a conclusion that also holds for
 each possible definition there. No record of a use is never presented as "nothing is logged". `expands_to_no_code` is
-said only for a macro that is replaced by nothing.
+said only for a macro that is replaced by nothing or by the compiler's `__noop`, which does not run its arguments.
+
+A line that the preprocessor left out of a build is another matter: there the producer has a positive record
+(`not_compiled`, with the line of the condition), and never only silence. The item lists such lines per build under
+`not_compiled` and no longer among the open ones. The other builds keep their own answer.
+
+The settings `compiled_branches` and `compiled_branches_sha256` name a second file with such records for whole files
+(`appsec-review/compiled-branches/1`, one JSON line per file and build with the left-out line ranges;
+`compiled_branches.py`). Ranges that are not known, made from another text or of a header say nothing. A question
+whose function lies completely in left-out ranges of every reviewed build is not asked and stays unresolved as
+`not_compiled`. Each reviewed build needs its own record of the file, also one that did not read it; if one is missing,
+the question is asked. A function that is left out in part, or only
+in some builds, is asked with an entry `left_out_lines` that names the lines, the builds and the condition.
 
 `calls` are the functions that the record names for the resulting code. Calls that it marks as never run
 (`never_run_calls`, for example in `sizeof`) are not read as logging. A recorded call is no proof that something is
