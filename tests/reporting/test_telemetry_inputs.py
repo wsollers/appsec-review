@@ -1,8 +1,11 @@
 """Contract tests for the telemetry report inputs and document assembly."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
+
+import pytest
 
 from appsec_review.reporting.latex import render_latex
 from appsec_review.reporting.telemetry import RENDERER, load_inputs, telemetry_document
@@ -66,6 +69,46 @@ def test_mismatched_summary_and_missing_log_are_gaps(tmp_path: Path) -> None:
     assert inputs.summary == {} and inputs.summary_source == "unavailable"
     assert {"metrics_summary_schema_mismatch", "pipeline_event_log_missing"} <= set(inputs.named_gaps)
     assert inputs.events == () and inputs.jobs == () and inputs.completion_status == "UNKNOWN"
+
+
+BAD_LINES = {
+    "json": b"{broken", "utf8": b'{"a": "\xff"}', "long_integer": b'{"sequence": ' + b"9" * 5000 + b"}",
+    "nesting": b"[" * 60_000, "not_an_object": b"[]", "contract": b'{"sequence": 3}',
+}
+
+
+@pytest.mark.parametrize("kind", sorted(BAD_LINES))
+def test_a_bad_record_is_counted_and_the_rest_is_reported(tmp_path: Path, kind: str) -> None:
+    run_dir = build_telemetry_run(tmp_path, write_summary=False)
+    clean = load_inputs(run_dir)
+    log = run_dir / "data" / "logs" / "pipeline.jsonl"
+    lines = log.read_bytes().splitlines(keepends=True)
+    lines[2] = BAD_LINES[kind] + b"\n"
+    payload = b"".join(lines) + b'{"torn'
+    log.write_bytes(payload)
+    inputs = load_inputs(run_dir)
+    assert inputs.named_gaps == (
+        "pipeline_event_log_invalid_records_skipped:1", "pipeline_event_log_torn_tail_ignored",
+        "metrics_summary_missing", "metrics_summary_recompute_failed")
+    assert inputs.events_read == clean.events_read - 1 and inputs.summary_source == "unavailable"
+    assert inputs.completion_status == clean.completion_status and inputs.jobs[-1] == clean.jobs[-1]
+    assert inputs.events_sha256 == hashlib.sha256(payload).hexdigest()
+
+
+def test_missing_records_are_a_sequence_break_and_no_usable_record_is_unreadable(tmp_path: Path) -> None:
+    run_dir = build_telemetry_run(tmp_path)
+    log = run_dir / "data" / "logs" / "pipeline.jsonl"
+    lines = log.read_bytes().splitlines(keepends=True)
+    log.write_bytes(b"".join(lines[:2] + lines[5:]))
+    inputs = load_inputs(run_dir)
+    assert inputs.named_gaps == ("pipeline_event_log_sequence_breaks:1",)
+    assert inputs.events_read == len(lines) - 3
+    log.write_bytes(b'{broken\n{"torn')
+    unreadable = load_inputs(run_dir)
+    assert unreadable.named_gaps == (
+        "pipeline_event_log_unreadable", "pipeline_event_log_invalid_records_skipped:1",
+        "pipeline_event_log_torn_tail_ignored")
+    assert unreadable.events == () and unreadable.events_sha256 is None
 
 
 def test_document_is_deterministic_and_renders(tmp_path: Path) -> None:

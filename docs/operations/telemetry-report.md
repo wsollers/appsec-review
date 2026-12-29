@@ -28,8 +28,9 @@ see [telemetry architecture](../architecture/telemetry.md) and [metrics operatio
 
 The report's primary inputs are two read-only run files:
 
-- `runs/<id>/data/logs/pipeline.jsonl` — the authoritative event log. Each record is validated; a
-  torn final record is ignored and named.
+- `runs/<id>/data/logs/pipeline.jsonl` — the authoritative event log. Each record is validated: a bad
+  one is skipped and counted in a named gap, a break in the sequence is counted too, and a torn final
+  record is ignored and named.
 - `runs/<id>/data/telemetry/summary.json` — the `appsec-review/run-metrics/7` summary, used when
   its `schema` and `run_id` match the run. Otherwise, if events were read, the summary is
   recomputed in memory with `aggregate_run_metrics` and is **never written back**.
@@ -142,8 +143,13 @@ re-render replaces the whole directory and never mixes old and new files.
 | `disabled` | `enabled = false`: nothing is read or written, the receipt is returned but not persisted (gap `telemetry_report_disabled_by_policy`), and an earlier report directory is left as it was. |
 
 Input gaps: `pipeline_event_log_missing`, `pipeline_event_log_unreadable`,
+`pipeline_event_log_invalid_records_skipped:<n>`, `pipeline_event_log_sequence_breaks:<n>`,
 `pipeline_event_log_torn_tail_ignored`, `metrics_summary_missing`, `metrics_summary_unreadable`,
 `metrics_summary_schema_mismatch`, `metrics_summary_recompute_failed`.
+
+`pipeline_event_log_unreadable` means that no usable record was read. The metrics summary is stricter:
+it is never recomputed from a log with a bad record or a sequence break
+(`metrics_summary_recompute_failed`).
 
 Render gaps: `telemetry_report_renderer_unavailable`, `telemetry_report_render_timeout`,
 `telemetry_report_render_failed`, `telemetry_report_pdf_invalid`, `telemetry_report_tex_too_large`,

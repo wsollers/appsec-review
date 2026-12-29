@@ -8,12 +8,12 @@ it is never reported as zero work or as a clean run.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 SUMMARY_PATH = Path("data") / "telemetry" / "summary.json"
 EVENTS_PATH = Path("data") / "logs" / "pipeline.jsonl"
@@ -142,8 +142,7 @@ def job_spans(events: tuple[Mapping[str, Any], ...], origin: datetime | None = N
     return tuple(sorted(spans, key=lambda span: (span.start_ms, span.job_id, span.attempt_id)))
 
 
-from appsec_review.observability.events import LOOKUP_EVENTS, PipelineLog  # noqa: E402
-from appsec_review.storage import file_sha256  # noqa: E402
+from appsec_review.observability.events import LOOKUP_EVENTS  # noqa: E402
 from appsec_review.observability.telemetry import (  # noqa: E402
     RUN_METRICS_SCHEMA,
     aggregate_run_metrics,
@@ -166,6 +165,42 @@ def _completion(events: tuple[Mapping[str, Any], ...]) -> tuple[str, str | None]
     return status, ended
 
 
+@dataclass
+class _LogRead:
+    kept: list[Mapping[str, Any]] = field(default_factory=list)
+    sha256: str = ""
+    invalid: int = 0           # complete lines that aren't a usable record; skipped
+    sequence_breaks: int = 0   # reading went on at the sequence number found
+    torn: bool = False
+
+
+def _read_log(path: Path, keep: Callable[[Mapping[str, Any]], bool]) -> _LogRead:
+    """Read the log once, hashing the bytes it parses. Unlike ``PipelineLog.read`` a bad line doesn't end it:
+    a report on a damaged log is still worth having, as long as it says what is missing."""
+    result, digest, expected = _LogRead(), hashlib.sha256(), 1
+    with path.open("rb") as stream:
+        for line in stream:
+            digest.update(line)
+            if not line.endswith(b"\n"):
+                result.torn = True
+                break
+            try:
+                record = json.loads(line)
+                if not isinstance(record, dict):
+                    raise ValueError("a log record is an object")
+                sequence = record.get("sequence")
+                if type(sequence) is int and sequence > 0:
+                    result.sequence_breaks += sequence != expected
+                    expected = sequence
+                if keep(record):
+                    result.kept.append(record)
+            except (ValueError, RecursionError):  # JSON, UTF-8, an over-long integer, nesting, the event contract
+                result.invalid += 1
+            expected += 1
+    result.sha256 = digest.hexdigest()
+    return result
+
+
 def load_inputs(run_dir: Path) -> TelemetryInputs:
     run_dir = Path(run_dir)
     gaps: list[str] = []
@@ -182,16 +217,23 @@ def load_inputs(run_dir: Path) -> TelemetryInputs:
         events_read += 1
         if stamp := event_timestamp(record.get("timestamp")):
             first, last = min(first or stamp, stamp), max(last or stamp, stamp)
-        return record.get("event_type") not in LOOKUP_EVENTS or record.get("attempt_id") != "-"
+        return str(record.get("event_type")) not in LOOKUP_EVENTS or record.get("attempt_id") != "-"
 
     if not (run_dir / EVENTS_PATH).is_file():
         gaps.append("pipeline_event_log_missing")
     else:
         try:
-            sha256 = file_sha256(run_dir / EVENTS_PATH)
-            records, torn = PipelineLog(run_dir).read(keep)
-            events, events_sha256 = tuple(records), sha256
-        except (OSError, ValueError):
+            log = _read_log(run_dir / EVENTS_PATH, keep)
+            torn = log.torn
+            if log.invalid and not events_read:
+                gaps.append("pipeline_event_log_unreadable")
+            else:
+                events, events_sha256 = tuple(log.kept), log.sha256
+            if log.invalid:
+                gaps.append(f"pipeline_event_log_invalid_records_skipped:{log.invalid}")
+            if log.sequence_breaks:
+                gaps.append(f"pipeline_event_log_sequence_breaks:{log.sequence_breaks}")
+        except OSError:
             events_read, first, last = 0, None, None
             gaps.append("pipeline_event_log_unreadable")
     if torn:
