@@ -19,6 +19,7 @@ from appsec_review.reporting.executive_report import render_executive_html, with
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.packages import PackageSettings, assemble_packages, publish_packages, verify_package_manifest
 from appsec_review.review.scope import accept_manifest
+from appsec_review.review.verifier_models import ONE_VERIFIER
 from appsec_review.runtime import UnitContext
 from appsec_review.storage import atomic_json
 from tests.downstream_contract_fixture import LEGACY_REVIEW_OUTPUTS, fixture as review_fixture
@@ -192,7 +193,7 @@ def test_a_review_with_one_verifier_says_so_and_has_no_split_section(gate_case):
     published = f.outputs["acceptance.publish_handoff"]["artifact"]
     markdown = render_markdown(build_report(gate, gate_handoff=published, gate_document=published),
                                evidence_ids=8, gap_ids=8)
-    assert f"verifiers: {verifier_results_view.ONE_VERIFIER}" in markdown
+    assert f"verifiers: {ONE_VERIFIER}" in markdown
     assert verifier_results_view.TITLE not in markdown
 
 
