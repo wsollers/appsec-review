@@ -3,28 +3,74 @@
 "The callers are missing" is no reason for `cannot_verify` while they can be read. The names in such an answer are
 looked for in the files the request may read: definitions of the functions and types it names, functions that call
 the asked one if it speaks of callers, and files it names. Nothing is guessed: a name without a match in these files
-gives no lookup.
+gives no lookup. An answer that only refuses the work names nothing: its question goes to another model.
+
+A macro, constant, type or small function is often defined in a header that is on no list. For C and C++ the files that
+the asked function's file includes are searched too, as the builds recorded it. What they define is given as plain
+lines beside the evidence. A macro is given with the possible definitions that the reviewed builds hold, never as a
+line of one file: that line would look like the one in force.
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 import re
 from typing import Any
 
+from appsec_review.inference.cyber_filter import is_refused_answer
+from appsec_review.storage import canonical_json
+
+from . import side_context
 from .c_subjects import blank
+from .evidence import redact
+from .macros import MAX_PLACES, conditions_at, in_files, of_index
 from .read_focus import ReadFocus, SourceText, simple_name, subtract
 from .subject_selection import C_CPP
 
 MAX_LOOKUPS = 6
 MAX_FILES = 24
+MAX_DEFINITIONS, MAX_DEFINITION_BYTES = 6, 6_000  # given from included files in one turn
+MAX_UNSENT = 12  # and those only named, because there is no room for more
+_SMALL, _STATEMENT_LINES = 20, 12
+DEFINITION = "definition"
+side_context.register(DEFINITION, (
+    " A `definition` is where a name is defined in a file that the asked function's file includes, or in the source "
+    "beside such a header. `conditions` are the preprocessor conditions around it. `also_defined_at` are places elsewhere "
+    "in the reviewed source that define a constant of that name, and `further_places` how many more there are. When a "
+    "name has several definitions, builds can differ: do not assume which one is in force."))
 READ_FIRST = ("An answer named source as missing that this request may read, and it had not been read. It is given "
               "below. Answer every obligation in scope again, from all the source you have now.")
 
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 _MARKED = re.compile(r"[`'\"]((?:\w+(?:::|\.))*[A-Za-z_]\w*)(?:\(\))?[`'\"]|\b([A-Za-z_]\w*)\s*\(")
 _FILE = re.compile(r"\w\.[A-Za-z]\w*")
+_SAID_MISSING = re.compile(r"(?i)\b(?:not|never|without|missing|absent|unresolved|unknown|unclear|undefined|omitted|"
+                           r"lacks?|lacking|needs?|needed|requires?|required|cannot|can't|isn't|aren't|wasn't)\b")
+_SENTENCE = re.compile(r"(?<=[.;])\s+|\n")
 _CALLERS = re.compile(r"\b(?:callers?|call[ -]?sites?|called (?:by|from)|calling (?:code|functions?))\b", re.I)
+
+
+@dataclass(frozen=True, slots=True)
+class Missing:
+    """What there is to read before an answer that calls source missing counts."""
+
+    requests: list[dict[str, Any]]
+    definitions: list[dict[str, Any]]  # entries for `side_context`, each with the `obligation_ids` it is for
+
+    def __bool__(self) -> bool:
+        return bool(self.requests or self.definitions)
+
+    def note(self) -> dict[str, Any]:
+        """The transcript entry that goes before what is read."""
+        if not self.definitions:
+            return {"read_first": READ_FIRST}
+        shown = [{key: value for key, value in item.items() if key not in _BOOKKEEPING} for item in self.definitions]
+        return {"read_first": READ_FIRST, "definitions": shown, "definitions_rule": side_context.rule(
+            shown, questions="the questions about the functions that its `asked` names")}
+
+
+_BOOKKEEPING = frozenset({"obligation_ids", "primary_evidence_ids", "component_id"})
 
 
 def missing_source(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, Any]],
@@ -37,7 +83,7 @@ def missing_source(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
     texts, names, asked = [], set(), set()
     for row in proposal["results"]:
         for item in row["obligations"]:
-            if item["outcome"] != "cannot_verify":
+            if item["outcome"] != "cannot_verify" or is_refused_answer(item):
                 continue
             text = "\n".join((item["rationale"], *map(str, (*item["evidence_requests"], *item["limitations"]))))
             texts.append(text)
@@ -70,6 +116,142 @@ def missing_source(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, 
     return found[:min(most, MAX_LOOKUPS)]
 
 
+def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[str, Any]],
+                        definitions: Mapping[str, Any] | None, *, open_source: Callable[[str], SourceText],
+                        listed: Iterable[str]) -> list[dict[str, Any]]:
+    """What the files around each unanswered function define of the names that its answer calls missing.
+
+    ``definitions`` is the macro table of the run with its ``files`` and, per path, the numbers of those ``around`` it.
+    The ``listed`` files are left to the lookups, which give evidence that can be cited.
+    """
+    definitions = definitions or {}
+    readable = [*dict.fromkeys(listed)][:MAX_FILES]
+    listed, found, unsent, size = set(listed), [], [], 0
+    answers = {(row["row_id"], item["obligation_id"]): item for row in proposal["results"]
+               for item in row["obligations"] if item["outcome"] == "cannot_verify" and not is_refused_answer(item)}
+    sources: dict[str, SourceText | None] = {}
+
+    def source_of(identity: str) -> SourceText | None:
+        if identity not in sources:
+            try:
+                sources[identity] = open_source(identity)
+            except (ValueError, OSError, UnicodeError):
+                sources[identity] = None
+        return sources[identity]
+
+    for package in packages:
+        records = {record.get("evidence_id"): record for record in package["evidence_references"]}
+        known = {simple_name(str((record.get("source_subject") or {}).get("name") or "")) for record in records.values()}
+        beside = (package.get("call_context") or {}).get("context", ())
+        for item in package["proof_obligations"]:
+            answer = answers.get((package["row_id"], item["obligation_id"]))
+            record = next((records[identity] for identity in item.get("evidence_ids", ()) if identity in records
+                           and (records[identity].get("source_subject") or {}).get("language") == C_CPP), None)
+            if answer is None or record is None:
+                continue
+            said = [part for part in _SENTENCE.split(answer["rationale"]) if _SAID_MISSING.search(part)]
+            names = _named("\n".join((*said, *map(str, (*answer["evidence_requests"], *answer["limitations"]))))) - known
+            held = {_place(entry) for entry in beside if record["evidence_id"] in entry["primary_evidence_ids"]
+                    and entry.get("text") != side_context.NO_ROOM}
+            path = record["reference"]["locator"]["path"]
+            entries = _macros(names, path, definitions.get("used", {}).get(record["evidence_id"], {}), definitions,
+                              [record["reference"]["source_identity"], *readable], source_of) if names else []
+            entries += _defined_around(names - {entry["name"] for entry in entries if "name" in entry}, path, definitions,
+                                       listed, source_of)
+            for entry in entries:
+                length = side_context.length(entry)
+                if _place(entry) in held:
+                    continue
+                held.add(_place(entry))
+                component_id = package["component"]["component_id"]
+                same = next((other for other in found if _place(other) == _place(entry)
+                             and other["component_id"] == component_id), None)
+                function = str(record["source_subject"].get("name") or "")
+                if same is not None:
+                    for key, value in (("asked", function), ("primary_evidence_ids", record["evidence_id"]),
+                                       ("obligation_ids", item["obligation_id"])):
+                        if value not in same[key]:
+                            same[key].append(value)
+                elif len(found) < MAX_DEFINITIONS and size + length <= MAX_DEFINITION_BYTES:
+                    size += length
+                    found.append({**entry, "asked": [function], "component_id": component_id,
+                                  "primary_evidence_ids": [record["evidence_id"]],
+                                  "obligation_ids": [item["obligation_id"]]})
+                elif len(unsent) < MAX_UNSENT:
+                    unsent.append({**side_context.only_named(entry), "asked": [function], "component_id": component_id,
+                                   "primary_evidence_ids": [record["evidence_id"]],
+                                   "obligation_ids": [item["obligation_id"]]})
+    return [*found, *unsent] if found else []
+
+
+def _place(entry: Mapping[str, Any]) -> tuple[Any, ...]:
+    if "definitions" in entry:
+        return entry["kind"], entry["name"], canonical_json(entry["definitions"])
+    return entry["path"], *(entry.get("lines") or ())
+
+
+def _macros(names: set[str], path: str, used: Mapping[str, Sequence[str]], definitions: Mapping[str, Any],
+            readable: Sequence[str], source_of: Callable[[str], SourceText | None]) -> list[dict[str, Any]]:
+    """The named macros, with every definition the run found: those of the function first, then those of its builds.
+
+    A macro that is only in files outside the recorded builds is looked for in the files this request may read.
+    """
+    files = definitions.get("files", ())
+    around = [files[number] for number in definitions.get("around", {}).get(path, ())]
+    near = {source.path for identity in around if (source := source_of(identity)) is not None}
+    found: list[dict[str, Any]] = []
+    rest: list[str] = []
+    for name in sorted(names):
+        entries = [definitions["entries"][key] for key in used.get(name, ())]
+        full = of_index(definitions, path, name, near)
+        if entries:
+            found += [full if full and entry.get("not_followed") else entry for entry in entries]
+        elif full:
+            found.append(full)
+        else:
+            rest.append(name)
+    texts: dict[str, str] = {}
+    if rest:
+        defines = re.compile(rf"(?m)^[ \t]*#[ \t]*define[ \t]+(?:{'|'.join(map(re.escape, rest))})\b")
+        for identity in dict.fromkeys([*readable, *around]):
+            if ((source := source_of(identity)) is not None and source.language == C_CPP
+                    and defines.search(text := "\n".join(source.lines))):
+                texts[source.path] = text
+    return [*found, *(in_files(texts, rest, _hide) if texts else ())]
+
+
+def _defined_around(names: set[str], path: str, definitions: Mapping[str, Any], listed: set[str],
+                    source_of: Callable[[str], SourceText | None]) -> list[dict[str, Any]]:
+    """The named definitions in the files around this one, the small ones first."""
+    files = definitions.get("files", ())
+    found = []
+    for number in definitions.get("around", {}).get(path, ()) if names else ():
+        if files[number] in listed or (source := source_of(files[number])) is None:
+            continue
+        text = "\n".join(source.lines)
+        found += [(last - first >= _SMALL, {"kind": DEFINITION, "path": source.path, "lines": [first, last],
+                                            **({"conditions": inside} if (inside := conditions_at(text, first)) else {}),
+                                            **_elsewhere(names, source.path, first, last, definitions),
+                                            "text": side_context.excerpt(source.lines, first, last, hide=_hide)})
+                  for first, last in _spans(source, names, set())]
+    return [entry for _, entry in sorted(found, key=lambda item: item[0])]
+
+
+def _hide(text: str) -> str:
+    return redact(text)[0]
+
+
+def _elsewhere(names: Iterable[str], path: str, first: int, last: int, definitions: Mapping[str, Any]) -> dict[str, Any]:
+    """The other places in the reviewed source where a constant that these lines define is defined."""
+    found: list[tuple[str, int]] = []
+    for name in sorted(names):
+        places = [tuple(place) for place in definitions.get("constants", {}).get(name, ())]
+        here = [(where, line) for where, line in places if where == path and first <= line <= last]
+        found += [place for place in places if here and place not in here]
+    return {**({"also_defined_at": [{"path": where, "line": line} for where, line in found[:MAX_PLACES]]} if found else {}),
+            **({"further_places": len(found) - MAX_PLACES} if len(found) > MAX_PLACES else {})}
+
+
 def _named(text: str) -> set[str]:
     """Words that can only be meant as names of code: marked as such, or not spelled like a word."""
     names = {simple_name(quoted or called) for quoted, called in _MARKED.findall(text)}
@@ -81,12 +263,42 @@ def _spans(source: SourceText, names: set[str], asked: set[str]) -> list[tuple[i
     """Definitions of the named code in this file, then the functions that call an asked one."""
     defined = [item for item in source.subjects if item.kind != "module"]
     spans = [(item.first, item.last) for item in defined if simple_name(item.name) in names]
+    text = "\n".join(source.lines)
+    lines = (blank(text) if source.language == C_CPP else text).split("\n")
+    if names and source.language == C_CPP:
+        inside = [(item.first, item.last) for item in defined if item.kind == "function"]
+        spans += [(first, last) for first, last in _values(lines, names)
+                  if not any(start < first <= end for start, end in inside)]
     if asked:
-        text = "\n".join(source.lines)
-        lines = (blank(text) if source.language == C_CPP else text).split("\n")
         call = re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(asked)))})\s*\(")
         calls = [number for number, line in enumerate(lines, 1) if call.search(line)]
         spans += [(item.first, item.last) for item in defined if item.kind == "function"
                   and simple_name(item.name) not in asked
                   and any(item.first < number <= item.last for number in calls)]
     return list(dict.fromkeys(spans))
+
+
+def _values(lines: Sequence[str], names: set[str]) -> list[tuple[int, int]]:
+    """Where a C or C++ file defines a constant, the size of an array or another name of a type.
+
+    ``lines`` are without comments, texts and preprocessor lines: a macro needs its other definitions beside it.
+    """
+    name = rf"(?:{'|'.join(map(re.escape, sorted(names)))})"
+    value = re.compile(
+        rf"^(?=.*\b(?:const|constexpr|static)\b)[^;(){{}}=]*\b{name}\s*(?:\[[^\]]*\]\s*)*[={{]"
+        rf"|^\s*(?!return\b|delete\b|else\b)[A-Za-z_][\w:<>,\s*&]*[\s*&]{name}\s*\[[^\]]+\]\s*(?:\[[^\]]*\]\s*)*[;=,{{]"
+        rf"|^\s*{name}\s*=[^=;]*,?\s*$|\benum\b[^;]*[{{,]\s*{name}\b"
+        rf"|\busing\s+{name}\s*=|^\s*typedef\b[^;]*\b{name}\s*(?:\[[^\]]*\]\s*)*;")
+    named = re.compile(rf"\b{name}\b")
+    spans = []
+    for number, line in enumerate(lines, 1):
+        if not named.search(line):
+            continue
+        last, most = number, min(len(lines), number + _STATEMENT_LINES - 1)
+        if not value.search(line):
+            continue
+        elif not line.rstrip().endswith(","):
+            while last < most and ";" not in lines[last - 1] and "}" not in lines[last - 1]:
+                last += 1
+        spans.append((number, last))
+    return spans

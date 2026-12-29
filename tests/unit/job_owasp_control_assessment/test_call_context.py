@@ -110,10 +110,10 @@ def world(accepted, settings, tmp_path):
         core._database = connect
         evidence, _ = component_evidence(fixture.resolver, "api", fixture.files, settings)
 
-        def package(control_id="V16.5.1", *, callers=True, **bounds):
+        def package(control_id="V16.5.1", *, callers=True, macros=None, **bounds):
             parts.database.commit()
             merged.database.commit()
-            provider = CallContext(lambda: fixture.resolver, evidence) if callers else None
+            provider = CallContext(lambda: fixture.resolver, evidence, macros=macros and macros(evidence)) if callers else None
             rule = next(item for item in PROCEDURES if item.control == control_id)
             identity = f"ASVS:5.0.0:{control_id}"
             row = {"row_id": "r", "target_id": fixture.scope.target_snapshot, "project_id": "project",
@@ -129,7 +129,8 @@ def world(accepted, settings, tmp_path):
                 retrieval_manifest={}, assessment_mode="assessment", max_subjects=40, call_context=provider,
                 **bounds)
             return result, provider
-        return SimpleNamespace(graph=parts, merged=merged, package=package, resolver=fixture.resolver, fixture=fixture)
+        return SimpleNamespace(graph=parts, merged=merged, package=package, resolver=fixture.resolver, fixture=fixture,
+                               evidence=evidence)
     return make
 
 
@@ -212,13 +213,19 @@ def _linked_to(package, path):
             if records[link["primary_evidence_id"]]["reference"]["locator"]["path"] == path]
 
 
-def test_a_question_the_code_itself_decides_gets_what_it_calls_checks_first_and_no_caller(world):
+def test_a_question_the_code_itself_decides_gets_what_it_calls_checks_first_and_no_caller(world, monkeypatch):
+    monkeypatch.setitem(NEAR, "src/run.c", NEAR["src/run.c"].replace("system(line)", "system(last)"))
     package, provider = _near(world).package("V1.2.5")
     assert _linked_to(package, "src/run.c") == [
         ("callee", "check_line"), ("callee", "set_last"), ("callee", "write_log")]
     # The rest is visible as a call in the asked function; it is neither a gap nor an unknown caller.
     assert "unknown" not in package["call_context"] and not provider.gaps()
     assert "called by it" in package["call_context"]["rule"]
+
+
+def test_a_question_about_a_value_from_a_parameter_gets_the_nearest_callers(world):
+    package, _ = _near(world).package("V1.2.5")
+    assert ("caller", "start") in _linked_to(package, "src/run.c")
 
 
 def test_a_question_that_depends_on_the_callers_gets_them_too_within_smaller_bounds(world, monkeypatch):
@@ -249,6 +256,42 @@ def test_logging_questions_get_the_shared_logging_function_first_and_once(world)
     assert len(linked) == 9 and [name for _, name in linked].count("write_log") == 3
     names = [record["source_subject"]["name"] for record in assemble((package,))["evidence"].values()]
     assert names.count("write_log") == 1
+
+
+def _table(files, tmp_path):
+    """The macros of two builds that read ``files``; the second one switches logging off."""
+    from appsec_review.owasp_workbench import macros
+
+    from .test_preprocessor import LINUX, build
+
+    known = macros.Macros({name: build(tmp_path / name, LINUX, files, options=options, sources=("src/run.cpp",))
+                           for name, options in (("server", ""), ("client", "-DQUIET_BUILD"))})
+    return lambda evidence: macros.table(known, evidence, source=lambda _: None)
+
+
+def test_logging_questions_get_the_possible_definitions_once_and_other_requests_stay_the_same(world, tmp_path):
+    header = ("#ifdef QUIET_BUILD\n#define LOG_ERROR(...)\n#else\n"
+              "#define LOG_ERROR(...) put_entry(__FILE__, __VA_ARGS__)\n#endif\n")
+    text = '#include "report.h"\n' + "".join(
+        f"bool run{n}(const char *a) {{\n  if (!a) {{\n    LOG_ERROR(a);\n    return false;\n  }}\n  return true;\n}}\n"
+        for n in range(2))
+    item = world({"src/run.cpp": text})
+    table = _table({"src/run.cpp": text, "src/report.h": header}, tmp_path)
+    package, _ = item.package("V16.2.1", macros=table)
+    entry, = package["call_context"]["context"]
+    assert len(_questions(package)) == len(entry["primary_evidence_ids"]) == 2
+    silent, written = entry["definitions"]
+    assert "put_entry" in written["definition"] and written["conditions"] == ["not (defined(QUIET_BUILD))"]
+    assert silent["definition"] == "#define LOG_ERROR(...)" and silent["read_by"] == ["client", "server"]
+    rule = package["call_context"]["context_rule"]
+    assert "holds for every definition listed" in rule
+    sent = json.dumps(_wire(package))
+    assert sent.count("put_entry(__FILE__") == 1
+    # A question about an error path is not about what the log line writes.
+    assert item.package("V16.5.3", macros=table)[0] == item.package("V16.5.3")[0]
+    assert item.package("V1.2.5", macros=table)[0] == item.package("V1.2.5")[0]
+    plain = world()
+    assert plain.package("V16.2.1", macros=table)[0] == plain.package("V16.2.1")[0]
 
 
 def _listed(view):
@@ -282,7 +325,8 @@ def test_a_header_of_the_same_name_elsewhere_is_listed_only_while_it_is_nearly_u
     assert not [path for path in _listed(assemble((package,))) if path and path.endswith("run.h")]
 
 
-def test_called_checks_and_callers_are_the_last_context_a_full_request_gives_up(world):
+def test_called_checks_and_callers_are_the_last_context_a_full_request_gives_up(world, monkeypatch):
+    monkeypatch.setitem(NEAR, "src/run.c", NEAR["src/run.c"].replace("system(line)", "system(last)"))
     package, _ = _near(world).package("V1.2.5")
     view = assemble((package,))
     size = len(json.dumps(view))
@@ -347,8 +391,10 @@ def test_callers_over_the_bound_are_counted_and_established_calls_come_first(wor
             item.graph.call(name, "Loader::parse(const char *)", "src/many.c", 3 * number + 2, exact=int(number > 2))
     package, provider = item.package()
     assert set(_links(package)) == {"use3", "use4", "use5"}
+    # Two more fit as plain lines; the last one is counted.
+    assert len(package["call_context"]["context"]) == call_context.MAX_PARTS
     reason, = provider.gaps()
-    assert "3 caller(s) of 1 asked function(s) are over the bound of 3 functions" in reason
+    assert "1 caller(s) of 1 asked function(s) are over the bound of 3 functions" in reason
 
 
 def test_large_callers_and_a_caller_without_source_are_counted(world):
@@ -360,7 +406,10 @@ def test_large_callers_and_a_caller_without_source_are_counted(world):
         item.graph.call(None, "Loader::parse(const char *)", path, line)
     package, provider = item.package()
     assert set(_links(package)) == {"one"}
-    assert any("1 caller(s) of 1 asked function(s) are over the bound" in reason for reason in provider.gaps())
+    part, = package["call_context"]["context"]
+    assert (part["name"], part["lines"], part["call_line"]) == ("two", [1, 98], 97)
+    assert part["text"].startswith("void two(void) {") and "[lines 7-72 not shown]" in part["text"]
+    assert part["text"].endswith("  go();\n}") and len(part["text"]) < 4_000
     assert any("1 caller(s) of 1 asked function(s) have no readable" in reason for reason in provider.gaps())
 
 
@@ -375,7 +424,7 @@ def test_recursion_and_declarations_are_not_callers(world):
     assert "records no direct caller" in reason
 
 
-def test_a_caller_in_another_component_is_not_sent(world, monkeypatch):
+def test_a_caller_in_another_component_goes_along_without_being_evidence(world, monkeypatch):
     item = world()
     _asked(item)
     item.graph.call("Shell::poll(Loader &)", "Loader::parse(const char *)", "src/app.cpp", 9)
@@ -384,10 +433,23 @@ def test_a_caller_in_another_component_is_not_sent(world, monkeypatch):
     real = item.resolver._component
     monkeypatch.setattr(item.resolver, "_component", lambda entity, component: (
         "tools" if entity["location"]["path"] == "src/app.cpp" else real(entity, component)))
-    package, provider = item.package()
-    assert not _links(package)
-    assert any("another component" in entry["reason"] for entry in package["call_context"]["unknown"])
-    assert any("1 caller(s) of 1 asked function(s) belong to another component" in reason for reason in provider.gaps())
+    package, _ = item.package()
+    context = package["call_context"]
+    asked = next(row for name, row in _questions(package).items() if name.endswith("parse"))
+    assert not _links(package) and "cannot be cited" in context["context_rule"]
+    assert not [entry for entry in context.get("unknown", ()) if set(entry["primary_evidence_ids"]) & set(
+        asked["evidence_ids"])]
+    part, = context["context"]
+    assert part["primary_evidence_ids"] == asked["evidence_ids"] and part["relation"] == "caller"
+    assert (part["path"], part["lines"], part["call_line"]) == ("src/app.cpp", [8, 10], 9)
+    assert part["text"] == "void Shell::poll(Loader &loader) {\n  loader.parse(\"x\");\n}"
+    # The model sees the same short name for the asked function as in the evidence table.
+    wired = _wire(package)
+    alias, = wired["packages"][0]["call_context"]["context"][0]["primary_evidence_ids"]
+    assert alias in wired["evidence"] and alias not in asked["evidence_ids"]
+    # A part of the request without that question loses the entry with it.
+    rest = [row for row in package["proof_obligations"] if row is not asked]
+    assert "context" not in _slice_package_obligations(package, rest).get("call_context", {})
 
 
 def _two_questions(world):
@@ -524,6 +586,7 @@ def test_a_function_only_in_the_merged_graph_gets_its_callers_as_possible(world)
 
 def test_an_indirect_call_with_many_targets_comes_after_a_named_call(world, monkeypatch):
     monkeypatch.setattr(call_context, "MAX_FUNCTIONS", 1)
+    monkeypatch.setattr(call_context, "MAX_PARTS", 0)
     item = world()
     _asked(item)
     item.graph.call("(unnamed namespace)::boot(Loader &)", "Loader::parse(const char *)", "src/app.cpp", 3,
@@ -632,6 +695,7 @@ def test_an_access_question_carries_the_checks_and_changes_the_handler_calls(wor
 
 def test_called_functions_over_the_bound_are_a_counted_gap(world, monkeypatch):
     monkeypatch.setattr(call_context, "MAX_CALLEES", 1)
+    monkeypatch.setattr(call_context, "MAX_PARTS", 0)
     item = world(HANDLER)
     item.merged.symbol("MoveBoxMsg::Execute", "src/handler.cpp", 1, 7)
     item.merged.symbol("CanOpenBox", "src/box.cpp", 1, 3)
@@ -643,3 +707,16 @@ def test_called_functions_over_the_bound_are_a_counted_gap(world, monkeypatch):
     assert [records[link["evidence_id"]] for link in package["call_context"]["links"]] == ["CanOpenBox"]
     assert any(reason.startswith("callee context: 1 checking or changing function(s)") and "over the bound" in reason
                for reason in provider.gaps())
+
+
+def test_a_handler_that_calls_no_check_shows_what_it_hands_its_work_to(world):
+    item = world(HANDLER)
+    item.merged.symbol("MoveBoxMsg::Execute", "src/handler.cpp", 1, 7)
+    item.merged.symbol("LogStats", "src/box.cpp", 7, 9)
+    item.merged.call("MoveBoxMsg::Execute", "LogStats", "src/handler.cpp", 6, dispatch="direct")
+    package, provider = item.package("V8.2.2")
+    records = {row["evidence_id"]: row["source_subject"]["name"] for row in package["evidence_references"]}
+    assert [records[link["evidence_id"]] for link in package["call_context"]["links"]] == ["LogStats"]
+    # It is still said and counted that no check was found among them.
+    assert "no call from this function to a checking" in package["call_context"]["unknown"][0]["reason"]
+    assert any("checking or changing" in reason for reason in provider.gaps())

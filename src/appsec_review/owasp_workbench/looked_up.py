@@ -7,12 +7,17 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Mapping, Sequence
 
+from appsec_review.storage import canonical_json
+
+from . import side_context
 from .batching import SLICED_WITH
+from .call_context import with_context
 from .evidence import EvidenceResolver
 from .gap_counts import asked_places, with_condensed_gaps
 from .read_budget import entry_bytes, tokens_of
 
 SHARE_OF_INPUT = 4  # The looked-up source of one review takes at most a quarter of the input limit.
+DID_NOT_FIT = "source looked up for these questions did not fit in this review and is not in it"
 
 
 def lookups_of(answers: Iterable[Mapping[str, Any]], packages: Sequence[Mapping[str, Any]],
@@ -25,15 +30,43 @@ def lookups_of(answers: Iterable[Mapping[str, Any]], packages: Sequence[Mapping[
             for answer in answers if (ref := answer.get("reference"))]
 
 
+def definitions_of(entries: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The code that was given beside the evidence, for the questions it was given to."""
+    return [{"component_id": entry["component_id"], "obligation_ids": entry["obligation_ids"],
+             "context": {key: value for key, value in entry.items()
+                         if key not in {"component_id", "obligation_ids", "asked"}}} for entry in entries]
+
+
 def with_looked_up(packages: Sequence[Mapping[str, Any]], lookups: Sequence[Mapping[str, Any]], *,
                    resolver: EvidenceResolver, max_lines: int, max_input_tokens: int,
                    wire: bool) -> list[Mapping[str, Any]]:
-    """The review's packages with the looked-up source of their own questions, as far as its share allows."""
+    """The review's packages with the looked-up source of their own questions, as far as its share allows.
+
+    A package says in its limitations how much was left out for lack of room.
+    """
     room = max_input_tokens // SHARE_OF_INPUT
     chosen = [dict(package) for package in packages]
     asked = asked_places(packages)
     paid: set[str] = set()
+    left_out: dict[str, int] = {}
+
+    def leave_out(package: Mapping[str, Any]) -> None:
+        left_out[package["row_id"]] = left_out.get(package["row_id"], 0) + 1
+
     for lookup in lookups:
+        if beside := lookup.get("context"):
+            if tokens_of(len(canonical_json(beside))) > room:
+                beside = side_context.only_named(beside)
+            size = tokens_of(len(canonical_json(beside)))
+            for number, package in enumerate(chosen):
+                if package["component"]["component_id"] != lookup["component_id"] or not _questions(package, lookup):
+                    continue
+                if size > room:
+                    leave_out(package)
+                else:
+                    room -= size
+                    chosen[number] = with_context(package, [beside])
+            continue
         wanted = [package for package in chosen
                   if package["component"]["component_id"] == lookup["component_id"]
                   and _questions(package, lookup) and not _holds(package, lookup)]
@@ -48,6 +81,8 @@ def with_looked_up(packages: Sequence[Mapping[str, Any]], lookups: Sequence[Mapp
         if record["evidence_id"] not in paid:
             size = tokens_of(entry_bytes(record, wire=wire))
             if size > room:
+                for package in wanted:
+                    leave_out(package)
                 continue
             room -= size
             paid.add(record["evidence_id"])
@@ -55,7 +90,18 @@ def with_looked_up(packages: Sequence[Mapping[str, Any]], lookups: Sequence[Mapp
             package["evidence_references"] = [*package["evidence_references"], record]
             package[SLICED_WITH] = [*package.get(SLICED_WITH, ()), {
                 "evidence_id": record["evidence_id"], "obligation_ids": _questions(package, lookup)}]
-    return chosen
+    return [{**package, "limitations": [*package.get("limitations", ()), f"{DID_NOT_FIT}: {count} piece(s)"]}
+            if (count := left_out.get(package["row_id"])) else package for package in chosen]
+
+
+def with_gaps(review: Mapping[str, Any], packages: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """The review with what ``with_looked_up`` had to leave out of its packages, as a gap of their rows."""
+    gaps = {row_id: list(items) for row_id, items in review["row_gaps"].items()}
+    for package in packages:
+        for text in package.get("limitations", ()):
+            if str(text).startswith(DID_NOT_FIT) and text not in gaps.setdefault(package["row_id"], []):
+                gaps[package["row_id"]].append(text)
+    return {**review, "row_gaps": {row_id: items for row_id, items in gaps.items() if items}}
 
 
 def _questions(package: Mapping[str, Any], lookup: Mapping[str, Any]) -> list[str]:

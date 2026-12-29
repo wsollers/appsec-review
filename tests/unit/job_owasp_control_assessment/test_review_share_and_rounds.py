@@ -183,6 +183,42 @@ def test_the_shipped_settings_and_their_bounds(resolved):
             parse_settings({**raw, name: value})
 
 
+def test_only_batches_takes_batch_ids_once_each_and_no_cap_beside_it(resolved):
+    raw = resolved["jobs"][JOB]["settings"]
+    one, two = "batch-" + "1" * 20, "batch-" + "2" * 20
+    assert parse_settings(raw).only_batches == () and parse_settings({**raw, "only_batches": [one, two]}).only_batches
+    for value, message in (([one, two, one], f"{one} twice"), (["batch-1"], "'batch-1'"), ([7], "7"), (one, "list")):
+        with pytest.raises(ValueError, match=f"only_batches.*{message}"):
+            parse_settings({**raw, "only_batches": value})
+    with pytest.raises(ValueError, match="cannot both be set.*it is 12"):
+        parse_settings({**raw, "only_batches": [one], "max_batches": 12})
+
+    old, trial = deepcopy(resolved), deepcopy(resolved)
+    del old["jobs"][JOB]["settings"]["only_batches"]
+    assert not operational_changes(old, resolved)
+    trial["jobs"][JOB]["settings"]["only_batches"] = [one]
+    assert [(item["path"][-1], item["category"]) for item in operational_changes(old, trial)] == [
+        ("only_batches", "coverage")]
+
+
+def test_macro_facts_are_a_file_below_data_with_its_hash(resolved):
+    raw, name, sha256 = resolved["jobs"][JOB]["settings"], "data/facts/expansions.jsonl", "a" * 64
+    typed = parse_settings({**raw, "macro_facts": name, "macro_facts_sha256": sha256})
+    assert (typed.macro_facts, typed.macro_facts_sha256) == (name, sha256) and not parse_settings(raw).macro_facts
+    for path, digest, message in ((name, "", "together"), ("", sha256, "together"), (name, "A" * 64, "64 lower-case"),
+                                  *((wrong, sha256, "below data/") for wrong in (
+                                      "data", "data/", "/data/x", "data/../x", "data//x", "other/x", "data\\x"))):
+        with pytest.raises(ValueError, match=message):
+            parse_settings({**raw, "macro_facts": path, "macro_facts_sha256": digest})
+
+    old, new = deepcopy(resolved), deepcopy(resolved)
+    del old["jobs"][JOB]["settings"]["macro_facts"], old["jobs"][JOB]["settings"]["macro_facts_sha256"]
+    assert not operational_changes(old, resolved)
+    new["jobs"][JOB]["settings"].update(macro_facts=name, macro_facts_sha256=sha256)
+    assert [(item["path"][-1], item["category"]) for item in operational_changes(old, new)] == [
+        ("macro_facts", "coverage"), ("macro_facts_sha256", "coverage")]
+
+
 def test_a_run_from_before_these_settings_takes_them_as_a_coverage_change(resolved):
     old = deepcopy(resolved)
     for name in ("max_assessor_rounds", "cannot_verify_review_share"):

@@ -2,7 +2,9 @@
 
 :func:`named_credential_values` finds the value that a credential name is given or compared with. A value is only what
 could be a literal: code that produces or passes a value (a call, a member, a variable, a type) is left alone, and so
-is a comparison operator, which is not a value at all.
+is a comparison operator, which is not a value at all. :func:`defined_credential_values` does the same for a value that
+the preprocessor gives such a name: ``#define API_KEY "x"``, ``#define API_KEY x``, or ``-DAPI_KEY=\\"x\\"`` on a
+command line. A string may have a prefix (``L"x"``), be raw (``R"(x)"``) or stand in ``_T("x")`` or ``TEXT("x")``.
 """
 from __future__ import annotations
 
@@ -14,14 +16,26 @@ _NAMES = (
     r"secret|password|passwd|pwd|passphrase|token|credential|authorization|"
     r"(?:api|private|access|session|signing|encryption|master|hmac|auth)[_-]?key"
 )
+# ``_T("x")`` and ``L"x"`` are the string itself. A raw string can go on in the next line; the line's part counts.
+_AS_TEXT = r"(?:(?-i:__?T|_{0,2}TEXT)\s*\(\s*)?"
+_PREFIX = r"(?:u8|[LuU])?"
+_RAW = r"""R"(?P<delimiter>[^()\\\s"]{0,16})\((?P<raw>.*?)(?:\)(?P=delimiter)"|$)"""
 _NAMED = re.compile(
     rf"""(?ix)(?<![A-Za-z0-9_.-])["'`]?(?P<name>[A-Za-z0-9_.-]*(?:{_NAMES})[A-Za-z0-9_.-]*)["'`]?
     (?:\s*:\s*[A-Za-z_][^=,;"'`(){{}}]{{0,80}}?(?=\s+=\s))?   # a type annotation before the value
     \s*(?P<op>=>|:=|[=!]==?|=|:(?!:))\s*
     (?:(?P<scheme>(?:Bearer|Basic)\s+)(?P<sent>[^\s,;"'`}}\])]+)
-      |(?P<quote>["'`])(?P<literal>(?:\\.|(?!(?P=quote))[^\\])+)(?P=quote)
+      |{_AS_TEXT}{_PREFIX}{_RAW}
+      |{_AS_TEXT}{_PREFIX}(?P<quote>["'`])(?P<literal>(?:\\.|(?!(?P=quote))[^\\])+)(?P=quote)
       |(?P<bare>["'`]?[^\s,;"'`}}\])]+))"""
 )
+_DEFINED = re.compile(
+    rf"""(?ix)(?:\#\s*define\s+(?P<name>[A-Za-z0-9_]*(?:{_NAMES})[A-Za-z0-9_]*)(?:\([^()"]*\))?[\s(]*
+      |(?<![\w-])-D\s*["']?(?P<option>[A-Za-z0-9_]*(?:{_NAMES})[A-Za-z0-9_]*)=)
+    (?:(?P<value>(?:{_AS_TEXT}{_PREFIX}(?:{_RAW}|"(?:\\.|[^"\\])+"|\\+"[^"\\]+\\+")[\s)]*)+)
+      |(?(name)(?P<word>(?!/[/*]|\\$)[^\s"'(){{}}\[\]<>,;]+)(?=[\s)]*(?:\\?$|//|/\*))|(?!)))"""
+)
+_STRING = re.compile(rf"""(?i:{_RAW})|\\+"(?P<escaped>[^"\\]+)\\+"|"(?P<plain>(?:\\.|[^"\\])+)\"""")
 # ``token_url`` or ``password_policy`` names something about a credential, not the credential.
 _ABOUT = re.compile(
     r"(?i)[_.-](?:endpoints?|ur[il]s?|paths?|dir|file|filename|headers?|schemes?|types?|alg|algorithms?|methods?|"
@@ -31,6 +45,9 @@ _ABOUT = re.compile(
 )
 _SYMBOL = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
 _NUMBER = re.compile(r"(?i)[-+]?(?:0x[0-9a-f]{1,16}|[0-9]+(?:\.[0-9]+)?)[ulf]{0,3}")
+# An identifier of several words: ``kApiKeyV2``, ``default_key``, but not ``hunter2abc``.
+_SEVERAL_WORDS = re.compile(r"_*[A-Za-z][a-z]*[0-9]{0,3}(?:_+[A-Za-z0-9][a-z]*[0-9]{0,3}|[A-Z][a-z]*[0-9]{0,3})+_*")
+_SETTINGS = frozenset("yes no on off enabled disabled default inline static extern".split())
 _CODE_START = tuple("([{<*&!~")
 _VARIABLE = re.compile(r"\$[A-Za-z_{(][A-Za-z0-9_:.]*")
 _CODE_PARTS = ("(", "[", "{", "<", "->", "::")
@@ -83,23 +100,64 @@ def _is_code(line: str, match: re.Match[str], value: str) -> bool:
     return quoted_name or spaced or same or rest.startswith(_CODE_END)
 
 
+def _is_defined_as_code(name: str, word: str) -> bool:
+    """Whether the one ``word`` that a macro stands for is a number, a name or an expression rather than a value."""
+    if (
+        len(word) < 4 or word.startswith((*_CODE_START, "_", "#")) or any(part in word for part in _CODE_PARTS)
+        or _NUMBER.fullmatch(word) or word.lower() in _WORDS | _SETTINGS or not re.search(r"[A-Za-z0-9]", word)
+    ):
+        return True
+    operands = re.split(r"\|\||&&|<<|>>|[-+*/%|&^]", word)
+    if len(operands) > 1:
+        # ``hunter2-abc`` has no operator: a difference is one of constants or numbers.
+        kind = r"[A-Z_][A-Z0-9_]*" if "-" in word else r"[A-Za-z_][A-Za-z0-9_]*"
+        return all(_NUMBER.fullmatch(operand) or re.fullmatch(kind, operand) for operand in operands)
+    if not _SYMBOL.fullmatch(word):
+        return False
+    if not re.search(r"[0-9]", word):
+        return "." in word or "_" in word or word.isupper() or not word[1:].islower() or "token" in name.lower()
+    return all(_SEVERAL_WORDS.fullmatch(part) and re.search(r"[A-Za-z][a-z]{2}|[A-Z]{3}", part)
+               for part in word.split("."))
+
+
+def defined_credential_values(line: str) -> Iterator[NamedValue]:
+    """Yield each value that a macro definition or a ``-D`` option in ``line`` gives a credential name.
+
+    A value without quotes is reported for ``#define`` only; in ``-DAPI_KEY=x`` it is an assignment.
+    """
+    for match in _DEFINED.finditer(line) if "efine" in line.lower() or "-D" in line else ():
+        name = match["name"] or match["option"]
+        if _ABOUT.search(name):
+            continue
+        if match["word"]:
+            if not _is_defined_as_code(name, match["word"]):
+                yield NamedValue(*match.span("word"), name, False)
+            continue
+        for string in _STRING.finditer(line, *match.span("value")):
+            start, end = string.span("raw" if string["raw"] else "escaped" if string["escaped"] else "plain")
+            if re.search(r"[A-Za-z0-9]", line[start:end]):
+                yield NamedValue(start, end, name, False)
+
+
 def named_credential_values(line: str, keep: Callable[[str], bool] | None = None) -> Iterator[NamedValue]:
     """Yield each value beside a credential name in ``line``; ``keep`` spares a ``word:word`` label it accepts."""
     position = 0
     while (match := _NAMED.search(line, position)) is not None:
         position = match.end()
         compared = match["op"] in ("==", "===", "!=", "!==")
-        group = "sent" if match["sent"] else "literal" if match["quote"] else "bare"
+        group = "sent" if match["sent"] else "literal" if match["quote"] else "raw" if match["raw"] else "bare"
         start, end = match.span(group)
         value = match[group]
+        if not value:  # R"()"
+            continue
         if keep is not None:
             left = re.search(r"[A-Za-z0-9:.-]*$", line[max(0, match.start("name") - 128):match.start("name")])[0]
             label = left + line[match.start("name"):end]
             if keep(value) or keep(label.strip("\"'`")) or keep(left + match["name"]):
                 continue
-        quote = match["quote"] or (value[0] if value[0] in "\"'`" else "")
+        quote = match["quote"] or ('"' if group == "raw" else value[0] if value[0] in "\"'`" else "")
         if quote:
-            opened = match.start("quote") if match["quote"] else start
+            opened = match.start("quote") if match["quote"] else match.end("op") if group == "raw" else start
             if len(re.findall(rf"(?<!\\){quote}", line[:opened])) % 2:
                 # The quote ends the string that holds the name: ``"password=" + value``.
                 position = opened + 1

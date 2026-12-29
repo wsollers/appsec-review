@@ -272,8 +272,9 @@ the evidence leaves out files that no build compiled or included, and functions 
 every build. Each is a counted gap that says "not in the reviewed builds": the code is unassessed, and a build that
 was not recorded may contain it. In a function that is only partly switched off, the record lists its
 `switched_off_lines`, the request marks those lines, and nothing recognised only there becomes a question. The
-stored excerpt stays the original source. A condition the records do not settle counts as compiled, and without
-usable records nothing is left out (`owasp_workbench/preprocessor.py`,
+stored excerpt stays the original source. A file that is compiled by itself is judged by its own command lines only
+while nothing includes it; a header that is compiled by itself and also included is judged by all of them. A condition
+the records do not settle counts as compiled, and without usable records nothing is left out (`owasp_workbench/preprocessor.py`,
 `jobs/job_owasp_control_assessment/recorded_builds.py`).
 
 `max_subjects_per_control` is filled file by file in the
@@ -544,6 +545,108 @@ in turns: one that by its name checks or decides something, then one that change
 only are not sent. The caller bounds, labels and gap causes apply; the gaps are counted apart as `callee context`.
 V6.3.1, V6.3.4 and V6.8.2 get callers and called functions in the same way, V11.3.2 and V11.5.1 callers only.
 
+Some code helps to answer a question but cannot be its evidence, because a citation has to resolve inside the
+request's own component. It is sent as plain lines in `context` (`side_context.py`), each entry with the questions it is
+for: callers and called functions of another component, the head of a long caller with the lines around its call, macro
+definitions and small logging helpers. The answer names their path and lines in its rationale and still cites the asked
+function. The bounds above count them too.
+
+### Macros and the builds that use them
+
+A log line such as `REPORT_ERROR("...")` does not show whether time and place are added, and in one build the macro can
+stand for nothing. Which definition a line gets depends on everything the compiler read before it. The application does
+not work that out: a reading of the source that is not the compiler's own is wrong in too many ordinary cases.
+`macros.py` lists the possible definitions instead, from what each build recorded: its command lines and every file it
+read. Definitions count when a build that read the asked file also has them.
+
+- The nearest come first: the asked file, a file it includes, the command line, a file behind an include, then the rest.
+  Up to four different texts are sent, each with its place, its builds and the preprocessor conditions around it.
+  `further_definitions` always says how many more there are.
+- One definition alone is no proof that it is in force. `no_definition_found_in` names the builds that read the asked
+  file and have no definition of the name, `no_include_found_in` the builds where no include was found that brings the
+  definition into that file.
+- `other_meaning` says whether the name is also declared as something else in the reviewed source, with the first
+  place. That is a search of the text of all accepted C and C++ files, `.inc` files among them: for functions, pointers
+  to functions, variables also in lists, types and enumerators. It does not know which declaration is visible at the
+  asked line, it does not see what a macro declares, and it does not read files that are not accepted as source.
+- So that no declaration was found is given in two ways. `none found` is only said when nothing can keep the macro away
+  from the asked lines: every definition is without a condition and in the asked file above the first use, behind
+  unconditional includes above it, or on the command line of every compiler run of that file, in every build that reads
+  it, and nothing removes the name or may be missing from the list. Then the instructions do not let an answer be
+  `cannot_verify` only because the use as a macro is not proven: a `LOG_X` that every build defines. In all other cases it
+  says `only a hint: none found`, and the conclusion must also hold for an ordinary function or variable. A `#define` with
+  an `#else` branch is such a case. That nothing was found is never a reason for `satisfied`.
+- The condition of an include guard is left out only when the guard covers the whole file and nothing else sets or
+  removes its name. Every other condition is given.
+- `list_may_be_incomplete` gives the reasons why a definition can be missing: a build without usable records, an
+  included file that is not in the records, a file that cannot be read line by line, or a file no build read. The
+  extractor stops at an include it cannot open. Where no compiler run stopped, a file that is included under a condition
+  and is not in the records was therefore not read, and is no reason. An unconditional include of such a file still is.
+- Text comes only from files accepted as reviewed source. For another file of the target only path and line are given,
+  for a file outside of it only that it exists. Credentials are hidden before a long definition is cut.
+- A macro that needs arguments is not listed for a name that has none.
+
+The instructions of assessor and reviewer say what this allows: an answer may rest on a macro only if its conclusion
+holds for every listed definition and none is missing, and only if it also holds when the name is no macro on that line,
+unless the name has no other meaning or the compiler's record (below) settles it. Otherwise it is `cannot_verify` and
+names what decides it.
+
+Questions that ask about log lines get the macros of those lines, the macros these use, up to the functions they call
+(first those that set the time or write), and short helpers with a logging name that the line calls. At most 6,000
+characters go with a question; what does not fit is named without its text. Macros that are used through more than four
+others, and those beyond the first 40 of a function, are named with `not_followed`. Other questions get macros only
+through the missing-source step, which gives them in the same form: every definition with its conditions and builds, never
+a line alone. For a macro that only a readable file shows, `list_may_be_incomplete` says that no build was asked. A macro
+never removes a question.
+
+Source that was looked up for the assessor and does not fit into the reviewer's request is counted in the package's
+limitations and in the gaps of the row. Continued lines are joined before credentials are hidden, so that a value on the
+line after a backslash is hidden too; the excerpt keeps its number of lines. Of a long function only parts are sent; its
+credentials are hidden in the whole text first, since one can begin on a line that is left out.
+
+A constant that the missing-source step gives also names up to three other places in the reviewed source that define a
+constant of that name (`also_defined_at`), and how many more there are (`further_places`).
+
+#### What the compiler recorded
+
+One source can say which definition a line uses: the record that a compiler front end made of the reviewed build. The
+settings `macro_facts` and `macro_facts_sha256` name a file with such records; without them nothing below applies. It
+has one JSON line per use (`appsec-review/macro-expansion/2`, no other version), with an entry per build: `expanded`, `no_invocation`,
+`not_in_database` or `incomplete`, the hash of the source it was made from, whether it is `settled`, and per expansion
+the definition, the macros used inside it and what the resulting code calls. `recorded_expansions.py` reads it.
+
+Whether a use is settled for a build is the producer's judgement: `settled` is true or false, and `not_settled_because`
+says why not. The job does not work it out again from other fields, and a file without `settled` is refused. One reason
+is accepted when it is the only one: `included_source_not_reviewed`, which says that the compiler read files whose source
+was not reviewed and that the run's own settings explain each of them. The item then has `included_files`, and the
+limitations count these uses. A missing file without such an explanation (`included_source_missing`) keeps the use open.
+
+A settled use counts only when the record was made from the reviewed text of the file and the build's own files have
+that definition at that place. The text that is sent always comes from the reviewed source, not from the records.
+
+The settled definitions go in an entry `macro_expansion` with their lines and builds. When every line is settled in every
+reviewed build that reads the file, it replaces the possible definitions. Otherwise both are sent, `not_established`
+names the builds and lines that are open with the reason, and the instructions ask for a conclusion that also holds for
+each possible definition there. No record of a use is never presented as "nothing is logged". `expands_to_no_code` is
+said only for a macro that is replaced by nothing.
+
+`calls` are the functions that the record names for the resulting code. Calls that it marks as never run
+(`never_run_calls`, for example in `sizeof`) are not read as logging. A recorded call is no proof that something is
+logged either: the call may not be reached, the called function can be empty, or another class's version can run (for
+the names in `calls_virtual`, which repeats only calls that are shown and not marked as never run). The body of a
+recorded call target is sent under the limits for log lines, found by its recorded name in the files around the macro.
+A function that only the definition's text names is looked for too, so that a call the record lacks is not hidden; a
+call that never runs leads to no function. Where the record does not know the code (`generated` is null, or a virtual call
+is in none of its other lists), the request has no `calls`, and the instructions say that the code is not known.
+
+When a use is not settled but the record names one definition, that definition is sent with a `limit` that gives the
+producer's reason, without what the code calls, next to the possible definitions.
+`tests/fixtures/codeql/macro_expansion_rows.json` holds rows made by the producer itself; a test makes them again where
+the producer is present.
+
+If no definition was recorded for a macro, the request is the same as without the file, so an answer that was paid for
+with the same version of the application stays usable. The limitations of the job count the settled and open uses per build and reason.
+
 ### The same question in several components
 
 A file can belong to several components, so the same function can meet the same control several times.
@@ -569,8 +672,10 @@ An authentic but unrelated reference fails binding. Semantic predicate
 entailment remains **analyst-assessed**, not an extractor-proven fact. Documents, declarations and
 tags are context, not proof; downstream/self publications cannot serve as original upstream proof.
 Secret literals are redacted without erasing security-relevant identifiers, by the shared
-`review/secret_redaction.py` with short literals beside a credential name also hidden; only the text an excerpt can
-show is read. Redaction, clipping,
+`review/secret_redaction.py` with short literals beside a credential name also hidden; a string or a single word that
+`#define` or `-D` gives such a name counts as one. `L"x"`, `_T("x")`, `TEXT("x")` and a raw string are read as the
+string in them. After `#define` a number, an expression, a constant or a name of several words stays readable, because
+it is code. Only the text an excerpt can show is read. Redaction, clipping,
 ambiguity and omissions remain metadata and coverage gaps.
 
 An optional first pass (`owasp_workbench/first_pass.py`, off by default) lets a cheaper model say, before the worker
@@ -602,6 +707,11 @@ application then reads it, at most six places, and asks for all verdicts again. 
 only while lookups are left. After the last round it adds one round, which accepts only verdicts. In the staged flow
 the check follows the assess stage: the source is gathered and assessed again before the conclusion. If the second
 request fails, the first answer or assessment stands.
+The same extra turn gives definitions of what the answer names as missing even if no listed file has them: a macro, a
+constant, the size of an array, a type or a function, from the headers the asked file includes and the sources beside
+them. At most six and 6,000 characters are sent, small ones first; others are only named. They are plain lines and
+cannot be cited. A header with one source per platform gives the one a reviewed build read. The first request of a
+question does not change.
 Models propose; application validation and deterministic joins derive states. Assumptions,
 evidence requests, dissent, counterevidence, hypotheses and limitations remain in the publication.
 Malformed scalar identifiers, outcomes, hypothesis fields, citations and retrieval locators are

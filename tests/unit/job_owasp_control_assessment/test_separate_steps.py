@@ -11,6 +11,7 @@ from appsec_review.inference import ModelResult
 from appsec_review.inference.wire_codec import encode_request_for_wire
 from appsec_review.owasp_workbench import assessment
 from appsec_review.owasp_workbench.assessment import ModelOutputError
+from appsec_review.owasp_workbench.missing_source import READ_FIRST
 from tests.unit.job_owasp_control_assessment.test_audit_assessment import BATCH, ROOT
 from tests.unit.job_owasp_control_assessment.test_call_context import world  # noqa: F401
 
@@ -23,6 +24,7 @@ NA = "not_applicable"
 SOURCES = {
     "src/run.c": "".join(f"void run{n}(const char *a) {{\n  check_line(a);\n  write_log(a);\n}}\n" for n in range(2)),
     "src/run.h": "static void flush_all(void) {\n  puts(\"flushed\");\n}\nvoid run0(const char *a);\n",
+    "src/limits.h": "#pragma once\nenum { MAX_LINE = 80 };\n",
     "src/parts.cpp": "void check_line(const char *a) {\n  puts(a);\n}\nvoid write_log(const char *a) {\n  mask(a);\n}\n"
                      "void mask(const char *a) {\n  puts(\"masked\");\n}\n",
 }
@@ -92,6 +94,7 @@ def steps(world, settings, tmp_path):  # noqa: F811
         first = json.loads(json.dumps(assessment.run_batch(**run, independent=False)))
         assert not model.of("independent_reviewer")
         return first, assessment.run_batch(**run, worker_result=first["worker"])
+    go.item = item
     return go
 
 
@@ -137,13 +140,41 @@ def test_each_step_reads_what_its_answer_calls_missing_once_also_after_its_last_
         else:
             before, after = sent
         assert body not in "\n".join(excerpts(before)) and body in "\n".join(excerpts(after))
-        assert {"read_first": assessment.READ_FIRST} in after.transcript
+        assert {"read_first": READ_FIRST} in after.transcript
         assert after.task_input["contract"]["last_round"]
     # The reviewer has the source the assessor looked up from the start, and none of its words.
     assert "void mask" in "\n".join(excerpts(reviewer[0] if flow is ReviewFlow.DIRECT else reviewer[1]))
     sent = json.dumps([[wire.task_input, wire.transcript] for wire in reviewer])
     assert "of the control_assessor" not in sent
     assert first["worker"]["retrieval_requests"] == second["independent_review"]["retrieval_requests"] == 1
+    assert second["worker"]["status"] == second["independent_review"]["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("flow", FLOWS)
+def test_each_step_gets_the_definitions_of_included_headers_that_its_answer_calls_missing(steps, flow):
+    macro = {"kind": "macro", "name": "TRACE_LINE", "further_definitions": 0, "definitions": [
+        {"path": "src/trace.h", "line": 3, "definition": "#define TRACE_LINE(x) keep(__FILE__, x)"}]}
+    records = {file.path: file.identity for file in steps.item.fixture.files}
+    used = {record["evidence_id"]: {"TRACE_LINE": ["k"]} for record in steps.item.evidence}
+    steps.item.resolver.definitions = {"entries": {"k": macro}, "used": used, "behind": {},
+                                       "files": [records["src/limits.h"]], "around": {"src/run.c": [0]}}
+    said = {"control_assessor": "The value of MAX_LINE is not in the evidence.",
+            "independent_reviewer": "The definition of TRACE_LINE was not supplied."}
+    model = Model(lambda role, text, question: ("cannot_verify", said[role]))
+    first, second = steps(flow, model)
+    assessor, reviewer = model.of("control_assessor"), model.of("independent_reviewer")
+    for sent, body in ((assessor, "MAX_LINE = 80"), (reviewer, "#define TRACE_LINE(x)")):
+        notes = [[item for item in wire.transcript if "read_first" in item] for wire in sent]
+        assert [len(note) for note in notes] == ([0, 1] if flow is ReviewFlow.DIRECT else [0, 0, 0, 1, 0])
+        (note,), = (note for note in notes if note)
+        entry, = note["definitions"]
+        assert body in json.dumps(entry) and entry["asked"] == ["run0", "run1"]
+        assert body not in json.dumps(sent[0].task_input) or sent is reviewer
+    # The reviewer has the constant from the start, for both questions and without the assessor's words.
+    given, = (entry for entry in reviewer[-1].task_input["packages"][0]["call_context"]["context"]
+              if entry.get("path") == "src/limits.h")
+    assert "MAX_LINE = 80" in given["text"] and len(given["primary_evidence_ids"]) == 2
+    assert first["worker"]["retrieval_requests"] == second["independent_review"]["retrieval_requests"] == 0
     assert second["worker"]["status"] == second["independent_review"]["status"] == "succeeded"
 
 

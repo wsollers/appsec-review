@@ -455,6 +455,27 @@ def _constant_size(argument: str) -> bool:
                 or value in {"PATH_MAX", "BUFSIZ", "FILENAME_MAX", "NAME_MAX"})
 
 
+def uses_parameter(text: str, lines: Sequence[int]) -> bool:
+    """If the statements on these lines (1 is the first of ``text``) name a parameter of the function ``text`` defines."""
+    blanked = blank(text)
+    opened = blanked.find("(")
+    listed = _arguments(blanked, opened) if 0 <= opened else None
+    names = {found[-1] for value in listed or ()
+             if len(found := re.findall(_IDENT, re.split(r"[=\[]", value, maxsplit=1)[0])) > 1}
+    if not names:
+        return False
+    rows = blanked.split("\n")
+    for line in lines:
+        statement = ""
+        for row in rows[line - 1:line + 5]:
+            statement += row + "\n"
+            if ";" in row:
+                break
+        if names.intersection(re.findall(_IDENT, statement)):
+            return True
+    return False
+
+
 def _callee(body: str, start: int) -> str:
     """The callee that ends in the name at ``start``: its objects and scopes, without their arguments."""
     parts: list[str] = [_word_at(body, start)]

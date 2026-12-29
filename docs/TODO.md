@@ -198,6 +198,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-176 | [Expand radar dimensions to 12 axes and redesign executive reports and dossiers](#t-176-expand-radar-dimensions-to-12-axes-and-redesign-executive-reports-and-dossiers) | review | done (2026-11-17, 4c9cb5ef2, docs/tasks/2026-11-17-t176-executive-report-dossier-and-12axis-radar.md) |
 | T-177 | [Rebuild and register container images compile CodeQL packs and refresh Dagster pins](#t-177-rebuild-and-register-container-images-compile-codeql-packs-and-refresh-dagster-pins) | images | done (2026-11-17, docs/tasks/2026-11-17-t177-wsl-container-dagster-smoke-readiness.md) |
 | T-178 | [Publish the delay-load imports of built Windows programs](#t-178-publish-the-delay-load-imports-of-built-windows-programs) | binary | open |
+| T-179 | [Hide credentials that an excerpt shows only in part](#t-179-hide-credentials-that-an-excerpt-shows-only-in-part) | review | open |
 | T-5000 | [Hunt packages reference their unit's context once](#t-5000-hunt-packages-reference-their-units-context-once) | review | in-progress |
 | T-5001 | [Bound the run-wide pipeline log and stream its reporting consumers](#t-5001-bound-the-run-wide-pipeline-log-and-stream-its-reporting-consumers) | pipeline | open |
 | T-5002 | [Bind OWASP finding packages to their obligations so a batch fits the model input budget](#t-5002-bind-owasp-finding-packages-to-their-obligations-so-a-batch-fits-the-model-input-budget) | review | done (2026-11-25, T-5002 entry) |
@@ -3163,6 +3164,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** read the delay-load import directory in the PE inspection, within the same bounds as the normal imports, and publish the names marked as delay-loaded. Let the threat model's structure lane use them as `import_table` links.
 - **Done when:** a unit test with a PE file that has only a delay-load import of a library shows the name in the inspection record, and a structure lane test shows the link.
 - **Refs:** `src/appsec_review/jobs/job_post_build_security_assessment/`, `src/appsec_review/threat_model/lanes/structure.py`, `docs/architecture/dfd-and-threat-model-generation.md` section 6.2.
+
+### T-179 — Hide credentials that an excerpt shows only in part
+
+- **State:** open
+- **Area:** review
+- **Why:** The shared redactor works on the text it is given. An excerpt that starts in the middle of a definition with continued lines, or of an assignment that spans lines, has the value without the name that marks it as a credential. An assignment with the value on the next line without a backslash is not recognised, and of adjacent string parts such as `"abc" "def"` only the first is hidden. Such a value goes into a model request as it stands in the source.
+- **Scope:** choose the excerpt's credentials from the whole file and hide them in the part that is shown, join assignments over lines and adjacent string parts, and keep line numbers and citations as they are. This changes the text of requests in several jobs, so recorded answers of those jobs are asked again.
+- **Done when:** unit tests show the value hidden for an excerpt that starts after the name, for a value on the next line and for a string in several parts, with the number of lines unchanged and no change to text without credentials.
+- **Refs:** `src/appsec_review/review/secret_redaction.py`, `src/appsec_review/review/named_credentials.py`, `src/appsec_review/owasp_workbench/evidence.py` (`redact`), `tests/unit/job_owasp_control_assessment/test_shared_redaction.py`.
 
 ### T-5000 — Hunt packages reference their unit's context once
 

@@ -66,22 +66,21 @@ def test_launch_cutoff_preserves_balanced_exploration(tmp_path, monkeypatch, cap
     configured = settings("prod")
     configured = replace(configured, budgets=replace(configured.budgets, budget_team_packages=capacity))
     packages = [work(Lane.LEAD, index, "medium" if index < 5 else "low") for index in range(10)]
-    selected = []
+    severities = {package.package_id: package.document["lead_menu"][0]["reported_severity"] for package in packages}
 
     def record(ctx, package, *, launch, not_launched_reason):
-        if launch:
-            selected.append(package.document["lead_menu"][0]["reported_severity"])
-        else:
+        if not launch:
             assert "budget_team_packages" in not_launched_reason
         return teams.TeamResult(package.package_id, package.lane, None, launched=launch)
 
     monkeypatch.setattr(teams, "run_team", record)
-    # One worker makes observing the already deterministic dispatch order independent of thread timing.
-    configured = replace(configured, teams=replace(configured.teams, review_teams=1))
     result = teams.run_lane(lane_context(tmp_path, configured), Lane.LEAD, list(reversed(packages)),
                             other_lane_count=0, ledger_path=tmp_path / "lane.jsonl", stream="lead",
                             signal_dir=tmp_path / "signals")
-    assert selected == expected and len(result["launched"]) == capacity
+    # The threads can start their packages in another order than the queue's.
+    first = [package.package_id for package in teams._ordered_packages(packages)[:capacity]]
+    assert [severities[package_id] for package_id in first] == expected
+    assert result["launched"] == sorted(first)
 
 
 @pytest.mark.parametrize("profile", PROFILES)

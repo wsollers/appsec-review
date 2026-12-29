@@ -75,8 +75,8 @@ from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .first_pass import mark_set_aside, run_first_pass
 from .gap_counts import asked_places, with_condensed_gaps
 from .guidance import compose, pin_bundle
-from .looked_up import lookups_of, with_looked_up
-from .missing_source import READ_FIRST, missing_source
+from .looked_up import definitions_of, lookups_of, with_gaps, with_looked_up
+from .missing_source import Missing, missing_definitions, missing_source
 from .obligations import CALLER_RULES, VERSION, procedure_for, subjects
 from .read_budget import (
     COMPLETE, NOT_RETURNED, SHORTENED, TurnReads, UnreadSource, add_limitations, fit_turn, tokens_of,
@@ -1770,11 +1770,13 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             requests, answers, cut_only=cut_only, can_read_again=can_read_again,
             max_lines=settings.max_source_lines, open_source=resolver.source_text, read=read)
 
-    def _named_as_missing(final: Mapping[str, Any]) -> list[dict[str, Any]]:
-        return missing_source(
+    def _named_as_missing(final: Mapping[str, Any]) -> Missing:
+        return Missing(missing_source(
             final, packages, current_view["evidence"].values(), transcript, allowed,
             open_source=lambda identity: resolver.source_text(identity), max_lines=settings.max_source_lines,
-            most=min(max_requests, settings.max_queries - queries + refunded))
+            most=min(max_requests, settings.max_queries - queries + refunded)),
+            _clean(missing_definitions(final, packages, getattr(resolver, "definitions", None), listed=allowed,
+                                       open_source=lambda identity: resolver.source_text(identity))))
 
     def _one_more_turn(needed: int) -> None:
         """Room to answer again after the reading, also when the settings leave no turn for it."""
@@ -2257,9 +2259,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             if _keep_first_assessment():
                 continue
             break
-        named: list[dict[str, Any]] = []
+        named: Missing | None = None
         if proposal["action"] == "final":
-            named = [] if staged or answered is not None else _named_as_missing(proposal)
+            named = None if staged or answered is not None else _named_as_missing(proposal)
             if not named:
                 return _accept(proposal)
             answered = proposal
@@ -2276,8 +2278,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             else:
                 transcript[:] = [*(item for item in transcript if "read_first" not in item), product]
         if named:
-            proposal = {"schema": TURN_SCHEMA, "action": "retrieve", "requests": named}
-            transcript.append({"read_first": READ_FIRST})
+            proposal = {"schema": TURN_SCHEMA, "action": "retrieve", "requests": named.requests}
+            transcript.append(named.note())
+            looked_up.extend(definitions_of(named.definitions))
         if staged:
             if staged.stage is not Stage.GATHER:
                 terminal = "turn_limit"
@@ -2819,11 +2822,11 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
                                    max_lines=settings.max_source_lines,
                                    max_input_tokens=int(profile["max_input_tokens"]),
                                    wire=str(profile.get("provider") or "").strip() == "copilot-sdk")
-            reviews.append(investigate(
+            reviews.append(with_gaps(investigate(
                 repository_root=repository_root, run_root=run_root, batch=batch, packages=items,
                 role="independent_reviewer", profile=profile, settings=settings, resolver=resolver, infer=infer,
                 part_pool=part_pool, max_part_workers=max_part_workers, attempt_id=attempt_id, unit_id=unit_id,
-                response_remediation_attempts=response_remediation_attempts, avoid_models=sorted(avoid)))
+                response_remediation_attempts=response_remediation_attempts, avoid_models=sorted(avoid)), items))
         reviewer = _merge_reviews(reviews)
     worker_rows = {row["row_id"]: row for row in worker["proposal"]["results"]} if worker["proposal"] else {}
     review_rows = {row["row_id"]: row for row in reviewer["proposal"]["results"]} if reviewer["proposal"] else {}

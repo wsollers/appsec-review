@@ -537,6 +537,17 @@ def test_a_host_caps_the_owasp_batches_and_samples_the_lower_control_groups(tmp_
     only_groups = settings(f'{section}.control_groups]\nmedium_effort = "off"\n')
     assert only_groups["control_groups"] == {**shipped["control_groups"], "medium_effort": "off"}
 
+    named = settings(f'{section}]\nonly_batches = ["batch-{"a" * 20}"]\n')
+    assert named == {**shipped, "only_batches": ["batch-" + "a" * 20]}
+    with pytest.raises(ValueError, match="only_batches and max_batches cannot both be set"):
+        settings(f'{section}]\nmax_batches = 6\nonly_batches = ["batch-{"a" * 20}"]\n')
+
+    facts = settings(f'{section}]\nmacro_facts = "data/facts.jsonl"\nmacro_facts_sha256 = "{"b" * 64}"\n')
+    assert facts == {**shipped, "macro_facts": "data/facts.jsonl", "macro_facts_sha256": "b" * 64}
+    for body in ('macro_facts = "data/facts.jsonl"', 'macro_facts = "data/../x"', 'macro_facts_sha256 = "abc"'):
+        with pytest.raises(ValueError, match="macro_facts"):
+            settings(f"{section}]\n{body}\n")
+
     for body in ('high_effort = "off"', 'low = ["V7.2.1"]', 'low_effort = "model"', "sample_share = 2"):
         with pytest.raises(ValueError, match="control_groups"):
             settings(f"{section}.control_groups]\n{body}\n")
