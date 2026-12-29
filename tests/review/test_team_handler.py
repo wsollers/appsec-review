@@ -676,6 +676,45 @@ def test_budgets_end_cells_not_launched_or_timed_out_and_are_never_retried(prepa
     assert any(gap.reason == "cell_budget_exceeded:cell_deadline" for gap in result.gaps)
 
 
+def _with_graph_scope(work):
+    document = {**work.document, "retrieval": {**work.document["retrieval"], "graph_scopes": ["scope-" + "a" * 64]}}
+    return replace(work, document=document)
+
+
+@pytest.mark.parametrize("cause", ["team budget used up", "call budget used up", "no new calls", "lane aborted"])
+def test_a_package_with_graph_scopes_that_never_starts_is_a_named_gap(prepared, cause) -> None:
+    asked = Recording(prepared.infer)
+    ctx, launch = prepared.context(asked, attempt="unstarted"), cause != "team budget used up"
+    if cause == "call budget used up":
+        limits = replace(prepared.settings.budgets, max_model_turns=0)
+        ctx.settings = replace(ctx.settings, budgets=limits)
+        ctx.budget = JobBudget(prepared.tmp / "no-turns", limits, clock=_mono_clock)
+    elif cause == "no new calls":
+        ctx.allow_new_calls = False
+    elif cause == "lane aborted":
+        team_handler._mark_aborted(ctx)
+    result = run_team(ctx, _with_graph_scope(prepared.work("lead", "sast_high")), launch=launch,
+                      not_launched_reason="allocation exhausted")
+    assert result.cells and {item.status for item in result.cells} == {CellStatus.NOT_LAUNCHED}
+    assert result.gaps and not asked.requests
+
+
+def test_packages_beyond_the_budget_never_stop_the_others(prepared) -> None:
+    limits = replace(prepared.settings.budgets, budget_team_packages=1)
+    ctx = prepared.context(prepared.infer, attempt="one-package")
+    ctx.settings = replace(ctx.settings, budgets=limits)
+    ctx.budget = JobBudget(prepared.tmp / "one-package", limits, clock=_mono_clock)
+    first, *others = sorted(package_works(prepared.fixture.run_root, prepared.documents("lead")),
+                            key=lambda item: item.rank)
+    works = [first, *map(_with_graph_scope, others)]
+    document = run_lane(ctx, Lane.LEAD, works, other_lane_count=0, ledger_path=prepared.tmp / "lead.jsonl",
+                        stream="lead_review.teams", signal_dir=prepared.tmp / "lanes")
+    cells = [records[0] for records in project(merge_shards([prepared.tmp / "lead.jsonl"]).events).cells.values()]
+    started = {item.package_id for item in cells if item.status is not CellStatus.NOT_LAUNCHED}
+    assert len(works) > 1 and len(document["launched"]) == 1 and started == set(document["launched"])
+    assert {item.package_id for item in cells} == {item.package_id for item in works}
+
+
 def test_rerunning_a_team_reuses_every_succeeded_cell(prepared) -> None:
     first = run_team(prepared.context(prepared.infer), prepared.work("lead", "sast_critical"), launch=True)
     recording = Recording(prepared.infer)

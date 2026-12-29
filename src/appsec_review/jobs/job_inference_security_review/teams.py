@@ -3112,9 +3112,8 @@ def _unlaunched_red_cell(
         if work.lane == Lane.LEAD
         else None
     )
-    retrieval_doc = work.document.get("retrieval") if isinstance(work.document, Mapping) else None
-    graph_scopes = tuple(retrieval_doc.get("graph_scopes", ())) if isinstance(retrieval_doc, Mapping) else ()
     run_id = str(getattr(ctx, "run_id", None) or "0000-00-00-0000")
+    # A cell that never starts reads nothing: no tools, no indexes and so no graph scopes either.
     capability = CellCapability.issue(
         run_id=run_id,
         manifest_sha256=manifest_sha256,
@@ -3127,7 +3126,7 @@ def _unlaunched_red_cell(
         read_view_sha256=read_view_sha256,
         entities=granted_entities,
         entity_prefixes=(),
-        graph_scopes=graph_scopes,
+        graph_scopes=(),
         max_queries=profile.max_queries,
         max_turns=profile.max_turns,
         page_size=min(100, getattr(ctx, "max_page_size", 20)),
