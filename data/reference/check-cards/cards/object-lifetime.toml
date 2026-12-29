@@ -3,7 +3,7 @@ id = "object-lifetime"
 version = 1
 title = "Lifetime and ownership of memory and handles"
 intent = "Every object has one clear owner, is released exactly once, and is not used afterwards."
-cwes = ["CWE-401", "CWE-404", "CWE-415", "CWE-416", "CWE-476", "CWE-562", "CWE-772", "CWE-825"]
+cwes = ["CWE-401", "CWE-404", "CWE-415", "CWE-416", "CWE-476", "CWE-562", "CWE-762", "CWE-763", "CWE-772", "CWE-825"]
 languages = ["c", "cpp", "rust", "csharp", "go"]
 applies_to = [
   "recognizer:c_memory_release/1", "tag:func:memory:release", "tag:func:memory:allocate",
@@ -35,6 +35,16 @@ ruled_out = "One owner releases it, and the pointer or state is changed so that 
 facts = ["function", "callers"]
 controls = ["V1.4.3"]
 cwes = ["CWE-415"]
+
+[[items]]
+id = "matching-release"
+owner = "inference"
+question = "Is the object released by the function that belongs to the one that reserved it, and through its first address?"
+problem = "Pairs are mixed, such as new[] with delete or two different heaps, or a pointer into the middle is released."
+ruled_out = "Both ends of the pair are seen and match, or an owning type holds the right release function."
+facts = ["function", "callers", "types"]
+controls = ["V1.4.3"]
+cwes = ["CWE-762", "CWE-763"]
 
 [[items]]
 id = "pending-work"

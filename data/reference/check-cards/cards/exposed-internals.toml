@@ -30,8 +30,17 @@ question = "Does the service listen only where it is needed?"
 problem = "It listens on all addresses though only local use is intended."
 ruled_out = "The address is local or set on purpose."
 facts = ["function", "configuration"]
-controls = ["V15.2.3", "V13.4.5"]
 cwes = ["CWE-749"]
+
+[[items]]
+id = "inner-pages"
+owner = "inference"
+question = "Can outsiders reach interface documentation, health, metrics or status pages?"
+problem = "They answer to anyone though nothing shows that this is meant."
+ruled_out = "They are off, on an internal address or behind sign-in in the shipped configuration, or meant for the public."
+facts = ["function", "configuration"]
+controls = ["V13.4.5"]
+cwes = ["CWE-497"]
 
 [[items]]
 id = "served-files"
@@ -50,14 +59,14 @@ question = "Are exact versions and inner structure hidden from callers?"
 problem = "They are sent to anyone."
 ruled_out = "They are left out or need sign-in."
 facts = ["function", "configuration"]
-controls = ["V13.4.6", "V4.3.2"]
+controls = ["V13.4.6"]
 cwes = ["CWE-497"]
 
 [[items]]
 id = "unused-methods"
 owner = "inference"
 question = "Are only the intended methods and operations accepted?"
-problem = "Others are handled by default."
+problem = "Others, such as TRACE, are handled by default."
 ruled_out = "A list is enforced."
 facts = ["function", "configuration"]
 controls = ["V4.1.4", "V13.4.4"]

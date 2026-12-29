@@ -39,8 +39,10 @@ problem = "A value may start with an option sign, or hold spaces or quotes that 
 ruled_out = "Each value is passed as its own argument after an end-of-options mark, or its form is limited."
 attacker = "Begin the value with an option of the started program."
 facts = ["function", "callees", "value_source"]
-controls = ["V1.2.5", "V1.3.3"]
+controls = ["V1.2.5"]
 cwes = ["CWE-88"]
+[items.partial]
+"V1.3.3" = "Dangerous contexts other than this one."
 
 [[items]]
 id = "program-found"
@@ -49,7 +51,6 @@ question = "Is the started program found by a full, trusted path?"
 problem = "The name is searched in the current directory or a search path that others can change, or an unquoted path with spaces is used."
 ruled_out = "A fixed full path is used and only administrators can write there."
 facts = ["function", "value_source", "configuration"]
-controls = ["V1.2.5"]
 cwes = ["CWE-426", "CWE-427"]
 
 [[items]]
@@ -69,5 +70,4 @@ question = "Are the output and the exit code of the program treated as outside d
 problem = "The output is trusted, unlimited, or a failure is taken for success."
 ruled_out = "The exit code is checked, and size and form of the output are limited."
 facts = ["function", "callees", "sizes"]
-controls = ["V1.3.3", "V2.2.1"]
 cwes = ["CWE-20"]

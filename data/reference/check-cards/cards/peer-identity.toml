@@ -23,8 +23,20 @@ question = "Is the sender's identity established before this message has an effe
 problem = "The message is acted on before sign-in is complete, or on a path that never requires it."
 ruled_out = "A check on every path to this place ties the connection or message to an identity that was proved."
 facts = ["function", "callers", "value_source"]
-controls = ["V13.2.1", "V12.3.5"]
+controls = ["V13.2.1"]
 cwes = ["CWE-306", "CWE-322"]
+[items.partial]
+"V12.3.5" = "Whether both ends are verified, and whether the proof can be recorded and sent again."
+
+[[items]]
+id = "service-credential"
+owner = "inference"
+question = "What does another part of the system use to prove who it is here?"
+problem = "Nothing, one lasting password or key, or an account that several services share."
+ruled_out = "Each service has its own account with a certificate or a token of short life. If this is set outside the source shown, the answer is could_not_tell."
+facts = ["function", "callees", "configuration"]
+controls = ["V13.2.1"]
+cwes = ["CWE-306", "CWE-1390"]
 
 [[items]]
 id = "bound-to-sender"
@@ -44,8 +56,9 @@ question = "Is a network address, host name or port taken as proof of identity?"
 problem = "Access is granted because of where the message seems to come from."
 ruled_out = "The address is only a further condition next to a real proof."
 facts = ["function", "configuration"]
-controls = ["V8.4.2"]
 cwes = ["CWE-291", "CWE-290"]
+[items.partial]
+"V8.4.2" = "Whether the device is checked, and whether identity and risk are looked at again during use."
 
 [[items]]
 id = "integrity"
@@ -54,8 +67,19 @@ question = "Would a change of the message on the way be noticed?"
 problem = "The transport has no protection against change, or the result of the check is ignored."
 ruled_out = "An authenticated channel or a checked tag or signature covers the whole message, and a failure ends the processing."
 facts = ["function", "callees"]
-controls = ["V4.1.5", "V17.2.3"]
 cwes = ["CWE-924", "CWE-345"]
+[items.partial]
+"V17.2.3" = "Media packets as such: no fact of the index finds the place where they arrive."
+
+[[items]]
+id = "message-signature"
+owner = "inference"
+question = "Does a very valuable request, or one that passes through several systems, carry its own signature that is checked here?"
+problem = "Only the connection is protected, so a system on the way can change it."
+ruled_out = "A signature over the content is checked before use, or no such request arrives here."
+facts = ["function", "callees"]
+controls = ["V4.1.5"]
+cwes = ["CWE-347", "CWE-345"]
 
 [[items]]
 id = "receiver"
@@ -74,5 +98,4 @@ problem = "The pipe, socket, shared memory or port is open to other local users,
 ruled_out = "The access rights of the channel are set explicitly, or the peer's process or user is checked."
 attacker = "Create the channel under the same name before the real program does."
 facts = ["function", "callees", "configuration"]
-controls = ["V13.2.2"]
 cwes = ["CWE-306", "CWE-923"]

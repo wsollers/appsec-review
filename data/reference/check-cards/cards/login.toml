@@ -3,10 +3,7 @@ id = "login"
 version = 1
 title = "Signing in and recovering access"
 intent = "Only the right person gets in, on every way in, and guessing does not pay."
-cwes = [
-  "CWE-178", "CWE-203", "CWE-283", "CWE-287", "CWE-288", "CWE-304", "CWE-307", "CWE-308", "CWE-521", "CWE-620",
-  "CWE-640",
-]
+cwes = ["CWE-178", "CWE-203", "CWE-287", "CWE-288", "CWE-304", "CWE-307", "CWE-308"]
 capecs = ["CAPEC-16", "CAPEC-49", "CAPEC-50", "CAPEC-114", "CAPEC-115", "CAPEC-560", "CAPEC-565", "CAPEC-600"]
 languages = ["any"]
 applies_to = [
@@ -23,7 +20,7 @@ reason = "These are a handful of places and each decides who gets in."
 id = "every-way-in"
 owner = "inference"
 question = "Do all ways to sign in, old and internal ones included, apply the same checks?"
-problem = "Another path, version or test account skips a check."
+problem = "Another path, version or test account skips a check, or exists without being listed anywhere."
 ruled_out = "All paths go through one function, or each is seen to apply the checks."
 facts = ["callers", "configuration"]
 controls = ["V6.3.4"]
@@ -47,18 +44,48 @@ question = "Is guessing slowed down per account and per sender?"
 problem = "Any number of tries is possible, or the limit is kept by the client."
 ruled_out = "Failed tries are counted on the server and lead to a delay or block."
 facts = ["function", "callers", "configuration"]
-controls = ["V6.3.1", "V6.6.3"]
+controls = ["V6.3.1"]
+cwes = ["CWE-307"]
+
+[[items]]
+id = "code-guessing"
+owner = "inference"
+question = "How often can a wrong short code be entered before it stops working?"
+problem = "Any number of tries is possible while the code is valid."
+ruled_out = "The server counts the tries, and a few wrong ones end the code or block the sign-in."
+facts = ["function", "callers", "configuration"]
+controls = ["V6.6.3"]
 cwes = ["CWE-307"]
 
 [[items]]
 id = "second-factor"
 owner = "inference"
-question = "Is a required second factor checked on the server and bound to this sign-in?"
-problem = "The step can be left out, answered by the client or used for another account."
-ruled_out = "The session gets its rights only after both checks for the same account."
+question = "Does every way in need a second proof that the server checks?"
+problem = "One password is enough, or the second step can be left out or answered by the client."
+ruled_out = "The session gets its rights only after both proofs were checked for the same account."
 facts = ["function", "callers"]
-controls = ["V6.3.3", "V6.6.2"]
-cwes = ["CWE-308"]
+controls = ["V6.3.3"]
+cwes = ["CWE-304", "CWE-308"]
+
+[[items]]
+id = "code-bound"
+owner = "inference"
+question = "Is a code or confirmation accepted only for the sign-in that asked for it?"
+problem = "It also works for another account, an earlier start or a later one."
+ruled_out = "The server keeps it with the one start it was made for and compares both."
+facts = ["function", "callees"]
+controls = ["V6.6.2"]
+cwes = ["CWE-294"]
+
+[[items]]
+id = "code-once"
+owner = "inference"
+question = "What happens when a sign-in code that already worked is entered again?"
+problem = "It works again, also in a second request at the same moment."
+ruled_out = "It is used up in the same step that accepts it."
+facts = ["function", "callees", "locks"]
+controls = ["V6.5.1"]
+cwes = ["CWE-294"]
 
 [[items]]
 id = "default-accounts"
@@ -73,32 +100,12 @@ cwes = ["CWE-1392", "CWE-798"]
 [[items]]
 id = "existence"
 owner = "inference"
-question = "Do answers and their timing hide whether an account exists?"
+question = "Do answers and their timing hide whether an account exists, at sign-in, registration and recovery?"
 problem = "Text, code or time differ for unknown accounts."
 ruled_out = "The same answer and similar work are seen for both."
 facts = ["function", "callees"]
 controls = ["V6.3.8"]
 cwes = ["CWE-203", "CWE-208"]
-
-[[items]]
-id = "recovery"
-owner = "inference"
-question = "Is recovering or changing access as strongly checked as signing in?"
-problem = "A guessable question, a long-lived code, or no check of the current password is enough."
-ruled_out = "A random code for one use, with a short life, goes to a confirmed address, and the current password is asked for a change."
-facts = ["function", "callees"]
-controls = ["V6.4.3", "V6.2.3", "V6.4.2", "V6.4.4"]
-cwes = ["CWE-640", "CWE-620", "CWE-304", "CWE-283"]
-
-[[items]]
-id = "password-rules"
-owner = "inference"
-question = "Are too short and commonly used passwords refused, and long ones accepted?"
-problem = "There is no lower limit or list, or long ones are cut."
-ruled_out = "Both limits and a list are enforced on the server."
-facts = ["function", "configuration"]
-controls = ["V6.2.1", "V6.2.4", "V6.2.9", "V6.2.12"]
-cwes = ["CWE-521"]
 
 [[items]]
 id = "one-name"
@@ -118,42 +125,6 @@ ruled_out = "Both paths write one."
 facts = ["function", "callees"]
 controls = ["V16.3.1"]
 cwes = ["CWE-778"]
-
-[[items]]
-id = "password-change"
-owner = "inference"
-question = "Can a signed-in user change their own password?"
-problem = "Accounts have a password and no path lets the user replace it."
-ruled_out = "A function changes it, or the passwords are kept by another service."
-facts = ["callers", "callees"]
-controls = ["V6.2.2"]
-
-[[items]]
-id = "password-composition"
-owner = "inference"
-question = "Which characters or character classes does the password check demand or refuse?"
-problem = "A minimum number of capitals, digits or symbols is demanded, or some characters are refused."
-ruled_out = "Any character is accepted and only length and known weak passwords are checked."
-facts = ["function", "callees", "configuration"]
-controls = ["V6.2.5"]
-
-[[items]]
-id = "password-expiry"
-owner = "inference"
-question = "What makes a password that is still correct stop working?"
-problem = "It expires after a fixed time without a sign that it became known."
-ruled_out = "Only a change by the user, a reset or a known leak ends it."
-facts = ["function", "value_source", "configuration"]
-controls = ["V6.2.10"]
-
-[[items]]
-id = "password-entry"
-owner = "inference"
-question = "Does the password field accept pasted text and password managers?"
-problem = "Pasting is blocked, or the field is built so that a password manager cannot fill it."
-ruled_out = "The field is an ordinary password field without such a block."
-facts = ["function", "callees", "configuration"]
-controls = ["V6.2.7"]
 
 [[items]]
 id = "email-as-factor"

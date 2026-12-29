@@ -19,8 +19,11 @@ problem = "An address from outside is used without a list."
 ruled_out = "The final address is compared with a fixed list."
 attacker = "Name an address inside the network."
 facts = ["function", "value_source", "configuration"]
-controls = ["V1.3.6", "V13.2.4", "V13.2.5"]
+controls = ["V1.3.6"]
 cwes = ["CWE-918"]
+[items.partial]
+"V13.2.4" = "Files and data that are loaded, and lists kept in a firewall or web server."
+"V13.2.5" = "What the web or application server itself is configured to allow."
 
 [[items]]
 id = "final-address"
@@ -39,18 +42,27 @@ question = "Are size, form and origin of the answer checked before use?"
 problem = "The answer is trusted, or read without limit."
 ruled_out = "It is handled like any other input."
 facts = ["function", "callees", "sizes"]
-controls = ["V1.3.3"]
 cwes = ["CWE-20", "CWE-770"]
 
 [[items]]
 id = "sent-data"
 owner = "inference"
 question = "Does the request carry only what this receiver should get?"
-problem = "Credentials, cookies or private data go to a changed target, or into the address."
+problem = "Credentials, cookies or private data go to a changed or outside target."
 ruled_out = "Only fields meant for this receiver are sent."
 facts = ["function", "value_source"]
-controls = ["V14.2.3", "V10.1.1", "V14.2.1"]
-cwes = ["CWE-201", "CWE-598"]
+controls = ["V14.2.3"]
+cwes = ["CWE-201"]
+
+[[items]]
+id = "in-address"
+owner = "inference"
+question = "Does an address built here carry a key, session id or private data?"
+problem = "Such a value is part of the path or query, which logs and browsers keep."
+ruled_out = "It goes only in the body or a header."
+facts = ["function", "value_source"]
+controls = ["V14.2.1"]
+cwes = ["CWE-598"]
 
 [[items]]
 id = "user-redirect"

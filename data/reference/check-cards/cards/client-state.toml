@@ -29,8 +29,10 @@ question = "Is a reported change compared with what is possible from the last kn
 problem = "Any new value is accepted, however far from the old one or however soon."
 ruled_out = "Limits for size and speed of the change are applied on the server."
 facts = ["function", "callees", "value_source"]
-controls = ["V2.2.1", "V2.3.2"]
+controls = ["V2.2.1"]
 cwes = ["CWE-602", "CWE-807"]
+[items.partial]
+"V2.3.2" = "Whether these are the limits that the documentation names."
 
 [[items]]
 id = "hidden-values"

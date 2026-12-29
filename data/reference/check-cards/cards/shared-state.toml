@@ -3,7 +3,7 @@ id = "shared-state"
 version = 1
 title = "Data shared between threads and processes"
 intent = "What several threads or processes use must not change between a check and its use, or be seen half changed."
-cwes = ["CWE-362", "CWE-367", "CWE-667", "CWE-833"]
+cwes = ["CWE-362", "CWE-367", "CWE-479", "CWE-667", "CWE-828", "CWE-833"]
 capecs = ["CAPEC-25", "CAPEC-26", "CAPEC-27", "CAPEC-29"]
 languages = ["any"]
 applies_to = ["tag:func:exec:concurrency", "tag:func:thread:synchronize"]
@@ -75,3 +75,12 @@ attacker = "Replace the file with a link right after the check."
 facts = ["function", "callees"]
 controls = ["V15.4.2"]
 cwes = ["CWE-367"]
+
+[[items]]
+id = "signal-handler"
+owner = "inference"
+question = "Does a signal or exception handler do only what is allowed while other code is interrupted?"
+problem = "It reserves memory, takes a lock, writes formatted output or changes data that the interrupted code uses."
+ruled_out = "It only sets a flag of a type made for it or calls listed functions, or this place cannot run in a handler."
+facts = ["function", "callers", "callees"]
+cwes = ["CWE-479", "CWE-828"]

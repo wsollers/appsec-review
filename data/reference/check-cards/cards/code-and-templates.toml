@@ -22,8 +22,10 @@ question = "Can outside data reach an evaluator, script engine or expression lan
 problem = "Text from outside is evaluated, compiled or added to a script."
 ruled_out = "The text is constant, or the engine has no access to anything beyond the given values."
 facts = ["function", "callees", "value_source"]
-controls = ["V1.3.2", "V1.3.5"]
+controls = ["V1.3.2"]
 cwes = ["CWE-94", "CWE-95", "CWE-917"]
+[items.partial]
+"V1.3.5" = "Markdown, style sheets and similar text that is shown rather than run."
 
 [[items]]
 id = "template-source"
@@ -42,7 +44,6 @@ question = "Can outside data choose which class, function, script or property is
 problem = "A name from outside is looked up without a fixed list."
 ruled_out = "The name is compared with a fixed list."
 facts = ["function", "callees", "value_source"]
-controls = ["V1.3.2"]
 cwes = ["CWE-94"]
 
 [[items]]
@@ -62,5 +63,13 @@ question = "Are commands proposed by a model or script checked before they run?"
 problem = "A generated call runs with full rights and without a check of its arguments."
 ruled_out = "Only listed actions with checked arguments run."
 facts = ["function", "callees", "configuration"]
-controls = ["V1.3.2"]
 cwes = ["CWE-94"]
+
+[[items]]
+id = "writable-code"
+owner = "inference"
+question = "Is there memory that can be written and run as code at the same time?"
+problem = "A region is reserved or changed to allow both, or stays writable after code was put there."
+ruled_out = "It is writable first and then only runnable, or no code is made at run time."
+facts = ["function", "callees"]
+cwes = ["CWE-119"]

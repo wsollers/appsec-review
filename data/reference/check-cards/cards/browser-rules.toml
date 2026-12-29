@@ -1,16 +1,13 @@
 schema = "appsec-review/check-card/1"
 id = "browser-rules"
 version = 1
-title = "Rules that the browser enforces"
-intent = "A foreign page must not be able to act for the user or read the answer."
-cwes = [
-  "CWE-352", "CWE-614", "CWE-668", "CWE-830", "CWE-942", "CWE-1004", "CWE-1021", "CWE-1022", "CWE-1275", "CWE-1385",
-]
-capecs = ["CAPEC-62", "CAPEC-103", "CAPEC-111", "CAPEC-462", "CAPEC-467"]
+title = "Requests from foreign pages"
+intent = "A foreign page cannot act or read in the name of a signed-in user."
+cwes = ["CWE-352", "CWE-942", "CWE-1385"]
+capecs = ["CAPEC-62", "CAPEC-111", "CAPEC-462", "CAPEC-467"]
 languages = ["any"]
 applies_to = [
-  "tag:func:net:http-response", "tag:func:net:cors", "tag:func:net:websocket", "tag:func:session:cookie",
-  "tag:func:session:csrf-token", "interaction:http_request_handle", "tag:func:mobile:webview",
+  "interaction:http_request_handle", "tag:func:net:cors", "tag:func:net:websocket", "tag:func:session:csrf-token",
 ]
 
 [[items]]
@@ -18,20 +15,20 @@ id = "foreign-page"
 owner = "inference"
 question = "Can a foreign page make the browser send a request that changes something?"
 problem = "A cookie alone is enough."
-ruled_out = "A token or a checked origin is required for every change."
+ruled_out = "A token, a checked origin or a header that foreign pages cannot send is required for every change."
 facts = ["function", "callers"]
-controls = ["V3.5.1", "V3.5.3", "V10.2.1"]
+controls = ["V3.5.1"]
 cwes = ["CWE-352"]
 
 [[items]]
-id = "cookie-marks"
+id = "change-by-get"
 owner = "inference"
-question = "Do cookies that carry a session have the marks that limit their use?"
-problem = "One of the marks for encrypted transport, scripts, foreign pages or host is missing."
-ruled_out = "All are set where the cookie is made."
-facts = ["function", "configuration"]
-controls = ["V3.3.1", "V3.3.2", "V3.3.3", "V3.3.4"]
-cwes = ["CWE-614", "CWE-1004", "CWE-1275", "CWE-668"]
+question = "Can a request that is meant only for reading, such as GET, change something?"
+problem = "A link or an image on a foreign page is enough to cause the change."
+ruled_out = "Changes need another method, or the browser's statement of where the request comes from is checked."
+facts = ["function", "callers"]
+controls = ["V3.5.3"]
+cwes = ["CWE-352"]
 
 [[items]]
 id = "allowed-origins"
@@ -40,27 +37,8 @@ question = "Are the foreign origins that may read answers or send messages limit
 problem = "Any origin, or whichever one the request names, is allowed together with credentials."
 ruled_out = "A fixed list is compared exactly."
 facts = ["function", "configuration"]
-controls = ["V3.4.2", "V4.4.2", "V3.5.5"]
-cwes = ["CWE-942", "CWE-1385", "CWE-346"]
-
-[[items]]
-id = "page-policy"
-owner = "inference"
-question = "Do pages limit scripts, framing and access from the opener?"
-problem = "There is no policy, or it allows any script."
-ruled_out = "The headers are set for all pages."
-facts = ["configuration", "callees"]
-controls = ["V3.4.3", "V3.4.6", "V3.4.8", "V3.2.1"]
-cwes = ["CWE-830", "CWE-1021", "CWE-1022"]
-
-[[items]]
-id = "https-only-header"
-owner = "inference"
-question = "Which responses carry a Strict-Transport-Security header, and with what maximum age?"
-problem = "Some responses lack it, or the age is under a year."
-ruled_out = "One place sets it for all responses with at least a year, or the application is not reached by a browser."
-facts = ["callers", "configuration"]
-controls = ["V3.4.1"]
+controls = ["V3.4.2", "V4.4.2"]
+cwes = ["CWE-942", "CWE-1385"]
 
 [[items]]
 id = "without-preflight"
@@ -72,12 +50,3 @@ attacker = "Send the same body as an ordinary form from another site."
 facts = ["function", "callers", "configuration"]
 controls = ["V3.5.2"]
 cwes = ["CWE-352", "CWE-346", "CWE-942"]
-
-[[items]]
-id = "cookie-size"
-owner = "inference"
-question = "How large can the name and value of a cookie become together?"
-problem = "Data of variable length goes in and more than 4096 bytes are possible."
-ruled_out = "The content has a fixed or limited length below that."
-facts = ["function", "value_source", "sizes"]
-controls = ["V3.3.5"]

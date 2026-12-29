@@ -36,7 +36,17 @@ question = "Are cipher, mode and padding still approved for this purpose?"
 problem = "A broken or outdated cipher, a mode that shows patterns or an outdated padding protects something of value."
 ruled_out = "A current authenticated mode is used, or nothing depends on this call."
 facts = ["function", "callees", "configuration"]
-controls = ["V11.3.1", "V11.3.2", "V11.6.1"]
+controls = ["V11.3.1", "V11.3.2"]
+cwes = ["CWE-327"]
+
+[[items]]
+id = "signature-method"
+owner = "inference"
+question = "Which methods make keys and make or check signatures?"
+problem = "A broken or outdated one does, a key maker is known to give weak keys, or the program seeds it itself."
+ruled_out = "Approved methods of a maintained library are used with keys that it made, or none are made or checked here."
+facts = ["function", "callees", "configuration"]
+controls = ["V11.6.1"]
 cwes = ["CWE-327"]
 
 [[items]]
@@ -54,7 +64,7 @@ id = "hash-purpose"
 owner = "inference"
 question = "Does the hash fit its purpose?"
 problem = "A hash with known collisions supports a signature or integrity check, or a plain hash stands where a key is needed."
-ruled_out = "A current hash or a keyed one is used, or it only finds accidental damage."
+ruled_out = "A current hash of at least 256 bits or a keyed one is used, or it only finds accidental damage."
 facts = ["function", "callers"]
 controls = ["V11.4.1", "V11.4.3"]
 cwes = ["CWE-328", "CWE-327"]
@@ -76,18 +86,28 @@ question = "Is the encrypted data also protected against change, and is the chec
 problem = "There is no tag, its result is ignored, or data is used before the check has finished."
 ruled_out = "The tag is checked first and a failure ends the processing."
 facts = ["function", "callees"]
-controls = ["V11.3.3", "V11.2.5"]
+controls = ["V11.3.3"]
 cwes = ["CWE-353", "CWE-354"]
+
+[[items]]
+id = "failure-silent"
+owner = "inference"
+question = "What can a sender learn from the way a failed decryption is answered?"
+problem = "Text, code or time differ between bad padding, a bad tag and bad content."
+ruled_out = "Every failure ends in the same way, and nothing decrypted is used or returned."
+facts = ["function", "callers", "callees"]
+controls = ["V11.2.5"]
+cwes = ["CWE-208", "CWE-209"]
 
 [[items]]
 id = "unpredictable"
 owner = "inference"
 question = "Do keys, ids and codes come from the system's random source for secrets, with its failure noticed?"
-problem = "A general random generator, the time or a fixed start value is used, or a failed call is ignored."
-ruled_out = "The system source is used, enough bytes are taken and the result is checked."
+problem = "A general random generator, the time or a fixed start value is used, a failed call is ignored, or fewer than 128 random bits are taken."
+ruled_out = "The system source is used, 128 bits or more are taken and the result is checked."
 attacker = "Guess the start value from the time of the event."
 facts = ["function", "callees", "value_source"]
-controls = ["V11.5.1", "V6.4.1"]
+controls = ["V11.5.1"]
 cwes = ["CWE-330", "CWE-331", "CWE-338"]
 
 [[items]]
@@ -97,18 +117,28 @@ question = "Is a secret compared in a time that does not depend on its content?"
 problem = "A comparison stops at the first difference."
 ruled_out = "A comparison made for secrets is used."
 facts = ["function", "callees"]
-controls = ["V11.2.4"]
 cwes = ["CWE-208"]
+[items.partial]
+"V11.2.4" = "Whether calculations inside the cryptographic methods take the same time for every value."
 
 [[items]]
 id = "key-origin"
 owner = "inference"
 question = "Is the key derived, separated by purpose and kept apart from the data?"
-problem = "A password or constant is used as the key directly, or one key serves several purposes."
-ruled_out = "A suitable derivation is used and each purpose has its own key."
+problem = "A constant is used as the key directly, or one key serves several purposes."
+ruled_out = "Each purpose has its own key, from a random source or a suitable derivation."
 facts = ["function", "value_source"]
-controls = ["V11.4.4"]
 cwes = ["CWE-326", "CWE-321"]
+
+[[items]]
+id = "key-from-password"
+owner = "inference"
+question = "When a key is made from a password, by which method and with what cost?"
+problem = "The password or one plain hash of it is the key, or the cost is far below current advice."
+ruled_out = "An approved slow derivation with a random salt and a current cost is used, or no key comes from a password."
+facts = ["function", "callees", "configuration"]
+controls = ["V11.4.4"]
+cwes = ["CWE-916"]
 
 [[items]]
 id = "tag-order"
@@ -126,4 +156,13 @@ question = "What must change to replace this method or its key?"
 problem = "The method or key is fixed in many places, or stored data does not tell which one was used."
 ruled_out = "Both are chosen in one place and stored data names its method and key."
 facts = ["function", "callers", "value_source", "configuration"]
+controls = ["V11.2.2"]
+
+[[items]]
+id = "encrypted-again"
+owner = "inference"
+question = "How is stored data moved to a new key or method?"
+problem = "There is no way, so old data stays under the old key."
+ruled_out = "Code reads with the old key and writes with the new one, or nothing encrypted is stored."
+facts = ["callers", "callees"]
 controls = ["V11.2.2"]

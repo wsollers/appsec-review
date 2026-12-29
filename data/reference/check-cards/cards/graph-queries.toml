@@ -1,0 +1,28 @@
+schema = "appsec-review/check-card/1"
+id = "graph-queries"
+version = 1
+title = "GraphQL and similar query interfaces"
+intent = "A caller cannot read the whole schema or start unlimited work."
+cwes = []
+languages = ["any"]
+applies_to = ["tag:func:net:graphql"]
+
+[[items]]
+id = "schema-query"
+owner = "inference"
+question = "Can any caller ask the shipped service for its whole schema (introspection)?"
+problem = "It answers such a query though the interface is not meant for others."
+ruled_out = "It is switched off in the shipped configuration, or the interface is meant for other parties."
+facts = ["function", "configuration"]
+controls = ["V4.3.2"]
+cwes = ["CWE-497"]
+
+[[items]]
+id = "query-cost"
+owner = "inference"
+question = "Is a nested or repeated query stopped by a limit on depth, amount or cost?"
+problem = "A short query can ask for deeply nested or very many objects."
+ruled_out = "A limit or a list of allowed queries is applied before the query runs."
+facts = ["function", "callees", "configuration"]
+controls = ["V4.3.1"]
+cwes = ["CWE-405", "CWE-770"]

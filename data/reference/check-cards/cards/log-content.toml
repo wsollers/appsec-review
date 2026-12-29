@@ -18,8 +18,10 @@ question = "Can a password, key, token, session id or private data be written he
 problem = "Such a value, or a whole object or message that holds one, is written."
 ruled_out = "The written fields are listed and none is of that kind, or they are masked."
 facts = ["function", "types", "value_source"]
-controls = ["V16.2.5", "V14.2.4"]
+controls = ["V16.2.5"]
 cwes = ["CWE-532"]
+[items.partial]
+"V14.2.4" = "All protections other than what is written to logs: encryption, integrity, how long data is kept, and access."
 
 [[items]]
 id = "forged-lines"
@@ -39,8 +41,10 @@ question = "Do entries about security events say who, what, where, when and with
 problem = "A sign-in, a refusal or a change of rights is recorded without one of these, or with a time that cannot be placed."
 ruled_out = "The fields are seen in the entry or added by the logger."
 facts = ["function", "callees"]
-controls = ["V16.2.1", "V16.2.2"]
+controls = ["V16.2.1"]
 cwes = ["CWE-223"]
+[items.partial]
+"V16.2.2" = "Whether the clocks of all logging parts are kept in step."
 
 [[items]]
 id = "event-recorded"
@@ -49,8 +53,10 @@ question = "Is the security event recorded on both the success and the failure p
 problem = "One of the paths ends without a record."
 ruled_out = "Both paths write one."
 facts = ["function", "callers"]
-controls = ["V16.3.1", "V16.3.3"]
+controls = ["V16.3.1"]
 cwes = ["CWE-778"]
+[items.partial]
+"V16.3.3" = "Whether these are the events that the documentation names, and attempts to get round other protections."
 
 [[items]]
 id = "log-access"

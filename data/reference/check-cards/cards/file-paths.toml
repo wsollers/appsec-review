@@ -25,7 +25,7 @@ problem = "Parent steps, an absolute path, a drive or network name or a second s
 ruled_out = "The final path is resolved and compared with the directory, or the name is an id made by the program."
 attacker = "Use a name with parent steps or a full path."
 facts = ["function", "callees", "value_source"]
-controls = ["V5.3.2", "V5.4.1"]
+controls = ["V5.3.2"]
 cwes = ["CWE-22", "CWE-73"]
 
 [[items]]
@@ -35,7 +35,7 @@ question = "Is the path checked in the same form in which it is opened?"
 problem = "Decoding, case, links or short names change it after the check."
 ruled_out = "It is brought into its final form first and that form is opened."
 facts = ["function", "callees"]
-controls = ["V5.3.2", "V1.1.1"]
+controls = ["V5.3.2"]
 cwes = ["CWE-706", "CWE-180"]
 
 [[items]]
@@ -73,5 +73,4 @@ question = "Can outside data decide the content, the type or the replacement of 
 problem = "It can overwrite configuration, code or another user's file."
 ruled_out = "Place, name and kind of the file are fixed and existing files are not replaced."
 facts = ["function", "callers", "value_source"]
-controls = ["V5.3.1"]
 cwes = ["CWE-73", "CWE-434"]

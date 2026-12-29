@@ -39,8 +39,10 @@ question = "Are table, column, sort and naming-service names from outside limite
 problem = "A name from outside becomes part of the query or lookup."
 ruled_out = "The name is chosen from constants."
 facts = ["function", "value_source"]
-controls = ["V1.2.4", "V1.3.8"]
+controls = ["V1.2.4"]
 cwes = ["CWE-89", "CWE-99"]
+[items.partial]
+"V1.3.8" = "Whether the naming service itself is configured so that it loads no remote objects."
 
 [[items]]
 id = "stored-text"
@@ -69,7 +71,6 @@ question = "Is the number of rows that one request can fetch limited?"
 problem = "The caller can ask for everything."
 ruled_out = "A fixed upper limit is part of the query."
 facts = ["function", "configuration"]
-controls = ["V4.3.1"]
 cwes = ["CWE-770"]
 
 [[items]]
@@ -77,7 +78,7 @@ id = "account-rights"
 owner = "inference"
 question = "Does the database account have only the rights this program needs?"
 problem = "The connection uses an owner or administrator account."
-ruled_out = "The configured account is limited."
+ruled_out = "The configured account is limited. If the rights of the account are set outside the source shown, the answer is could_not_tell."
 facts = ["configuration", "value_source"]
 controls = ["V13.2.2"]
 cwes = ["CWE-250"]

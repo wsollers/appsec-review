@@ -18,7 +18,7 @@ question = "Is the memory that one message or caller can make the program reserv
 problem = "A size or count from outside reserves memory without a sensible upper limit."
 ruled_out = "A fixed limit lies before the reservation."
 facts = ["function", "sizes", "value_source"]
-controls = ["V15.2.2", "V5.2.1"]
+controls = ["V15.2.2"]
 cwes = ["CWE-789", "CWE-770"]
 
 [[items]]
@@ -29,7 +29,7 @@ problem = "Loops, recursion, sorting, search or patterns grow much faster than t
 ruled_out = "Input size or number of steps is limited."
 attacker = "Find the smallest message that takes the longest."
 facts = ["function", "callees", "sizes"]
-controls = ["V15.2.2", "V1.3.12", "V4.3.1"]
+controls = ["V15.2.2", "V1.3.12"]
 cwes = ["CWE-405", "CWE-1333", "CWE-835"]
 
 [[items]]
@@ -48,8 +48,9 @@ question = "Is the number of connections, requests and stored items per caller l
 problem = "One caller can open or queue any number."
 ruled_out = "A counted limit is enforced and released on end."
 facts = ["function", "callers", "configuration"]
-controls = ["V17.3.1"]
 cwes = ["CWE-770", "CWE-400"]
+[items.partial]
+"V17.3.1" = "Whether legitimate signalling messages still get through during a flood."
 
 [[items]]
 id = "waiting"
@@ -58,8 +59,10 @@ question = "Does every wait for a peer end?"
 problem = "A read, connect or lock waits for ever, and a slow peer keeps a thread."
 ruled_out = "A time limit applies to the whole exchange."
 facts = ["function", "callees", "configuration"]
-controls = ["V13.2.6", "V15.4.4"]
+controls = ["V15.4.4"]
 cwes = ["CWE-400", "CWE-410"]
+[items.partial]
+"V13.2.6" = "The rest of the documented configuration of each connection: parallel connections, what happens at their limit, and retries."
 
 [[items]]
 id = "full-queue"

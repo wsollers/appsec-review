@@ -71,7 +71,7 @@ def test_a_problem_wins_over_another_procedure_in_any_order(book, mapping):
 @pytest.mark.parametrize(("old", "new", "message"), [
     ("[templates.connect-data-sent]", "[templates.connect-data]", "missing \\['connect-data-sent'\\], unknown"),
     ('"object-lifetime.release-twice"]', '"object-lifetime.release-thrice"]', "unknown items"),
-    ('"object-lifetime.release-twice"]', '"sessions.ends"]', "does not apply where"),
+    ('"object-lifetime.release-twice"]', '"sessions.idle-end"]', "does not apply where"),
     ('satisfied = ["object-lifetime.use-after-release"', 'satisfied = ["object-lifetime.pending-work"', "both whole and part"),
 ], ids=["template", "item", "place", "twice"])
 def test_a_mapping_that_no_longer_fits_is_refused(tmp_path, book, old, new, message):

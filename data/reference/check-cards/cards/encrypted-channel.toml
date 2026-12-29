@@ -8,7 +8,8 @@ capecs = ["CAPEC-102", "CAPEC-117", "CAPEC-220", "CAPEC-459", "CAPEC-475", "CAPE
 languages = ["any"]
 applies_to = [
   "interaction:network_connect", "tag:func:net:tls-client", "tag:func:net:tls-server", "tag:func:net:http-client",
-  "tag:func:crypto:cert-validation", "tag:func:authn:mtls-client", "recognizer:c_cryptography/1",
+  "tag:func:net:websocket", "tag:func:crypto:cert-validation", "tag:func:authn:mtls-client",
+  "recognizer:c_cryptography/1",
 ]
 
 [always_ask]
@@ -40,7 +41,17 @@ problem = "The check is off, or a callback accepts errors."
 ruled_out = "The library default is kept and no callback weakens it."
 attacker = "Offer a certificate that you made yourself."
 facts = ["function", "callees", "configuration"]
-controls = ["V12.3.2", "V12.1.3", "V12.3.4"]
+controls = ["V12.3.2", "V12.1.3"]
+cwes = ["CWE-295"]
+
+[[items]]
+id = "own-roots"
+owner = "inference"
+question = "Which certificate authorities are trusted for a connection between the system's own services?"
+problem = "Any public authority is, or a certificate made in-house is accepted because the check is off."
+ruled_out = "Only the named internal authority or certificate is trusted, or no such connection is made here."
+facts = ["function", "callees", "configuration"]
+controls = ["V12.3.4"]
 cwes = ["CWE-295"]
 
 [[items]]
@@ -54,24 +65,44 @@ controls = ["V12.3.2"]
 cwes = ["CWE-297"]
 
 [[items]]
-id = "time-and-withdrawal"
+id = "validity-time"
 owner = "inference"
-question = "Are expired and withdrawn certificates refused?"
-problem = "The time error is ignored, or there is no way to withdraw one."
-ruled_out = "The library checks the time and a way to withdraw is seen."
-facts = ["function", "configuration"]
-controls = ["V12.3.2", "V12.1.4"]
-cwes = ["CWE-298", "CWE-299"]
+question = "Is a certificate outside its time of validity refused?"
+problem = "The time error is ignored."
+ruled_out = "The library checks the time and nothing overrides it."
+facts = ["function", "callees", "configuration"]
+controls = ["V12.3.2"]
+cwes = ["CWE-298"]
+
+[[items]]
+id = "withdrawn"
+owner = "inference"
+question = "Is it noticed that a certificate was withdrawn?"
+problem = "Neither side asks for, sends or checks a statement about it."
+ruled_out = "The server sends a fresh statement (stapling), or the client checks one or a list, and a withdrawn one ends the connection."
+facts = ["function", "callees", "configuration"]
+controls = ["V12.1.4"]
+cwes = ["CWE-299"]
 
 [[items]]
 id = "version"
 owner = "inference"
-question = "Are only current protocol versions and methods allowed?"
-problem = "An old version or weak method can be agreed on."
-ruled_out = "A lower limit is set or the current library default applies."
+question = "Which protocol versions can be agreed on, and is the newest preferred?"
+problem = "A version older than TLS 1.2 can be agreed on, or an older one is preferred."
+ruled_out = "A lower limit is set, or the current library default applies, and the newest version comes first."
 facts = ["function", "configuration"]
-controls = ["V12.1.1", "V12.1.2"]
-cwes = ["CWE-757", "CWE-327"]
+controls = ["V12.1.1"]
+cwes = ["CWE-757"]
+
+[[items]]
+id = "ciphers"
+owner = "inference"
+question = "Which cipher suites can be agreed on, and in which order?"
+problem = "A weak one can be, or a weaker one is preferred."
+ruled_out = "Only recommended ones with forward secrecy are listed, strongest first, or the current library default applies."
+facts = ["function", "callees", "configuration"]
+controls = ["V12.1.2"]
+cwes = ["CWE-327"]
 
 [[items]]
 id = "failure-ends"
@@ -80,5 +111,5 @@ question = "Does a failed check end the connection?"
 problem = "The program tries again without the check or goes on after a warning."
 ruled_out = "Nothing is sent or read after a failure."
 facts = ["function", "callers"]
-controls = ["V12.3.2", "V16.5.3"]
+controls = ["V12.3.2"]
 cwes = ["CWE-636", "CWE-295"]

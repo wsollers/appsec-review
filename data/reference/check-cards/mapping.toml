@@ -13,7 +13,7 @@ part = ["query-injection.stored-text", "query-injection.operators"]
 [procedures."V6.2.1 python_password_comparison/1"]
 satisfied = []
 failed = []
-part = ["login.password-rules"]
+part = ["account-passwords.shortest"]
 
 [procedures."V8.2.1 python_http_operation/1"]
 satisfied = ["object-access.action-allowed"]
@@ -77,7 +77,7 @@ part = []
 
 [procedures."V7.2.2 c_session_state/1"]
 satisfied = []
-failed = ["sessions.unguessable"]
+failed = ["sessions.made-per-session"]
 part = []
 
 [procedures."V7.2.3 c_session_state/1"]
@@ -87,17 +87,17 @@ part = []
 
 [procedures."V7.3.1 c_session_state/1"]
 satisfied = []
-failed = ["sessions.ends"]
+failed = ["sessions.idle-end"]
 part = []
 
 [procedures."V7.3.2 c_session_state/1"]
 satisfied = []
-failed = ["sessions.ends"]
+failed = ["sessions.longest-life"]
 part = []
 
 [procedures."V7.4.1 c_session_state/1"]
 satisfied = []
-failed = ["sessions.ends"]
+failed = ["sessions.ended-refused"]
 part = []
 
 [procedures."V16.2.1 c_log_sink/1"]
@@ -131,9 +131,9 @@ failed = ["failure-handling.told-outside"]
 part = []
 
 [procedures."V16.5.3 c_error_path/1"]
-satisfied = ["failure-handling.stays-closed", "failure-handling.state-restored"]
+satisfied = ["failure-handling.stays-closed"]
 failed = []
-part = []
+part = ["failure-handling.state-restored"]
 
 [procedures."V1.2.4 c_sql_execution/1"]
 satisfied = ["query-injection.values-bound", "query-injection.names-listed"]
@@ -172,7 +172,7 @@ part = []
 
 [procedures."V6.8.1 c_login_check/1"]
 satisfied = []
-failed = ["tokens.issuer"]
+failed = ["tokens.user-key"]
 part = []
 
 [procedures."V6.8.2 c_login_check/1"]
@@ -218,7 +218,7 @@ part = ["password-storage.own-salt"]
 [procedures."V11.4.4 c_cryptography/1"]
 satisfied = []
 failed = []
-part = ["crypto-use.key-origin"]
+part = ["crypto-use.key-from-password", "crypto-use.key-origin"]
 
 [procedures."V11.5.1 c_cryptography/1"]
 satisfied = []
@@ -228,12 +228,12 @@ part = []
 [procedures."V11.6.1 c_cryptography/1"]
 satisfied = []
 failed = []
-part = ["crypto-use.method", "crypto-use.key-size"]
+part = ["crypto-use.signature-method", "crypto-use.key-size"]
 
 [procedures."V12.3.2 c_cryptography/1"]
 satisfied = ["encrypted-channel.failure-ends"]
 failed = []
-part = ["encrypted-channel.chain-checked", "encrypted-channel.name-checked", "encrypted-channel.time-and-withdrawal"]
+part = ["encrypted-channel.chain-checked", "encrypted-channel.name-checked", "encrypted-channel.validity-time", "encrypted-channel.withdrawn"]
 
 [procedures."MASVS-NETWORK-1 unsupported_runtime_adapter/1"]
 none = "Needs an observed connection of a running mobile app. The items on encrypted channels ask about source."
@@ -259,7 +259,10 @@ items = ["login.guessing", "resource-limits.before-sign-in"]
 items = ["client-state.claimed-context", "tokens.signature"]
 
 [templates.auth-verify-credential-spoofing]
-items = ["tokens.method-and-key", "tokens.issuer", "tokens.audience-and-purpose", "tokens.time", "crypto-use.same-time"]
+items = [
+  "tokens.fixed-method", "tokens.trusted-key", "tokens.user-key", "tokens.audience", "tokens.purpose", "tokens.validity-span",
+  "tokens.withdrawn", "crypto-use.same-time",
+]
 
 [templates.code-load-capabilities]
 items = ["code-loading.limited"]

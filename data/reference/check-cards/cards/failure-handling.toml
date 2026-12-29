@@ -15,8 +15,17 @@ question = "Is the result of every call that can fail looked at?"
 problem = "A failure is ignored and the work goes on as if it had succeeded."
 ruled_out = "Each result is tested, or a failure cannot matter here and the reason is visible."
 facts = ["function", "callees"]
-controls = ["V16.5.2"]
 cwes = ["CWE-390"]
+
+[[items]]
+id = "outside-failure"
+owner = "inference"
+question = "What does the program do when an outside service or resource it needs does not answer?"
+problem = "It hangs, stops for everyone, or goes on without the check or data that was missing."
+ruled_out = "The one function that needs it is refused or reduced, the rest goes on, and the service is asked again later."
+facts = ["function", "callers", "callees", "configuration"]
+controls = ["V16.5.2"]
+cwes = ["CWE-636"]
 
 [[items]]
 id = "stays-closed"
@@ -26,7 +35,7 @@ problem = "An exception, a time-out or an unknown value leads to the allowed pat
 ruled_out = "The default is refusal and only explicit success allows."
 attacker = "Make the checking service fail and try again."
 facts = ["function", "callers"]
-controls = ["V16.5.3", "V11.2.5"]
+controls = ["V16.5.3"]
 cwes = ["CWE-636"]
 
 [[items]]
@@ -46,7 +55,7 @@ question = "Is changed state put back when the work is broken off?"
 problem = "A half-finished change, a kept lock or a raised right stays."
 ruled_out = "The undo is tied to the end of the block."
 facts = ["function", "callees"]
-controls = ["V16.5.3", "V2.3.3"]
+controls = ["V2.3.3"]
 cwes = ["CWE-460"]
 
 [[items]]

@@ -41,7 +41,7 @@ def test_every_cwe_of_a_card_is_asked_by_one_of_its_items():
 def test_the_place_of_each_procedure_gets_a_card_that_asks_about_its_control(procedure):
     fact = f"recognizer:{procedure.recognizer}"
     assert [card.id for card in load_library().cards
-            if fact in card.applies_to and procedure.control in card.controls]
+            if fact in card.applies_to and procedure.control in {*card.controls, *card.partial_controls}]
 
 
 def test_volume_cards_are_not_marked_always_ask():

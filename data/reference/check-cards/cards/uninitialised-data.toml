@@ -39,7 +39,6 @@ question = "Can old memory content leave the process in padding, unused fields o
 problem = "A whole structure or buffer is sent or stored though only a part was set."
 ruled_out = "The buffer is cleared first, or only the set fields are written."
 facts = ["function", "types", "sizes"]
-controls = ["V14.2.6"]
 cwes = ["CWE-908", "CWE-201"]
 
 [[items]]

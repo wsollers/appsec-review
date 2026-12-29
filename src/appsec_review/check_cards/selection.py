@@ -96,7 +96,7 @@ class Settings:
     sample_keeps_unknown: bool = False  # keep every place whose reachability is unknown
     sample_always_ask: bool = False  # let sample_share apply to always_ask cards too
     max_locations: int | None = None
-    max_items: int = 60
+    max_items: int = 80
     reviewers_without_cards: tuple[str, ...] = (OUTSIDE_IN_READER,)
 
     def __post_init__(self) -> None:

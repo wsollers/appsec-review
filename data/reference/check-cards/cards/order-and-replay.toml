@@ -40,7 +40,6 @@ problem = "The effect happens twice: something is granted, paid, created or rele
 ruled_out = "A number, code or state is used up with the first message, in the same step as the effect."
 attacker = "Record a valid message and send it again."
 facts = ["function", "callees"]
-controls = ["V6.5.1", "V10.4.2"]
 cwes = ["CWE-837", "CWE-294"]
 
 [[items]]
@@ -50,7 +49,6 @@ question = "Is an old message or proof refused later or on another connection?"
 problem = "Nothing in the checked part ties the message to this connection or time."
 ruled_out = "A checked counter, time or random value that is never accepted twice is included."
 facts = ["function", "callees", "value_source"]
-controls = ["V6.6.2"]
 cwes = ["CWE-294"]
 
 [[items]]
@@ -70,5 +68,7 @@ question = "Is it limited how often and how fast the action can be repeated?"
 problem = "One caller can repeat it without limit for gain or to disturb others."
 ruled_out = "A limit per caller is counted on the server and enforced here."
 facts = ["function", "callers", "configuration"]
-controls = ["V2.4.1", "V2.3.2"]
+controls = ["V2.4.1"]
 cwes = ["CWE-799"]
+[items.partial]
+"V2.3.2" = "Whether these are the limits that the documentation names."

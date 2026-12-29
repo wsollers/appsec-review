@@ -18,12 +18,22 @@ reason = "A session stands for the signed-in user, so one mistake works like a s
 [[items]]
 id = "unguessable"
 owner = "inference"
-question = "Is the session id made from enough random bytes for this session only?"
+question = "Is the session id made from at least 128 bits of the system's random source?"
 problem = "It is a counter, a time, a user id or a fixed value."
-ruled_out = "The system's random source makes it at sign-in."
+ruled_out = "The system's random source for secrets makes it, and its length is seen."
 facts = ["function", "callees", "value_source"]
-controls = ["V7.2.2", "V7.2.3"]
+controls = ["V7.2.3"]
 cwes = ["CWE-340", "CWE-330"]
+
+[[items]]
+id = "made-per-session"
+owner = "inference"
+question = "Is the value that stands for the session made new for each session?"
+problem = "A fixed key, a password or a constant stands for every session."
+ruled_out = "Each sign-in makes a new value, and no fixed one is accepted in its place."
+facts = ["function", "callers", "value_source"]
+controls = ["V7.2.2"]
+cwes = ["CWE-384"]
 
 [[items]]
 id = "new-at-sign-in"
@@ -47,23 +57,53 @@ controls = ["V7.2.1"]
 cwes = ["CWE-602", "CWE-287"]
 
 [[items]]
-id = "ends"
+id = "idle-end"
 owner = "inference"
-question = "Does it end after idle time, after a longest time and at sign-out, on the server?"
-problem = "It is only forgotten by the client, or has no limit."
-ruled_out = "Both limits and the sign-out remove it on the server."
-facts = ["function", "callees", "configuration"]
-controls = ["V7.3.1", "V7.3.2", "V7.4.1"]
+question = "Does the server end a session after a time without use?"
+problem = "Nothing records the last use, or only the client counts the time."
+ruled_out = "The server compares the last use with a limit before it accepts the session."
+facts = ["function", "callers", "configuration"]
+controls = ["V7.3.1"]
+cwes = ["CWE-613"]
+
+[[items]]
+id = "longest-life"
+owner = "inference"
+question = "Does the server end a session after a fixed time, however much it is used?"
+problem = "Each use prolongs it without an upper end."
+ruled_out = "The time of the sign-in is kept and compared with a limit."
+facts = ["function", "callers", "configuration"]
+controls = ["V7.3.2"]
+cwes = ["CWE-613"]
+
+[[items]]
+id = "ended-refused"
+owner = "inference"
+question = "Is a session refused everywhere once it has ended or the user has signed out?"
+problem = "It is only forgotten by the client, or a token that carries its own content still works."
+ruled_out = "The server removes it or keeps a list of ended ones, and each use looks there."
+facts = ["function", "callers", "callees"]
+controls = ["V7.4.1"]
 cwes = ["CWE-613"]
 
 [[items]]
 id = "ends-with-account"
 owner = "inference"
-question = "Do sessions end when the account is closed or its password changed?"
-problem = "Old sessions go on."
+question = "Do all sessions of a user end when the account is closed or blocked?"
+problem = "Open sessions go on."
 ruled_out = "All sessions of the user are ended in that step."
 facts = ["callees"]
-controls = ["V7.4.2", "V7.4.3"]
+controls = ["V7.4.2"]
+cwes = ["CWE-613"]
+
+[[items]]
+id = "end-others"
+owner = "inference"
+question = "Can the user end all other sessions after a password or factor was changed?"
+problem = "Other sessions go on and the user is not offered to end them."
+ruled_out = "The change ends them, or offers to."
+facts = ["function", "callers"]
+controls = ["V7.4.3"]
 cwes = ["CWE-613"]
 
 [[items]]
@@ -73,17 +113,26 @@ question = "Can one user get the state of another?"
 problem = "A shared variable, a reused id or a race gives the wrong session."
 ruled_out = "State is reached only through the checked id and cleared before reuse."
 facts = ["function", "callers", "locks"]
-controls = ["V7.2.3"]
 cwes = ["CWE-488"]
 
 [[items]]
 id = "asked-again"
 owner = "inference"
-question = "Is the user asked again before a very sensitive change?"
-problem = "An old session is enough to change mail address, password or factors."
-ruled_out = "A fresh check is seen before the change."
+question = "Is the user asked for full proof again before mail address, phone, password or factors are changed?"
+problem = "An open session is enough to change what sign-in or recovery relies on."
+ruled_out = "Every such change checks a fresh proof first."
 facts = ["function", "callers"]
-controls = ["V7.5.1", "V7.5.3"]
+controls = ["V7.5.1"]
+cwes = ["CWE-304"]
+
+[[items]]
+id = "asked-again-to-act"
+owner = "inference"
+question = "Is a further proof asked for before an action of very high value?"
+problem = "An open session is enough for it."
+ruled_out = "A second proof or confirmation is checked on the server for this one action, or no such action is possible here."
+facts = ["function", "callers"]
+controls = ["V7.5.3"]
 cwes = ["CWE-304"]
 
 [[items]]
@@ -91,6 +140,6 @@ id = "sign-out-reachable"
 owner = "inference"
 question = "From which signed-in pages or screens can the user reach the sign-out function?"
 problem = "A page or screen for signed-in users has no way to it."
-ruled_out = "The shared frame of all signed-in pages or screens has it."
+ruled_out = "The shared frame of all signed-in pages or screens has it. If that frame is not in the source shown, the answer is could_not_tell."
 facts = ["callers", "callees"]
 controls = ["V7.4.4"]

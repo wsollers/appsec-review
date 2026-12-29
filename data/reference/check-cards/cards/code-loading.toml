@@ -34,8 +34,9 @@ question = "Can outside data choose what is loaded?"
 problem = "A name or address from a message, a file or configuration open to others decides."
 ruled_out = "The name comes from a fixed list."
 facts = ["function", "value_source"]
-controls = ["V15.2.4"]
 cwes = ["CWE-829"]
+[items.partial]
+"V15.2.4" = "Where the build fetches third-party packages and all their dependencies from."
 
 [[items]]
 id = "checked-before-load"
@@ -44,7 +45,6 @@ question = "Is the origin of fetched code verified before it is used?"
 problem = "A download or update is run without a check, or the check can be skipped or answered by the sender."
 ruled_out = "A signature is checked with a built-in key and the checked file is the one that runs."
 facts = ["function", "callees"]
-controls = ["V3.6.1"]
 cwes = ["CWE-494"]
 
 [[items]]

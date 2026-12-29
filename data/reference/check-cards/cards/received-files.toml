@@ -11,12 +11,22 @@ applies_to = ["tag:func:data:archive-extract", "tag:func:data:file-upload", "int
 [[items]]
 id = "kind-checked"
 owner = "inference"
-question = "Is the kind of the file established from its content, not only from its name or stated type?"
+question = "Are the ending of the name and the content of a received file both checked, and compared with each other?"
 problem = "The name or a statement of the sender decides how it is treated."
-ruled_out = "The content is checked and only listed kinds are accepted."
+ruled_out = "Only listed endings are accepted, and the content is seen to be of that kind, also inside an archive."
 facts = ["function", "callees", "value_source"]
 controls = ["V5.2.2"]
 cwes = ["CWE-434", "CWE-430"]
+
+[[items]]
+id = "file-size"
+owner = "inference"
+question = "What is the largest file that is accepted?"
+problem = "There is no limit, or it is checked only after the whole file was read or stored."
+ruled_out = "A limit stops the reading, and one file of that size does not slow the service for others."
+facts = ["function", "callees", "sizes", "configuration"]
+controls = ["V5.2.1"]
+cwes = ["CWE-770"]
 
 [[items]]
 id = "unpacked-size"
@@ -26,7 +36,7 @@ problem = "The limit is taken from the archive's own statement or checked afterw
 ruled_out = "A running count stops the work."
 attacker = "Send a small file that unpacks to a very large one."
 facts = ["function", "sizes", "configuration"]
-controls = ["V5.2.3", "V5.2.1"]
+controls = ["V5.2.3"]
 cwes = ["CWE-409"]
 
 [[items]]
@@ -42,12 +52,22 @@ cwes = ["CWE-22", "CWE-59"]
 [[items]]
 id = "run-later"
 owner = "inference"
-question = "Can a stored file be run or shown as active content later?"
-problem = "It keeps a chosen name or type in a place from which it is served or run."
-ruled_out = "It is stored under a new name outside such places and served as a download."
+question = "Can a stored file be run by the server later?"
+problem = "It keeps a chosen name or type in a place from which the server runs programs."
+ruled_out = "It is stored under a new name outside such places, or nothing there is run."
 facts = ["callers", "configuration"]
-controls = ["V5.3.1", "V3.2.1"]
+controls = ["V5.3.1"]
 cwes = ["CWE-434"]
+
+[[items]]
+id = "drawing-scripts"
+owner = "inference"
+question = "Are scripts and foreign content removed from a received drawing (SVG) before others see it?"
+problem = "It is stored and shown as received, with script or foreign objects."
+ruled_out = "Only listed elements and attributes are kept, or drawings of this kind are refused."
+facts = ["function", "callees"]
+controls = ["V1.3.4"]
+cwes = ["CWE-79"]
 
 [[items]]
 id = "stored-amount"

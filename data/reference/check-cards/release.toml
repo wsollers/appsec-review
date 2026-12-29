@@ -3,41 +3,46 @@ release_id = "check-cards-r1"
 cards = [
   {id = "received-sizes", sha256 = "fc12fb57a60bf5b303c2c27d07769ebec2c4b97589b46ae491b3a7e84015102c"},
   {id = "integer-arithmetic", sha256 = "f2465d8144a3356a68d2b702cb334fcaeeff83290d0b925b5672c3f0e3a5ab20"},
-  {id = "object-lifetime", sha256 = "fd4aad29f98b7d8047e4d3a7c1263a4676dc405b2cfd733616cb267da3dc3a46"},
+  {id = "object-lifetime", sha256 = "9352064c364398326bffb25b54e4b17856d2874532ee6c9740373c36f57528b7"},
   {id = "memory-protections", sha256 = "3e6fd60146d56ca9ca97283f9e853467f7a2d957bcddca5219b2e849331e516b"},
   {id = "type-conversion", sha256 = "488cd0b175f73041b0f2984cf23aece519b5012eca2ae4d14ce8c7e8c84bdb6a"},
-  {id = "uninitialised-data", sha256 = "6718cb1352758d6c1379a3565a3545e27a825d981b2e2b9b9a092103fdea680f"},
-  {id = "shared-state", sha256 = "065dd6cfc0b1aea83edd1a5970af761a0b295d74fb77ca86e535cb2cb3bfbd0c"},
-  {id = "peer-identity", sha256 = "40d898a3aa5f3c4dd8a67a196c9b9cfda3f85ef6811a8c8e51e3b7af1b7ead8e"},
-  {id = "object-access", sha256 = "ff5066f1f150a964c36caa49de45b1f5fb966a2a62140d8e08143133509b3142"},
-  {id = "client-state", sha256 = "91f211fbb2fb5ac0669821adf6ac019765011ce5dade1af695f4379e442dfb2b"},
-  {id = "order-and-replay", sha256 = "744986cdb7cc5dfa99058eee6be7ef8de40cd9a8c1d0a654fcc50b1cfbc25241"},
-  {id = "command-execution", sha256 = "380d8a7378aaf3e66b3d3db549a76e14c77cfa76b6655873b9dff28724d9635f"},
-  {id = "query-injection", sha256 = "02c2de8b1e91b5b5eabcce268c8e30798cb61041acae7353c3bb622727ce63f1"},
-  {id = "code-and-templates", sha256 = "934319041d2035b39024132f2283c641a8a3ae91245d677c870266be1b15a080"},
+  {id = "uninitialised-data", sha256 = "31c3947d34698f924d7dbd295b00133a7025257f5eb6961b93f568a046fe2509"},
+  {id = "shared-state", sha256 = "d27eef6015526ce7acda7001cc47368b6cd078db050c481d0d27e5bf450395a5"},
+  {id = "peer-identity", sha256 = "e6c62e09dcb4846be602ee6177873ffc99ff20337c18b0bcff7063f5738972fc"},
+  {id = "object-access", sha256 = "c3f4dc8ebf993a581f3ccdc002ee93c0487a3c3d3642629c473c4c65039716b6"},
+  {id = "client-state", sha256 = "094445aa45b80fdbb904a9ed4c19e35714f3eb89bc672c508409395715bdcdf6"},
+  {id = "order-and-replay", sha256 = "d43c105d8dc9635e540e08e6fb9388cc12c3f85f03ddbda79260cbf14f43e9f4"},
+  {id = "command-execution", sha256 = "8c56422c78de00936b2090b9edcc0a83d6e0b82599cd9b362945da939661f72d"},
+  {id = "query-injection", sha256 = "ac5b80abf0174c56bccfef905ded9cb1196cb733cfeddc7a1abd7852ed8fb3fc"},
+  {id = "code-and-templates", sha256 = "891dc6dd8afa70d2cfabfe8af433f4b165cfad8f72762b007521859fe042eddc"},
   {id = "format-strings", sha256 = "3e8ba368795eafbec37833d500e6d7064d2f1c9cb7e7f604aa15d9ff5550e90d"},
-  {id = "secrets", sha256 = "1dd0086d523f41730d4eab0a84feff9edc307e1d3aebc7a18ed989439e1796be"},
-  {id = "log-content", sha256 = "dab8e5c2690b18323ae89a9dbb78e996b30424dc2a4558db0eaf7ee5fbbb218d"},
-  {id = "failure-handling", sha256 = "3c4ff4054f43a9132b9b4a210971a935ee580af3b802d75a98db5db3a8e5d888"},
-  {id = "file-paths", sha256 = "852ae29be1ab0f344378656be6b7ec0b710e154de3f87cadb126fa6690ad0d0f"},
-  {id = "code-loading", sha256 = "979dd82440bd9dd8fb1851882e9632390133dd52b28bf62754e18d0d7ac29982"},
-  {id = "received-files", sha256 = "d3712e75cacb3d178cd34141faff3957a4aa52005ea06c2051eff1dd1882861f"},
-  {id = "message-parsing", sha256 = "a4d2a2e63fb70d54c56779d18a6512a2eddc83bf78db9d2073cd04f17b934483"},
+  {id = "secrets", sha256 = "71a8208fd82c1b27adfe2c6f561332e34cd285b5768c32d6123ca5ced53c036d"},
+  {id = "log-content", sha256 = "d13b03292278d252997b4b3af22e46e3aae3533d27c8eae953bea29df42608d3"},
+  {id = "failure-handling", sha256 = "d351d59376d54ba0cd8bb30a70a48b405e416dcf769d5678556128fa0e3aec95"},
+  {id = "file-paths", sha256 = "deb078d6e772e35fe0d3de2f0f36d7eb96d9bf02aba8a541cc90036c095ba39d"},
+  {id = "code-loading", sha256 = "c49387d2d89c424ee199170fd2df3cf971d997e5194662ef3c373dc4c804a298"},
+  {id = "received-files", sha256 = "30ab55c0e7b5c1735ee6ebcf1141508fbfb5da2fe82ac96b9db44cab4638b090"},
+  {id = "message-parsing", sha256 = "76028b3079e36faaec5304ede9986df99298070306c5ed2cc5d45bbb7f0e4306"},
   {id = "deserialisation", sha256 = "a527e1079f788f7e4a4c0b536ffb2fee48f04a8a70292ee748af5d7b07c519d5"},
-  {id = "resource-limits", sha256 = "c27000d697090db26a1069e6e660c676e8011665781bddedc7856eedd7b29477"},
-  {id = "crypto-use", sha256 = "9da4717a4b77842042e05783d3b107bf486e4df147f79906223890f46f2f2c49"},
-  {id = "password-storage", sha256 = "b3aceca45530e44c16cff3e51f3d67ff5755219b63fbd554dfa297229ace9a31"},
-  {id = "encrypted-channel", sha256 = "1719222f062cfaf6c5aca2bb301aa112c910e64fd1820d59b898a848f024ab83"},
-  {id = "tokens", sha256 = "e79bf7cfb185407055a1e2363dc0ac55b9a2b6498b9dc679e1cc3c3b7e1c5cd7"},
-  {id = "login", sha256 = "387757115dd003aeb5a73ae6e3144edfde429c4c8ab7b4cf1ffc5f9abdf87ea8"},
-  {id = "sessions", sha256 = "48071da1c4a49021573fea65e31eae7682740aa5c43934d25c08f25750463c7e"},
-  {id = "outbound-requests", sha256 = "4ecffa546679b30bf67b2d65fc25a957e49bd48edfd31fd43c4a834e2e574999"},
-  {id = "output-context", sha256 = "9202819530867e4f05b3bd3294f259532a1768b1aa4431821b6c819f4e7fa8de"},
-  {id = "browser-rules", sha256 = "448df0d668c9b461bfce01c280fcb4502d1a57e46aae3172e00bc0b0d32eccd2"},
-  {id = "data-exposure", sha256 = "62760f9af5bc7040588368a523da03ea4f6e804d3ddba3e2b8715b66bbcd64b0"},
-  {id = "privileges", sha256 = "3fc346315972a2519252a0e77d8b57d3266951f984bb14d79e1e7395d7f4ba8e"},
-  {id = "exposed-internals", sha256 = "291d0126bae5693b608a7859a0c6ac6fb78afcebdffb42ab128fbd9f6a2a6382"},
-  {id = "local-input", sha256 = "2d1c5db5402067f5beecb356d58ae5430133867445203e6d3a7841b75e615c31"},
+  {id = "resource-limits", sha256 = "0968cd02d33b115357827bc829ea9d996da7da3ad8b24e83dbd906f5bd9d79ae"},
+  {id = "crypto-use", sha256 = "5a6c489db489268c331ea3f7fdfa037103f8a87df3e3412b758403e40c63c907"},
+  {id = "password-storage", sha256 = "344e9a43900c34bca4936c937f1211a39987bed086faa0f51cc34f701b5d9a36"},
+  {id = "encrypted-channel", sha256 = "4ee20ed0bc7a5ddc06128b61ffaad083cfefa8f4623dc4c39dff7750d5d2e821"},
+  {id = "tokens", sha256 = "d3d0557f14c95921747a967334000dc03ac4e503ea5444788c7579abc75117cd"},
+  {id = "login-service", sha256 = "51cb1255dcddde21f201aa202a851471f20888e0e82a64e9d9702bd2d5962dae"},
+  {id = "login", sha256 = "954bdb2466e3a5e9b5d468cc2e9ae5fa553d02c70af21460e5e8a4e7afb02b82"},
+  {id = "account-passwords", sha256 = "7408d3fcd40b296c2a154dab3ba1e602d8baf2d9f6b3fa10697b4d9e2805544d"},
+  {id = "sessions", sha256 = "a842c5ee6f44a384979274e6a19ca42bf85aa91e69d9955431cad7200996f467"},
+  {id = "cookies", sha256 = "ac5e5236e654b0469c1dec7d57ae2d34ff1a3ac7fadf2df58df44af2786d3067"},
+  {id = "outbound-requests", sha256 = "9440d645c0994c796def19a818db0107511c1ec7243b5785dcce34f565b97196"},
+  {id = "output-context", sha256 = "64343bab159680928b4c6997f041ef1a01d7e86ada261c300c9c9a46e725691f"},
+  {id = "browser-rules", sha256 = "1deff531f0cdbe9ec04b3d19fba377f97f04d9687e239ec83bedb522d1a98a76"},
+  {id = "page-rules", sha256 = "c64506923c27ae5949d485033350c084765f60bfbc22f13f63fd24c07116d214"},
+  {id = "graph-queries", sha256 = "91639213cac6ea502ffae05fb463441f6bc3a523324fe1ce18d9416cae2c003d"},
+  {id = "data-exposure", sha256 = "fb8b3cfd8a16eb4d6debf000da7bb73801a9ed31cd5db19d7f205eff24a7eb30"},
+  {id = "privileges", sha256 = "dda06e7c457e1cfd1303375eba093833b41bacf70eb6e4c2940b349527581e1c"},
+  {id = "exposed-internals", sha256 = "8900cedba4218e6aa7b5b153b1b7034c3e1abfdbc47ee52368b2435f11d01773"},
+  {id = "local-input", sha256 = "5cafdb1f66f8e77c274b145489a0bb8220c593cbea8829161049bcc4b5efc66b"},
 ]
 
 [extra_cwes]
@@ -58,18 +63,65 @@ CWE-415 = "Double Free"
 CWE-427 = "Uncontrolled Search Path Element"
 CWE-457 = "Use of Uninitialized Variable"
 CWE-476 = "NULL Pointer Dereference"
+CWE-479 = "Signal Handler Use of a Non-reentrant Function"
 CWE-562 = "Return of Stack Variable Address"
 CWE-665 = "Improper Initialization"
 CWE-667 = "Improper Locking"
 CWE-674 = "Uncontrolled Recursion"
 CWE-681 = "Incorrect Conversion between Numeric Types"
 CWE-704 = "Incorrect Type Conversion or Cast"
+CWE-762 = "Mismatched Memory Management Routines"
+CWE-763 = "Release of Invalid Pointer or Reference"
 CWE-789 = "Memory Allocation with Excessive Size Value"
 CWE-824 = "Access of Uninitialized Pointer"
 CWE-825 = "Expired Pointer Dereference"
+CWE-828 = "Signal Handler with Functionality that is not Asynchronous-Safe"
 CWE-835 = "Loop with Unreachable Exit Condition"
 CWE-843 = "Access of Resource Using Incompatible Type"
 CWE-908 = "Use of Uninitialized Resource"
+
+# A control named by an item counts only where one of these facts holds. "lang:" is the language of the place.
+[control_facts]
+"V1.2.4" = [
+  "recognizer:c_sql_execution/1", "recognizer:python_sql_call/1", "interaction:datastore_query", "tag:func:data:sql-query",
+  "tag:func:data:orm", "tag:func:data:nosql-query", "sink:sql_query", "cwe:CWE-89", "cwe:CWE-564", "cwe:CWE-943",
+]
+"V1.2.6" = ["tag:func:data:ldap-query", "sink:ldap_query", "cwe:CWE-90"]
+"V1.2.7" = ["sink:xpath_query", "cwe:CWE-643"]
+"V1.3.8" = ["tag:func:data:ldap-query", "sink:ldap_query"]
+"V1.3.12" = ["tag:func:data:regex"]
+"V1.5.1" = ["tag:func:data:parse-xml", "sink:xml_external_entity"]
+"V3.4.2" = ["tag:func:net:cors", "interaction:http_request_handle"]
+"V4.1.4" = ["tag:func:net:http-route", "tag:surface:entry:http-public", "tag:surface:entry:http-internal"]
+"V4.4.1" = ["tag:func:net:websocket"]
+"V4.4.2" = ["tag:func:net:websocket"]
+"V6.8.1" = ["tag:func:authn:jwt", "tag:func:authn:oauth2-client", "tag:func:authn:oidc", "tag:func:authn:saml", "recognizer:c_login_check/1"]
+"V6.8.2" = ["tag:func:authn:jwt", "tag:func:authn:oidc", "tag:func:authn:saml", "recognizer:c_login_check/1"]
+"V6.8.4" = ["tag:func:authn:jwt", "tag:func:authn:oauth2-client", "tag:func:authn:oidc", "tag:func:authn:saml"]
+"V8.4.1" = ["tag:func:authz:tenant-scope", "tag:surface:boundary:tenant"]
+"V9.1.1" = ["tag:func:authn:jwt", "tag:func:authn:oidc", "tag:func:authn:saml"]
+"V9.1.2" = ["tag:func:authn:jwt", "tag:func:authn:oidc", "tag:func:authn:saml"]
+"V9.1.3" = ["tag:func:authn:jwt", "tag:func:authn:oidc", "tag:func:authn:saml"]
+"V9.2.1" = ["tag:func:authn:jwt", "tag:func:authn:oidc", "tag:func:authn:saml"]
+"V9.2.2" = ["tag:func:authn:jwt", "tag:func:authn:oidc", "tag:func:authn:saml"]
+"V9.2.3" = ["tag:func:authn:jwt", "tag:func:authn:oidc", "tag:func:authn:saml"]
+"V10.1.1" = ["tag:func:authn:oauth2-client", "tag:func:authn:oidc"]
+"V10.1.2" = ["tag:func:authn:oauth2-client", "tag:func:authn:oidc"]
+"V10.2.1" = ["tag:func:authn:oauth2-client", "tag:func:authn:oidc"]
+"V10.3.1" = ["tag:func:authn:jwt", "tag:func:authn:oauth2-client", "tag:func:authn:oidc"]
+"V10.3.3" = ["tag:func:authn:jwt", "tag:func:authn:oauth2-client", "tag:func:authn:oidc"]
+"V10.3.4" = ["tag:func:authn:jwt", "tag:func:authn:oauth2-client", "tag:func:authn:oidc"]
+"V10.5.2" = ["tag:func:authn:oidc"]
+"V10.5.3" = ["tag:func:authn:oidc"]
+"V10.5.4" = ["tag:func:authn:oidc"]
+"V12.1.3" = ["tag:func:authn:mtls-client", "tag:func:net:tls-server"]
+"V12.2.1" = ["tag:func:net:http-client", "tag:func:net:tls-client", "tag:func:net:tls-server"]
+"V13.4.1" = ["tag:func:net:http-route", "tag:surface:entry:http-public", "tag:surface:entry:http-internal"]
+"V13.4.3" = ["tag:func:net:http-route", "tag:surface:entry:http-public", "tag:surface:entry:http-internal"]
+"V13.4.4" = ["tag:func:net:http-route", "tag:surface:entry:http-public", "tag:surface:entry:http-internal"]
+"V13.4.7" = ["tag:func:net:http-route", "tag:surface:entry:http-public", "tag:surface:entry:http-internal"]
+"V15.3.6" = ["lang:javascript", "lang:typescript"]
+"V15.3.7" = ["interaction:http_request_handle"]
 
 [left_out]
 CWE-1059 = "Missing documentation is not a question about a code location."
