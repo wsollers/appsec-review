@@ -777,6 +777,14 @@
       "subsystem": "review inference and guidance"
     },
     {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
+      "path": "docs/architecture/macro-facts.md",
+      "reason": "Contract of the macro query and its join: rows, reasons and limits, checked against the code by its tests.",
+      "subsystem": "code intelligence"
+    },
+    {
       "decision_record": true,
       "disposition": "keep",
       "kind": "architecture",
