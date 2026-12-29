@@ -17,18 +17,24 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import threading
-from typing import Any
+from typing import Any, TypeVar
 
 from appsec_review.container_runtime.project_images import derived_base_image_id
 from appsec_review.config.windows_msvc import uses_windows_container
 from appsec_review.indexing.build_facts import classify_command
 from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_lossy, decode_source_text
 from appsec_review.review.models import IntegrityError
+from appsec_review.runtime import capacity
 from appsec_review.storage import DiskRoom, NoDiskRoom, canonical_json, file_sha256
+from appsec_review.storage.shared import PublicationThreadPoolExecutor
+
+_T = TypeVar("_T")
 
 COMPILE_DATABASE_SCHEMA = "appsec-review/protected-compile-commands/1"
 SOURCE_SUFFIXES = {".c": "c", ".cc": "cxx", ".cpp": "cxx", ".cxx": "cxx", ".c++": "cxx"}
@@ -209,48 +215,169 @@ def _accepted_sizes(workspace: Path, manifest: Mapping[str, str]) -> dict[str, i
 
 
 @contextmanager
-def copy_room(metadata_root: Path, destination: Path, workspace: Path, manifest: Mapping[str, str], *,
+def copy_room(metadata_root: Path, destination: Path, size: int, *,
               copies: int = 1, waits: Callable[[Mapping[str, int]], None] | None = None) -> Iterator[Callable[[], None]]:
-    """Room for ``copies`` copies of the accepted files, held until the caller has removed them.
+    """Room for ``copies`` copies of accepted files of ``size`` bytes, held until the caller has removed them.
 
     Waits while the copies of others take the space; refused only when the disk could not take these copies
     with no other copy on it. Ask for all copies that exist together at once, and call the yielded function when
     one of them is complete: its bytes are then on the disk and no longer only promised.
     """
-    size = sum(_accepted_sizes(workspace, manifest).values())
     room = DiskRoom(metadata_root / "workspace-copies", destination, size * copies, waits=waits)
     try:
         room.__enter__()
     except NoDiskRoom as exc:
-        together = f"{copies} copies of it are needed together, " if copies > 1 else ""
-        raise CopyDoesNotFit(f"not enough free disk space: the accepted workspace has {size} bytes, "
-                             f"{together}{exc.free} bytes are free") from exc
+        raise _does_not_fit(size, copies, exc.free) from exc
     try:
         yield lambda: room.wrote(size)
     finally:
         room.__exit__()
 
 
-def workspace_sizes(workspace: Path, manifest: Mapping[str, str], destination: Path) -> dict[str, int]:
-    """The size of each accepted file, sorted by path; refused when ``destination``'s disk cannot take them all.
+def _does_not_fit(size: int, copies: int, free: int) -> CopyDoesNotFit:
+    together = f"{copies} copies of it are needed together, " if copies > 1 else ""
+    return CopyDoesNotFit(f"not enough free disk space: the accepted workspace has {size} bytes, "
+                          f"{together}{free} bytes are free")
 
-    The accepted build decides how large they are; the free space decides whether a copy is possible.
+
+@dataclass(frozen=True, slots=True)
+class AcceptedTree:
+    """The files of one accepted workspace with the size each had when they were measured.
+
+    The sizes only plan a copy. What proves a file is its hash in ``manifest``, checked on every copy.
     """
+
+    workspace: Path
+    manifest: Mapping[str, str]
+    sizes: Mapping[str, int]          # sorted by path; the build decides how large they are
+    total: int
+
+
+def accepted_tree(workspace: Path, manifest: Mapping[str, str]) -> AcceptedTree:
     sizes = _accepted_sizes(workspace, manifest)
-    needed, free = sum(sizes.values()), shutil.disk_usage(destination).free
-    if needed > free:
-        raise CopyDoesNotFit(f"not enough free disk space: the accepted workspace has {needed} bytes, "
-                             f"{free} bytes are free")
-    return sizes
+    return AcceptedTree(workspace, dict(manifest), sizes, sum(sizes.values()))
 
 
-def accepted_files(workspace: Path, manifest: Mapping[str, str], destination: Path) -> Iterator[tuple[str, bytes]]:
-    """Each accepted file with its verified bytes, for a copy into the existing directory ``destination``."""
-    for relative, size in workspace_sizes(workspace, manifest, destination).items():
-        data = workspace_bytes(workspace, manifest, relative, byte_limit=size)
-        if data is None:
-            raise IntegrityError(f"accepted build workspace file changed after acceptance: {relative}")
-        yield relative, data
+def each_batch(sizes: Mapping[str, int], work: Callable[[Sequence[str]], _T]) -> list[_T]:
+    """``work`` on all files in groups of neighbours, on as many threads as the machine has room for now.
+
+    Every small system call hands the interpreter to another thread, so files taken one at a time would make the
+    threads wait for each other. The results, and the first error, come in the order of the files.
+    """
+    limit = capacity.copy_batch_bytes(max(sizes.values(), default=0))
+    batches: list[list[str]] = []
+    filled = 0
+    for relative, size in sizes.items():
+        if not batches or filled + size > limit:
+            batches.append([])
+            filled = 0
+        batches[-1].append(relative)
+        filled += size
+    if not batches:
+        return []
+    with capacity.copy_threads(len(batches), limit) as threads:
+        if threads == 1:
+            return [work(batch) for batch in batches]
+        with PublicationThreadPoolExecutor(max_workers=threads, thread_name_prefix="workspace-copy") as pool:
+            return list(pool.map(work, batches))
+
+
+class _Folders:
+    """Reads files below ``root`` from folders it holds open, so that no symlink below ``root`` is followed."""
+
+    #: Only Linux can open a file relative to an open folder; elsewhere each file takes the full path check.
+    supported = hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY") and os.open in os.supports_dir_fd
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+        self._open: list[tuple[str, int]] = []
+
+    def __enter__(self) -> _Folders:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._close_from(0)
+
+    def _close_from(self, depth: int) -> None:
+        while len(self._open) > depth:
+            os.close(self._open.pop()[1])
+
+    def _folder(self, parts: Sequence[str]) -> int:
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        if not self._open:
+            self._open.append(("", os.open(self._root, flags)))
+        same = 0
+        while same < min(len(parts), len(self._open) - 1) and self._open[same + 1][0] == parts[same]:
+            same += 1
+        self._close_from(same + 1)
+        for part in parts[same:]:
+            self._open.append((part, os.open(part, flags, dir_fd=self._open[-1][1])))
+        return self._open[-1][1]
+
+    def read(self, parts: Sequence[str], size: int) -> bytes | None:
+        """At most ``size`` bytes and one more to show growth; ``None`` for anything but a readable regular file."""
+        if not self.supported:
+            return None
+        try:
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+            file = os.open(parts[-1], flags, dir_fd=self._folder(parts[:-1]))
+            try:
+                if not stat.S_ISREG(os.fstat(file).st_mode):
+                    return None
+                data = os.read(file, size + 1)
+                while len(data) < size and (more := os.read(file, size + 1 - len(data))):
+                    data += more
+                return data
+            finally:
+                os.close(file)
+        except OSError:
+            return None
+
+
+def _write(path: str, data: bytes) -> None:
+    with open(path, "wb", buffering=0) as stream:
+        rest = memoryview(data)
+        while rest:
+            rest = rest[stream.write(rest):]
+
+
+def _accepted_bytes(tree: AcceptedTree, relative: str) -> bytes:
+    """The file's bytes after the full path check; it names what is wrong with a file the quick read did not accept."""
+    data = workspace_bytes(tree.workspace, tree.manifest, relative, byte_limit=tree.sizes[relative])
+    if data is None:
+        raise IntegrityError(f"accepted build workspace file changed after acceptance: {relative}")
+    return data
+
+
+def copy_accepted(tree: AcceptedTree, *targets: Path) -> None:
+    """Copy the accepted files into each of the existing directories ``targets``, which are on one disk.
+
+    Each file is read once. The bytes that matched the accepted hash are the bytes written, to every target.
+    """
+    free = shutil.disk_usage(targets[0]).free
+    if tree.total * len(targets) > free:
+        raise _does_not_fit(tree.total, len(targets), free)
+    if not tree.sizes:
+        return
+    # The folders above the workspace; the ones below are opened one by one without following a symlink.
+    _owned_path(tree.workspace, next(iter(tree.sizes)), "accepted workspace manifest")
+
+    def copy(batch: Sequence[str]) -> None:
+        made: set[tuple[str, ...]] = set()
+        with _Folders(tree.workspace) as folders:
+            for relative in batch:
+                parts = PurePosixPath(relative).parts
+                data = folders.read(parts, tree.sizes[relative])
+                if data is None or hashlib.sha256(data).hexdigest() != tree.manifest[relative]:
+                    data = _accepted_bytes(tree, relative)
+                for target in targets:
+                    path = os.path.join(target, *parts)
+                    if parts[:-1] not in made:
+                        os.makedirs(os.path.dirname(path), exist_ok=True)
+                    _write(path, data)
+                made.add(parts[:-1])
+
+    each_batch(tree.sizes, copy)
 
 
 class AcceptedBuilds:
@@ -266,6 +393,8 @@ class AcceptedBuilds:
         self._accepted: Mapping[str, Any] | None = None
         self._loading = threading.Lock()
         self._rows: dict[str, list[Mapping[str, Any]]] = {}
+        self._measuring = threading.Lock()
+        self._trees: dict[Path, AcceptedTree] = {}
 
     @property
     def accepted(self) -> Mapping[str, Any]:
@@ -489,11 +618,16 @@ class AcceptedBuilds:
             raise ValueError(f"the accepted workspace has {len(unit.workspace_manifest)} files; the bound is "
                              f"{limit}")
         destination.mkdir(parents=True, exist_ok=True)
-        for relative, data in accepted_files(unit.workspace, unit.workspace_manifest, destination):
-            target = destination.joinpath(*PurePosixPath(relative).parts)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+        copy_accepted(self.tree(unit), destination)
         return len(unit.workspace_manifest)
+
+    def tree(self, unit: BuildUnit | WorkspaceSourceFile) -> AcceptedTree:
+        """The unit's accepted files, measured once for all its copies."""
+        with self._measuring:
+            tree = self._trees.get(unit.workspace)
+            if tree is None or tree.manifest != unit.workspace_manifest:
+                tree = self._trees[unit.workspace] = accepted_tree(unit.workspace, unit.workspace_manifest)
+            return tree
 
 
 def _working_directory(recorded: Any) -> str | None:

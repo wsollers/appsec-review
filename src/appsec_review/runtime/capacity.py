@@ -12,7 +12,7 @@ from bisect import bisect_right
 from collections import Counter, deque
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import Future
-from contextlib import ExitStack, contextmanager, nullcontext, suppress
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from contextvars import Context, copy_context
 from dataclasses import dataclass, field, fields
 from itertools import count
@@ -1397,6 +1397,26 @@ class Dispatcher:
                     return measured
         return _LOOKUP_WORKER_START_BYTES
 
+    def copy_workers(self, live: int, waiting: int, size: int) -> int:
+        """Threads that may copy or check build workspaces, each holding at most ``size`` bytes.
+
+        They get half of the processors that are free without them. ``live`` of them already show in the reading, so
+        their share is added back. No promise is recorded: it cannot be taken back, and many short copies in a row
+        would add up and hold back model calls and lookups.
+        """
+        with self._cond:
+            now = self._clock()
+            free = self._free_locked(self._read_locked(now), now)
+        if (free.memory_bytes is not None and free.memory_bytes < 0) or (free.tasks is not None and free.tasks < 0):
+            return max(1, live - 1)
+        by_memory = by_processor = _UNMEASURED_LOOKUP_WORKERS
+        if free.memory_bytes is not None:
+            by_memory = live + free.memory_bytes // size
+        if free.processors is not None:
+            by_processor = int(live + free.processors) // 2
+        by_tasks = live + (waiting if free.tasks is None else free.tasks)
+        return max(1, min(live + waiting, by_memory, by_processor, by_tasks))
+
     def daemons(self) -> int:
         """Copilot daemons to keep: one per call that may run, idle ones only while memory allows."""
         with self._locked(change=False):
@@ -1550,10 +1570,47 @@ def share_calls(folder: Path) -> None:
         current.share_calls(folder)
 
 
+class _CopyPlaces:
+    """The threads of all workspace copies and checks of this process, given out in the order they are asked for."""
+
+    def __init__(self) -> None:
+        self._changed = threading.Condition()
+        self._queue: deque[object] = deque()
+        self._live = 0
+
+    @contextmanager
+    def take(self, wanted: int, size: int) -> Iterator[int]:
+        ticket, threads = object(), 0
+        with self._changed:
+            self._queue.append(ticket)
+            try:
+                while not (threads := self._free_locked(ticket, wanted, size)):
+                    self._changed.wait(_POLL_SECONDS)
+                self._live += threads
+            finally:
+                self._queue.remove(ticket)
+                self._changed.notify_all()
+        try:
+            yield threads
+        finally:
+            with self._changed:
+                self._live -= threads
+                self._changed.notify_all()
+
+    def _free_locked(self, ticket: object, wanted: int, size: int) -> int:
+        if self._queue[0] is not ticket:
+            return 0
+        return min(wanted, max(0 if self._live else 1, copy_slots(self._live, wanted, size) - self._live))
+
+
+_COPY_PLACES = _CopyPlaces()
+
+
 def _after_fork() -> None:
     # The parent's other threads may have held these locks, and its calls are not this process's.
-    global _DISPATCHER, _SWITCH, _IDLE_LOCK, _idle
+    global _DISPATCHER, _SWITCH, _IDLE_LOCK, _idle, _COPY_PLACES
     _SWITCH, _IDLE_LOCK, _idle = threading.Lock(), threading.Lock(), 0
+    _COPY_PLACES = _CopyPlaces()
     if _DISPATCHER is not None:
         _DISPATCHER = Dispatcher(_DISPATCHER.settings, **_OPTIONS)
 
@@ -1598,6 +1655,25 @@ def lookup_slots(live: int, waiting: int) -> int:
     """How many lookup worker processes may run."""
     current = _DISPATCHER
     return current.lookup_workers(live, waiting) if current is not None else min(4, os.cpu_count() or 1)
+
+
+def copy_slots(live: int, waiting: int, size: int) -> int:
+    """How many threads may copy or check build workspaces."""
+    current = _DISPATCHER
+    return current.copy_workers(live, waiting, size) if current is not None else min(4, os.cpu_count() or 1)
+
+
+def copy_batch_bytes(largest: int) -> int:
+    """How many bytes of files one copy thread takes at once when the largest file has ``largest`` bytes."""
+    return max(_THREAD_BYTES, largest)
+
+
+def copy_threads(batches: int, size: int) -> AbstractContextManager[int]:
+    """Wait until this copy may run, then enter with its number of threads, at least one and at most one per batch.
+
+    Whoever holds a place must not wait for anything else, so ask for room on the disk first.
+    """
+    return _COPY_PLACES.take(batches, size)
 
 
 def slots_for(count: CountOrAuto) -> Slots:

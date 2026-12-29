@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import FIRST_EXCEPTION, wait
 from contextlib import ExitStack, contextmanager
+import hashlib
 from pathlib import Path, PurePosixPath
 import threading
 import time
@@ -62,11 +63,12 @@ from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.capacity import CapacityExecutor, model_slots
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
+from appsec_review.storage import file_sha256
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from .compiler import compare_build
 from .inputs import load_planning, reviewer_task
 from .static_validator import validate_remediation_patch_set
-from .workspace import WorkspaceLimit, admit_source_context, cleanup, manifest, materialize
+from .workspace import WorkspaceLimit, admit_source_context, cleanup, file_sizes, manifest, materialize
 
 POC_HARNESSES = POC_REPRODUCERS
 JOB_ID = REMEDIATION_VALIDATION_JOB
@@ -541,14 +543,19 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
 
         def room(copies: int) -> Callable[[], None]:
             return disk.enter_context(copy_room(
-                unit.job.metadata_root, scratch, build.workspace, build.workspace_manifest, copies=copies,
+                unit.job.metadata_root, scratch, tree.total, copies=copies,
                 waits=lambda waiting: unit.job.events.write(
                     "WORKSPACE_COPY_WAITS_FOR_DISK", claim_id=finding["claim_id"], **waiting)))
 
         # The copies are as large as the target's workspace: they exist only while this finding holds a slot, and
         # room for all of them is taken at once, so that no two findings wait for each other's second copy.
         sandbox_refused = None
+        # What the two copies must hold: the accepted files, and those files with the patch. The checks after the
+        # compiler and after the PoC compare with this, not with hashes measured in the copies.
+        accepted = dict(build.workspace_manifest)
+        edited = {name: hashlib.sha256(patched[name]).hexdigest() for name in patch.paths}
         try:
+            tree = builds.tree(build)
             try:
                 copied = room(2 + sandbox_copies)
             except CopyDoesNotFit as exc:
@@ -556,22 +563,26 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
                     raise
                 sandbox_refused = str(exc)
                 copied = room(2)
-            for name in ("baseline", "patched"):
-                materialize(build, scratch / name, configured.bounds, run_root=root)
-                copied()
+            materialize(build, scratch / "baseline", configured.bounds, run_root=root, tree=tree,
+                        also=(scratch / "patched",))
+            copied()
+            copied()
             apply_exact(patch, scratch / "patched", build.workspace_manifest, configured.bounds)
-            baseline_manifest = manifest(scratch / "baseline", configured.bounds)
-            patched_manifest = manifest(scratch / "patched", configured.bounds)
+            # Every other file was written from bytes that matched the accepted hash.
+            undeclared = (
+                file_sizes(scratch / "baseline", configured.bounds) != tree.sizes
+                or file_sizes(scratch / "patched", configured.bounds)
+                != {**tree.sizes, **{name: len(patched[name]) for name in patch.paths}}
+                or any(file_sha256(scratch / "patched" / name) != digest for name, digest in edited.items())
+                or any(file_sha256(scratch / "baseline" / name) != accepted[name]
+                       for name in patch.paths if name in accepted))
         except (CopyDoesNotFit, WorkspaceLimit, OSError) as exc:
             # The disk can also be filled by something other than a copy while the files are written.
             checks["build"] = _check("unavailable", str(exc) if not isinstance(exc, OSError) else (
                 f"the build workspace could not be copied: {type(exc).__name__}: {exc.strerror or exc}"))
             result.update(reason="build_unavailable_static_checks_only")
             return
-        if (baseline_manifest != dict(build.workspace_manifest)
-                or set(patched_manifest) - set(build.workspace_manifest) - set(patch.paths)
-                or any(patched_manifest.get(name) != digest for name, digest in build.workspace_manifest.items()
-                       if name not in patch.paths)):
+        if undeclared:
             raise IntegrityError("scratch patch produced undeclared edits")
         adapter_started = time.monotonic()
         build_result = compare_build(build, scratch / "baseline", scratch / "patched", executor,
@@ -590,8 +601,8 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             "output_bytes": (root / build_ref["path"]).stat().st_size,
         }))
         checks["build"] = _check(build_result["status"], build_result["reason"], build_ref)
-        if (manifest(scratch / "baseline", configured.bounds) != baseline_manifest
-                or manifest(scratch / "patched", configured.bounds) != patched_manifest):
+        if (manifest(scratch / "baseline", configured.bounds) != accepted
+                or manifest(scratch / "patched", configured.bounds) != {**accepted, **edited}):
             raise IntegrityError("commissioned compiler changed its read-only source workspace")
         status = build_result["status"]
         if status == "passed":
@@ -672,8 +683,8 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
             synthesized_header=poc_entry["synthesized_header"],
             execute_in_sandbox=configured.execute_in_sandbox,
         )
-        if (manifest(scratch / "baseline", configured.bounds) != baseline_manifest
-                or manifest(scratch / "patched", configured.bounds) != patched_manifest):
+        if (manifest(scratch / "baseline", configured.bounds) != accepted
+                or manifest(scratch / "patched", configured.bounds) != {**accepted, **edited}):
             raise IntegrityError("sandbox PoC verification contaminated read-only source workspace")
         repro_ref = write_json(unit, f"{index}/sandbox-repro-validation.json", repro_doc, root=receipts_dir)
         deferred_events.append(("adapter", {

@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path, PurePosixPath
+import os
+from pathlib import Path
 import shutil
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from appsec_review.config.remediation import RemediationBounds
 from appsec_review.jobs.job_poc_generation.buildctx import (
-    AcceptedBuilds, BuildUnit, CopyDoesNotFit, accepted_files, workspace_bytes,
+    AcceptedBuilds, AcceptedTree, BuildUnit, CopyDoesNotFit, accepted_tree, copy_accepted, each_batch, workspace_bytes,
 )
 from appsec_review.jobs.job_remediation_planning.patches import PatchError, relative_path
 from appsec_review.review.models import IntegrityError
@@ -64,38 +65,56 @@ def admit_source_context(files: Any, builds: AcceptedBuilds, bounds: Remediation
     return admitted
 
 
-def materialize(build: BuildUnit, destination: Path, bounds: RemediationBounds, *, run_root: Path) -> None:
+def materialize(build: BuildUnit, destination: Path, bounds: RemediationBounds, *, run_root: Path,
+                tree: AcceptedTree | None = None, also: Sequence[Path] = ()) -> None:
+    """Copy the accepted workspace to ``destination`` and to the directories in ``also``, reading each file once."""
+    destinations = (destination, *also)
     if run_root.resolve() not in build.workspace.resolve().parents:
         raise IntegrityError("accepted remediation source workspace is not run-owned")
     if len(build.workspace_manifest) > bounds.max_workspace_files:
         raise WorkspaceLimit("workspace_file_bound_reached")
-    if destination.exists():
+    if any(target.exists() for target in destinations):
         raise IntegrityError("remediation scratch workspace already exists")
-    destination.mkdir(parents=True)
+    for target in destinations:
+        target.mkdir(parents=True)
     # The build accepted these files, so its path rule applies. The stricter patch rule is for the paths of a patch.
     try:
-        for relative, data in accepted_files(build.workspace, build.workspace_manifest, destination):
-            target = destination.joinpath(*PurePosixPath(relative).parts)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+        copy_accepted(tree or accepted_tree(build.workspace, build.workspace_manifest), *destinations)
     except CopyDoesNotFit as exc:
         raise WorkspaceLimit(str(exc)) from exc
 
 
+def file_sizes(root: Path, bounds: RemediationBounds) -> dict[str, int]:
+    """The size of every regular file below ``root``, sorted by path; a link of any kind is an integrity failure."""
+    sizes: dict[str, int] = {}
+    folders = [""]
+    while folders:
+        folder = folders.pop()
+        try:
+            entries = list(os.scandir(root / folder))
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            continue        # its files are then missing from the result
+        for entry in entries:
+            if entry.is_symlink() or (hasattr(entry, "is_junction") and entry.is_junction()):
+                raise IntegrityError("scratch workspace contains an unexpected symlink or junction")
+            if entry.is_dir(follow_symlinks=False):
+                folders.append(f"{folder}{entry.name}/")
+            elif entry.is_file(follow_symlinks=False):
+                if len(sizes) >= bounds.max_workspace_files:
+                    raise WorkspaceLimit("scratch_workspace_bound_reached")
+                sizes[folder + entry.name] = entry.stat(follow_symlinks=False).st_size
+    return dict(sorted(sizes.items()))
+
+
 def manifest(root: Path, bounds: RemediationBounds) -> dict[str, str]:
-    result: dict[str, str] = {}
-    for path in root.rglob("*"):
-        if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
-            raise IntegrityError("scratch workspace contains an unexpected symlink or junction")
-        if not path.is_file():
-            continue
-        if len(result) >= bounds.max_workspace_files:
-            raise WorkspaceLimit("scratch_workspace_bound_reached")
-        size = path.stat().st_size
-        with path.open("rb") as stream:
-            data = stream.read(size + 1)
-        result[path.relative_to(root).as_posix()] = hashlib.sha256(data).hexdigest()
-    return result
+    sizes = file_sizes(root, bounds)
+
+    def digest(relative: str) -> str:
+        with (root / relative).open("rb") as stream:
+            return hashlib.sha256(stream.read(sizes[relative] + 1)).hexdigest()
+
+    return {name: value for batch in each_batch(sizes, lambda names: [(name, digest(name)) for name in names])
+            for name, value in batch}
 
 
 def cleanup(root: Path, run_root: Path) -> dict[str, Any]:

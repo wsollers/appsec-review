@@ -346,6 +346,22 @@ def test_processes_count_what_the_others_are_just_starting(tmp_path):
     assert second.lookup_workers(0, 8) == 4
 
 
+@pytest.mark.parametrize("room,live,waiting,threads", [
+    (Room(64 * 1024 * MIB, 16.0), 0, 100, 8),
+    (Room(64 * 1024 * MIB, 16.0), 0, 3, 3),
+    (Room(64 * 1024 * MIB, 8.0), 8, 100, 8),
+    (Room(128 * MIB, 16.0), 0, 100, 2),
+    (Room(64 * 1024 * MIB, 0.5), 0, 100, 1),
+    (Room(-1, 16.0), 0, 100, 1),
+    (Room(-1, 16.0), 5, 100, 4),
+], ids=["half-of-the-processors", "no-more-than-asked", "running-ones-count-as-free", "memory", "busy", "low-memory",
+        "low-memory-gives-back"])
+def test_copy_threads_follow_free_processors_and_memory(room, live, waiting, threads):
+    dispatcher = _dispatcher(Clock(), machine=Machine(room))[0]
+    assert dispatcher.copy_workers(live, waiting, 64 * MIB) == threads
+    assert dispatcher.copy_workers(live, waiting, 64 * MIB) == threads, "a copy must not hold back what comes after it"
+
+
 def test_only_the_first_reading_of_the_machine_is_waited_for(monkeypatch, tmp_path):
     clock = Clock()
     machine = capacity.Machine(CapacitySettings(), cgroup_root=tmp_path, proc_root=tmp_path, clock=clock)

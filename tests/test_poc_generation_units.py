@@ -6,15 +6,19 @@ nothing produced is ever executed.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from dataclasses import replace
 import hashlib
 from pathlib import Path
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from appsec_review.container_runtime import BuildContainerExecutor, BuildProfile
-from appsec_review.jobs.job_poc_generation import buildcheck
+from appsec_review.jobs.job_poc_generation import buildcheck, buildctx
 from appsec_review.jobs.job_poc_generation.buildctx import (
     AcceptedBuilds, Headers, declarations, language_of,
 )
@@ -27,6 +31,7 @@ from appsec_review.jobs.job_poc_generation.statuses import (
     ARTIFACT_GENERATED, COMPILE_FAILED, COMPILE_VERIFIED, STATUSES,
 )
 from appsec_review.review.models import IntegrityError
+from appsec_review.runtime import capacity
 from appsec_review.storage import canonical_json
 from tests import poc_support
 from tests.config_support import toml_document
@@ -444,6 +449,68 @@ def test_a_workspace_copy_needs_only_the_disk_space_of_the_accepted_files(tmp_pa
     with pytest.raises(ValueError, match=f"has {needed} bytes, {needed - 1} bytes are free"):
         builds.materialize(unit, tmp_path / "full")
     assert not any((tmp_path / "full").iterdir())
+
+
+def _to_a_link(path) -> None:
+    kept = path.with_name("kept")
+    path.rename(kept)
+    path.symlink_to(kept, target_is_directory=kept.is_dir())
+
+
+@pytest.mark.parametrize(("name", "damage", "message"), [
+    ("src/packet.cpp", lambda path: path.write_bytes(path.read_bytes()[::-1]), "changed after acceptance"),
+    ("src/packet.cpp", lambda path: path.unlink(), "file is missing"),
+    ("src/packet.cpp", _to_a_link, "substituted symlink"),
+    ("src", _to_a_link, "substituted symlink"),
+], ids=["same-size", "missing", "linked-file", "linked-folder"])
+def test_a_workspace_that_changes_between_two_copies_is_caught(tmp_path, name, damage, message) -> None:
+    accepted = poc_support.accepted_run(tmp_path)
+    builds = AcceptedBuilds(accepted.run_root, loader=lambda _root: accepted.accepted)
+    unit = builds.locate("src/packet.cpp").unit
+    builds.materialize(unit, tmp_path / "first")
+    damage(accepted.workspace / name)
+    with pytest.raises(IntegrityError, match=message):
+        builds.materialize(unit, tmp_path / "second")
+    assert not (tmp_path / "second" / "src" / "packet.cpp").exists()
+
+
+def test_the_sizes_of_a_workspace_are_measured_once_for_all_findings_of_a_build(tmp_path) -> None:
+    accepted = poc_support.accepted_run(tmp_path)
+    builds = AcceptedBuilds(accepted.run_root, loader=lambda _root: accepted.accepted)
+    first, second = (builds.locate("src/packet.cpp").unit for _ in range(2))
+    assert builds.tree(first) is builds.tree(second)
+    fewer = replace(first, workspace_manifest={"src/packet.cpp": first.workspace_manifest["src/packet.cpp"]})
+    assert list(builds.tree(fewer).sizes) == ["src/packet.cpp"]
+
+
+@pytest.mark.parametrize("places", [1, 3])
+def test_copies_wait_for_a_free_place_and_none_is_dropped(tmp_path, monkeypatch, places) -> None:
+    accepted = poc_support.accepted_run(tmp_path)
+    builds = AcceptedBuilds(accepted.run_root, loader=lambda _root: accepted.accepted)
+    unit = builds.locate("src/packet.cpp").unit
+    monkeypatch.setattr(capacity, "_THREAD_BYTES", 1)          # many batches from a small workspace
+    monkeypatch.setattr(capacity, "_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(capacity, "copy_slots", lambda _live, _waiting, _size: places)
+    write, counting, writing, most = buildctx._write, threading.Lock(), 0, 0
+
+    def counted(path, data):
+        nonlocal writing, most
+        with counting:
+            writing += 1
+            most = max(most, writing)
+        time.sleep(0.002)
+        write(path, data)
+        with counting:
+            writing -= 1
+
+    monkeypatch.setattr(buildctx, "_write", counted)
+    copies = [tmp_path / f"copy-{number}" for number in range(4)]
+    with ThreadPoolExecutor(len(copies)) as pool:
+        list(pool.map(lambda copy: builds.materialize(unit, copy), copies))
+    assert most <= places and (places == 1 or most > 1)
+    for copy in copies:
+        assert {name: hashlib.sha256((copy / name).read_bytes()).hexdigest()
+                for name in unit.workspace_manifest} == unit.workspace_manifest
 
 
 def test_project_headers_are_resolved_on_the_include_path_and_nowhere_else(tmp_path) -> None:

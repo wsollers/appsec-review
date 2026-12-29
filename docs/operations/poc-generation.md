@@ -253,7 +253,15 @@ jobs and runs on the same disk count against its free space there. A copy that f
 under way waits until they are removed (`WORKSPACE_COPY_WAITS_FOR_DISK` once, with the byte counts). It is refused
 only when it would not fit with no other copy present. The reservation is a held lock file, so a process that dies
 gives its room back. The check sees the free space of the file system that holds `runs/`, not that of a host disk
-below it, such as the Windows drive that stores a WSL disk image.
+below it, such as the Windows drive that stores a WSL disk image (T-5299).
+
+A copy reads each accepted file once, compares its SHA-256 with the accepted manifest and writes the same bytes. The
+sizes of an accepted workspace are measured once per build and job step. They only plan the copy; a file that changed
+since then fails its hash. Files are copied in groups of up to 64 MiB, or the size of the largest file if that is
+more, because threads that take many small files one by one block each other. How many threads copy or check
+workspaces in one process follows the free processors and memory: at most half of the free processors, and always at
+least one. Further copies wait in order for a free place, after they have reserved their room on the disk. There is no
+setting for this.
 `build.object_limit` admits one deterministic path-sorted prefix across object/static-library and
 shared-library outputs, before chunking symbol-reader commands. Omitted outputs are counted explicitly.
 
