@@ -36,7 +36,7 @@ from appsec_review.review.sast_accounting import (
     build_sast_alert_accounting,
     iter_eligible_alert_pages,
 )
-from appsec_review.review.issue_stream import RECORDS_FILE, IssueGateWriter, merge_records, read_records
+from appsec_review.review.issue_stream import RECORDS_FILE, IssueGateWriter, Rating, merge_records, read_records
 from appsec_review.review.scope import accept_manifest
 from appsec_review.review.team_contracts import (
     SAST_ALERT_ACCOUNTING_SCHEMA,
@@ -47,7 +47,7 @@ from appsec_review.review.team_contracts import (
 from appsec_review.storage.shared import canonical_json
 from tests.fixtures.inference_review.builder import build_accepted_index_set
 from tests.issue_stream_support import (
-    HIGH_AND_ABOVE, MISSING_FACT, NO_ROUTE_FOUND, NOT_REACHABLE, claim_id, gate_record, lead_id, lead_record,
+    FILE_NOT_BUILT, FILE_NOT_PARSED, HIGH_AND_ABOVE, MISSING_FACT, NO_ROUTE_FOUND, NOT_REACHABLE, claim_id, gate_record, lead_id, lead_record,
 )
 from tests.test_triage_reduction_metrics import (
     Claim as TriageClaim,
@@ -540,10 +540,13 @@ def test_assemble_packages_cluster_linkage_and_scanner_blind_invariants(
 
 @pytest.mark.parametrize(("reached", "disposition"), [
     (NOT_REACHABLE, "set_aside:not_reachable"), (NO_ROUTE_FOUND, "set_aside:no_route_found"),
-    (MISSING_FACT, "set_aside:missing_fact")], ids=["proved", "no-route", "missing-fact"])
+    (MISSING_FACT, "set_aside:missing_fact"), (FILE_NOT_BUILT, "set_aside:file_not_built"),
+    (FILE_NOT_PARSED, "set_aside:file_not_parsed")],
+    ids=["proved", "no-route", "missing-fact", "not-built", "not-parsed"])
 def test_an_alert_that_the_issue_gate_set_aside_is_neither_complete_nor_lost(tmp_path: Path, reached, disposition) -> None:
     alone, mixed = _pkg_id(1), _pkg_id(2)
-    for record in (lead_record("rated_low"), gate_record("no_path", package_id=alone, reachability=reached),
+    for record in (lead_record("rated_low"), lead_record("no_score", rating=Rating(None, None, reported="high")),
+                   gate_record("no_path", package_id=alone, reachability=reached),
                    gate_record("low_claim", package_id=mixed, rating=lead_record("x").rating),
                    gate_record("vetted", package_id=mixed)):
         IssueGateWriter(tmp_path, "lead").add(record)
@@ -556,6 +559,7 @@ def test_an_alert_that_the_issue_gate_set_aside_is_neither_complete_nor_lost(tmp
     doc = build_sast_alert_accounting(
         manifest={"admission": [
             {**admitted("rated_low"), "status": "not_admitted", "residual_coverage": "outside_admission_policy"},
+            {**admitted("no_score"), "status": "not_admitted", "residual_coverage": "first_check_not_scored"},
             admitted("no_path"), admitted("sibling", package_id=alone, canonical_lead_id=lead_id("no_path")),
             admitted("mixed"), admitted("lost")]},
         lane_doc={"lead_accounting": {
@@ -567,12 +571,13 @@ def test_an_alert_that_the_issue_gate_set_aside_is_neither_complete_nor_lost(tmp
         gate=read_records(tmp_path / "out" / RECORDS_FILE))
 
     alerts = {row["observation_id"]: row for row in doc["alerts"]}
-    assert {name: alerts[lead_id(name)]["disposition"] for name in ("rated_low", "no_path", "sibling", "mixed", "lost")} == {
-        "rated_low": "set_aside:below_severity", "no_path": disposition,
+    assert {name: alerts[lead_id(name)]["disposition"] for name in (
+        "rated_low", "no_score", "no_path", "sibling", "mixed", "lost")} == {
+        "rated_low": "set_aside:below_severity", "no_score": "set_aside:not_scored", "no_path": disposition,
         "sibling": disposition, "mixed": "claim", "lost": "incomplete:unaccounted"}
     assert alerts[lead_id("rated_low")]["suppression_or_rationale"] == "not vetted: severity low"
     assert alerts[lead_id("no_path")]["claim_ids"] == [claim_id("no_path")]
-    assert (doc["eligible_total"], doc["complete_total"], doc["set_aside_total"], doc["incomplete_total"]) == (5, 1, 3, 1)
+    assert (doc["eligible_total"], doc["complete_total"], doc["set_aside_total"], doc["incomplete_total"]) == (6, 1, 4, 1)
 
 
 def test_an_alert_whose_claim_another_package_vetted_is_linked_to_that_claim(tmp_path: Path) -> None:

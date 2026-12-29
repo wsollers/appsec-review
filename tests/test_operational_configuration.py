@@ -385,7 +385,8 @@ def test_a_run_frozen_without_the_first_check_continues_with_it_and_can_switch_i
     assert [(item["path"][-1], item["category"]) for item in operational_changes(without, after)] == [
         ("check_admitted", "coverage")]
     for name, first, value in (("admit_true_but_harmless", True, False), ("admit_not_real", False, True),
-                               ("outage_fallback_model", "", "claude-haiku-5.5"), ("check_admitted", "none", "all")):
+                               ("outage_fallback_model", "", "claude-haiku-5.5"), ("check_admitted", "none", "all"),
+                               ("max_unusable_share", 1.0, 0.2)):
         first_check[name] = first
         earlier, changed = deepcopy(after), deepcopy(after)
         del earlier["jobs"]["job_inference_security_review"]["settings"]["first_check"][name]

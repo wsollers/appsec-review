@@ -455,8 +455,8 @@ inputs). The container rendering, receipt and dossier binding live in
 It contains, in plain language:
 
 - what this review didn't examine, from the certified `review_scope`. That is the totals for SAST and the club, and
-  for each reason a list of the 10 most severe issues per lane with score, place and reason. The list says how many
-  more are in `records.jsonl` ([details](../architecture/filtered-issue-stream.md#what-the-reports-show)). The OWASP
+  for each reason a list of the 10 most severe issues per lane with score, place, weakness type and reason. It has
+  no statement of a claim and no other text of a model. The list says how many more are in `records.jsonl` ([details](../architecture/filtered-issue-stream.md#what-the-reports-show)). The OWASP
   controls are there too: if none was assessed, the report says so in bold. Markdown has the same content.
   `final-report.json` doesn't, because its format is fixed;
 - a compact summary of finding packages (confirmed and publishable, backlog, withheld) with IDs

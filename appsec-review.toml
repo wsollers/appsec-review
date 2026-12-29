@@ -323,17 +323,27 @@ stage_stall_seconds = 7200       # a review stage ends when none of its work has
 
 # Every potential issue is found, scored and reported. Only the severities listed here go on to refutation,
 # verification, judgment, attack chains, proofs of concept, remediation and Lean. An issue whose range reaches one
-# of them goes on, and so does one without a valid score. The others stay in the report as "not vetted".
+# of them goes on. The others stay in the report as "not vetted". An issue that has no valid score after all tries is held
+# as "not scored", unless it is known to be exploited; the report also shows what a tool said of it.
 # With reachable_only, an issue also stays there when no untrusted input leads to its code. Where that is unknown, the
 # issue goes on (docs/architecture/filtered-issue-stream.md).
 # not_reachable_is_proof = false: the reachability analysis isn't confirmed yet. Where it finds no route, or lacks a named
 # fact that every route needs, the issue is held: it stays in the report with its score as "no route found, not ruled out",
 # it isn't vetted, and no model is asked about the missing fact. With true, no route means "not reachable", and a model
 # judges what a missing fact leaves open.
+# allow_missing_reachability = false: when a C++ database of the run has no usable program store, or the run has no
+# tree-sitter output, the review stops before its first model call and names what is missing. The same happens when the
+# target has C or C++ files and the run has no C++ database. With true, every C++ issue that is severe enough is vetted
+# instead.
+# allow_files_not_built = false: an issue in a C or C++ file, source or header, that no analysed build has is held with that
+# reason, and no model is asked about it. With true, it gets one question and may go on.
+# Without this table the review stops before its first model call: a run that was frozen before it existed would vet everything.
 [vetting]
 severities = ["critical", "high"]
 reachable_only = true
 not_reachable_is_proof = false
+allow_missing_reachability = false
+allow_files_not_built = false
 
 # A request that a Copilot model refuses goes unchanged to these models, one call each, in this
 # order, until one answers. The model that refused is skipped. An empty list switches this off,
@@ -3745,12 +3755,14 @@ max_leads = 60
 
 # First check (docs/operations/lead-severity-triage.md, review/lead_first_check.py). Every in-scope lead gets one cheap
 # look before the packages are built: does the report hold, and how bad is it if it is true. A lead rated below
-# job.vetting gets no package and keeps a row with its rating; a lead without a usable rating stays in. That goes for the
-# leads that lead_admission takes by severity too, but not for those of the KEV rule and the exploration reserve.
+# job.vetting gets no package and keeps a row with its rating; a lead without a usable rating is held as not_scored,
+# also one that the rules below admit, unless it is KEV-listed or job.vetting holds every severity. The rating also
+# decides about the leads that lead_admission takes by severity, but not about those of the KEV rule and the
+# exploration reserve.
 # With vetting.reachable_only, a lead that would get a package but that no untrusted input reaches gets none either, and
 # neither does one that vetting.not_reachable_is_proof = false holds.
 # Among the leads they all leave out, looks_real is admitted with the reason first_check_looks_real, true_but_harmless
-# stays out unless it is rated at a vetted level or has no rating, does_not_look_real stays out, and needs_more_context
+# stays out unless it is rated at a vetted level, does_not_look_real stays out, and needs_more_context
 # gets one second look at more accepted source. A lead that stays undecided is admitted
 # with the reason first_check_undecided, or first_check_no_source when it points at no source text. A failed or
 # missing answer is asked again in smaller batches and then recorded as unchecked, never as rejected. There is no
@@ -3761,19 +3773,25 @@ max_leads = 60
 # admit_undecided = false keeps out the undecided leads whose own code was shown whole; undecided leads without
 # source, or with only a part of it, are always admitted. admit_not_real = true treats the does_not_look_real leads
 # like the others, with the reason first_check_does_not_look_real. enabled = false: no look and no rating, so
-# lead_admission alone decides, and reachability is only checked later, for the claims that come out of the packages.
+# lead_admission alone decides. The configuration refuses that while [vetting] filters by severity or reachability.
 # check_admitted names the leads that admission takes and whose answer decides as for the left-out ones: "assessed" =
 # those admitted only by their assessed severity (a rule table or CWE class) although their scanner reported a known,
 # lower one; "all" = every admitted lead that is not KEV-listed; "none" = none of them, their rating alone can keep them
 # out. would_admit in their row keeps the reasons for which admission would have taken them.
-# outage_fallback_model answers the remaining leads when the profile's model cannot be reached any more; a refusal or
-# a rate limit is no outage. "" = none: the job stops, and a restart asks only for the leads without an answer.
+# outage_fallback_model answers the remaining leads when the profile's model cannot be reached any more or its rate limit
+# never clears; a refusal, or a limit that passes, is no outage. "" = none. When no model is left and 50 or more leads are
+# open, the job stops, and a restart asks only about those. Fewer open leads are held as not_scored.
+# max_unusable_share: when more than this share of the asked leads (and at least 10) has no usable answer after all
+# tries (refused, invalid, missing, timed out), the job stops before vetting is paid for instead of holding them all
+# without a rating. 1 = never. A restart asks only about the open leads. A lead whose source can't be read doesn't count.
+# The same share holds for the claims that pre_vetting below rates, out of all that the attempt has rated so far.
 [jobs.job_inference_security_review.settings.first_check]
 enabled = true
 admit_true_but_harmless = false
 admit_undecided = true
 admit_not_real = false
 outage_fallback_model = ""
+max_unusable_share = 0.1
 check_admitted = "assessed"
 batch_size = 10
 model_profile = "first_check"
@@ -3783,8 +3801,9 @@ max_context_lines = 400
 
 # Rating before vetting (review/pre_vetting.py). Every candidate issue of a review package gets one quick rating of how
 # bad it is if it is true, before refutation, verification and judgment. [vetting] severities decides which ratings are
-# vetted; an issue without a valid rating is vetted. One request holds up to batch_size issues of one package. The model
-# is the profile named here, and first_check.outage_fallback_model stands in when it cannot be reached.
+# vetted; one without a valid rating is held as not_scored unless it is known to be exploited. One request holds up to
+# batch_size issues of one package. The model is the profile named here, and first_check.outage_fallback_model stands in
+# when it cannot be reached. first_check.max_unusable_share limits how many may stay without a rating.
 [jobs.job_inference_security_review.settings.pre_vetting]
 model_profile = "first_check"
 batch_size = 20

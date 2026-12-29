@@ -14,7 +14,7 @@ from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
-from appsec_review.config import load_config
+from appsec_review.config import VettingSettings, load_config
 from appsec_review.jobs.project_sources import ProjectListing
 from appsec_review.jobs.job_inference_security_review import audit as job_audit
 from appsec_review.jobs.job_inference_security_review.audit import AuditInputs
@@ -27,7 +27,10 @@ from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.worker_process import open_retrieval_core
 from appsec_review.review.decision_audit.publication import AuditUnavailable
 from appsec_review.review.lead_filters import LeadFilters, StylisticRuleClass
-from appsec_review.review.lead_first_check import RESULT_SCHEMA as FIRST_CHECK_RESULT, ROLE as FIRST_CHECKER, LeadCheckOutageError
+from appsec_review.review.lead_first_check import (
+    RESULT_SCHEMA as FIRST_CHECK_RESULT, ROLE as FIRST_CHECKER, LeadCheckOutageError, ReachabilityMissingError,
+    VettingNotConfiguredError,
+)
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.issue_stream import IssueGateWriter
 from appsec_review.review.ledger import LedgerWriter
@@ -543,9 +546,12 @@ def test_first_check_admits_what_looks_real_and_records_the_rest(_index_template
         "admitted", ["first_check_looks_real"], "medium", None)
     assert any(ids["sast_medium"] in json.dumps(_read(job_ctx.run_root, package)) for package in manifest["packages"]
                if package["lane"] == "lead")
-    # A lead without a valid answer is reviewed, too; the gap says that nobody judged it before.
+    # Nobody could score this lead, so it waits. The gap says so, and no package names it as a lead to review.
     unknown = admission[ids["sast_unknown"]]
-    assert (unknown["status"], unknown["reasons"]) == ("admitted", ["first_check_unchecked"])
+    assert (unknown["status"], unknown["reasons"], unknown["residual_coverage"]) == ("not_admitted", [], "first_check_not_scored")
+    assert not any(ids["sast_unknown"] in json.dumps(_read(job_ctx.run_root, package)) for package in manifest["packages"]
+                   if package["lane"] == "lead")
+    assert any("held as not scored" in gap for gap in triage["gaps"])
     assert rows[ids["sast_unknown"]]["gap"]["code"] == "first_check_failed:missing_item"
     assert {entry["residual_coverage"] for lead_id, entry in admission.items()
             if rows.get(lead_id, {}).get("state") == "does_not_look_real"} == {"first_check_does_not_look_real"}
@@ -581,25 +587,35 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
                        first_check=FirstCheckSettings(True, 4, model_profile="triage"),
                        reach_judgments=replace(base.reach_judgments, enabled=False))
     other_roles = _fast_infer(ScriptedInfer({"ids": ids}))
+    roles: Counter[str] = Counter()
 
     def infer(request, *, timeout_seconds):
+        roles[request.role] += 1
         if request.role != FIRST_CHECKER:
             return other_roles(request, timeout_seconds=timeout_seconds)
         return ModelResult({"schema": FIRST_CHECK_RESULT, "items": [
             {"lead_id": finding["lead_id"], "evidence": ["O1"], "reason": "Judged from the observation.", "answer": "looks_real",
              "severity": "high", "ceiling": None, "lines": []} for finding in request.task_input["findings"]]})
 
-    def admitted(*functions, attempt):
-        store = tmp_path / f"{attempt}.sqlite"
-        with Builder(store, build="server", producer="test") as builder:
-            builder.add_functions(Function(*function, True, False) for function in functions)
-            builder.add_roots([Root("main", "main")])
-            builder.finish(complete=True)
-        monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.published_stores",
-                            lambda *_roots: PublishedStores((store,), ({"path": store.name},)))
+    def admitted(*functions, attempt, stops=None):
+        found = PublishedStores()
+        if functions:
+            store = tmp_path / f"{attempt}.sqlite"
+            with Builder(store, build="server", producer="test") as builder:
+                builder.add_functions(Function(*function, True, False) for function in functions)
+                builder.add_roots([Root("main", "main")])
+                builder.finish(complete=True)
+            found = PublishedStores((store,), ({"path": store.name},))
+        monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.published_stores", lambda *_roots: found)
         job = build_job(infer=infer, repository_root=ROOT)
         job_ctx = _make_job_ctx(run_root, config_path, _index_template.run_id, job, typed_settings=settings, attempt_id=attempt)
         outputs: dict[str, dict] = {}
+        if stops:
+            strict = replace(job_ctx, config=replace(job_ctx.config, vetting=VettingSettings()))
+            for uid in ("scope.accept_manifest", "triage.lead_severity"):       # a restart can begin with the second one
+                with pytest.raises(ReachabilityMissingError, match=stops):
+                    _run_unit(job, strict, uid, outputs)
+            return None
         for uid in EARLY_UNITS[:5]:
             outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
         manifest = _read(job_ctx.run_root, outputs["packages.assemble_lead_packages"]["artifact"])
@@ -609,17 +625,55 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
         return next(row for row in manifest["admission"] if row["lead_id"] == ids["sast_critical"]), packaged, limits
 
     main, unused = ("main", "main", "server.cpp", 1, 9), ("unused", "unused", "native/src/parse.c", 2, 4)
+    # Nothing is paid for, not even the scores, without the parser's output or without a C++ database for the C file.
+    admitted(main, unused, attempt="attempt-stops", stops="no tree-sitter output")
+    admitted(attempt="attempt-no-database", stops=r"no C\+\+ database for the target's C and C\+\+ files")
+    assert not roles
+
     lead, packaged, limits = admitted(main, unused, attempt="attempt-not-parsed")
     assert lead["status"] == "admitted" and packaged
     assert limits == ["reachability can't set any C++ finding aside: the run has no tree-sitter output to check the lines with"]
 
     _parse_output(run_root, monkeypatch)
-    lead, packaged, limits = admitted(main, attempt="attempt-other")
-    assert lead["status"] == "admitted" and packaged and limits == []
+    lead, packaged, limits = admitted(main, attempt="attempt-other")            # no build has the lead's C file
+    assert (lead["status"], lead["residual_coverage"]) == ("not_admitted", "first_check_file_not_built") and not packaged
+    assert limits == []
 
     lead, packaged, limits = admitted(main, unused, attempt="attempt-unused")
     assert (lead["status"], lead["residual_coverage"]) == ("not_admitted", "first_check_no_route_found") and not packaged
     assert limits == []
+
+
+def test_a_configuration_without_the_vetting_table_pays_for_nothing(_packages_template, tmp_path, monkeypatch) -> None:
+    """As in a run that was frozen before the table existed. Switching both filters off on purpose lets the review go on."""
+    monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.open_worker_core", open_retrieval_core)
+    config_path, run_root = _clone_workspace(_packages_template.base, _packages_template.run_id, tmp_path)
+    settings = _fast_settings(load_config(config_path).job(JOB_ID).typed_settings)
+    settings = replace(settings, first_check=FirstCheckSettings(True, 4, model_profile="triage"))
+    roles: Counter[str] = Counter()
+
+    def infer(request, *, timeout_seconds):
+        roles[request.role] += 1
+        return ModelResult({"schema": FIRST_CHECK_RESULT, "items": [
+            {"lead_id": finding["lead_id"], "evidence": ["O1"], "reason": "Judged from the observation.", "answer": "looks_real",
+             "severity": "high", "ceiling": None, "lines": []} for finding in request.task_input["findings"]]})
+
+    job = build_job(infer=infer, repository_root=ROOT)
+    outputs = {uid: _packages_template.outputs[uid] for uid in EARLY_UNITS[:2]}
+    with_table = config_path.read_text()
+    config_path.write_text(with_table.replace("[vetting]\nallow_missing_reachability = true\n", ""))
+    frozen = _make_job_ctx(run_root, config_path, _packages_template.run_id, job, typed_settings=settings, attempt_id="attempt-old")
+    # The lanes and the attack chains refuse as well: a restart can begin with them.
+    for uid in ("triage.lead_severity", "lead_review.teams", "attack_chains.compose_candidates"):
+        with pytest.raises(VettingNotConfiguredError, match="current configuration"):
+            _run_unit(job, frozen, uid, dict(_packages_template.outputs))
+    assert not roles
+
+    config_path.write_text(with_table.replace("allow_missing_reachability = true", (
+        'severities = ["critical", "high", "medium", "low", "info"]\nreachable_only = false')))
+    everything = _make_job_ctx(run_root, config_path, _packages_template.run_id, job, typed_settings=settings, attempt_id="attempt-all")
+    assert "first_check" in _run_unit(job, everything, "triage.lead_severity", outputs)
+    assert set(roles) == {FIRST_CHECKER}
 
 
 @pytest.mark.usefixtures("lookups_in_process")

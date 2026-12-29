@@ -27,11 +27,11 @@ from appsec_review.reachability.query import NOT_HERE, OUTSIDE_FUNCTIONS
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.lead_first_check_sources import SourceBlock
 from appsec_review.review.lead_triage import TriageGuidance, estimated_tokens, load_triage_guidance
+from appsec_review.review.line_owners import C_FAMILY
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.reach_judgments import (GUIDANCE_ROLE, JUDGMENT, NO, YES, Subject, _Answers, _Judge, _no_call,
                                                   _publish, _Question, _Step, judge_for, states_of)
-from appsec_review.review.reach_outside_evidence import (C_FAMILY, KINDS, NO_LOCATION, SHORTENED, Outside, OutsideSources,
-                                                         Reference)
+from appsec_review.review.reach_outside_evidence import KINDS, NO_LOCATION, SHORTENED, Outside, OutsideSources, Reference
 from appsec_review.review.without_input import REASONS as WITHOUT_INPUT_REASONS
 from appsec_review.runtime.capacity import Slots, model_slots
 from appsec_review.storage.shared import SharedArtifacts

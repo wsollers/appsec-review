@@ -266,8 +266,8 @@ Ids are the rank of the key, or of the path, so the same facts give the same fil
 | `not_in_binary` | `function`, `inlined_at` (as `targets`; NULL for not known), `via` |
 
 The code reads only stores of its own `format`. It refuses any other one and says so, because the same rows can mean
-something else to another version. The export stays usable: load it again. A run whose published store has another format
-goes on without it, with a named gap.
+something else to another version. The export stays usable: load it again. A review whose published store has another format
+[stops before its first model call](filtered-issue-stream.md#when-reachability-cant-be-decided) and says so.
 
 `calls` has one row per source. `targets` is a list of little-endian 32-bit ids, `kinds` one byte per target (the position
 in the table of edge kinds, from 0), `sites` a file id, a line and a `via` id per target. Targets are sorted by kind, then
@@ -277,15 +277,18 @@ id. One row per edge would make the pass several times slower.
 
 The query pack `rules/codeql-program-calls/cpp` reads a finished CodeQL database: every function and call, no seed, no row
 limit. [`job_program_reachability`](../operations/job_program_reachability.md) does this in a review: it runs the pack on a copy of each
-database, makes the store and publishes it. By hand, two steps turn the results into a store:
+database, makes the store and publishes it. By hand, two steps turn the results into a store, and the
+third makes the stores of all builds available to the reviews that use the database:
 
 ```text
 python -m appsec_review.reachability export --results RESULTS --source-root SOURCE --database-sha256 SHA \
     --compile-list compile_commands.json --source-archive DATABASE/src.zip --output EXPORT
 python -m appsec_review.reachability load --export EXPORT --build NAME --output STORE [--declared ENTRIES.toml] \
     [--evidence BINARY.jsonl ... --binary-of-build SHA256 ...]
+python -m appsec_review.reachability publish --store STORE [--store STORE ...] --database-identity SHA --metadata-root METADATA
 ```
 
+`SHA` is `database_identity` in `summary.json` of the CodeQL job, and `METADATA` the metadata folder beside the runs.
 `RESULTS` holds one `QUERY.RESULTSET.csv` per result set and one `QUERY.json` with the `exit_code` per query. Add
 `--windows-paths` to both commands for a program that was built on Windows. `functions`, `calls`, `roots` and `gaps` must be
 there. The other queries may be missing or partial, and `warnings` in the manifest says what that costs. Without a finished
@@ -878,7 +881,8 @@ per item, in the order of the input. No item is ever left out.
   makes the answer `unknown`. A build that doesn't have the code (`source_file_not_compiled`, `function_without_body`,
   `file_not_in_program`), or has no function at that line (`line_not_in_a_function`), doesn't count if another build has it.
 - **Code that no build has**: the answer is `unknown` with `in_no_build: true`, and `meaning` says that nothing was checked
-  and that this doesn't make the place safe. The metrics count these items as `in_no_build`.
+  and that this doesn't make the place safe. The metrics count these items as `in_no_build`. The review holds those in C and C++
+  files (`file_not_built`, below).
 - **A line outside every function**, such as a macro or a table: the file is in the build, so `in_no_build` isn't set. The
   answer is `unknown` with `line_not_in_a_function`, and `meaning` says that this doesn't make the place safe either.
 - **The line of a type**: the compiler writes constructors, destructors and assignments that carry the line of their class.
@@ -916,7 +920,8 @@ rounds:
    call happen?". It shows the functions' source and where the input comes from. Steps that most items wait for go first.
    An item that an incomplete export keeps in, that no build has, or that is outside every function stays in scope whatever
    the answer, so a step that only such items wait for isn't asked about; `steps_only_for_items_with_gaps` counts these
-   steps. The last two kinds get a question of their own afterwards (see "Issues outside functions"). An item of a type that
+   steps. The last two kinds get a question of their own afterwards (see "Issues outside functions"), except for an item in a
+   C or C++ file that no build has: that one is held (`file_not_built`, below). An item of a type that
    input doesn't decide, or on a line that isn't confirmed, stays in scope in the same way (see "Items that no answer is
    about").
 2. Give the answers to the core as judgments and sweep again. A yes about a function makes its callers the next step.
@@ -948,7 +953,9 @@ asked (`source_unreadable`) and its items stay in scope.
 | `unknown` | `goes_on` | not settled; `reasons` and `open` say why |
 | `set_aside_by_model` | `set_aside` | confirmed noes closed every way in, or the item's own question got one. Never for an item that an incomplete export keeps in, or that no answer is about. An item that no build has, or that is outside every function, can only get it from its question in "Issues outside functions". |
 | `no_route_found` | `held` | the core's `not_reachable`, for a line that a second parser puts in the same function, while `[vetting] not_reachable_is_proof` is `false` |
-| `missing_fact` | `held` | with the same setting: the core's `unknown` whose every path lacks a named fact; `reasons` has the names |
+| `missing_fact` | `held` | with the same setting: the core's `unknown` whose every path lacks a named fact; `reasons` has the names. Not for the types in "Items that no answer is about" |
+| `file_not_built` | `held` | the item's C or C++ file is in no analysed build: every store says `source_file_not_compiled` or `file_not_in_program`. With either value of the setting, but not with `[vetting] allow_files_not_built = true` |
+| `file_not_parsed` | `held` | tree-sitter has no usable output for the item's file (`line_check_file_not_parsed`), and no path to it is proven. With either value of the setting, and also if questions are switched off |
 | `not_reachable` | `set_aside` | the same as `no_route_found`, with `not_reachable_is_proof = true` |
 
 A held item isn't vetted and gets no question ([held issues](filtered-issue-stream.md#held-issues)).
@@ -995,8 +1002,12 @@ item gets no question, and a no about its function, also a stored one, never set
 the check's reason. A proved path or a yes still makes it `reachable` or `model_judged`.
 
 The second check, the one of the line, also covers items that the core calls `not_reachable` and those that lack a named
-fact, even with `enabled = false`: these go on as `unknown` as well, and the row's `answer` keeps the core's result. The type
-of weakness changes nothing about either of them, because nothing shows that their code runs.
+fact, even with `enabled = false`: these go on as `unknown` as well, and the row's `answer` keeps the core's result.
+
+The type of weakness changes nothing about `not_reachable`, because then nothing shows that the code runs. An item that lacks
+a named fact isn't held if it has one of the types, also with `enabled = false`. It goes on as `unknown`, with
+`missing_fact_kept_for_type` beside the type's reason, and `kept_in_by_reason` counts these items. With a doubt about the
+line it goes on for that alone and doesn't have this reason.
 
 **The type of weakness.** `review/without_input.py` has one table of CWE types that do harm without any input. An item's
 `weaknesses` are looked up there; one match is enough.
@@ -1007,9 +1018,10 @@ of weakness changes nothing about either of them, because nothing shows that the
 | `depends_on_who_can_run_it` | missing authentication or authorization, and debug, admin or hidden functions. The question for these would be who can make the code run. No step asks it yet, so they have a reason and a count of their own. |
 
 An issue with types from both groups gets the first reason. "Issues outside functions" uses the same table, except for
-dependencies: their question is whether the package is used, not whether input reaches it. Hard-coded credentials
-(CWE-259, CWE-321, CWE-798) and findings of the secret scanners never get this far: the gate in `review/issue_gate.py`
-passes them on without asking the core.
+dependencies: their question is whether the package is used, not whether input reaches it. Passwords and keys
+that lie open (`SECRET_TYPES` in `review/without_input.py`: CWE-256, CWE-259, CWE-312, CWE-321, CWE-522, CWE-798), findings
+of the secret scanners and the claims about them never get this far: the gate in `review/issue_gate.py` passes them on
+without asking the core.
 
 **The line.** A model that is asked about the wrong function says no with good reason. That happens when the store lacks a
 function: the line then counts as one of the function around it. The store comes from CodeQL, so tree-sitter's parse of the
@@ -1024,7 +1036,7 @@ the function around it must both be in the store. If not, the reason says why:
 | `line_check_macro_definition` | the line is in a `#define`, whose code runs somewhere else |
 | `line_check_conditional_code` | the line is under an `#if` inside the function, and the store has no call of that function from the same side of it, so the build may have left it out |
 | `line_check_parse_incomplete` | a syntax error around the line, or a file that was parsed only in part |
-| `line_check_file_not_parsed` | tree-sitter has nothing for this version of the file, such as generated or third-party code |
+| `line_check_file_not_parsed` | tree-sitter has nothing for this version of the file, such as generated or third-party code. The item is held (`file_not_parsed`) |
 
 A lambda in the body of a macro isn't seen where the macro is used, and a condition with nothing but assignments under it is
 never confirmed.
@@ -1036,7 +1048,9 @@ leaves an issue there `unknown`. `appsec_review.review.reach_outside_code.judge_
 items and decides these. "Reachable" means here that somebody outside the project can influence it. A row is taken if it is
 `unknown`, no build found a function for it, and its only reasons are `file_not_in_program`, `source_file_not_compiled`,
 `function_without_body`, `line_not_in_a_function` and `item_has_no_location`. In a file that isn't C or C++,
-`callers_not_recorded` is accepted too, because its calls are never recorded. All other rows are copied as they are.
+`callers_not_recorded` is accepted too, because its calls are never recorded. All other rows are copied as they are. So C and
+C++ files that no build has only get a question with `[vetting] allow_files_not_built = true`; otherwise their issues are
+held (`file_not_built`), and their rows are copied, too.
 
 **Without a model:** if the issue's line names a GitHub action, a reusable workflow or a container image by a tag, a branch
 or a short commit hash, the issue is `reachable` with the basis `movable_reference`: the owner can point the name at other

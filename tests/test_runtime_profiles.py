@@ -357,6 +357,7 @@ BAD = [
     (f"[jobs.{JOB}.settings.first_check]\nadmit_everything = true\n", "first_check.*admit_everything"),
     (f"[jobs.{JOB}.settings.first_check]\nadmit_not_real = 'yes'\n", "first_check.*admit_not_real"),
     (f"[jobs.{JOB}.settings.first_check]\noutage_fallback_model = 'two words'\n", "first_check.*outage_fallback_model"),
+    (f"[jobs.{JOB}.settings.first_check]\nmax_unusable_share = 10\n", "first_check.*max_unusable_share"),
     (f"[jobs.{JOB}.settings.pre_vetting]\nbatch_size = 0\n", "pre_vetting.*batch_size"),
     (f"[jobs.{JOB}.settings.pre_vetting]\nmodel_profile = 'no_such_profile'\n", "pre_vetting.*model_profile"),
     (f"[jobs.{JOB}.settings.pre_vetting]\nmax_issues = 5\n", "pre_vetting.*max_issues"),

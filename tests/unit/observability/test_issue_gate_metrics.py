@@ -7,12 +7,13 @@ from typing import Any
 
 from appsec_review.config import VettingSettings
 from appsec_review.observability.issue_gate import issue_gate_metrics
-from appsec_review.reporting.model import Box, BoxKind, Fields, Table
+from appsec_review.reporting.model import Box, BoxKind, Fields, Para, Table
 from appsec_review.reporting.telemetry import TelemetryInputs
 from appsec_review.reporting.telemetry.overview import overview_sections
-from appsec_review.review.issue_stream import Rating, record_reachability_limits
+from appsec_review.review.issue_stream import Rating, Reachability, record_reachability_limits
+from appsec_review.review.without_input import MISSING_FACT_KEPT
 from tests.issue_stream_support import (
-    KEPT, NOT_REACHABLE, USUALLY_CRITICAL, AcceptedReview, every_case, gate_record, lead_record,
+    FILE_NOT_BUILT, FILE_NOT_PARSED, KEPT, NOT_REACHABLE, USUALLY_CRITICAL, AcceptedReview, every_case, gate_record, lead_record,
 )
 
 
@@ -32,7 +33,7 @@ def test_each_step_is_counted_for_the_leads_the_hunt_and_the_club(tmp_path: Path
     # leads, hunt, SAST together, club, each issue once
     assert {row[0].text.removeprefix("– "): tuple(int(cell.text) for cell in row[1:]) for row in table.rows} == {
         "Issues scored": (10, 0, 10, 3, 12),
-        "severity not rated, went on": (1, 0, 1, 0, 1),
+        "severity not rated": (1, 0, 1, 0, 1),
         "severity from a CVSS score": (1, 0, 1, 0, 1),
         "not vetted: severity below the setting": (2, 0, 2, 0, 2),
         "Checked for reachability": (8, 0, 8, 3, 10),
@@ -48,6 +49,42 @@ def test_each_step_is_counted_for_the_leads_the_hunt_and_the_club(tmp_path: Path
         "– missing fact, high": (1, 0, 1, 0, 1),
         "Went on to vetting": (5, 0, 5, 3, 7),
         "rated below the setting, kept for its weakness type": (0, 0, 0, 0, 0)}
+
+
+def test_issues_that_wait_for_a_parsed_or_built_file_have_rows_of_their_own(tmp_path: Path) -> None:
+    review = AcceptedReview(tmp_path / "2026-11-02-0001")
+    review.gate(gate_record("waits", reachability=FILE_NOT_PARSED), gate_record("waits too", lane="club", reachability=FILE_NOT_PARSED),
+                gate_record("not built", lane="club", reachability=FILE_NOT_BUILT))
+    (box,) = boxes(json.loads(json.dumps(issue_gate_metrics(review.publish()))))
+    table = next(item for item in box.items if isinstance(item, Table))
+    rows = {row[0].text.removeprefix("\u2013 "): tuple(int(cell.text) for cell in row[1:]) for row in table.rows}
+    assert rows["held: route not checked, file not parsed"] == rows["\u2013 file not parsed, high"] == (1, 0, 1, 1, 2)
+    assert rows["held: route not checked, file in no build"] == rows["\u2013 file in no build, high"] == (0, 0, 0, 1, 1)
+    assert next(item for item in box.items if isinstance(item, Para)).text.startswith("2 issues are held because tree-sitter")
+
+
+def test_issues_that_go_on_without_a_fact_have_a_row_of_their_own(tmp_path: Path) -> None:
+    kept = Reachability("unknown", reasons=(MISSING_FACT_KEPT,))
+    review = AcceptedReview(tmp_path / "2026-11-02-0001")
+    review.gate(gate_record("one", reachability=kept), *(gate_record(name, lane="club", reachability=kept) for name in ("two", "three")))
+    (box,) = boxes(json.loads(json.dumps(issue_gate_metrics(review.publish()))))
+    table = next(item for item in box.items if isinstance(item, Table))
+    rows = {row[0].text.removeprefix("\u2013 "): tuple(int(cell.text) for cell in row[1:]) for row in table.rows}
+    assert rows["a named fact is missing, kept for its weakness type"] == rows["Went on to vetting"] == (1, 0, 1, 2, 3)
+
+
+def test_issues_that_nobody_could_score_have_rows_of_their_own(tmp_path: Path) -> None:
+    review = AcceptedReview(tmp_path / "2026-11-02-0001")
+    review.gate(lead_record("one", rating=Rating(reported="high")), lead_record("two", rating=Rating(reported="critical")),
+                lead_record("three", rating=Rating()), gate_record("claim", lane="club", rating=Rating()))
+    (box,) = boxes(json.loads(json.dumps(issue_gate_metrics(review.publish()))))
+    table = next(item for item in box.items if isinstance(item, Table))
+    rows = {row[0].text.replace("\u2013 ", ""): tuple(int(cell.text) for cell in row[1:]) for row in table.rows}
+    assert rows["severity not rated"] == rows["held: not scored"] == (3, 0, 3, 1, 4)
+    assert rows["not scored, critical by the tool"] == rows["not scored, high by the tool"] == (1, 0, 1, 0, 1)
+    assert rows["Checked for reachability"] == rows["Went on to vetting"] == (0, 0, 0, 0, 0)
+    details = {item.label: item.value for block in box.items if isinstance(block, Fields) for item in block.rows}
+    assert details["\u2013 held, not scored"] == "3"
 
 
 def test_a_review_that_takes_the_cores_answer_as_proof_has_no_held_issues(tmp_path: Path) -> None:

@@ -3,10 +3,13 @@
 Every potential issue from the SAST lanes and the review club is scored. An issue goes on when its severity
 reaches ``[vetting] severities`` and code that handles untrusted input can reach it. :func:`decide` holds that
 rule and :func:`filtered_issues` is the only source of work for the stages after it. An issue that doesn't go
-on is set aside: it keeps its score and place in the reports, and nothing says that it is false or safe. While
-``[vetting] not_reachable_is_proof`` is off, the reachability step holds an issue to which it found no route, or for
-which it lacks a named fact: that issue doesn't go on either, and nothing says that input can't get there.
-``docs/architecture/filtered-issue-stream.md`` describes the whole path.
+on is set aside: it keeps its score and place in the reports, and nothing says that it is false or safe. An issue that
+has no valid score after all tries is held, because nobody knows whether it is worth its price; only one that is known to
+be exploited goes on without a score. The reachability step only holds an issue whose file tree-sitter has no usable
+output for, one in a C or C++ file that no analysed build has and, while ``[vetting] not_reachable_is_proof`` is off, one
+to which it found no route or for which it lacks a named fact: that issue doesn't go on either, and nothing says that
+input can't get there. A missing fact doesn't hold an issue whose weakness type does harm without any input;
+``KEPT_WITHOUT_FACT`` marks it. ``docs/architecture/filtered-issue-stream.md`` describes the whole path.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from appsec_review.storage.rows import read_document
 from .issue_scores import BASES, SCORED, PreVettingScore
 from .models import IntegrityError
 from .ship_block import SEVERITY_PROVIDER
+from .without_input import MISSING_FACT_KEPT
 
 RECORD_SCHEMA = "appsec-review/issue-gate-record/1"
 SUMMARY_SCHEMA = "appsec-review/issue-gate/1"
@@ -45,13 +49,14 @@ SEVERITY_NOT_RATED = "severity not rated"
 KEPT_FOR_TYPE = "rated below the setting, kept for its weakness type"
 REACHABILITY_UNKNOWN = "reachability unknown"
 REACHABLE_BY_MODEL = "reachable by model judgement"
+KEPT_WITHOUT_FACT = "a named fact is missing, kept for its weakness type"
 #: Where the records of leads without a package are written.
 LEAD_SCOPE = "lead-triage"
 #: The states of a reachability decision, and what each one decides.
 REACHABILITY_STATES: Mapping[str, str] = {
     "reachable": "goes_on", "model_judged": "goes_on", "unknown": "goes_on",
     "not_reachable": "set_aside", "set_aside_by_model": "set_aside",
-    "no_route_found": "held", "missing_fact": "held"}
+    "no_route_found": "held", "missing_fact": "held", "file_not_built": "held", "file_not_parsed": "held"}
 REACHABILITY_DECISION_SCHEMA = "appsec-review/reachability-decision/1"
 REACHABILITY_ANSWER_SCHEMA = "appsec-review/reachability-answer/1"
 #: What :attr:`FilteredIssue.gate` says.
@@ -64,30 +69,39 @@ GATE_NOT_IN_THIS_RUN = "not_in_this_run"
 class Outcome(StrEnum):
     PASSED = "passed"
     BELOW_SEVERITY = "below_severity"
+    NOT_SCORED = "not_scored"
     NOT_REACHABLE = "not_reachable"
     NO_INPUT_PATH = "set_aside_by_model"
     NO_ROUTE_FOUND = "no_route_found"
     MISSING_FACT = "missing_fact"
+    FILE_NOT_BUILT = "file_not_built"
+    FILE_NOT_PARSED = "file_not_parsed"
 
 
 #: What the reports call an issue that was set aside.
 LABELS: Mapping[Outcome, str] = {
     Outcome.BELOW_SEVERITY: "not vetted",
+    Outcome.NOT_SCORED: "not scored (no valid rating after all tries)",
     Outcome.NOT_REACHABLE: "not reachable",
     Outcome.NO_INPUT_PATH: "no input path found (model-judged)",
     Outcome.NO_ROUTE_FOUND: "no route found, not ruled out",
     Outcome.MISSING_FACT: "no route found, not ruled out (missing fact)",
+    Outcome.FILE_NOT_BUILT: "route not checked, the file is in no analysed build",
+    Outcome.FILE_NOT_PARSED: "route not checked, tree-sitter has no usable output for the file",
 }
-#: What the reachability step only holds. It says nothing against the issue.
-HELD = (Outcome.NO_ROUTE_FOUND, Outcome.MISSING_FACT)
+#: What the reachability step only holds. It says nothing against the issue. ``NOT_SCORED`` is held before that step.
+HELD = (Outcome.NO_ROUTE_FOUND, Outcome.MISSING_FACT, Outcome.FILE_NOT_BUILT, Outcome.FILE_NOT_PARSED)
 #: How far an issue got before it was set aside.
-PROGRESS = {Outcome.BELOW_SEVERITY: 0, Outcome.NOT_REACHABLE: 1, Outcome.NO_INPUT_PATH: 2, Outcome.NO_ROUTE_FOUND: 3,
-            Outcome.MISSING_FACT: 4, Outcome.PASSED: 5}
+PROGRESS = {Outcome.BELOW_SEVERITY: 0, Outcome.NOT_SCORED: 1, Outcome.NOT_REACHABLE: 2, Outcome.NO_INPUT_PATH: 3,
+            Outcome.NO_ROUTE_FOUND: 4, Outcome.MISSING_FACT: 5, Outcome.FILE_NOT_BUILT: 6, Outcome.FILE_NOT_PARSED: 7,
+            Outcome.PASSED: 8}
 
 
 def without_use(vetting: VettingSettings) -> frozenset[str]:
-    """The outcomes, which are also reachability states, that can't come up with this setting."""
-    return frozenset(HELD if vetting.not_reachable_is_proof else (Outcome.NOT_REACHABLE,))
+    """The outcomes that can't come up with this setting."""
+    return frozenset((*((Outcome.NO_ROUTE_FOUND, Outcome.MISSING_FACT) if vetting.not_reachable_is_proof else
+                        (Outcome.NOT_REACHABLE,)), *(() if vetting.rates else (Outcome.NOT_SCORED,)),
+                      *((Outcome.FILE_NOT_BUILT,) if vetting.allow_files_not_built else ())))
 
 
 # ------------------------------------------------------------------------------------------------
@@ -99,10 +113,12 @@ class Rating:
     """The severity range of an issue. An end that names no severity is None; without both it isn't rated.
 
     ``basis`` is ``model``, or ``cvss`` for a published CVSS score that no model judged. ``lines`` are the source
-    lines (``path:line``) that the model named for its rating. ``cause`` is a short code for why there is no rating.
+    lines (``path:line``) that the model named for its rating. ``cause`` is a short code for why there is no rating, and
+    ``reported`` the severity that the tool gave its lead. That is only shown, it isn't a rating.
 
     ``critical_type`` is the usually critical weakness type of an issue that a model rated below the setting.
-    ``goes_on``: vetted all the same, for that type or because a rule admits the lead whatever its severity.
+    ``goes_on``: vetted all the same, for that type, because a rule admits the lead whatever its severity, or without a
+    rating because the issue is known to be exploited.
     """
 
     floor: str | None = None
@@ -114,6 +130,7 @@ class Rating:
     critical_type: str | None = None
     goes_on: bool = False
     cause: str | None = None
+    reported: str | None = None
 
     @classmethod
     def from_score(cls, score: PreVettingScore) -> Rating:
@@ -122,11 +139,12 @@ class Rating:
         return cls(
             floor=score.floor if scored else None, ceiling=score.ceiling if scored else None, model=score.model or "",
             reason=score.reason, lines=score.lines, basis=score.basis, cause=score.cause,
-            critical_type=score.critical_type if scored else None, goes_on=scored and score.goes_on)
+            critical_type=score.critical_type if scored else None, goes_on=score.goes_on)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "floor", severity_level(self.floor))
         object.__setattr__(self, "ceiling", severity_level(self.ceiling))
+        object.__setattr__(self, "reported", severity_level(self.reported))
         object.__setattr__(self, "lines", tuple(self.lines))
         if self.basis not in BASES:
             raise ValueError(f"unknown basis of a rating: {self.basis!r}")
@@ -147,7 +165,8 @@ class Rating:
         return " to ".join(ends) or "not rated"
 
     def reaches(self, vetting: VettingSettings) -> bool:
-        """Whether the issue is vetted: its range reaches the setting, it has none, or its weakness type keeps it."""
+        """Whether severity lets the issue go on: its range reaches the setting, its weakness type keeps it, or it has no
+        range. An issue without one waits all the same (``lacks_score``)."""
         return self.goes_on or vetting.admits(self.floor, self.ceiling)
 
     def kept_for_type(self, vetting: VettingSettings) -> bool:
@@ -157,7 +176,7 @@ class Rating:
     def view(self) -> dict[str, Any]:
         return {"floor": self.floor, "ceiling": self.ceiling, "model": self.model, "reason": self.reason,
                 "lines": list(self.lines), "basis": self.basis, "critical_type": self.critical_type,
-                "goes_on": self.goes_on, "cause": self.cause}
+                "goes_on": self.goes_on, "cause": self.cause, "reported": self.reported}
 
 
 NOT_RATED = Rating()
@@ -311,13 +330,20 @@ class IssueRecord:
 # The rule
 
 
+def lacks_score(rating: Rating, vetting: VettingSettings) -> bool:
+    """Whether the issue got no valid score although a score decides what is vetted. One that is known to be exploited
+    goes on without it."""
+    return vetting.rates and not rating.rated and not rating.goes_on
+
+
 def decide(*, issue_id: str, lane: str, package_id: str, weaknesses: Iterable[str], statement: str,
            locations: Iterable[Mapping[str, Any]], rating: Rating, reachability: Reachability | None = None,
            tools: Iterable[str] = (), leads: Iterable[str] = (), vetting: VettingSettings) -> IssueRecord:
     """Whether an issue goes on. This is the only place with the rule.
 
-    Severity decides first, then the reachability step. An issue goes on, with a mark, when its severity or reachability
-    isn't known; only what the reachability step holds waits for a better answer.
+    Severity decides first, then the reachability step. An issue without a severity score waits, unless it is known to be
+    exploited; then it goes on with a mark. An issue whose reachability isn't known goes on with a mark, unless the
+    reachability step holds it.
     """
     if lane not in LANES:
         raise ValueError(f"unknown lane: {lane!r}")
@@ -326,12 +352,15 @@ def decide(*, issue_id: str, lane: str, package_id: str, weaknesses: Iterable[st
     marks = [] if rating.rated else [SEVERITY_NOT_RATED]
     if not rating.reaches(vetting):
         outcome = Outcome.BELOW_SEVERITY
+    elif lacks_score(rating, vetting):
+        outcome = Outcome.NOT_SCORED
     else:
         state = reachability.state if reachability else "unknown"
         outcome = Outcome.PASSED if REACHABILITY_STATES[state] == "goes_on" else Outcome(state)
         marks += [KEPT_FOR_TYPE] if rating.kept_for_type(vetting) else []
         marks += [mark for of, mark in (("model_judged", REACHABLE_BY_MODEL), ("unknown", REACHABILITY_UNKNOWN))
                   if of == state]
+        marks += [KEPT_WITHOUT_FACT] if state == "unknown" and reachability and MISSING_FACT_KEPT in reachability.reasons else []
     return IssueRecord(
         issue_id=issue_id, lane=lane, package_id=package_id, weaknesses=tuple(weaknesses), statement=statement,
         locations=tuple({"path": item.get("path"), "start_line": item.get("start_line"),
@@ -389,7 +418,8 @@ def _merged(issue_id: str, group: list[IssueRecord]) -> IssueRecord:
         upper = record.rating.upper
         return (record.is_lead, -PROGRESS[record.outcome], upper is None,
                 SEVERITY_LEVELS.index(upper) if upper else 0, REACHABILITY_UNKNOWN in record.marks,
-                REACHABLE_BY_MODEL in record.marks, LANES.index(record.lane), record.package_id)
+                KEPT_WITHOUT_FACT in record.marks, REACHABLE_BY_MODEL in record.marks, LANES.index(record.lane),
+                record.package_id)
     named = {lead for item in group for lead in item.leads} | {item.issue_id for item in group if item.is_lead}
     best = min(group, key=order)
     if best.outcome is Outcome.BELOW_SEVERITY:
@@ -413,6 +443,7 @@ class _Counts:
         self.severity: Counter[str] = Counter()
         self.from_cvss = 0
         self.usually_critical: Counter[str] = Counter()
+        self.not_scored: Counter[str] = Counter()
         self.reached: Counter[str] = Counter()
         self.basis: Counter[str] = Counter()
         self.reasons: Counter[str] = Counter()
@@ -428,6 +459,9 @@ class _Counts:
             if record.rating.critical_type:
                 self.usually_critical[record.rating.critical_type] += 1
             return
+        if record.outcome is Outcome.NOT_SCORED:
+            self.not_scored[record.rating.reported or "not_rated"] += 1
+            return
         reached = record.reachability or Reachability.from_decision(None)
         self.reached[reached.state] += 1
         if reached.basis:
@@ -442,27 +476,33 @@ class _Counts:
     def view(self, unused: Collection[str]) -> dict[str, Any]:
         """``unused`` outcomes can't come up in this review and aren't named."""
         total, below = sum(self.outcomes.values()), self.outcomes[Outcome.BELOW_SEVERITY]
+        rated = total - below - self.outcomes[Outcome.NOT_SCORED]
+        # Held for a missing score, by the severity that the tool reported.
+        not_scored = {} if Outcome.NOT_SCORED.value in unused else {
+            Outcome.NOT_SCORED.value: self.outcomes[Outcome.NOT_SCORED],
+            "not_scored_by_reported": {level: self.not_scored[level] for level in (*SEVERITY_LEVELS, "not_rated")}}
         held = {name: {level: counts[level] for level in (*SEVERITY_LEVELS, "not_rated")}
                 for name, counts in self.held.items() if name not in unused}
         return {
             "in": total, **{outcome.value: self.outcomes[outcome] for outcome in Outcome if outcome.value not in unused},
-            "marks": {mark: self.marks[mark]
-                      for mark in (SEVERITY_NOT_RATED, KEPT_FOR_TYPE, REACHABLE_BY_MODEL, REACHABILITY_UNKNOWN)},
+            "marks": {mark: self.marks[mark] for mark in (
+                SEVERITY_NOT_RATED, KEPT_FOR_TYPE, REACHABLE_BY_MODEL, REACHABILITY_UNKNOWN, KEPT_WITHOUT_FACT)},
             "steps": {
-                "severity": {"in": total, "passed": total - below, Outcome.BELOW_SEVERITY.value: below,
+                "severity": {"in": total, "passed": rated, Outcome.BELOW_SEVERITY.value: below, **not_scored,
                              "by_severity": {level: self.severity[level]
                                              for level in (*SEVERITY_LEVELS, "not_rated")},
                              "from_cvss": self.from_cvss,
                              # Set aside by a model's rating although their weakness type is usually critical.
                              "usually_critical": dict(sorted(self.usually_critical.items()))},
-                "reachability": {"in": total - below,
+                "reachability": {"in": rated,
                                  **{state: self.reached[state] for state in REACHABILITY_STATES if state not in unused},
                                  "basis": dict(sorted(self.basis.items())),
                                  "unknown_because": dict(sorted(self.reasons.items())),
                                  "open_questions": dict(sorted(self.open.items())),
                                  # Not vetted and not ruled out, by the worst severity each issue may have. An issue counts
                                  # for each of its missing facts.
-                                 **({"held": held, "missing_facts": dict(sorted(self.facts.items()))} if held else {})}}}
+                                 "held": held, **({} if Outcome.MISSING_FACT.value in unused else
+                                                   {"missing_facts": dict(sorted(self.facts.items()))})}}}
 
 
 def _limits_file(attempt_root: Path) -> Path:
@@ -475,14 +515,15 @@ def record_reachability_limits(attempt_root: Path, limits: Iterable[str]) -> Non
     atomic_json(_limits_file(attempt_root), list(limits))
 
 
-def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings,
-                  vetted: Iterable[str] = ()) -> dict[str, Any] | None:
+def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings, vetted: Iterable[str] = (),
+                  weakness_titles: Mapping[str, str] | None = None) -> dict[str, Any] | None:
     """Write ``records.jsonl`` (one row per issue, sorted by its id) and ``summary.json``; returns the summary.
 
     A lead without a package has a row only if it was set aside: the claims of the others have their own. If a
     claim names such a lead, both are one issue with the claim's id. ``lead_scoring`` counts all of these leads.
     ``vetted`` are the findings that vetting supported or confirmed; those without a row are in
-    ``vetted_without_record``. None, and no files, if the gate didn't run in this attempt.
+    ``vetted_without_record``. None, and no files, if the gate didn't run in this attempt. ``weakness_titles`` are
+    the names of the CWE catalog; the summary keeps those that the issues use.
     """
     rows = _rows_root(attempt_root)
     without_record = set(vetted)
@@ -511,6 +552,7 @@ def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings
         connection.execute("COMMIT")
         counts = {name: _Counts() for name in (*LANES, "sast", "total", "lead_scoring")}
         proposals: Counter[str] = Counter()
+        weaknesses: set[str] = set()
 
         def merged_rows() -> Iterator[bytes]:
             stored = connection.execute(
@@ -529,6 +571,7 @@ def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings
                 for name in names:
                     counts[name].add(record)
                 proposals["in"] += len(record.proposals)
+                weaknesses.update(record.weaknesses)
                 if record.outcome is Outcome.PASSED:
                     proposals["set_aside_but_passed_elsewhere"] += sum(
                         item["outcome"] != Outcome.PASSED for item in record.proposals)
@@ -538,7 +581,6 @@ def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings
     finally:
         connection.close()
         database.unlink(missing_ok=True)
-    limits = _limits_file(attempt_root)
     # Another run's answers may still name what this setting rules out: then it is counted everywhere.
     unused = {name for name in without_use(vetting)
               if not any(found.outcomes[name] or found.reached[name] for found in counts.values())}
@@ -546,13 +588,26 @@ def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings
     summary = {
         "schema": SUMMARY_SCHEMA, **vetting.view(),
         "labels": {key.value: text for key, text in LABELS.items() if key.value not in unused},
-        "reachability_limits": json.loads(limits.read_bytes()) if limits.is_file() else [],
+        "reachability_limits": _limits(attempt_root, counts["total"]),
         "lanes": {lane: views[lane] for lane in LANES}, "sast": views["sast"], "total": views["total"],
         "lead_scoring": views["lead_scoring"]["steps"]["severity"],
         "proposals": {key: proposals[key] for key in ("in", "set_aside_but_passed_elsewhere")},
-        "vetted_without_record": sorted(without_record)}
+        "vetted_without_record": sorted(without_record),
+        "weakness_titles": {cwe: title for cwe, title in sorted((weakness_titles or {}).items()) if cwe in weaknesses}}
     atomic_json(Path(out_dir) / SUMMARY_FILE, summary)
     return summary
+
+
+def _limits(attempt_root: Path, total: _Counts) -> list[str]:
+    limits = _limits_file(attempt_root)
+    found = json.loads(limits.read_bytes()) if limits.is_file() else []
+    for outcome, one, more in (
+            (Outcome.FILE_NOT_BUILT, "its file is in no analysed build", "their files are in no analysed build"),
+            (Outcome.FILE_NOT_PARSED, "tree-sitter has no usable output for its file",
+             "tree-sitter has no usable output for their files")):
+        if count := total.outcomes[outcome]:
+            found.append(f"{count} issue is held because {one}" if count == 1 else f"{count} issues are held because {more}")
+    return found
 
 
 def _written_rows(rows: Path) -> Iterator[tuple[IssueRecord, bytes]]:
@@ -648,7 +703,7 @@ def frozen_vetting(run_root: Path) -> VettingSettings:
     revision = json.loads(claim.read_bytes()).get("resolved_config_sha256") if claim and claim.is_file() else None
     document = run_configuration(Path(run_root), revision) or {}
     return parse_vetting({"severities": SEVERITY_LEVELS, "reachable_only": False, "not_reachable_is_proof": True,
-                          **document.get("vetting", {})})
+                          "allow_missing_reachability": True, "allow_files_not_built": True, **document.get("vetting", {})})
 
 
 def artifact_files(source: Any, artifact: Artifact) -> dict[str, Path]:

@@ -10,7 +10,9 @@ import pytest
 
 from appsec_review.config import load_config, parse_vetting
 from appsec_review.config.operational import MaterialConfigurationChange, operational_changes
+from appsec_review.config.vetting import SEVERITY_LEVELS
 from appsec_review.runtime.resume import job_config_sha256
+from tests.fixtures.inference_review.acceptance import write_config
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -60,16 +62,17 @@ def test_reachability_can_be_switched_off_and_on_in_a_continued_run() -> None:
         parse_vetting({"reachable_only": "yes"})
 
 
-def test_whether_not_reachable_is_proof_is_one_switch_that_is_off() -> None:
+@pytest.mark.parametrize("name", ["not_reachable_is_proof", "allow_missing_reachability", "allow_files_not_built"])
+def test_what_lets_more_issues_be_set_aside_or_go_on_is_a_switch_that_is_off(name) -> None:
     config = load_config(ROOT / "appsec-review.toml")
-    assert not config.vetting.not_reachable_is_proof and not parse_vetting(None).not_reachable_is_proof
+    assert getattr(config.vetting, name) is getattr(parse_vetting(None), name) is False
     before = json.loads(config.resolved_json)
     after = deepcopy(before)
-    after["vetting"]["not_reachable_is_proof"] = True
+    after["vetting"][name] = True
     [change] = operational_changes(before, after)
-    assert (change["path"], change["category"]) == (["vetting", "not_reachable_is_proof"], "coverage")
-    with pytest.raises(ValueError, match="vetting.not_reachable_is_proof"):
-        parse_vetting({"not_reachable_is_proof": "yes"})
+    assert (change["path"], change["category"]) == (["vetting", name], "coverage")
+    with pytest.raises(ValueError, match=f"vetting.{name}"):
+        parse_vetting({name: "yes"})
 
 
 @pytest.mark.parametrize(("severities", "reachable_only", "filters"), [
@@ -87,25 +90,52 @@ def test_the_setting_is_no_part_of_a_finished_jobs_identity() -> None:
     assert [name for name in config.jobs if job_config_sha256(config, name) != job_config_sha256(other, name)] == []
 
 
+def test_only_a_configuration_with_the_table_is_configured(tmp_path) -> None:
+    source = write_config(tmp_path, tmp_path / "runs")
+    assert load_config(source).job("job_inference_security_review").vetting.configured
+    assert parse_vetting({}).configured
+    source.write_text(source.read_text().replace("[vetting]\nallow_missing_reachability = true\n", ""))
+    without = load_config(source).job("job_inference_security_review").vetting
+    assert not without.configured and "configured" not in without.view()
+
+
+def test_the_first_check_can_only_be_off_while_nothing_is_filtered(tmp_path) -> None:
+    source = write_config(tmp_path, tmp_path / "runs")
+    table, off = "[jobs.job_inference_security_review.settings.first_check]\nenabled = ", "allow_missing_reachability = true"
+    text = source.read_text()
+    assert (text.count(table + "true"), text.count(off)) == (1, 1)
+    text = text.replace(table + "true", table + "false")
+    every_level = f'severities = {json.dumps(SEVERITY_LEVELS)}'
+
+    for vetting in (off, every_level, "reachable_only = false"):
+        source.write_text(text.replace(off, vetting))
+        with pytest.raises(ValueError, match="first_check.enabled must be true while"):
+            load_config(source)
+    # Without the table the file still loads: the review itself stops (VettingNotConfiguredError).
+    for allowed in (text.replace(off, every_level + "\nreachable_only = false"), text.replace(f"[vetting]\n{off}\n", "")):
+        source.write_text(allowed)
+        assert not load_config(source).job("job_inference_security_review").typed_settings.first_check.enabled
+
+
 def test_a_run_frozen_before_the_table_existed_vetted_everything() -> None:
     now = json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
     frozen = {key: value for key, value in now.items() if key != "vetting"}
-    severities, reachable, proof = sorted(
-        operational_changes(frozen, now), key=lambda change: change["path"], reverse=True)
-    assert severities["before"] == ["critical", "high", "medium", "low", "info"]
-    assert (reachable["before"], reachable["after"]) == (False, True)
-    assert (proof["before"], proof["after"]) == (True, False)
+    assert {change["path"][1]: (change["before"], change["after"]) for change in operational_changes(frozen, now)} == {
+        "severities": (["critical", "high", "medium", "low", "info"], ["critical", "high"]), "reachable_only": (False, True),
+        "not_reachable_is_proof": (True, False), "allow_missing_reachability": (True, False), "allow_files_not_built": (True, False)}
 
 
 def test_a_run_frozen_before_reachability_was_part_of_the_table_was_not_filtered_by_it() -> None:
     now = json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
     frozen = {**now, "vetting": {"severities": now["vetting"]["severities"]}}
     assert {change["path"][1]: (change["before"], change["after"]) for change in operational_changes(frozen, now)} == {
-        "reachable_only": (False, True), "not_reachable_is_proof": (True, False)}
+        "reachable_only": (False, True), "not_reachable_is_proof": (True, False), "allow_missing_reachability": (True, False),
+        "allow_files_not_built": (True, False)}
 
 
-def test_a_run_frozen_before_not_reachable_needed_a_setting_took_it_as_proof() -> None:
+@pytest.mark.parametrize("name", ["not_reachable_is_proof", "allow_missing_reachability", "allow_files_not_built"])
+def test_a_review_finished_before_a_switch_existed_is_read_as_it_was_made(name) -> None:
     now = json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
-    frozen = {**now, "vetting": {key: value for key, value in now["vetting"].items() if key != "not_reachable_is_proof"}}
+    frozen = {**now, "vetting": {key: value for key, value in now["vetting"].items() if key != name}}
     [change] = operational_changes(frozen, now)
-    assert (change["path"], change["before"], change["after"]) == (["vetting", "not_reachable_is_proof"], True, False)
+    assert (change["path"], change["before"], change["after"]) == (["vetting", name], True, False)

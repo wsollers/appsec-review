@@ -280,6 +280,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_context_lines'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_excerpt_lines'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_function_lines'), category='coverage', value_type='positive_integer'),
+    OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'max_unusable_share'), category='coverage', value_type='share'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'model_profile'), category='coverage', value_type='identifier'),
     OperationalSetting('job_inference_security_review', ('settings', 'first_check', 'outage_fallback_model'), category='coverage', value_type='identifier_or_empty'),
     OperationalSetting('job_inference_security_review', ('settings', 'hunting', 'agents'), category='execution', value_type='positive_integer'),
@@ -676,6 +677,8 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting(None, ('vetting', 'severities'), category='coverage', value_type='vetting_severities'),
     OperationalSetting(None, ('vetting', 'reachable_only'), category='coverage', value_type='boolean'),
     OperationalSetting(None, ('vetting', 'not_reachable_is_proof'), category='coverage', value_type='boolean'),
+    OperationalSetting(None, ('vetting', 'allow_missing_reachability'), category='coverage', value_type='boolean'),
+    OperationalSetting(None, ('vetting', 'allow_files_not_built'), category='coverage', value_type='boolean'),
     OperationalSetting(None, ('timeouts', 'quick_model_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('timeouts', 'detailed_model_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('timeouts', 'lookup_seconds'), category='execution', value_type='positive_integer'),
@@ -955,10 +958,13 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[s
     ('turn_limits', 'response_remediation_attempts'): 3,
     ('vetting', 'reachable_only'): False,
     ('vetting', 'not_reachable_is_proof'): True,
+    ('vetting', 'allow_missing_reachability'): True,
+    ('vetting', 'allow_files_not_built'): True,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'admit_true_but_harmless'): True,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'admit_not_real'): False,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'outage_fallback_model'): "",
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'check_admitted'): "none",
+    ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'max_unusable_share'): 1.0,
 }
 
 
@@ -977,7 +983,8 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
         ("capacity",): CapacitySettings().view(),
         ("timeouts",): TimeoutSettings().view(),
         # A run frozen before the table existed vetted every issue.
-        ("vetting",): {"severities": list(SEVERITY_LEVELS), "reachable_only": False, "not_reachable_is_proof": True},
+        ("vetting",): {"severities": list(SEVERITY_LEVELS), "reachable_only": False, "not_reachable_is_proof": True,
+                       "allow_missing_reachability": True, "allow_files_not_built": True},
         ("turn_limits",): {
             "min_requests_per_turn": 1,
             "max_requests_per_turn": 12,
@@ -1027,6 +1034,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "admit_not_real": False,
             "outage_fallback_model": "",
             "check_admitted": "none",
+            "max_unusable_share": 1.0,
             "batch_size": 10,
             "model_profile": "first_check",
             "max_function_lines": 160,

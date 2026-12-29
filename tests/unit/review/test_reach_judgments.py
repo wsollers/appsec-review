@@ -30,7 +30,7 @@ from appsec_review.review.line_owners import Node, ParsedFile
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.reach_judgments import UNPROVED, _Step, judge_reachability, load_reach_judgment_guidance, proved
-from appsec_review.review.without_input import WHO_CAN_RUN_IT, WRONG_ANYWAY
+from appsec_review.review.without_input import MISSING_FACT_KEPT, WHO_CAN_RUN_IT, WRONG_ANYWAY
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner
 
 ROOT = Path(__file__).parents[3]
@@ -287,7 +287,8 @@ def test_an_item_goes_on_when_the_noes_that_rule_it_out_are_not_known(tmp_path, 
     for item in ("late0", "late1"):
         assert states(decisions)[item] == KEPT and decisions[item]["reasons"] == [UNPROVED]
         assert "ruled_out_by" not in decisions[item] and decisions[item]["judgments"]
-    assert summary["states"] == {"reachable": 1, "model_judged": 0, "unknown": 2, "set_aside_by_model": 0, "not_reachable": 0}
+    assert summary["states"] == {"reachable": 1, "model_judged": 0, "unknown": 2, "set_aside_by_model": 0, "not_reachable": 0,
+                                 "file_not_parsed": 0, "file_not_built": 0}
     assert summary["kept_in_by_reason"][UNPROVED] == 2 and summary["items_settled"] == 0
 
 
@@ -384,7 +385,7 @@ def test_a_no_counts_only_for_a_line_that_the_parser_puts_in_the_same_function(t
         assert summary["kept_in_by_reason"] == {"line_check_other_function": 2}
 
         decisions, _ = judge(store, model, "parse0", items[0], shared=shared, sources=Sources(files={"parse0.cpp": None}))
-        assert set(states(decisions).values()) == {KEPT} and len(model.asked) == 4
+        assert set(states(decisions).values()) == {("held", "file_not_parsed", None)} and len(model.asked) == 4
         assert decisions["parse0"]["reasons"][0] == decisions["line 2"]["reasons"][0] == "line_check_file_not_parsed"
 
     decisions, summary = judge(store, model, *items[1:], sources=Sources(files=callback))
@@ -462,21 +463,41 @@ def test_an_item_that_lacks_a_named_fact_is_held_with_the_fact_and_no_question_i
     gaps = [Gap("callers_not_recorded", function="hidden", path="macro.cpp", line=40,
                 detail="the database also has a declaration of hidden")]
     store = build(tmp_path / "a.sqlite", [*HIDDEN, ("main", "parse0", "direct_call")], gaps=gaps)
-    # The type of weakness doesn't matter: nothing shows that the code of "cert" runs. "parse0" has a complete path.
+    # "cert" does harm with any input, so a missing fact doesn't hold it. "parse0" has a complete path.
     items = [*LATE, {"item": "cert", "function": "late0", "weaknesses": ["CWE-295"]}, "parse0", "absent"]
     model = Model(lambda *_: "no", line=40)
     decisions, summary = judge(store, model, *items, not_reachable_is_proof=False)
     held = ("held", "missing_fact", None)
-    assert states(decisions) == {**dict.fromkeys([*LATE, "cert"], held), "parse0": KEPT, "absent": KEPT}
+    assert states(decisions) == {**dict.fromkeys(LATE, held), "cert": KEPT, "parse0": KEPT, "absent": KEPT}
     assert decisions["late0"]["reasons"] == ["declaration_not_joined"] and decisions["late0"]["judgments"] == []
-    assert summary["missing_facts"] == {"declaration_not_joined": 4} and summary["states"]["missing_fact"] == 4
-    assert summary["kept_in_by_reason"].keys() == {"function_not_in_program"}
-    assert {name for _, name in model.asked} == {"reader", "parse0"}       # nothing about the held ones
+    assert decisions["cert"]["reasons"][:2] == [MISSING_FACT_KEPT, WRONG_ANYWAY]
+    assert summary["missing_facts"] == {"declaration_not_joined": 3} and summary["states"]["missing_fact"] == 3
+    assert summary["kept_in_by_reason"].keys() >= {"function_not_in_program", MISSING_FACT_KEPT, WRONG_ANYWAY}
+    assert {name for _, name in model.asked} == {"reader", "parse0"}       # nothing about the others
 
     model = Model(lambda *_: "no", line=40)
     decisions, summary = judge(store, model, *items)
     assert {item: decisions[item]["state"] for item in LATE} == dict.fromkeys(LATE, "set_aside_by_model")
     assert states(decisions)["cert"] == KEPT and ("gap", "hidden") in model.asked and summary["missing_facts"] == {}
+    assert MISSING_FACT_KEPT not in decisions["cert"]["reasons"]            # there was no missing fact to pass over
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_missing_fact_holds_only_an_item_whose_weakness_needs_input(tmp_path, enabled):
+    """No type gets past the core's own no: nothing calls ``dead`` and ``deader``."""
+    gaps = [Gap("callers_not_recorded", function="hidden", detail="the database also has a declaration of hidden")]
+    store = build(tmp_path / "a.sqlite", [*HIDDEN, ("dead", "deader", "direct_call")], gaps=gaps)
+    items = [{"item": f"{kind} {function}", "function": function, "weaknesses": [weakness]}
+             for kind, weakness in (("input", "CWE-787"), ("login", "CWE-306"), ("cert", "CWE-295"))
+             for function in ("late0", "deader")]
+    model = Model(lambda *_: "no")
+    decisions, summary = judge(store, model, *items, settings=ReachJudgmentSettings(enabled=enabled), not_reachable_is_proof=False)
+    assert states(decisions) == {
+        "input late0": ("held", "missing_fact", None), "login late0": KEPT, "cert late0": KEPT,
+        **{f"{kind} deader": ("held", "no_route_found", None) for kind in ("input", "login", "cert")}}
+    assert [decisions[name]["reasons"][:2] for name in ("login late0", "cert late0")] == [
+        [WHO_CAN_RUN_IT, MISSING_FACT_KEPT], [MISSING_FACT_KEPT, WRONG_ANYWAY]]
+    assert summary["kept_in_by_reason"][MISSING_FACT_KEPT] == 2 and not model.asked
 
 
 def test_an_item_that_lacks_a_named_fact_goes_on_if_its_line_is_not_confirmed(tmp_path):
@@ -487,6 +508,7 @@ def test_an_item_that_lacks_a_named_fact_goes_on_if_its_line_is_not_confirmed(tm
     decisions, summary = judge(store, Model(lambda *_: "no"), item, sources=sources, not_reachable_is_proof=False)
     assert states(decisions) == {"late": KEPT} and summary["states"]["missing_fact"] == 0
     assert set(decisions["late"]["reasons"]) >= {"line_check_other_function", WRONG_ANYWAY}
+    assert MISSING_FACT_KEPT not in decisions["late"]["reasons"]            # its line lets it go on, not its type
 
 
 def test_an_item_with_a_way_that_lacks_no_fact_in_one_of_two_builds_goes_on(tmp_path):
@@ -620,7 +642,10 @@ def test_an_unresolved_call_by_name_is_a_step_that_can_be_judged(tmp_path):
     assert model.requests[0].task_input["findings"][0]["line"] == 4
 
 
-def test_items_in_no_build_are_counted_apart_and_never_called_safe(tmp_path):
+@pytest.mark.parametrize("allowed", [False, True])
+def test_items_in_no_build_are_counted_apart_and_never_called_safe(tmp_path, allowed):
+    """"library" is only declared in what was built. The build knows the file, so only "file" waits."""
+    waits = KEPT if allowed else ("held", "file_not_built", None)
     edges = [*CALLS, ("main", "outside", "direct_call"), ("dead", "library", "direct_call")]
     store = build(tmp_path / "a.sqlite", edges, bodyless=("library",), gaps=[Gap("source_file_not_compiled", path="other.cpp")])
     other = build(tmp_path / "b.sqlite", edges, name="client")
@@ -630,11 +655,11 @@ def test_items_in_no_build_are_counted_apart_and_never_called_safe(tmp_path):
         model = Model(lambda *_: "no")
         summary = judge_reachability(stores, items, tmp_path / "out.jsonl", settings=ReachJudgmentSettings(enabled=True), profile=PROFILE,
                                      infer=model, guidance=GUIDANCE, schemas=SCHEMAS, sources=Sources(), slots=lambda *_: 1,
-                                     not_reachable_is_proof=True)
+                                     not_reachable_is_proof=True, allow_files_not_built=allowed)
         return {line["item"]: line for line in map(json.loads, (tmp_path / "out.jsonl").read_text().splitlines())}, summary, model
 
     decisions, summary, model = run([store])
-    assert states(decisions) == {"file": KEPT, "library": KEPT, "parse0": ASIDE}
+    assert states(decisions) == {"file": waits, "library": KEPT, "parse0": ASIDE}
     assert [decisions[item]["in_no_build"] for item in ("file", "library", "parse0")] == [True, True, False]
     assert decisions["file"]["reasons"] == ["source_file_not_compiled"] and "safe" in decisions["file"]["answer"]["meaning"]
     assert summary["items_in_no_build"] == summary["estimate"]["items_in_no_build"] == 2
@@ -643,6 +668,22 @@ def test_items_in_no_build_are_counted_apart_and_never_called_safe(tmp_path):
 
     decisions, summary, _ = run([store, other])     # the other build has the library, and nothing leads to it there
     assert states(decisions)["library"] == ("set_aside", "not_reachable", None) and summary["items_in_no_build"] == 1
+
+
+@pytest.mark.parametrize(("item", "state"), [
+    ({"path": "src/gone.CPP", "line": 4}, "file_not_built"), ({"path": "src/gone.h", "line": 1}, "file_not_built"),
+    ({"path": "src/gone.cpp", "line": 4, "weaknesses": ["CWE-295"]}, "file_not_built"),
+    ({"path": "src/gone.h"}, "unknown"),                                # without a line the core doesn't look the file up
+    ({"path": "src/gone.py", "line": 4}, "unknown"),                    # these builds have C and C++ only
+    ({"path": "serve.cpp", "line": 70}, "unknown"),                     # outside the functions of a built file
+    ({"path": "macro.cpp", "line": 4}, "unknown"),                      # built, but its functions couldn't be read
+    ({}, "unknown"),
+])
+def test_only_a_cpp_file_that_no_build_knows_makes_an_issue_wait_for_a_build(tmp_path, item, state):
+    store = build(tmp_path / "a.sqlite", gaps=[Gap("callers_not_recorded", path="macro.cpp", line=4)])
+    model = Model(lambda *_: "no")
+    decisions, _ = judge(store, model, {"item": "a", **item}, not_reachable_is_proof=False)
+    assert decisions["a"]["state"] == state and model.asked == []
 
 
 def test_without_a_program_root_nothing_is_ruled_out_unasked(tmp_path):
@@ -937,7 +978,7 @@ def test_only_the_estimate_is_made_without_a_model(tmp_path):
                                      "reader": ("goes_on", "reachable", "call_path")}
         estimate = json.loads((tmp_path / "decisions.estimate.json").read_text())
         assert summary["estimate"] == estimate and summary["calls"] == 0
-        assert estimate["states"] == {"reachable": 1, "not_reachable": 1, "unknown": 4}
+        assert estimate["states"] == {"reachable": 1, "not_reachable": 1, "unknown": 4, "file_not_parsed": 0, "file_not_built": 0}
         assert estimate["items_kept_in_by_gaps"] == 1 and estimate["item_questions_at_most"] == 3
         assert estimate["level_1_questions"] == {"hand_back": 1, "call": 0} and estimate["level_1_calls"] == 1
         assert decisions["parse0"]["open"][0]["status"] == "not_asked"

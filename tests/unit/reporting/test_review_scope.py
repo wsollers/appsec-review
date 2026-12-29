@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -23,8 +24,8 @@ from appsec_review.review.issue_stream import Rating
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage import atomic_json
 from tests.issue_stream_support import (
-    KEPT, MISSING_FACT, NO_ROUTE_FOUND, NOT_REACHABLE, USUALLY_CRITICAL, AcceptedReview, claim_id, claim_ids, complete,
-    every_case, gate_record, lead_id, lead_record,
+    FILE_NOT_BUILT, FILE_NOT_PARSED, KEPT, MISSING_FACT, NO_ROUTE_FOUND, NOT_REACHABLE, USUALLY_CRITICAL, AcceptedReview, claim_id,
+    claim_ids, complete, every_case, gate_record, lead_id, lead_record,
 )
 
 RECORDS = "jobs/job_inference_security_review/default/attempt_0001/out/issue_gate/records.jsonl"
@@ -92,8 +93,8 @@ def test_a_usually_critical_type_is_named_whether_it_kept_the_issue_or_not(tmp_p
     assert counts["although their weakness type is usually critical"] == (3, 0, 3, 1, 4)
     assert counts["rated below the setting, kept for its weakness type"] == (0, 1, 1, 0, 1)
     groups = {group["group"]: {row["issue_id"]: row["why"] for row in group["rows"]} for group in issues["groups"]}
-    assert groups["rated below the setting, kept for its weakness type"] == {claim_id("kept"): "only a small write"}
-    assert groups["below_severity"][lead_id("one")] == "CWE-89 is usually critical. constant query"
+    assert groups["rated below the setting, kept for its weakness type"] == {claim_id("kept"): "CWE-787 is usually critical"}
+    assert groups["below_severity"][lead_id("one")] == "severity below the setting, although CWE-89 is usually critical"
     text = "\n".join(issue_markdown(report, str))
     assert ("4 issues were not vetted although their weakness type is usually critical. "
             "SAST leads: CWE-89 2, CWE-787 1; Review club: CWE-787 1.") in text
@@ -129,7 +130,8 @@ def test_a_held_issue_is_listed_with_its_reason_and_never_called_unreachable(tmp
     review = AcceptedReview(tmp_path / "2026-11-02-0001")
     critical = Rating("high", "critical", "cheap-model", "writes past the end")
     review.gate(gate_record("no_route", rating=critical, reachability=NO_ROUTE_FOUND),
-                gate_record("fact_missing", lane="club", reachability=MISSING_FACT))
+                gate_record("fact_missing", lane="club", reachability=MISSING_FACT),
+                gate_record("not_built", reachability=FILE_NOT_BUILT), gate_record("not_parsed", reachability=FILE_NOT_PARSED))
     report = attached(review.publish())
     issues = report["review_scope"]["issues"]
     text = "\n".join(issue_markdown(report, str))
@@ -140,10 +142,36 @@ def test_a_held_issue_is_listed_with_its_reason_and_never_called_unreachable(tmp
     assert "class of the object" in row
     assert ("No route found, not ruled out: 1, of them 1 critical and 0 high. No route found, not ruled out (missing fact): 1, "
             "of them 0 critical and 1 high.") in text
+    assert "### Held: route not checked, file not parsed (1)" in text and claim_id("not_parsed") in text
+    assert "Route not checked, tree-sitter has no usable output for the file: 1, of them 0 critical and 1 high." in text
+    assert "### Held: route not checked, file in no build (1)" in text and claim_id("not_built") in text
+    assert "Route not checked, the file is in no analysed build: 1, of them 0 critical and 1 high." in text
     said = (text + json.dumps(issues) + summary_line(report) + str(issue_box(report)) + str(short_box(report))).lower()
     for word in ("not reachable", "not_reachable", "unreachable", "excluded", "dismissed", "refuted", "false positive"):
         assert word not in said
     assert re.search(r"\bsafe\b", said) is None
+
+
+def test_an_issue_that_nobody_could_score_is_listed_with_what_its_tool_reported(tmp_path: Path) -> None:
+    review = AcceptedReview(tmp_path / "2026-11-02-0001")
+    review.gate(lead_record("a_small_one", rating=Rating(cause="refused", reported="low")),
+                lead_record("the_worst", rating=Rating(cause="missing_item", reported="critical")),
+                gate_record("claim", rating=Rating()))
+    report = attached(review.publish())
+    issues = report["review_scope"]["issues"]
+    counts = {row["title"].removeprefix("\u2013 "): tuple(row["counts"].values()) for row in issues["totals"]}
+    assert counts["Held: not scored"] == (3, 0, 3, 0, 3) and counts["Went on to vetting"] == (0, 0, 0, 0, 0)
+    assert counts["not scored, critical or high by the tool"] == (1, 0, 1, 0, 1)
+    group = next(group for group in issues["groups"] if group["group"] == "not_scored")
+    assert [(row["issue_id"], row["why"]) for row in group["rows"]] == [
+        (lead_id("the_worst"), "no valid severity: missing item; the tool reported critical"),
+        (lead_id("a_small_one"), "no valid severity: refused; the tool reported low"),
+        (claim_id("claim"), "no valid severity")]
+    text = "\n".join(issue_markdown(report, str))
+    assert "### Held: not scored (3)" in text and "src/the_worst.c:3" in text
+    assert ("3 issues are held because they have no valid score after all tries. The scanners report 1 of them as critical "
+            "and 0 as high.") in text
+    assert "3 not scored (no valid rating after all tries)" in summary_line(report)
 
 
 def test_every_report_shows_label_score_its_basis_the_lines_and_the_place(tmp_path: Path) -> None:
@@ -158,10 +186,10 @@ def test_every_report_shows_label_score_its_basis_the_lines_and_the_place(tmp_pa
     text = "\n".join(lines).replace("\\_", "_")
     assert lines[0] == "## 7. Issues that were not examined further"
     row = next(line for line in text.splitlines() if claim_id("a|b") in line)
-    assert row.count(" | ") == 4 and "a\\|b writes past its buffer" in row
+    assert row.count(" | ") == 4 and "src/a\\|b.c:3 in a\\|b" in row
     assert "review club" in row and "low; rated by a model; lines src/a.c:1, src/a.c:2, " in row and "and 2 more" in row
-    assert "only a log line" in row
     row = next(line for line in text.splitlines() if lead_id("cvss") in line)
+    assert "weakness type not recorded" in row
     assert "SAST leads (codeql)" in row and "low; taken from a CVSS score" in row and "src/cvss.c:3" in row
     assert "### Not reachable (1)" in text and "src/dead.c:3 in dead" in text
     for word in ("false positive", "rejected", "safe"):
@@ -173,6 +201,37 @@ def test_every_report_shows_label_score_its_basis_the_lines_and_the_place(tmp_pa
     assert "low; taken from a CVSS score" in [cell.text for table in lists for row in table.rows for cell in row]
     assert summary_line(report).startswith("3 potential issues: 0 went on to vetting, 2 not vetted, 1 not reachable")
     assert summary_line(report) in str(short_box(report)[0].items)
+
+
+def test_a_row_has_the_facts_of_the_issue_and_no_text_that_a_model_wrote(tmp_path: Path) -> None:
+    review = AcceptedReview(tmp_path / "2026-11-02-0001")
+    guess = Rating("low", "low", "cheap-model", "the model saw only a small write")
+    path = ({"name": "main", "path": "src/main.c"}, {"name": "copy_name", "path": "src/lost.c"})
+    review.gate(gate_record("held", rating=Rating("high", "critical", "cheap-model", "the model saw a large write"),
+                            reachability=MISSING_FACT),
+                gate_record("low", lane="club", rating=guess),
+                replace(gate_record("lost", lane="hunt", reachability=replace(NO_ROUTE_FOUND, path=path)),
+                        locations=({"path": "src/lost.c", "start_line": 7},)))
+    review.sast("after", final="medium")
+    source = review.publish()
+    report = attached(source)
+    text = "\n".join(issue_markdown(report, str))
+    rows = {name: next(line for line in text.splitlines() if claim_id(name) in line) for name in ("held", "low", "lost")}
+    assert rows["held"].endswith("| high to critical; rated by a model | src/held.c:3 in held | CWE-787 (Out-of-bounds Write) \u2014 "
+                                 "no route found, not ruled out (missing fact: class of the object) |")
+    assert "| CWE-787 (Out-of-bounds Write) \u2014 severity below the setting |" in rows["low"]
+    assert "| src/lost.c:7 in copy_name | " in rows["lost"]
+    assert f"That is in {RECORDS}." in text and "held writes past its buffer" in (source / RECORDS).read_text()
+
+    # The view of a run from before this rule still has both texts.
+    old = json.loads(json.dumps(report))
+    for group in old["review_scope"]["issues"]["groups"]:
+        for row in group["rows"]:
+            row.update(statement="it writes past its buffer", why="the model saw a write")
+    for shown in (report, old):
+        said = "\n".join(issue_markdown(shown, str)) + str(issue_box(shown)) + str(short_box(shown))
+        assert "writes past its buffer" not in said and "the model saw" not in said and claim_id("held") in said
+    assert "writes past its buffer" not in json.dumps(report) and "the model saw" not in json.dumps(report)
 
 
 def test_a_secret_in_a_statement_is_not_shown_and_leaves_no_marker_behind(tmp_path: Path) -> None:

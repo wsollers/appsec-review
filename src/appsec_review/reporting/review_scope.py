@@ -15,7 +15,7 @@ TITLE = "Issues that were not examined further"
 OWASP_TITLE = "OWASP controls"
 FOUND_BY = {"lead": "SAST leads", "hunt": "SAST hunt", "club": "review club"}
 RATED = {"model": "rated by a model", "cvss": "taken from a CVSS score", "review": "rated after vetting"}
-ISSUE_HEADERS, ISSUE_WIDTHS = ("Issue", "Found by", "Severity", "Where", "What and why"), (.17, .13, .17, .20, .33)
+ISSUE_HEADERS, ISSUE_WIDTHS = ("Issue", "Found by", "Severity", "Where", "Weakness and reason"), (.17, .13, .17, .20, .33)
 TOTAL_WIDTHS = (.40, .12, .12, .12, .12, .12)
 
 Rows = list[tuple[str, ...]]
@@ -40,6 +40,8 @@ def _issue_rows(group: Mapping[str, Any]) -> Rows:
 
 
 def _cells(row: Mapping[str, Any]) -> tuple[str, ...]:
+    # Reports show no text that a model wrote. An older view still has the issue's statement and maybe such a reason.
+    why = row["why"] if "statement" not in row else ""
     lines = ", ".join(row["lines"]) + (f" and {row['more_lines']} more" if row["more_lines"] else "")
     return (
         row["issue_id"],
@@ -47,7 +49,7 @@ def _cells(row: Mapping[str, Any]) -> tuple[str, ...]:
         "; ".join(part for part in (row["severity"], RATED.get(row["basis"], ""), f"lines {lines}" if lines else "")
                   if part),
         " in ".join(part for part in (row["location"], row["function"]) if part) or "not recorded",
-        " — ".join(part for part in (", ".join(row["weaknesses"]), row["statement"], row["why"]) if part))
+        " — ".join(part for part in (", ".join(row["weaknesses"]) or "weakness type not recorded", why) if part))
 
 
 def issue_markdown(report: Mapping[str, Any], text: Callable[[Any], str], *, number: str = "") -> list[str]:

@@ -15,6 +15,9 @@ import re
 import sqlite3
 from typing import NamedTuple
 
+#: The files whose code only a build of the program can have: C, C++ and Objective-C, sources and headers.
+C_FAMILY = frozenset(".c .cc .cpp .cxx .c++ .h .hh .hpp .hxx .h++ .inl .ipp .tpp .txx .m .mm".split())
+
 LAMBDA = "lambda_expression"
 FUNCTIONS = ("function_definition", LAMBDA)
 OTHERWISE = ("preproc_else", "preproc_elif", "preproc_elifdef")      # the parser puts them inside the condition before them

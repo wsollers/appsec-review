@@ -30,8 +30,8 @@ from appsec_review.review.advisories import context_for
 from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore
 from appsec_review.review.lead_families import FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, Lead
 from appsec_review.review.lead_first_check import (
-    RESULT_SCHEMA, FirstCheckAccountingError, LeadCheckOutageError, check_accounting, first_check_states,
-    run_first_check,
+    RESULT_SCHEMA, FirstCheckAccountingError, LeadCheckOutageError, UnusableAnswersError, check_accounting,
+    first_check_states, run_first_check,
 )
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, Look, SourceBlock
 from appsec_review.review.lead_triage import TriageGuidance, run_queue
@@ -441,21 +441,37 @@ def test_the_job_ends_when_the_second_model_is_gone_too(monkeypatch) -> None:
              profile=HYDROGEN, outage_fallback_model=PROFILE.model)
 
 
-@pytest.mark.parametrize("code, cause", [("rate_limit", "rate_limit"), ("content_filter", "refused")])
-def test_rate_limits_and_refusals_never_change_the_model(code, cause, monkeypatch) -> None:
+@pytest.mark.parametrize("answered", [0, 8, 200])
+def test_after_a_rate_limit_without_end_the_second_model_answers_the_open_leads(answered, monkeypatch) -> None:
     monkeypatch.setattr(lead_triage, "_pause", lambda _execution, _seconds: None)
-    limited, models = _failing(lambda: ProviderError("no", retryable=True, code=code), after=8), set()
+    haiku = _Model(lambda *_args: "looks_real")
+
+    outcome = _run([_lead(f"lead-{number:03d}") for number in range(260)],
+                   _two_models(_failing(_limited, after=answered), haiku), profile=HYDROGEN, outage_fallback_model=PROFILE.model)
+
+    assert Counter((row["answered_by"], row["state"]) for row in outcome.document["leads"]) == Counter({
+        ("gemini-4-hydrogen", "does_not_look_real"): answered, ("claude-haiku-5.5", "looks_real"): 260 - answered})
+    assert outcome.document["model_switch"] == {
+        "from": "gemini-4-hydrogen", "to": "claude-haiku-5.5", "stage": "first_look", "leads": 260 - answered,
+        "cause": "rate_limit"}
+    assert outcome.gaps == ()
+
+
+def test_refusals_never_change_the_model(monkeypatch) -> None:
+    monkeypatch.setattr(lead_triage, "_pause", lambda _execution, _seconds: None)
+    refused = _failing(lambda: ProviderError("no", retryable=True, code="content_filter"), after=8)
+    models = set()
 
     def infer(request: Any, *, timeout_seconds: int) -> ModelResult:
         models.add(request.model)           # a refused request goes to the models that follow a refusal, not to Haiku
-        return limited(request, timeout_seconds=timeout_seconds)
+        return refused(request, timeout_seconds=timeout_seconds)
 
     outcome = _run([_lead(f"lead-{number:03d}") for number in range(260)], infer,
                    profile=HYDROGEN, outage_fallback_model=PROFILE.model)
 
     assert PROFILE.model not in models and outcome.document["model_switch"] is None
     assert Counter(row["answered_by"] for row in outcome.document["leads"]) == {"gemini-4-hydrogen": 8, None: 252}
-    assert outcome.document["causes"] == {f"first_check_failed:{cause}": 252}
+    assert outcome.document["causes"] == {"first_check_failed:refused": 252}
 
 
 @pytest.mark.parametrize("unreached, stops", [(49, False), (50, True)])
@@ -511,19 +527,94 @@ def test_rate_limits_refusals_and_scattered_failures_do_not_end_the_job(monkeypa
     assert outcome.document["causes"] == {"first_check_failed:refused": 120, "first_check_failed:timeout": 60}
 
 
-def test_a_rate_limit_without_end_sends_the_open_leads_to_the_review_instead_of_ending_the_job(monkeypatch) -> None:
+def test_a_rate_limit_without_end_ends_the_job_and_a_restart_asks_only_the_open_leads(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(lead_triage, "_pause", lambda _execution, _seconds: None)
-    good = _Model(lambda *_args: "does_not_look_real")
+    leads, shared = [_lead(f"lead-{number:03d}") for number in range(240)], _shared(tmp_path)
+    settings = {"shared": shared, "profile": HYDROGEN, "outage_fallback_model": PROFILE.model}
+    hydrogen, haiku = (_Model(lambda *_args: "does_not_look_real") for _ in range(2))
 
+    with publication_scope_for_owner(shared):
+        with pytest.raises(LeadCheckOutageError, match=r"gemini-4-hydrogen and then copilot-sdk/claude-haiku-5\.5 could not "
+                                                       r"be reached for 60 of 240 leads \(rate_limit: 60\)") as stopped:
+            _run(leads, _two_models(_failing(_limited, after=100), _failing(_limited, after=80)), **settings)
+        outcome = _run(leads, _two_models(hydrogen, haiku), **settings)
+
+    assert is_fail_closed_exception(stopped.value)
+    assert sum(len(lead_ids) for _stage, lead_ids in hydrogen.asked) == 60 and haiku.asked == []
+    assert outcome.document["counts"]["reused_from_cache"] == 180 and outcome.gaps == ()
+
+
+@pytest.mark.parametrize("open_leads, stops", [(48, False), (52, True)])
+def test_a_rate_limit_without_end_goes_on_only_with_a_few_open_leads(open_leads: int, stops: bool, monkeypatch) -> None:
+    monkeypatch.setattr(lead_triage, "_pause", lambda _execution, _seconds: None)
+    leads = [_lead(f"lead-{number:03d}") for number in range(200)]
+    infer = _failing(_limited, after=200 - open_leads)
+    if stops:
+        with pytest.raises(LeadCheckOutageError, match=f"for {open_leads} of 200 leads"):
+            _run(leads, infer)
+    else:
+        assert _run(leads, infer).document["causes"] == {"first_check_failed:rate_limit": open_leads}
+
+
+def _refusing(model: _Model, *refused: int) -> Callable[..., ModelResult]:
+    """``model``, but every request that has one of these leads in it is refused."""
     def infer(request: Any, *, timeout_seconds: int) -> ModelResult:
-        if len(good.asked) == 10:
-            raise _limited()
-        return good(request, timeout_seconds=timeout_seconds)
+        if any(int(finding["lead_id"][-3:]) in refused for finding in request.task_input["findings"]):
+            raise ProviderError("no", code="content_filter")
+        return model(request, timeout_seconds=timeout_seconds)
+    return infer
 
-    outcome = _run([_lead(f"lead-{number:03d}") for number in range(240)], infer)
 
-    assert Counter(_states(outcome).values()) == {"does_not_look_real": 40, "unchecked": 200}
-    assert outcome.document["causes"] == {"first_check_failed:rate_limit": 200}
+SEVERE = VettingSettings(("critical", "high"))
+
+
+def test_too_many_refused_answers_end_the_job_and_a_restart_asks_only_the_open_leads(tmp_path) -> None:
+    leads, shared = [_lead(f"lead-{number:03d}") for number in range(100)], _shared(tmp_path)
+    settings = {"shared": shared, "vetting": SEVERE, "max_unusable_share": 0.1}
+    model, again = (_Model(lambda _lead_id, stage: "needs_more_context" if stage == "first_look" else "looks_real")
+                    for _ in range(2))
+
+    with publication_scope_for_owner(shared):
+        with pytest.raises(UnusableAnswersError, match=r"11 of 100 leads have no usable answer .*\(refused: 11\), more "
+                                                       r"than the share of 0\.1 that first_check\.max_unusable_share") as stopped:
+            _run(leads, _refusing(model, *range(11)), **settings)
+        outcome = _run(leads, again, **settings)
+
+    assert is_fail_closed_exception(stopped.value)
+    assert {stage for stage, _leads in model.asked} == {"first_look"}       # it stops before it pays for more
+    assert {lead_id for stage, leads in again.asked if stage == "first_look" for lead_id in leads} == {
+        f"lead-{number:03d}" for number in range(11)}
+    assert outcome.document["counts"]["score_unscored"] == 0
+
+
+@pytest.mark.parametrize("leads, refused, options", [
+    pytest.param(100, 10, {"max_unusable_share": 0.1}, id="at the limit"),
+    pytest.param(20, 9, {"max_unusable_share": 0.1}, id="only a few leads"),
+    pytest.param(100, 60, {}, id="a run frozen before the setting"),
+    pytest.param(100, 60, {"max_unusable_share": 0.1, "vetting": None}, id="every severity is vetted"),
+])
+def test_fewer_unusable_answers_never_end_the_job(leads, refused, options) -> None:
+    outcome = _run([_lead(f"lead-{number:03d}") for number in range(leads)],
+                   _refusing(_Model(lambda *_args: "looks_real"), *range(refused)), **{"vetting": SEVERE, **options})
+
+    assert outcome.document["causes"] == {"first_check_failed:refused": refused}
+
+
+def test_answers_without_a_usable_rating_count_as_unusable_too() -> None:
+    """The first look had an answer for every lead; only the second opinions are missing."""
+    model = _Model(lambda *_args: "looks_real", lambda *_args: "low", again=lambda *_args: None)
+    leads = [_lead(f"lead-{number:03d}", "high") for number in range(20)]
+
+    with pytest.raises(UnusableAnswersError, match=r"20 of 20 leads .*\(second_opinion_missing: 20\)"):
+        _run(leads, model, vetting=SEVERE, max_unusable_share=0.5)
+
+
+def test_undecided_leads_are_answered_ones() -> None:
+    model = _Model(lambda *_args: "needs_more_context")
+
+    outcome = _run([_lead(f"lead-{number:03d}") for number in range(20)], model, vetting=SEVERE, max_unusable_share=0)
+
+    assert outcome.document["counts"]["score_unscored_undecided"] == 20
 
 
 def test_a_provider_that_stays_overloaded_ends_the_job(monkeypatch) -> None:
@@ -840,6 +931,17 @@ def test_second_look_reaches_the_source_and_an_unreadable_one_is_unchecked_not_u
     assert (row["state"], row["gap"]) == ("unchecked", {
         "code": "first_check_failed:source_unreadable", "reason": "indexed source is unavailable"})
     assert model.asked == []
+
+
+def test_source_that_cannot_be_read_does_not_count_against_the_model() -> None:
+    core = _Core({"src/a.c": ["void copy(char *to) {", "    to[9] = 1;", "}"]}, [], unreadable="indexed source is unavailable")
+    leads = [_lead(f"src/a.c#lead-{number}", path="src/a.c") for number in range(10)]
+    model = _Model(lambda *_args: "looks_real")
+
+    outcome = _run(leads, model, sources=AcceptedLookSources(core, settings=FirstCheckSettings(True), job_id="test"),
+                   vetting=SEVERE, max_unusable_share=0)
+
+    assert model.asked == [] and outcome.document["causes"] == {"first_check_failed:source_unreadable": 10}
 
 
 def _advisory(identifier: str, *, path: str | None = None, line: int | None = None) -> Lead:

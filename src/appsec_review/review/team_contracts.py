@@ -52,10 +52,13 @@ class SastIncompleteReason(StrEnum):
     FIRST_CHECK_NOT_REAL = "first_check_does_not_look_real"
     FIRST_CHECK_UNDECIDED = "first_check_undecided"
     FIRST_CHECK_RATED_BELOW = "first_check_rated_below_vetting"
+    FIRST_CHECK_NOT_SCORED = "first_check_not_scored"           # no answer about the alert: nobody could rate it
     FIRST_CHECK_NOT_REACHABLE = "first_check_not_reachable"
     FIRST_CHECK_NO_INPUT_PATH = "first_check_no_input_path"
     FIRST_CHECK_NO_ROUTE_FOUND = "first_check_no_route_found"   # no answer about the alert: input may get there
     FIRST_CHECK_MISSING_FACT = "first_check_missing_fact"       # the same
+    FIRST_CHECK_FILE_NOT_BUILT = "first_check_file_not_built"       # the same
+    FIRST_CHECK_FILE_NOT_PARSED = "first_check_file_not_parsed"     # the same
     BUDGET_DEFERRED = "budget_deferred"
     PACKAGE_UNLINKED = "package_unlinked"
     CELL_BLOCKED = "cell_blocked"

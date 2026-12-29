@@ -2,7 +2,8 @@
 
 "Can untrusted input get here?" is the wrong question for a certificate that isn't checked: the code does harm with any
 input, or with none. So the reachability steps ask no model about these types. What the program's calls say still counts: if
-nothing calls the function, or every path to it lacks a named fact, the issue isn't vetted, whatever its type is.
+nothing calls the function, the issue isn't vetted, whatever its type is. If every path to it only lacks a named fact, nobody
+knows whether the code runs, so an issue of these types goes on, with the reason ``MISSING_FACT_KEPT``.
 
 The second group is another matter. Whether a missing permission check does harm depends on who can make the code run, also
 without sending any data. No step asks that yet, so these go on too, with a reason of their own that keeps them countable.
@@ -18,6 +19,8 @@ from types import MappingProxyType
 WRONG_ANYWAY = "wrong_whatever_the_input_is"
 WHO_CAN_RUN_IT = "depends_on_who_can_run_it"
 REASONS = (WRONG_ANYWAY, WHO_CAN_RUN_IT)        # of an issue with types from both groups, the first counts
+#: Of an issue that would wait for a missing fact if its type weren't one of these. It stands beside one of the ``REASONS``.
+MISSING_FACT_KEPT = "missing_fact_kept_for_type"
 
 _GROUPS: tuple[tuple[str, str, tuple[int, ...]], ...] = (
     (WRONG_ANYWAY, "the other side of a connection isn't checked, so anyone on the way can take its place",
@@ -43,6 +46,11 @@ _GROUPS: tuple[tuple[str, str, tuple[int, ...]], ...] = (
 )
 # Weakness type: the group's reason, and why the type is in it.
 WITHOUT_INPUT = MappingProxyType({f"CWE-{number}": (reason, why) for reason, why, numbers in _GROUPS for number in numbers})
+#: Those of them where a password or key itself lies open. Whoever has the program or its data has it, whether the code runs
+#: or not, so no path to such an issue is asked for at all.
+SECRET_TYPES = frozenset({"CWE-256", "CWE-259", "CWE-312", "CWE-321", "CWE-522", "CWE-798"})
+#: The lead family of the secret scanners.
+SECRET_FAMILY = "secret"
 
 
 def types_without_input(weaknesses: Iterable[str]) -> list[str]:
@@ -56,4 +64,10 @@ def reason_without_input(weaknesses: Iterable[str]) -> str | None:
     return next((reason for reason in REASONS if reason in found), None)
 
 
-__all__ = ["REASONS", "WHO_CAN_RUN_IT", "WITHOUT_INPUT", "WRONG_ANYWAY", "reason_without_input", "types_without_input"]
+def is_secret(weaknesses: Iterable[str], family: str | None = None) -> bool:
+    """Whether an issue is about a password or key that lies open, by its types or by the scanner that reported it."""
+    return family == SECRET_FAMILY or not SECRET_TYPES.isdisjoint(types_without_input(weaknesses))
+
+
+__all__ = ["MISSING_FACT_KEPT", "REASONS", "SECRET_FAMILY", "SECRET_TYPES", "WHO_CAN_RUN_IT", "WITHOUT_INPUT", "WRONG_ANYWAY",
+           "is_secret", "reason_without_input", "types_without_input"]

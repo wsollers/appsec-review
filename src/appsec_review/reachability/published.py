@@ -34,6 +34,9 @@ MANIFEST = "manifest.json"
 SCHEMA = "appsec-review/program-stores/1"
 SUMMARY_FILENAME = "program-reachability.json"     # of job_program_reachability
 LANGUAGE = "cpp"
+NO_CODEQL_RESULT = "reachability: the run has no CodeQL result, so no C++ database"
+#: ``cpp_databases`` can't name this one: only the target's files say that a C++ database is missing.
+NO_CPP_DATABASE = "reachability: the run's CodeQL result has no C++ database for the target's C and C++ files"
 _IDENTITY = re.compile(r"[0-9a-f]{64}")
 
 
@@ -58,7 +61,7 @@ def cpp_databases(run_root: Path) -> tuple[dict[str, str], tuple[str, ...]]:
     try:
         inputs = resolve_artifact_inputs(run_root, CODEQL_PLAN_AND_SUMMARY)
     except FileNotFoundError:
-        return {}, ("reachability: the run has no CodeQL result, so no C++ database",)
+        return {}, (NO_CODEQL_RESULT,)
     scopes: dict[str, str | None] = {}
     for item in inputs:
         if item.path.name != "summary.json":

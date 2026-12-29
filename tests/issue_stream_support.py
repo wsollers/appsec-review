@@ -23,11 +23,15 @@ REACHABLE = Reachability("reachable", "call_path")
 NOT_REACHABLE = Reachability("not_reachable")
 NO_ROUTE_FOUND = Reachability("no_route_found")
 MISSING_FACT = Reachability("missing_fact", reasons=("class_of_the_object",))
+FILE_NOT_BUILT = Reachability("file_not_built", reasons=("source_file_not_compiled",))
+FILE_NOT_PARSED = Reachability("file_not_parsed", reasons=("line_check_file_not_parsed",))
 UNKNOWN = Reachability("unknown", reasons=("unresolved_calls",))
 MODEL_JUDGED = Reachability("model_judged", "model_judged", judgments=("question-1",))
 #: A model rated it low although its weakness type is usually critical: kept for that, or set aside all the same.
 KEPT = Rating("low", "medium", "cheap-model", "only a small write", critical_type="CWE-787", goes_on=True)
 USUALLY_CRITICAL = Rating("low", "low", "cheap-model", "only a small write", critical_type="CWE-787")
+#: Nobody could rate it. It is known to be exploited, so it goes on all the same.
+EXPLOITED = Rating(goes_on=True)
 NO_PATH_BY_MODEL = Reachability("set_aside_by_model", "model_judged", judgments=("question-1", "question-2"))
 
 
@@ -176,7 +180,8 @@ class AcceptedReview:
                 {"claim": {**self._claim("", row["state"]), **{key: row[key] for key in ("claim_id", "affected_entities")}},
                  "proposition": {}} for row in self.propositions]})
         if self.has_gate:
-            merge_records(self.attempt, out / "issue_gate", vetting=self.vetting)
+            merge_records(self.attempt, out / "issue_gate", vetting=self.vetting,
+                          weakness_titles={"CWE-787": "Out-of-bounds Write", "CWE-22": "Path Traversal"})
         complete(self.attempt)
         configuration = self.run_root / "data/configuration"
         if self.has_gate and not configuration.exists():
@@ -194,7 +199,7 @@ def every_case(run_root: Path, state: str = "supported") -> AcceptedReview:
     """A review with one issue per way through the gate, all of them vetted to ``state``. Not published yet."""
     review = AcceptedReview(run_root)
     review.gate(
-        gate_record("rated_high"), gate_record("never_rated", rating=Rating(None, None)),
+        gate_record("rated_high"), gate_record("never_rated", rating=EXPLOITED),
         gate_record("model_judged", reachability=MODEL_JUDGED), gate_record("found_twice"),
         gate_record("found_twice", lane="club"), gate_record("club_only", lane="club"),
         gate_record("rated_low", rating=Rating("low", "low")), gate_record("no_route", reachability=NO_ROUTE_FOUND),

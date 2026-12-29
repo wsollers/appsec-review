@@ -833,9 +833,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             restart_from_job=args.restart_from_job, dependencies=_enabled_dependencies(selected),
         )
         if VETTING_JOB_ID in document["reexecute_jobs"]:
-            from appsec_review.review.issue_gate import planned_vetting
+            from appsec_review.review.issue_gate import planned_vetting, store_job
             document["vetting"] = planned_vetting(config.vetting, run_root, config.runtime.metadata_dir,
-                                                  again=document["reexecute_jobs"])
+                                                  again=document["reexecute_jobs"],
+                                                  store_job=store_job(json.loads(config.resolved_json)))
         print(json.dumps(document, sort_keys=True, indent=2))
         return 0
     if args.command in {"build-failure-context", "replay-build-recipe", "promote-build-recipe"}:
@@ -1014,11 +1015,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             rows = {item.job_id: item.as_dict() for item in decisions}
             again = {item.job_id for item in decisions if item.action != "REUSE"}
             if VETTING_JOB_ID in again:
-                from appsec_review.review.issue_gate import planned_vetting
+                from appsec_review.review.issue_gate import planned_vetting, store_job
                 from appsec_review.storage import RunStore
                 rows[VETTING_JOB_ID]["vetting"] = planned_vetting(
                     config.vetting, RunStore(config.runtime.runs_dir).resolve(args.run_id),
-                    config.runtime.metadata_dir, again=again)
+                    config.runtime.metadata_dir, again=again, store_job=store_job(json.loads(config.resolved_json)))
             print(json.dumps(list(rows.values()), sort_keys=True, indent=2))
             return 0
         outcome = graph.run(target_root=args.target, source_fingerprint=fingerprint,

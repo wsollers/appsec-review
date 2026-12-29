@@ -22,12 +22,13 @@ from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.review import pre_vetting
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.issue_scores import combined, in_scope, score_counts, settled
-from appsec_review.review.lead_first_check import LeadCheckOutageError
+from appsec_review.review.lead_first_check import LeadCheckOutageError, UnusableAnswersError
 from appsec_review.review.lead_triage import request_sha256
 from appsec_review.review.references import CweConsequence, CweEntry, CweReference
 from appsec_review.review.pre_vetting import (
     IssueLocation, PreVettingScore, ScoringIssue, SourceExcerpt, issues_from_package, score_issues,
 )
+from appsec_review.runtime.oom_guard import is_fail_closed_exception
 from tests.config_support import toml_document
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -405,6 +406,42 @@ def test_one_refused_issue_does_not_cost_its_neighbours_their_rating(tmp_path, s
     assert [key for key, score in scores.items() if score.status == "unscored"] == ["claim-003"]
     assert scores["claim-003"].reason == pre_vetting.CAUSES["refused"]
     assert {score.model for score in scores.values()} == {MAIN, None}
+
+
+def test_an_issue_that_nobody_can_rate_goes_on_only_if_it_is_known_to_be_exploited(tmp_path, settings) -> None:
+    infer = _failing(_Model(), lambda _request: _refusal())
+
+    scores = score_issues(_context(tmp_path, settings, infer), settings, scope_id="package-1", lane="lead",
+                          issues=[_issue(1, known_exploited=True), _issue(2)])
+
+    assert {key: (score.status, score.goes_on) for key, score in scores.items()} == {
+        "claim-001": ("unscored", True), "claim-002": ("unscored", False)}
+
+
+def test_too_many_claims_without_a_usable_answer_end_the_job_and_a_restart_asks_only_about_them(tmp_path, settings) -> None:
+    refusing = _failing(_Model(), lambda request: _refusal() if any(number > 1 for number in _numbers(request)) else None)
+    context = _context(tmp_path, settings, refusing)
+    for _again in range(2):                     # a package that is rated again counts once
+        _score(context, settings, range(6))
+    with pytest.raises(UnusableAnswersError, match="scoring stopped: 11 of 13 claims have no usable answer") as stopped:
+        _score(context, settings, range(10, 17), "package-2")
+    model = _Model()
+    context = _context(tmp_path, settings, model, "attempt_0002")
+    scores = {**_score(context, settings, range(6)), **_score(context, settings, range(10, 17), "package-2")}
+
+    assert is_fail_closed_exception(stopped.value)
+    assert {number for request in model.requests for number in _numbers(request)}.isdisjoint({0, 1})
+    assert {score.status for score in scores.values()} == {"scored"}
+
+
+def test_the_share_counts_only_answers_that_a_model_owed_and_that_decide_something(tmp_path, settings) -> None:
+    refused = _failing(_Model(), lambda _request: _refusal())
+    uncited = _Model(lambda _number: {"severity": "low", "lines": []})
+    for name, infer, vetting, values in (("every-severity", refused, VettingSettings(SEVERITY_LEVELS), {}),
+                                         ("nothing-to-cite", uncited, VettingSettings(), {"excerpts": ()})):
+        scores = score_issues(_context(tmp_path / name, settings, infer), settings, scope_id="package-1", lane="club",
+                              issues=[_issue(number, **values) for number in range(12)], vetting=vetting)
+        assert {score.status for score in scores.values()} == {"unscored"}
 
 
 def test_the_second_model_answers_while_the_first_is_gone(tmp_path, settings) -> None:

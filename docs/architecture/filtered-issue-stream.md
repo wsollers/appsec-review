@@ -16,7 +16,8 @@ expensive work after that takes its issues from one place: the filtered issue st
 flowchart LR
   sast["SAST leads and hunt"] --> score["Severity score"]
   club["Review club"] --> score
-  score -->|"reaches the setting, not rated, or kept for its type"| reach["Reachability"]
+  score -->|"reaches the setting, kept for its type, or known to be exploited"| reach["Reachability"]
+  score -->|"no valid score"| held
   score -->|"below the setting"| aside["Set aside, listed in the reports"]
   reach -->|"reachable, or not known"| vet["Refutation, verification, judgment"]
   reach -->|"no route found, not ruled out"| held["Held, listed in the reports"]
@@ -32,19 +33,23 @@ rule, and `filtered_issues` is the only reader for the stages after it.
 
 ## What goes on
 
-Severity decides first, then reachability. An issue without a severity score goes on with a mark, and so does one whose
-reachability isn't known, unless the reachability step can name why it doesn't know.
+Severity decides first, then reachability. An issue without a severity score is held, and only one that is known to be
+exploited goes on with a mark. An issue whose reachability isn't known goes on with a mark, unless the reachability step can name why it
+doesn't know.
 
 | What is known | Goes on? | Shown in the reports as |
 | --- | --- | --- |
 | The upper end of the severity range is below the setting | No | "not vetted" |
-| No valid severity score | Yes | "severity not rated" |
+| No valid severity score after all tries: a tool's lead, or a claim of the hunt, of a lead package or of the club | No, it is held | "not scored (no valid rating after all tries)" |
+| The same, but the issue is known to be exploited (KEV list) | Yes | "severity not rated" |
 | Only a model rated it below the setting, and its weakness type is usually critical (SAST claims only) | Yes | "rated below the setting, kept for its weakness type" |
 | The code shows a way from untrusted input to the issue | Yes | |
 | A model confirmed the steps that the code alone doesn't show | Yes | "reachable by model judgement" |
 | Reachability is neither shown nor ruled out | Yes | "reachability unknown" |
 | The analysis found no route from untrusted input to the issue | No, it is held | "no route found, not ruled out" |
 | Reachability isn't known, and a named fact is missing on every path to the issue | No, it is held | "no route found, not ruled out (missing fact: class of the object)", for example |
+| The same, but the issue's weakness type does harm without any input, such as a certificate that isn't checked | Yes, without a question | "reachability unknown" and "a named fact is missing, kept for its weakness type" |
+| The issue is in a C or C++ file that no analysed build has | No, it is held | "route not checked, the file is in no analysed build" |
 | A model closed every way in, each with cited source lines and twice independently | No | "no input path found (model-judged)" |
 
 The setting is `[vetting] severities`, by default critical and high.
@@ -76,6 +81,17 @@ setting, and `goes_on` says whether it is kept for that. `cause` is a short code
 The leads of tools are scored before lead packages are built. A lead below the setting gets no package, so it
 never becomes a claim. It is still in the list and in the totals, with its score, place and tool.
 
+An issue that has no valid score after all tries doesn't go on either, whatever the cause: a refused or unusable answer,
+a missing second opinion, no source to show, or an advisory without a usable CVSS score. A lead then gets no package, and a
+claim isn't vetted, also if its weakness type is usually critical. The outcome is `not_scored`, and nothing is asked about
+its reachability. The list shows the cause and, for a lead, the severity that its tool reported (`rating.reported`), which
+is no score. A restart asks the models again about each issue without an answer. An issue that is known to be exploited goes
+on without a score, because it is never rated below high. With all five severities listed, no score is needed and every
+issue goes on.
+
+If too many issues of a review have no usable answer,
+[the job stops](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used) instead of holding them all.
+
 ### Reachability
 
 The reachability step gives each issue a state. What the code shows and what a model judged are separate states and
@@ -88,23 +104,47 @@ are counted separately.
 | `unknown` | goes on | Nothing decided it. `reasons` and `open` say why |
 | `set_aside_by_model` | set aside | A model answered no for every way in, twice and with cited lines |
 | `no_route_found` | held | The analysis found nothing in the analysed builds that leads to the function |
-| `missing_fact` | held | Every path to the function lacks a fact that the analysis can name. `reasons` has the names |
+| `missing_fact` | held | Every path to the function lacks a fact that the analysis can name, and the weakness needs input to do harm. `reasons` has the names |
+| `file_not_built` | held | No analysed build has the issue's C or C++ file, so nothing shows whether a program contains its code |
+| `file_not_parsed` | held | tree-sitter has no usable output for the file, so nothing confirms which function the line is in |
 | `not_reachable` | set aside | The same as `no_route_found`, but only with `not_reachable_is_proof = true` |
 
 None of these states shows that input arrives unchanged. A missing decision, or one that can't be read, counts
 as `unknown` and says so in `reasons`.
 
-Reachability can be switched on and still set nothing aside. Such a review vets everything that is severe enough and costs
-accordingly, so it says this in `reachability_limits` of its summary, as a named gap, in the metrics, and in the
-telemetry report above the numbers:
+#### When reachability can't be decided
 
-- **No program store at all:** nothing is set aside. The reason is given: the run has no C++ database, the database's
-  store wasn't published, or the store has a format that this version doesn't read.
-- **One of several C++ databases has no store:** no C++ finding is set aside, because its callers could be in the missing one.
-- **No tree-sitter output:** no C++ finding is set aside, because nothing confirms that a line belongs to its function.
+The step needs a program store for every C++ database of the run, and tree-sitter's output. Without them it can set nothing
+aside or hold it, and every C++ issue that is severe enough would be paid for. So the review stops with
+`ReachabilityMissingError` before its first model call, also before the leads are scored, in each of these cases:
+
+- **No C++ database:** the target has C or C++ files, but the run has no CodeQL result, or its result has no C++ database. That
+  happens when the native build failed, for example. Every C or C++ file counts, headers and third-party code too.
+- **No program store:** the database's store wasn't built or published, or it has a format that this version doesn't read.
+- **One of several C++ databases has no store:** the callers of a function could be in the missing one.
+- **No tree-sitter output:** nothing confirms that a line belongs to its function. If only some files have no usable output,
+  the review goes on and holds their issues ([held issues](#held-issues)).
+
+The error names the database or the output that is missing and which job to run again: `job_program_reachability` for a
+store, `job_tree_sitter_ast` for the parser's output. In a configuration without `job_program_reachability`, it says how to
+[make and publish the store](reachability-core.md#whole-program-export) by hand. If there is no C++ database, the summary of
+`job_codeql_analysis` says why. A review of a target without C or C++ files needs no database and no store.
+
+`[vetting] allow_missing_reachability = true` lets the review go on. It then vets every C++ issue that is severe enough,
+and says why in `reachability_limits` of its summary, as a named gap, in the metrics, and in the telemetry report above
+the numbers.
 
 `plan-resume` and `plan-repair` print the same sentences before a run starts, under `vetting` with the severities that
-will apply and the program stores that will be used. They do so whenever `job_inference_security_review` runs again.
+will apply, the program stores that will be used, and whether the review will stop. They do so whenever
+`job_inference_security_review` runs again. If the run builds the stores itself, `program_stores_note` says so. The plan
+doesn't read the list of source files. So if there is no C++ database, it says what happens if the target has C or C++ code.
+
+#### A configuration without the table
+
+A run that was frozen before `[vetting]` existed has no setting that says which issues may be paid for. The review of such a
+run stops with `VettingNotConfiguredError` before its first model call, and the plan says so. It goes on once the run is
+restarted with a configuration that has the table, also if that table switches both steps off. A finished review of such a
+run vetted everything. It stays readable, and the later jobs and reports take all of its issues.
 
 ### Held issues
 
@@ -118,24 +158,50 @@ of an object whose virtual function is called (`class_of_the_object`). `FACTS` i
 | | `false` (default) | `true` |
 | --- | --- | --- |
 | No route found | held as `no_route_found` | set aside as `not_reachable` |
-| Every path lacks a named fact | held as `missing_fact`; no model is asked about it | a model is asked about the steps that aren't known; without a clear answer the issue goes on |
+| Every path lacks a named fact | held as `missing_fact`, unless its weakness type does harm without any input; no model is asked about it | a model is asked about the steps that aren't known; without a clear answer the issue goes on |
+
+With either value, an issue is held as `file_not_parsed` if tree-sitter's output has nothing for its file, or was made from
+another version of it. Nothing confirms its line then, so no model is asked about it. `reachability_limits` in the summary
+says how many issues this holds. Only a proven path lets such an issue go on (`reachable`). An issue on a line that no
+function of the program contains isn't affected.
+
+An issue in a C or C++ file that no analysed build has, source or header, is held as `file_not_built`, and no model is asked
+about it. `reachability_limits` says how many these are. `[vetting] allow_files_not_built = true` lets them have
+[a question of their own](reachability-core.md#issues-outside-functions) instead, and they go on unless a model rules
+every way in out. Three things to know about it:
+
+- A build that includes a header without any function, only with types or macros, leaves no trace of it in the program store.
+  So an issue in such a header is held, too.
+- A function that a built file only declares, a file that was compiled but is missing in its database, and an incomplete
+  program store aren't meant: these issues go on.
+- This setting and `allow_missing_reachability` don't depend on each other. If the review goes on without tree-sitter's
+  output, these issues are still held. If it goes on without one of the program stores, they aren't, because the missing build
+  may have the file.
 
 A held issue is scored and listed, isn't vetted, and reaches no later stage. The totals say how many issues are held for
 each reason, how many of them are critical or high, and how often each fact is missing. So the reports show what a better
 analysis could still bring into vetting.
 
-The type of weakness makes no difference to a held issue: nothing shows that its code runs. Hard-coded secrets are the
-exception, because they skip the reachability step and always go on.
+The type of weakness decides only one thing here. Some types do harm without any input: a certificate that isn't checked, weak
+encryption, missing authentication
+([the whole list](reachability-core.md#items-that-no-answer-is-about)). An issue of such a type isn't held for a missing
+fact, because its code may well run, and no route from untrusted input is needed. It goes on as `unknown` with the reason
+`missing_fact_kept_for_type`, and no model is asked about it. The mark "a named fact is missing, kept for its weakness type"
+counts these issues, for SAST and the club separately. An issue has it only if nothing else lets it go on. All other
+reasons hold issues of every type: if the analysis finds no route at all, nothing shows that the code runs.
+
+Passwords and keys that lie open, hard-coded or stored or sent in the clear (`SECRET_TYPES`), and claims about a finding of
+a secret scanner are never held here: they skip the reachability step and always go on.
 
 An issue is only held as `missing_fact` if the program store itself is complete enough to say so. These issues go on as
-`unknown`, as they do with `true`:
+`unknown`, as they do with `true`, if tree-sitter parsed their file:
 
 - untrusted input possibly reaches the function, or the function that starts the path is only possibly an entry point;
 - a path to the function exists that lacks no named fact;
-- the function's code is in no analysed build, for example code that is only in a header or a file that wasn't built;
+- a built file only declares the function, and no analysed build has its body;
 - no function was found for the issue, or a second parser puts the line in another function;
 - another build could reach the place, and its gaps don't name a fact;
-- a C++ database has no program store.
+- a C++ database has no program store, and `allow_missing_reachability` lets the review go on.
 
 If an issue names several functions, it goes on if one of them is `reachable` or goes on as `unknown`.
 
@@ -151,7 +217,8 @@ as soon as one of them does.
   for it. A function longer than `reach_judgments.max_function_lines` is shown in consecutive parts of that length, not cut. If
   one request can't hold them all, the parts with the evidence stay.
 - **Reachability** is checked only at the places the claim is about. A claim without a place stays `unknown` and goes on.
-- **A rating without source** never sets a claim aside, because a rating below the setting has to name a line it was shown.
+- **A rating without source** never counts as low, because a rating below the setting has to name a line it was shown. Such a
+  claim has no valid score and is held as `not_scored`.
 
 A proposition that is set aside gets no verifier and causes no gap. The club verification report lists it under `not_vetted`
 with its rating and reason. `counts.not_vetted` counts these, and `counts.propositions_total` includes them.
@@ -215,10 +282,11 @@ with the claim's id.
 For each lane (`lead`, `hunt`, `club`), for SAST together (`sast`) and for all (`total`):
 
 ```text
-in = passed + below_severity + set_aside_by_model + no_route_found + missing_fact
+in = passed + below_severity + not_scored + set_aside_by_model + no_route_found + missing_fact + file_not_built + file_not_parsed
 ```
 
-With `not_reachable_is_proof = true`, `not_reachable` takes the place of the last two.
+With `not_reachable_is_proof = true`, `not_reachable` takes the place of `no_route_found` and `missing_fact`. With
+`allow_files_not_built = true`, there is no `file_not_built`.
 
 An issue that two lanes found counts in the column of each lane, but only once in `sast` and in `total`. So the
 columns don't add up to the total.
@@ -226,11 +294,13 @@ columns don't add up to the total.
 - `steps.severity` has the number per severity level, the unrated issues and those rated from a CVSS score.
   `usually_critical` counts, for each weakness type, the issues that were set aside although that type is usually
   critical. An issue that went on through another proposal isn't among them, so this is what the rule would have
-  kept.
+  kept. `not_scored` is the number of issues held without a score, and `not_scored_by_reported` has them by the severity
+  that a tool reported (`not_rated` if none did). Both are absent if all five severities are listed.
 - `steps.reachability` has the number per state, the reasons for `unknown` and the questions still open. `held` has the
   held issues by severity for each reason. `missing_facts` counts the missing facts by name. An issue with two of them
   counts twice there.
-- `marks` counts the marks of the issues that went on.
+- `marks` counts the marks of the issues that went on. The ones with "a named fact is missing, kept for its weakness type"
+  are also in the number for "reachability unknown".
 - `lead_scoring` counts all leads that were scored without a package, including those that went on.
 
 The [run metrics](../operations/metrics.md#filter-before-vetting) have the same numbers in the section
@@ -246,10 +316,11 @@ its issue lists. The live report builds the same view from the accepted review, 
 The view has:
 
 - the totals for SAST leads, SAST hunt, SAST together, the club, and all issues once;
-- a list for each group: not vetted, no input path found (model-judged), no route found (not ruled out), a fact is
-  missing, severity not rated, rated below the setting but kept for its weakness type, reachable by model judgement,
-  reachability unknown, vetted without a record of the filter, and severity after vetting below the setting;
-- for each of the two reasons to hold an issue, how many are held and how many of them are critical or high;
+- a list for each group: not vetted, not scored, no input path found (model-judged), no route found (not ruled out), a fact is
+  missing, file in no build, file not parsed, severity not rated, rated below the setting but kept for its weakness type, reachable by model judgement,
+  reachability unknown, a named fact missing but kept for its weakness type, vetted without a record of the filter, and
+  severity after vetting below the setting;
+- for each reason to hold an issue, how many are held and how many of them are critical or high;
 - how many issues were not vetted although their weakness type is usually critical, by type, for the SAST leads and
   the club;
 - how many attack chains the review made. They combine issues that were already vetted, so they have no record of the
@@ -257,7 +328,12 @@ The view has:
 - how many OWASP controls have a result. If there is none, the report says that no control was assessed.
 
 A list shows the 10 most severe issues of each lane and says how many more are in `records.jsonl`. Each entry has
-its score with basis and cited lines, its place, its tools and the reason.
+its id, its score with basis and cited lines, its place, its tools, its weakness type and the reason it is listed. The
+name of a weakness type comes from the pinned CWE catalog; `summary.json` keeps the used ones as `weakness_titles`.
+
+The view and the reports contain no text that an analyst or a model wrote about an issue: neither the statement nor a
+model's reason for its rating. Both are only in `records.jsonl`, and the reports say so. A view from before this rule
+still has them, and the reports leave them out.
 
 `final-report.json`, `detailed-finding-report.json` and `findings.sarif` don't contain the view. Their formats
 are fixed, and they hold only the findings that the gate certified.

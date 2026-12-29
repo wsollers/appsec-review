@@ -318,8 +318,7 @@ The lead-lane assembly task also publishes `excluded-leads.json` beside `lead-pa
 (`review/excluded_leads.py`, `inference-review-excluded-leads/1`): every lead the manifest did not admit to
 lane A, with its scanner, rule, location, reported, assessed (with the assessment's source) and effective
 severity, the admission basis, the reason (a scope exclusion such as `vendored` or `stylistic`,
-`first_check_rated_below_vetting`, `first_check_no_route_found`, `first_check_missing_fact`,
-`first_check_no_input_path`, `first_check_not_reachable`,
+`first_check_rated_below_vetting`, `first_check_not_scored`, `first_check_no_route_found`, `first_check_missing_fact`, `first_check_file_not_built`, `first_check_file_not_parsed`, `first_check_no_input_path`, `first_check_not_reachable`,
 `first_check_does_not_look_real`, `first_check_true_but_harmless`, or where the
 settings keep them out `first_check_undecided`; without a first check
 `outside_admission_policy`, `unassessed_unknown`, or the exploration cutoff), and whether a lane B hunt menu
@@ -459,13 +458,18 @@ is vetted. A range whose upper end lies below its lower end is an invalid answer
 - A score with the basis `cvss`, the published score of a known library vulnerability, stands without cited lines and
   without a second answer.
 
-`issue_scores.in_scope` is the one test for whether an issue goes on: its rating reaches a vetted level, it is unscored,
-or its weakness type keeps it. The setting alone (`[vetting]`) doesn't know the last two.
+`issue_scores.in_scope` is the one test for whether a rating sets an issue aside. It doesn't if it reaches a vetted level, or
+if the issue's weakness type keeps it. The setting alone (`[vetting]`) doesn't know the second case. Whether the issue goes
+on is up to `issue_stream.decide`.
 
-An unscored issue stays in scope; it is never treated as low. Missing or invalid items are asked again in smaller
+An unscored issue is never treated as low: it is [held as not scored](filtered-issue-stream.md#severity), unless it is known
+to be exploited. Missing or invalid items are asked again in smaller
 batches and then left unscored. A rate limit is waited out. After a refusal the other model is asked once. When the
 configured model can't be reached, `first_check.outage_fallback_model` answers the rest; when neither can be reached the
-job stops with `LeadCheckOutageError`, because an outage says nothing about an issue. Two issues with one id are each
+job stops with `LeadCheckOutageError`, because an outage says nothing about an issue. It stops with
+`UnusableAnswersError` when more than `first_check.max_unusable_share` of the tools' leads, or of the claims rated so far in
+the attempt, have no usable answer
+([why](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used)). Two issues with one id are each
 rated, the higher rating counts for the id, and the run log names it (`PRE_VETTING_DUPLICATE_ISSUE`).
 
 The run log has `PRE_VETTING_ESTIMATED` before the first call of a scope (issues, questions, calls) and
@@ -746,9 +750,10 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   unassessed leads too. Every lead in scope then gets a
   [first check](../operations/lead-severity-triage.md#first-check-of-every-lead), which rates it. A rating below
   the vetting setting sets the lead aside (`first_check_rated_below_vetting`), also when these rules admit it for its
-  severity. The leads that would still get a package then pass the
+  severity. A lead without a valid rating is held as `first_check_not_scored`, also when these rules admit it, unless it is KEV-listed. The leads that would still get a package then pass the
   [reachability step](filtered-issue-stream.md) (`review/lead_gate.py`): one to which no route was found is held as
-  `first_check_no_route_found`, one whose routes all lack a named fact as `first_check_missing_fact`, and one for which a
+  `first_check_no_route_found`, one whose routes all lack a named fact as `first_check_missing_fact`, one
+  whose C or C++ file no analysed build has as `first_check_file_not_built`, one whose file tree-sitter has no usable output for as `first_check_file_not_parsed`, and one for which a
   model closed every way in is set aside as `first_check_no_input_path`.
   Of the leads left out by the admission rules, one that looks real is
   admitted with the reason `first_check_looks_real`, one that is right without a visible effect with
@@ -919,8 +924,10 @@ While `[vetting]` filters issues (`severities` leaves a level out, or `reachable
 refuted nor verified before it passed the gate (`review/claim_gate.py`). When all discovery cells of a package are
 in, its claims are rated together, those rated high enough are checked for reachability, and only the ones that go
 on are admitted. The others get no further cell. The package's triage row and the decision audit list them as
-`set_aside` with the outcome (`below_severity`, `no_route_found`, `missing_fact`, `set_aside_by_model`), and they are in the
+`set_aside` with the outcome (`below_severity`, `no_route_found`, `missing_fact`, `file_not_built`, `file_not_parsed`, `set_aside_by_model`), and they are in the
 [filtered issue stream](filtered-issue-stream.md). The gate holds no team, slot or lock, so other packages keep running.
+When reachability can't be decided for the run, the gate
+[stops the job](filtered-issue-stream.md#when-reachability-cant-be-decided) before the first claim is vetted.
 
 - Claims about a library name no place in the project's code. Their reachability is unknown, so they go on.
 - If no model can rate or answer, the job stops. It never sends the unrated claims into vetting.
@@ -2938,10 +2945,11 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.first_check.admit_undecided` | `true` | coverage | true/false |
 | `settings.first_check.batch_size` | `10` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.check_admitted` | `assessed` | coverage | `none`, `assessed` or `all`; absent in an older run means `none` |
-| `settings.first_check.enabled` | `true` | coverage | true/false |
+| `settings.first_check.enabled` | `true` | coverage | true/false; must be true while `[vetting]` filters anything |
 | `settings.first_check.max_context_lines` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.max_excerpt_lines` | `80` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.max_function_lines` | `160` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.first_check.max_unusable_share` | `0.1` | coverage | share between 0 and 1; absent in an older run means `1`, no limit |
 | `settings.first_check.model_profile` | `first_check` | coverage | name of a `settings.models` profile |
 | `settings.first_check.outage_fallback_model` | empty | coverage | model id, or empty for none |
 | `settings.hunting.agents` | `4` | execution | positive integer; exact parser/cross-field bounds† |

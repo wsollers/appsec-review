@@ -17,9 +17,9 @@ from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_inference_security_review import teams
 from appsec_review.jobs.job_inference_security_review.teams import run_lane
 from appsec_review.review import claim_gate
-from appsec_review.review.issue_scores import SCORED, PreVettingScore
+from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore
 from appsec_review.review.issue_stream import merge_records, read_records
-from appsec_review.review.lead_first_check import LeadCheckOutageError
+from appsec_review.review.lead_first_check import LeadCheckOutageError, UnusableAnswersError
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.models import Lane, Role
 from tests.unit.review.test_issue_gate import Judge, gate
@@ -178,6 +178,47 @@ def test_a_claim_rated_below_the_setting_is_not_asked_about(review, monkeypatch)
     assert document["counts"]["claims"] == 1
     assert review.vetted() == {"hunt_pkg-isolated"}
     assert review.decisions(document)["hunt_pkg-sql"] == [("set_aside", "below_severity")]
+
+
+def test_a_claim_without_a_valid_score_waits(review, monkeypatch) -> None:
+    def score(_context, _settings, *, issues, scope_id, **_options):
+        rated = scope_id != "hunt_pkg-sql"
+        return {issue.issue_id: PreVettingScore(issue.issue_id, SCORED, "high", "high", "m", "because") if rated else
+                PreVettingScore(issue.issue_id, UNSCORED, None, None, None, "no valid answer", cause="refused")
+                for issue in issues}
+
+    monkeypatch.setattr(claim_gate, "score_issues", score)
+    judge = PathJudge({ISOLATED: "reachable", SQL: "reachable"})
+    document = review.run(gate(review.root / "attempt", judge))
+    assert [path for path, _line in judge.where] == [ISOLATED]
+    assert document["counts"]["claims"] == 1 and review.vetted() == {"hunt_pkg-isolated"}
+    assert review.decisions(document)["hunt_pkg-sql"] == [("set_aside", "not_scored")]
+
+
+def test_too_many_claims_without_a_score_stop_the_lane(review, monkeypatch) -> None:
+    def score(*_args, **_options):
+        raise UnusableAnswersError("scoring stopped")
+
+    monkeypatch.setattr(claim_gate, "score_issues", score)
+    with pytest.raises(UnusableAnswersError, match="scoring stopped"):
+        review.run(gate(review.root / "attempt", PathJudge({})))
+    assert not VETTING_ROLES & set(review.model.roles)
+
+
+@pytest.mark.parametrize(("family", "goes_on"), [("secret", True), ("source_sast", False)])
+def test_a_claim_about_a_secret_scanners_finding_stays_a_secret_whatever_its_type(tmp_path, family, goes_on) -> None:
+    key = "asr:tool_observation:" + "a" * 64
+    view = {"lane": "lead", "source": [], "leads": [
+        {"ref": key, "family": family, "severity": "high"},
+        {"ref": "asr:tool_observation:" + "b" * 64, "family": "source_sast", "severity": "high"}]}
+    context = SimpleNamespace(package_view=lambda _work: SimpleNamespace(document=view),
+                              location=lambda _entity: {"path": "src/dead.cpp", "start_line": 3})
+    claim = SimpleNamespace(claim_id="claim", weakness_cwe="CWE-200", statement="The token is in the source.",
+                            security_predicate="info_disclosure", affected_entities=(key,))
+    record = claim_gate.gate_claims(
+        gate(tmp_path, judge := PathJudge({"src/dead.cpp": "not_reachable"}), vetting=EVERY_SEVERITY), context,
+        SimpleNamespace(package_id="pkg", lane=Lane.LEAD), [(claim, [])])["claim"]
+    assert (record.goes_on, record.leads, bool(judge.where)) == (goes_on, (key,), not goes_on)
 
 
 class TwoHunters(Model):

@@ -20,20 +20,25 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from appsec_review.config.vetting import VettingSettings
-from appsec_review.reachability.published import PublishedStores, published_stores
+from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
+from appsec_review.reachability.published import (
+    NO_CODEQL_RESULT, NO_CPP_DATABASE, PublishedStores, cpp_databases, published_stores,
+)
 from appsec_review.reachability.sweep import VerifiedGraphs
 from appsec_review.storage import atomic_json
 from appsec_review.storage.shared import publication_scope_for_owner
 
 from .issue_stream import (
-    REACHABILITY_STATES, IssueGateWriter, IssueRecord, Rating, Reachability, decide, record_reachability_limits,
+    REACHABILITY_STATES, IssueGateWriter, IssueRecord, Rating, Reachability, decide, lacks_score, record_reachability_limits,
     start_records,
 )
-from .lead_first_check import OUTAGE_LEADS, REACHED, UNAVAILABLE, LeadCheckOutageError
-from .lead_triage import OVERLOADED
-from .reach_outside_evidence import C_FAMILY, NOT_INPUT
-from .without_input import types_without_input
+from .lead_first_check import (
+    OUTAGE_LEADS, UNAVAILABLE, LeadCheckOutageError, ReachabilityMissingError, VettingNotConfiguredError, unreached,
+)
+from .lead_triage import BUSY
+from .line_owners import C_FAMILY
+from .reach_outside_evidence import NOT_INPUT
+from .without_input import MISSING_FACT_KEPT, is_secret, types_without_input
 
 #: ``judge(stores, items, output)`` decides one line per item in ``output`` and returns the step's summary.
 Judge = Callable[[Sequence[Path], Sequence[Mapping[str, Any]], Path], Mapping[str, Any]]
@@ -41,14 +46,18 @@ Judge = Callable[[Sequence[Path], Sequence[Mapping[str, Any]], Path], Mapping[st
 Asked = Mapping[str, Any]
 Key = str
 
+#: The job that makes the program store of every C++ database of a run.
+STORE_JOB = "job_program_reachability"
 NO_STORE = "no_program_store"
 #: The run has a C++ database without a store, so callers may be missing and nothing can be ruled out.
 STORE_MISSING = "program_store_missing"
+#: The run has no tree-sitter output at all, so no line's function can be confirmed.
+NOTHING_PARSED = "no_tree_sitter_output"
 SWITCHED_OFF = "reachability_not_required"
-#: An issue with several places is as reachable as the best of them.
-BEST = ("reachable", "model_judged", "unknown", "missing_fact", "no_route_found", "set_aside_by_model", "not_reachable")
-#: Hard-coded credentials and keys do harm without any input, so no path to them is asked for.
-SECRETS = frozenset({"CWE-259", "CWE-321", "CWE-798"})
+#: An issue with several places is as reachable as the best of them. A place that is unknown and goes on only for its weakness
+#: type comes after the other unknown ones.
+BEST = ("reachable", "model_judged", "unknown", "file_not_parsed", "file_not_built", "missing_fact", "no_route_found",
+        "set_aside_by_model", "not_reachable")
 #: Seconds to wait before a pass that got no answer at all is tried again.
 PAUSES = (10, 60)
 #: So many questions in a row without an answer are no outage yet: one that no model can answer must not stop the job.
@@ -61,47 +70,110 @@ GROUPS = ("states", "outside", "in_no_build_by_reason", "kept_in_by_reason", "an
           "missing_facts")
 
 
-def reachability_limits(vetting: VettingSettings, stores: PublishedStores, *, parsed: bool) -> tuple[str, ...]:
-    """In plain words, why reachability can't set aside any issue, or any C++ finding. Empty: nothing stands in its way.
+NOT_CONFIGURED = (
+    "the run's configuration has no [vetting] table, so nothing says which issues may be paid for. Restart the run with "
+    "the current configuration, which has one. To vet everything, turn filtering off in it: severities = "
+    f"{json.dumps(list(SEVERITY_LEVELS))} and reachable_only = false")
 
-    Such a review vets everything that is severe enough and costs accordingly, so its summary and the plan of a run say
-    this first. ``parsed``: the run has tree-sitter output, without which no line's function can be confirmed.
-    """
+
+def require_configured(vetting: VettingSettings) -> None:
+    """Call it before anything is paid for. A run that was frozen before the table existed filters nothing, and nobody
+    decided that. Reading what such a run has published needs no table (``issue_stream.frozen_vetting``)."""
+    if not vetting.configured:
+        raise VettingNotConfiguredError(f"the review stopped before its first model call: {NOT_CONFIGURED}")
+
+
+def store_job(configuration: Mapping[str, Any] | None) -> bool | None:
+    """Whether the job for the program stores is switched on in a resolved configuration. ``None``: it has no such job."""
+    from appsec_review.runtime.selection import resolved_job_is_enabled
+
+    job = ((configuration or {}).get("jobs") or {}).get(STORE_JOB)
+    return None if job is None else resolved_job_is_enabled(STORE_JOB, job)
+
+
+def stores_of_target(stores: PublishedStores, files: Iterable[str]) -> PublishedStores:
+    """The stores, with a gap when the target has C or C++ files and the run has no C++ database at all, for example
+    because its native build failed. A target without such files needs no database."""
+    if stores.paths or stores.gaps not in ((), (NO_CODEQL_RESULT,)):
+        return stores
+    if not any(PurePosixPath(path).suffix.casefold() in C_FAMILY for path in files):
+        return PublishedStores()
+    return stores if stores.gaps else PublishedStores(gaps=(NO_CPP_DATABASE,))
+
+
+def missing_reachability(vetting: VettingSettings, stores: PublishedStores, *, parsed: bool,
+                         built: bool = False) -> tuple[str, ...]:
+    """In plain words, what is missing to decide reachability: a C++ database, its program store, or the tree-sitter
+    output, without which no line's function can be confirmed (``parsed``). Empty for a target without C and C++ files.
+    ``built``: the run is going to make the stores itself."""
     if not vetting.reachable_only:
         return ()
     reasons = [gap.removeprefix("reachability: ") for gap in stores.gaps]
-    if not stores.paths:
-        return tuple(f"reachability filters nothing, every issue that is severe enough goes on: {reason}"
-                     for reason in reasons or ["the run has no C++ database"])
-    if not parsed:
+    if (stores.paths or reasons or built) and not parsed:
         reasons.append("the run has no tree-sitter output to check the lines with")
-    return tuple(f"reachability can't set any C++ finding aside: {reason}" for reason in reasons)
+    return tuple(reasons)
 
 
-def planned_vetting(vetting: VettingSettings, run_root: Path, metadata_root: Path, *,
-                    again: Collection[str]) -> dict[str, Any]:
-    """What the plan of a run says about vetting: the setting that will apply, the program stores that will be used, and
-    ``reachability_limits``.
+def reachability_limits(vetting: VettingSettings, stores: PublishedStores, *, parsed: bool,
+                        built: bool = False) -> tuple[str, ...]:
+    """What the plan and the summary of a run say first about reachability. Empty: nothing stands in its way.
+
+    When something is missing, the review stops before its first model call. With ``allow_missing_reachability``, it vets
+    everything in C++ that is severe enough and costs accordingly.
+    """
+    missing = missing_reachability(vetting, stores, parsed=parsed, built=built)
+    if missing and not vetting.allow_missing_reachability:
+        return tuple(f"the review stops before its first model call: {reason}" for reason in missing)
+    if vetting.reachable_only and not stores.paths and not built:
+        return tuple(f"reachability filters nothing, every issue that is severe enough goes on: {reason}"
+                     for reason in missing or ("the run has no C++ database",))
+    return tuple(f"reachability can't set any C++ finding aside: {reason}" for reason in missing)
+
+
+def planned_vetting(vetting: VettingSettings, run_root: Path, metadata_root: Path, *, again: Collection[str],
+                    store_job: bool | None = None) -> dict[str, Any]:
+    """What the plan of a run says about vetting: the setting that will apply, the program stores that will be used or
+    that the run makes itself (``program_stores_note``), and ``reachability_limits``. A configuration without the table is
+    named there first, because it stops the review, too.
 
     ``again``: the jobs that run again. Their present output is about to be replaced, so it doesn't count.
+    ``store_job``: what the function of that name says about the configuration.
     """
     from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY, TREE_SITTER_AST
     from appsec_review.runtime.artifacts import resolve_artifact_inputs
 
-    if CODEQL_PLAN_AND_SUMMARY.job in again:
-        stores = PublishedStores(gaps=(f"reachability: {CODEQL_PLAN_AND_SUMMARY.job} runs again, and a new C++ database "
-                                       "has no program store until one is published for it",))
+    codeql = CODEQL_PLAN_AND_SUMMARY.job
+    builds, built = bool(store_job) and (STORE_JOB in again or codeql in again), False
+    if codeql in again:
+        built, stores = builds, PublishedStores()
+        if not built:
+            stores = PublishedStores(gaps=(
+                f"reachability: {codeql} runs again, and a new C++ database has no program store until "
+                + (f"{STORE_JOB} is switched on" if store_job is False else "one is published for it"),))
+    elif builds:
+        databases, gaps = cpp_databases(run_root)
+        built, stores = bool(databases), PublishedStores(gaps=gaps)
     else:
         stores = published_stores(run_root, metadata_root)
+    if not (stores.paths or stores.gaps or built or vetting.allow_missing_reachability):
+        stores = PublishedStores(gaps=(NO_CPP_DATABASE,))
     parsed = TREE_SITTER_AST.job in again
     if not parsed:
         try:
             parsed = any(item.path.suffix == ".sqlite" for item in resolve_artifact_inputs(run_root, TREE_SITTER_AST))
         except FileNotFoundError:
             pass
-    return {**vetting.view(),
-            "program_stores": [dict(row) for row in stores.rows],
-            "reachability_limits": list(reachability_limits(vetting, stores, parsed=parsed))}
+    limits = list(reachability_limits(vetting, stores, parsed=parsed, built=built))
+    # The plan doesn't read the target's file list, so it can't say whether there is any C++ code to need a store for.
+    if not vetting.allow_missing_reachability and (
+            codeql in again or not {NO_CODEQL_RESULT, NO_CPP_DATABASE}.isdisjoint(stores.gaps)):
+        limits = [f"if the target has C or C++ code, {text}" for text in limits]
+    if not vetting.configured:
+        limits.insert(0, f"the review stops before its first model call: {NOT_CONFIGURED}")
+    note = (f"The program store of each C++ database will be built by this run ({STORE_JOB})."
+            if built and vetting.reachable_only else "")
+    return {**vetting.view(), "program_stores": [dict(row) for row in stores.rows], "program_stores_note": note,
+            "reachability_limits": limits}
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,15 +209,18 @@ class _Ticket:
 class IssueGate:
     """Decides which scored issues are vetted. Safe to use from many threads.
 
-    Without ``judge``, or without a program store, reachability stays unknown and every issue that is severe enough goes on.
-    ``limits`` says so, also in the summary of the attempt.
+    Without what reachability needs, nothing is decided and ``require_reachability`` stops the job. With
+    ``allow_missing_reachability``, or in a run without a C++ database, it stays unknown instead, and every issue that is
+    severe enough goes on. ``limits`` says so, also in the summary of the attempt.
     """
 
     def __init__(self, attempt_root: Path, *, vetting: VettingSettings, stores: PublishedStores,
                  judge: Judge | None, parsed: bool = True, record: Callable[..., Any] | None = None,
-                 close: Callable[[], None] | None = None, pause: Callable[[float], Any] = time.sleep) -> None:
-        self.vetting, self.stores = vetting, stores
+                 close: Callable[[], None] | None = None, pause: Callable[[float], Any] = time.sleep,
+                 store_job: bool | None = None) -> None:
+        self.vetting, self.stores, self._parsed, self._store_job = vetting, stores, parsed, store_job
         self.limits = reachability_limits(vetting, stores, parsed=parsed)
+        self._missing = () if vetting.allow_missing_reachability else missing_reachability(vetting, stores, parsed=parsed)
         self._root = Path(attempt_root)
         start_records(self._root)
         if self.limits:
@@ -170,10 +245,28 @@ class IssueGate:
                 self._writers[lane] = IssueGateWriter(self._root, lane)
             return self._writers[lane]
 
+    def require_reachability(self) -> None:
+        """Call it before anything is paid for. Without a program store, every severe C++ issue would be vetted."""
+        if self._missing:
+            advice = []
+            if self.stores.gaps:
+                advice.append({True: f"Run {STORE_JOB} again", False: f"Switch {STORE_JOB} on and run it"}.get(
+                    self._store_job, "Make and publish the program store of each C++ database (python -m "
+                                     "appsec_review.reachability; docs/architecture/reachability-core.md)")
+                    + "; if there's no C++ database, the summary of job_codeql_analysis says why.")
+            if not self._parsed:
+                advice.append("Run job_tree_sitter_ast again.")
+            raise ReachabilityMissingError(
+                f"the review stopped before its first model call, because reachability can't be decided: "
+                f"{'; '.join(self._missing)}. {' '.join(advice)} Then restart this job. With [vetting] "
+                "allow_missing_reachability = true, every issue that is severe enough is vetted without it.")
+
     def settle(self, lane: str, package_id: str, issues: Sequence[ScoredIssue], *, scope: str = "",
                ) -> dict[str, IssueRecord]:
         """Decide the issues of one scope, write their records in place of an earlier try's, and return them by id."""
-        reached = self.reachability([issue for issue in issues if issue.rating.reaches(self.vetting)])
+        self.require_reachability()
+        reached = self.reachability([issue for issue in issues if issue.rating.reaches(self.vetting)
+                                     and not lacks_score(issue.rating, self.vetting)])
         writer = self.writer(lane)
         scope = scope or package_id
         writer.start(scope)
@@ -193,7 +286,7 @@ class IssueGate:
         asked = {issue.issue_id: _asked(issue) for issue in issues if not _is_secret(issue)}
         found = self._ask({key: item for group in asked.values() for key, item in group.items()})
         return {issue.issue_id: Reachability("unknown", reasons=(NOT_INPUT,)) if issue.issue_id not in asked else
-                min((found[key] for key in asked[issue.issue_id]), key=lambda item: BEST.index(item.state)) for issue in issues}
+                min((found[key] for key in asked[issue.issue_id]), key=_best_first) for issue in issues}
 
     def _ask(self, asked: Mapping[Key, Asked]) -> Mapping[Key, Reachability]:
         ticket, leader = _Ticket(asked), False
@@ -254,11 +347,14 @@ class IssueGate:
         return found
 
     def _sure(self, found: Reachability, asked: Asked, row: Mapping[str, Any]) -> Reachability:
-        if not self.stores.gaps or REACHABILITY_STATES[found.state] == "goes_on":
+        reason = STORE_MISSING if self.stores.gaps else NOTHING_PARSED if not self._parsed else None
+        if reason is None or REACHABILITY_STATES[found.state] == "goes_on" and MISSING_FACT_KEPT not in found.reasons:
             return found
+        if reason == NOTHING_PARSED and found.state == "file_not_built":
+            return found                    # the builds say so, whatever tree-sitter knows
         if row.get("outside") and PurePosixPath(asked.get("path", "")).suffix.casefold() not in C_FAMILY:
             return found                    # a missing C++ program says nothing about a workflow or a script
-        return replace(found, state="unknown", reasons=(STORE_MISSING,))
+        return replace(found, state="unknown", reasons=(reason,))
 
     def _folder(self) -> Path:
         """A folder of its own for each pass; the lanes of one attempt may run in several processes."""
@@ -275,25 +371,25 @@ class IssueGate:
     def _check_outage(self, summary: Mapping[str, Any], silent: int) -> None:
         """Stop the job when no model answers. Otherwise everything still unknown would go to the full review.
 
-        Rate limits, refusals and single failures are not an outage. The answers so far are stored, so a restart asks
-        only for the rest.
+        Rate limits that pass, refusals and single failures are not an outage. The answers so far are stored, so a
+        restart asks only for the rest.
         """
-        answered, unreached = sum(summary["answers"].values()), _unreached(summary)
+        answered, missing = sum(summary["answers"].values()), _unreached(summary)
         self._silent = self._silent + silent if silent else 0 if answered else self._silent
-        if (unreached and summary["stopped"] in _GONE or self._silent > SILENT_QUESTIONS
-                or unreached >= OUTAGE_LEADS and unreached > answered):
+        if (missing and summary["stopped"] in _GONE or self._silent > SILENT_QUESTIONS
+                or missing >= OUTAGE_LEADS and missing > answered):
             causes = ", ".join(f"{cause}: {count}" for cause, count in summary["unanswered"].items())
             raise LeadCheckOutageError(
-                f"reachability step stopped: no model could be reached for {unreached} questions ({causes}). Everything "
+                f"reachability step stopped: no model could be reached for {missing} questions ({causes}). Everything "
                 "they are about would go to the full review. The answers so far are stored; restart the job when a "
                 "model answers again.")
 
 
-_GONE = frozenset({UNAVAILABLE, OVERLOADED, "model_profile_disabled"})
+_GONE = frozenset({UNAVAILABLE, *BUSY, "model_profile_disabled"})
 
 
 def _unreached(summary: Mapping[str, Any]) -> int:
-    return sum(count for cause, count in summary["unanswered"].items() if cause not in REACHED)
+    return sum(count for cause, count in summary["unanswered"].items() if unreached(cause, summary["stopped"]))
 
 
 def _silent(summary: Mapping[str, Any]) -> int:
@@ -302,7 +398,11 @@ def _silent(summary: Mapping[str, Any]) -> int:
 
 
 def _is_secret(issue: ScoredIssue) -> bool:
-    return issue.facts.get("family") == "secret" or not SECRETS.isdisjoint(issue.weaknesses)
+    return is_secret(issue.weaknesses, issue.facts.get("family"))
+
+
+def _best_first(found: Reachability) -> tuple[int, bool]:
+    return BEST.index(found.state), MISSING_FACT_KEPT in found.reasons
 
 
 def _asked(issue: ScoredIssue) -> dict[Key, Asked]:
@@ -346,12 +446,14 @@ class ReachStep:
     """Both reachability steps with the review's settings: the calls of the program, then what is in no C++ function.
 
     ``open_sources`` runs before the first pass. With ``calls_settle=False`` no model is asked about calls, because a C++
-    program is missing and no answer could set anything aside. ``not_reachable_is_proof`` is that of ``[vetting]``.
+    program is missing and no answer could set anything aside. ``not_reachable_is_proof`` and ``allow_files_not_built``
+    are those of ``[vetting]``.
     """
 
     def __init__(self, *, settings: Any, infer: Callable[..., Any], repository_root: Path, schemas: Any, shared: Any,
                  slots: Any, cache: Path, open_sources: Callable[[], tuple[Any, Callable[[], None]]],
-                 pin: Callable[[Any], Any], calls_settle: bool = True, not_reachable_is_proof: bool = False) -> None:
+                 pin: Callable[[Any], Any], calls_settle: bool = True, not_reachable_is_proof: bool = False,
+                 allow_files_not_built: bool = False) -> None:
         from .reach_judgments import load_reach_judgment_guidance
         from .reach_missing_facts import MissingFacts
         from .reach_outside_code import load_outside_code_guidance
@@ -359,7 +461,7 @@ class ReachStep:
         self._shared, self._open, self._cache = shared, open_sources, cache
         judging, retry = settings.reach_judgments, settings.retry
         self._calls = {"settings": replace(judging, enabled=judging.enabled and calls_settle),
-                       "guidance": load_reach_judgment_guidance(repository_root)}
+                       "guidance": load_reach_judgment_guidance(repository_root), "allow_files_not_built": allow_files_not_built}
         self._outside = {"settings": judging, "guidance": load_outside_code_guidance(repository_root)}
         for step in (self._calls, self._outside):
             pin(step["guidance"])
