@@ -567,6 +567,19 @@ def test_a_constructor_that_calls_nothing_may_run_without_a_recorded_call(tmp_pa
     assert case.gaps() == {("callers_not_recorded", "", f"{name}()") for name in quiet}
 
 
+def test_a_deallocation_function_may_run_without_a_recorded_call(tmp_path):
+    # A virtual destructor and a "new" whose constructor throws call it, and the database has neither call.
+    freeing = ["Item::operator delete", "Item::operator delete[]", "List<int>::operator delete", "operator delete"]
+    others = ["Item::operator new", "Item::operator deleter", "Item::operator_delete", "Item::unused"]
+    keys = {name: f"k2|src/w.h:{10 * at}:3:{name}()" for at, name in enumerate([*freeing, *others], 1)}
+    case = Case(tmp_path, functions__functions=[function(MAIN), *([key, name, *function(key)[2:]] for name, key in keys.items())],
+                # A recorded caller that never runs says nothing about the calls that aren't recorded.
+                calls__calls=[call(keys["Item::unused"], keys["Item::operator delete"])])
+    states = case.states(*(f"src/w.h:{10 * at}" for at in range(1, len(keys) + 1)))
+    assert dict(zip(keys, states.values())) == {
+        **dict.fromkeys(freeing, ("unknown", "callers_not_recorded")), **dict.fromkeys(others, ("not_reachable",))}
+
+
 def test_a_constructor_that_calls_only_constructors_that_call_nothing_counts_as_one(tmp_path):
     calls = {"Item::Item": [], "Pair::Pair": ["Item::Item"], "Grid::Grid": ["Pair::Pair", "Item::Item"],
              "Pool::Pool": ["reset"], "Page::Page": ["Item::Item", "Pool::Pool"], "Book::Book": ["Page::Page"], "reset": []}

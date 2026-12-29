@@ -104,6 +104,7 @@ class _Tables:
         self.unconstructed: dict[str, str] = {}     # overrides for a library, of a class without a known constructor
         # Constructors, destructors and assignments, and what each calls, unless it calls something else than such functions.
         self.trivial: dict[str, set[str]] = {}
+        self.deallocators: set[str] = set()
         # Plain name and number of parameters of the functions that the database only has a declaration of.
         self.declarations: dict[str, tuple[str, int]] = {}
         self.bodies: dict[str, list[tuple[int, str]]] = {}      # number of parameters and key, by plain name
@@ -373,6 +374,11 @@ def _special_member(name: str) -> bool:
     return last.startswith("~") or re.search(rf"\b{re.escape(last)}(<.*>)?::{re.escape(last)}$", name) is not None
 
 
+def _deallocator(name: str) -> bool:
+    """Whether this is ``operator delete`` or ``operator delete[]``, of a class or of the program."""
+    return re.search(r"(^|::)operator delete\s*(\[\])?(<.*>)?$", name) is not None
+
+
 def _plain_name(name: str) -> str:
     """A qualified name without template arguments, because one type can be written in several ways."""
     if parts := split_name(name)[0]:
@@ -453,6 +459,8 @@ def _functions(tables: _Tables, has_shapes: bool) -> None:
                     tables.linked.setdefault(short, set()).add(key)
                 if _special_member(row["name"]):
                     tables.trivial[key] = set()
+                if _deallocator(row["name"]):
+                    tables.deallocators.add(key)
                 tables.bodies.setdefault(_plain_name(row["name"]), []).append((parameters, key))
             elif row["kind"] != "shared_code":
                 tables.declarations[key] = _plain_name(row["name"]), parameters
@@ -715,6 +723,10 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
         for key in trivial:
             gap("callers_not_recorded", "", "it is a constructor, destructor or assignment that calls nothing but other such "
                 "functions, and the database doesn't record every use of such a function", function=key)
+        deallocators = sorted(tables.deallocators - tables.program_roots)
+        for key in deallocators:
+            gap("callers_not_recorded", "", "it is a deallocation function, and the database doesn't record that a deleting "
+                "destructor or a failed new expression calls it", function=key)
         not_joined = _not_joined(tables)
         for key, name in sorted(not_joined.items()):
             gap("callers_not_recorded", "", f"the database also has a declaration of {name} with callers and as many parameters, "
@@ -746,6 +758,7 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
                 f"is known; declared at {place}", function=key)
     counts.update(functions_named_in_them=len(mentioned), functions_named_at_places_of_errors=len(named), functions_with_c_linkage=len(c_functions),
                   special_members_that_call_nothing=len(trivial), special_members_that_call_only_such=calling_others,
+                  deallocation_functions=len(deallocators),
                   functions_with_a_declaration_not_joined=len(not_joined), functions_of_classes_with_errors=len(faulty_classes),
                   functions_called_by_code_without_function=len({key for key, _, _ in called}),
                   functions_without_a_row=len(tables.without_row), places_of_lost_code=len(tables.lost))

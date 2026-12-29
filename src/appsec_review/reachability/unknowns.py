@@ -26,6 +26,7 @@ FACTS = {
     "source_not_in_the_database": "a CodeQL database that has the file",
     "function_of_the_calling_code": "CodeQL query: which function has the calling code",
     "use_of_a_constructor": "peelf-index: direct calls and inlined copies",
+    "use_of_a_deallocation_function": "peelf-index: direct calls and inlined copies",
     "caller_in_the_binary": "peelf-index: the name of the function with the reference",
     "caller_with_c_linkage": "linker symbols of the other linked code",
     "class_is_created": "CodeQL query: whether any code creates the class",
@@ -46,6 +47,7 @@ _CAUSES = (
     ("another compiler builds this file", "source_not_in_the_database"),
     ("code calls it, and nobody knows which function", "function_of_the_calling_code"),
     ("it is a constructor, destructor or assignment", "use_of_a_constructor"),
+    ("it is a deallocation function", "use_of_a_deallocation_function"),
     ("it has C linkage", "caller_with_c_linkage"),
     ("a library may call it through its base class", "class_is_created"),
 )
