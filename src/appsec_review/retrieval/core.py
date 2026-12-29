@@ -4959,8 +4959,11 @@ class RetrievalCore:
         control_id: str | None = None, status: str | None = None,
         limit: int = 20, cursor: str | None = None,
     ) -> dict[str, Any]:
-        """Query independently assessed not_satisfied controls with resolving evidence."""
-        from appsec_review.owasp_workbench.engine import verified_control_gap_candidate
+        """Query independently assessed not_satisfied controls with resolving evidence, one record per function.
+
+        A function that several components build is one record, found under each of them.
+        """
+        from appsec_review.owasp_workbench.engine import REACH_NOT_SHOWN, verified_control_gap_candidate
 
         for label, val in (("component_id", component_id), ("control_id", control_id), ("status", status)):
             if val is not None and (not isinstance(val, str) or not val or len(val) > 512):
@@ -4970,16 +4973,28 @@ class RetrievalCore:
 
         def pred(_payload: Mapping[str, Any], res: Mapping[str, Any]) -> bool:
             evidence = res.get("evidence") or ()
+            confirmed = res.get("verified_gap") is True
+            # A row that lists its failures is marked as confirmed although a dispute about another function gave it its
+            # status. A record of one function has no such excuse: its own status counts.
             is_verified = (
-                verified_control_gap_candidate(res)
+                verified_control_gap_candidate(
+                    {**res, "verification_status": "independently_assessed"}
+                    if confirmed and res.get("failures") else res)
                 and res.get("unresolved_evidence") == 0
                 and bool(evidence)
                 and all(isinstance(item, Mapping) and item.get("resolved") is True
                         and item.get("source_identity") for item in evidence)
             )
-            if not is_verified or res.get("failure"):  # A row lists its failing functions; they are no further gaps.
+            if not is_verified or res.get("untrusted_input") == REACH_NOT_SHOWN:
                 return False
-            if component_id is not None and res.get("component_id") != component_id:
+            failure = res.get("failure") or {}
+            if failure:
+                if not confirmed:
+                    return False
+            elif res.get("failures") and not (res.get("failures_without_lead") or res.get("failures_beyond_fact_bound")):
+                return False  # Each failure of this row is a record of its own, with its own standing.
+            if component_id is not None and component_id not in (
+                    res.get("component_id"), *(failure.get("components") or ())):
                 return False
             if control_id is not None:
                 cid = str(res.get("control_identity") or "")
