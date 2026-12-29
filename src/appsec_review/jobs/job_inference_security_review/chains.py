@@ -68,8 +68,6 @@ TASKS = {
     "weakest_link_verifier": ("chain_weakest_link_verifier", Role.INDEPENDENT_VERIFIER, "chain-challenge-result"),
 }
 MAX_CONTINUITY_QUERIES = 16
-#: Gap texts the attack-chain manifest schema admits.
-MAX_CHAIN_GAPS = 256
 #: Unfinished items a stage document names; its counts cover all of them.
 MAX_UNFINISHED_ROWS = 1000
 DEFAULT_COMPOSE_BATCH_PAIRS = 25
@@ -528,16 +526,9 @@ def _pair_id(pair: tuple[str, str]) -> str:
     return f"{pair[0]}>{pair[1]}"
 
 
-def _bounded_gaps(gaps: Iterable[str], chain_gaps: Iterable[str] = ()) -> list[str]:
-    """The manifest holds ``MAX_CHAIN_GAPS`` texts, a stage's own before those of single chains; the last one
-    counts those that do not fit."""
-    stage = sorted({text[:2000] for text in gaps if text},
-                   key=lambda text: (not text.startswith("attack_chain_"), text))
-    texts = list(dict.fromkeys([*stage, *sorted({text[:2000] for text in chain_gaps if text})]))
-    if len(texts) <= MAX_CHAIN_GAPS:
-        return sorted(texts)
-    kept = MAX_CHAIN_GAPS - 1
-    return sorted([*texts[:kept], f"{kept} of {len(texts)} attack-chain gaps listed"])
+def _gap_texts(*groups: Iterable[str]) -> list[str]:
+    """Every gap text once, at the length the attack-chain manifest admits."""
+    return sorted({text[:2000] for group in groups for text in group if text})
 
 
 def _hint_pairs(hint: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -659,11 +650,11 @@ def compose(
         claim = projection.claims[cid].claim
         counted = set(record.get("counted_relation_ids", ()))
         pred = next((p for p in record["predicates"] if p["predicate"] == finding_paths.REACH), {})
-        # Match the actual finding-package citation set (including its publication bounds).
-        direct = sorted({r for p in record["predicates"] for r in p.get("supporting", ())})[:256]
+        # The same citation set as in the finding package.
+        direct = sorted({r for p in record["predicates"] for r in p.get("supporting", ())})
         relations = projection.relations.get(cid, ())
         analyst = sorted(r.relation_id for r in relations if r.kind.value == "supports" and r.complete
-                         and r.admissibility.value == "analyst_assessed")[:256]
+                         and r.admissibility.value == "analyst_assessed")
         cited = set(direct + analyst)
         counter = set(pred.get("contradicting", ())) & counted
         candidates = [r for r in relations if r.entity_kind == "dataflow_path" and r.predicate.value == finding_paths.REACH
@@ -771,7 +762,7 @@ def compose(
                                    "pairs": 0}
 
     def nothing() -> dict[str, Any]:
-        return _finish(writer, {"finding_paths": paths, "candidates": [], "gaps": _bounded_gaps(gaps),
+        return _finish(writer, {"finding_paths": paths, "candidates": [], "gaps": _gap_texts(gaps),
                                 "accounting": accounting, "exploration": exploration, "expected_cells": {},
                                 "links": link_record})
 
@@ -897,7 +888,7 @@ def compose(
                     continue
                 prerequisites = tuple(
                     sorted({p for p in prereq_raw if isinstance(p, str) and 1 <= len(p) <= 2000})
-                )[:256]
+                )
                 edges = tuple(
                     _empty_edge(left, right, item["output_entity"], item["input_entity"])
                     for (left, right), item in zip(zip(ordered, ordered[1:]), edge_values)
@@ -1000,7 +991,7 @@ def compose(
             "finding_paths": paths,
             "work_accounting": work,
             "candidates": sorted(records, key=lambda item: item["chain_id"]),
-            "gaps": _bounded_gaps(gaps),
+            "gaps": _gap_texts(gaps),
             "accounting": accounting,
             "exploration": exploration,
             "expected_cells": expected,
@@ -1200,7 +1191,7 @@ def challenge(
             receipt,
             edges,
             independent,
-            tuple(sorted({g[:2000] for g in challenge_gaps if g})[:256]),
+            tuple(sorted({g[:2000] for g in challenge_gaps if g})),
         )
         writer.challenge_chain(item)
         document = policy.document(item)
@@ -1388,7 +1379,7 @@ def _publish(
         "run_id": ctx.run_id,
         "finding_paths": list(composition.get("finding_paths", ())),
         "items": items.rows(),
-        "gaps": _bounded_gaps(gaps, chain_gaps),
+        "gaps": _gap_texts(gaps, chain_gaps),
         "accounting": dict(counters),
         "exploration": dict(composition["exploration"]),
     }

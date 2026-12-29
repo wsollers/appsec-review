@@ -20,7 +20,7 @@
     "predicate": {"enum": ["affected_construct", "attacker_input_control", "source_to_sink_reachability", "missing_or_ineffective_guard", "configuration_enables", "security_impact"]},
     "role": {"enum": ["hypothesis_hunter", "red_team_analyst", "blue_team_refuter", "independent_verifier", "independent_scorer", "poc_designer", "poc_verifier", "attack_chain_analyst", "finding_adjudicator", "completeness_reviewer", "lead_triager", "adjudication_judge"]},
     "predicates": {"type": "array", "items": {"$ref": "#/$defs/predicate"}, "maxItems": 6, "uniqueItems": true},
-    "ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "maxItems": 256, "uniqueItems": true},
+    "ids": {"type": "array", "items": {"$ref": "#/$defs/id"}, "maxItems": 10000000, "uniqueItems": true},
     "link": {
       "type": "object", "additionalProperties": false,
       "required": ["value", "absence_reason"],
@@ -112,6 +112,7 @@
       }
     },
     "sources": {"type": "array", "items": {"$ref": "#/$defs/source_ref"}, "maxItems": 256, "uniqueItems": true},
+    "source_list": {"type": "array", "items": {"$ref": "#/$defs/source_ref"}, "maxItems": 10000000, "uniqueItems": true},
     "optional_source": {
       "type": "object", "additionalProperties": false,
       "required": ["value", "absence_reason"],
@@ -213,7 +214,7 @@
         "sources": {"allOf": [{"$ref": "#/$defs/sources"}, {"minItems": 1}]},
         "relations": {"type": "array", "items": {"$ref": "#/$defs/relation_ref"}, "maxItems": 256, "uniqueItems": true},
         "origin_proposals": {"$ref": "#/$defs/sources"},
-        "continuations": {"type": "array", "items": {"$ref": "#/$defs/continuation_ref"}, "maxItems": 256, "uniqueItems": true},
+        "continuations": {"type": "array", "items": {"$ref": "#/$defs/continuation_ref"}, "maxItems": 10000000, "uniqueItems": true},
         "future": {"$ref": "#/$defs/future_references"},
         "explanation": {"$ref": "#/$defs/explanation"},
         "gap_ids": {"$ref": "#/$defs/ids"}
@@ -317,7 +318,7 @@
       "properties": {
         "predicate": {"$ref": "#/$defs/predicate"},
         "required": {"type": "boolean"},
-        "own_read_refs": {"$ref": "#/$defs/sources"},
+        "own_read_refs": {"$ref": "#/$defs/source_list"},
         "supporting_relation_ids": {"$ref": "#/$defs/ids"},
         "contradicting_relation_ids": {"$ref": "#/$defs/ids"},
         "qualifying_relation_ids": {"$ref": "#/$defs/ids"},
@@ -394,12 +395,12 @@
         "claim": {"$ref": "#/$defs/source_ref"},
         "finding": {"$ref": "#/$defs/source_ref"},
         "adjudication": {"$ref": "#/$defs/source_ref"},
-        "decisions": {"type": "array", "items": {"allOf": [{"$ref": "#/$defs/record_ref"}, {"properties": {"kind": {"const": "decision"}}}]}, "minItems": 1, "maxItems": 256, "uniqueItems": true},
+        "decisions": {"type": "array", "items": {"allOf": [{"$ref": "#/$defs/record_ref"}, {"properties": {"kind": {"const": "decision"}}}]}, "minItems": 1, "maxItems": 10000000, "uniqueItems": true},
         "verification": {"allOf": [{"$ref": "#/$defs/optional_record"}, {"properties": {"value": {"oneOf": [{"type": "null"}, {"type": "object", "properties": {"kind": {"const": "verification_coverage"}}}]}}}]},
         "required_predicates": {"$ref": "#/$defs/predicates"},
         "missing_predicates": {"$ref": "#/$defs/predicates"},
-        "judge_verdicts": {"$ref": "#/$defs/sources"},
-        "score_refs": {"$ref": "#/$defs/sources"}
+        "judge_verdicts": {"$ref": "#/$defs/source_list"},
+        "score_refs": {"$ref": "#/$defs/source_list"}
       }
     },
     "shard_ref": {

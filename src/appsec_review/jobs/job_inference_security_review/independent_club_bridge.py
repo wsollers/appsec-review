@@ -1281,7 +1281,7 @@ def synthesize_promoted_club_finding(
             for r in relations
             if r.relation_id in counted_set and r.kind is RelationKind.SUPPORTS
         }
-    )[:256]
+    )
     direct_set = set(direct_evidence)
     counted_relations = [r for r in relations if r.relation_id in direct_set]
     if not counted_relations:
@@ -1314,16 +1314,11 @@ def synthesize_promoted_club_finding(
         for eid in clean_granted:
             _push_entry(eid)
 
-    paths: list[str] = []
+    path_ids: dict[str, None] = {}
 
     def _push_path(eid: str) -> None:
-        if (
-            ENTITY_ID.fullmatch(eid)
-            and not eid.startswith(TOOL_OBSERVATION_PREFIX)
-            and eid not in paths
-            and len(paths) < 16
-        ):
-            paths.append(eid)
+        if ENTITY_ID.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX):
+            path_ids[eid] = None
 
     ordered_path_kinds = ("dataflow_path", "call_site", "symbol", "sink_site", "ast_node", "source_span")
     for target_kind in ordered_path_kinds:
@@ -1337,6 +1332,7 @@ def synthesize_promoted_club_finding(
         _push_path(str(aff_ent))
     for r in counted_relations:
         _push_path(r.entity_id)
+    paths = list(path_ids)
 
     if not entries and paths:
         entries = [paths[0]]
@@ -1389,17 +1385,17 @@ def synthesize_promoted_club_finding(
             *(eid for eid in proposition.affected_entities if _entity_kind_of(eid) in {"sink_site", "symbol", "ast_node"}),
         ])
         if ENTITY_ID.fullmatch(eid)
-    ][:16]
+    ]
     guard_entities = [
         r.entity_id
         for r in counted_relations
         if r.entity_kind in {"guard_fact", "range_fact"} and ENTITY_ID.fullmatch(r.entity_id)
-    ][:16]
+    ]
     flow_entities = [
         r.entity_id
         for r in counted_relations
         if r.entity_kind == "dataflow_path" and ENTITY_ID.fullmatch(r.entity_id)
-    ][:16]
+    ]
 
     package_doc: dict[str, Any] = {
         "schema": PROMOTED_REVIEW_PACKAGE_SCHEMA,
@@ -1420,7 +1416,7 @@ def synthesize_promoted_club_finding(
             "entities": list(clean_granted),
             "artifact_ids": [],
         },
-        "locator_paths": merged_paths[:64],
+        "locator_paths": merged_paths,
         "lead_menu": [],
         "neighborhood": {
             "rule": "appsec-review/package-neighborhood/3",
@@ -1458,7 +1454,7 @@ def synthesize_promoted_club_finding(
         and r.complete
         and r.admissibility is Admissibility.ANALYST_ASSESSED
         and r.relation_id not in direct_set
-    })[:256]
+    })
     if state_val == ClaimState.CONFIRMED.value:
         missing_predicates: list[str] = []
     else:
@@ -1697,7 +1693,7 @@ def synthesize_promoted_club_finding(
         str(g)
         for g in gap_ids
         if isinstance(g, str) and g.startswith("gap-") and len(g) == 68
-    })[:256]
+    })
     title_text = _bounded_text(
         f"{proposition.security_predicate.value} ({proposition.cwe_id or 'unmapped weakness'})",
         fallback=proposition.security_predicate.value,
@@ -1864,7 +1860,7 @@ def synthesize_promoted_club_finding(
     ][:8]
     brief_body: dict[str, Any] = {
         "entry": entries[:8],
-        "path": paths[:16],
+        "path": paths,
         "trigger": [trigger_row],
         "input_format": _bounded_text(
             f"In-memory unit-test call parameters reaching {sink_loc_short}",
