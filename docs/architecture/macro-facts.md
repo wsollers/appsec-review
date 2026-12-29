@@ -53,7 +53,7 @@ A row has `schema` (`appsec-review/macro-expansion/2`), `path`, `line`, `column`
 | --- | --- |
 | `state` | `expanded`; `no_invocation`: the file is in the database, without a use at this place; `not_in_database`; `incomplete`: errors that can affect the place, or a place that can't be told. `incomplete` comes first and keeps the expansions |
 | `settled` | True if the entry proves one definition for all units of this build and the reviewed source |
-| `not_compiled` | `{"directive": line}` if this build is recorded to leave the line out, with the line of the innermost `#if`, `#elif` or `#else` that does. Null if that isn't known. See [lines that aren't compiled](#lines-that-arent-compiled) |
+| `not_compiled` | `{"directive": line}` if this build is recorded to leave the line out, with the line of the `#if`, `#elif` or `#else` that is recorded to do so, the innermost one if there are several. Null if that isn't known. See [lines that aren't compiled](#lines-that-arent-compiled) |
 | `not_settled_because` | Everything that prevents that: the state, `several_expansions`, `units_unknown`, `units_differ`, all `reasons`, and those of [the reviewed source](#the-reviewed-source) and of [headers](#headers) |
 | `source_sha256`, `source_matches` | The file in the source archive of the database, and whether the reviewed source has the same. Null if there is nothing to compare |
 | `extraction_errors` | Lines with compile errors in this file. Null if unknown |
@@ -133,7 +133,7 @@ For a place with a use:
 | `in_text_of_another_macro` | The place is in the text of a `#define`; the expansions are those of all its uses |
 | `uninstantiated_template` | Only the text of a template has the code |
 | `part_of_code` | The macro leaves only a part of a statement or declaration |
-| `nothing_recorded` | The macro has text, but the database has no code for it: text of a template that the extractor left out, a type or specifier, code with an error, a macro of the command line, or an intrinsic that the compiler drops, as `__noop` |
+| `nothing_recorded` | The macro has text, but the database has no code for it: text of a template that the extractor left out, a type or specifier, code with an error, or a macro of the command line. A use that leaves only `__noop` isn't one of these: the compiler drops it with its arguments, so `generated` has only zeros |
 | `partly_recorded` | Only some of the equal records have code. The others can be a unit that drops it, or only the text of a template |
 | `calls_differ` | Units or instances of a template disagree on which calls there are, or on which of them run |
 | `label_in_dead_code` | A call is behind a constant condition, but a jump to a label or a `case` can go around that |
@@ -162,6 +162,7 @@ header. These are only in `not_settled_because`:
 | --- | --- |
 | `source_not_compared`, `source_differs` | The reviewed source doesn't have the asked file, or has another text |
 | `definition_source_not_compared`, `definition_source_differs` | The same, for a file with one of the definitions, also of a nested macro |
+| `definition_source_not_reviewed` | The reviewed source doesn't have the file with such a definition, and all missing files of the build are explained: source not reviewed |
 | `included_source_differs` | The reviewed source has another text of another file that the unit can have read. It can define a name that an `#if` tests |
 | `included_source_missing` | The reviewed source doesn't have such a file, and at least one missing file of the build isn't explained |
 | `included_source_not_reviewed` | The reviewed source doesn't have such a file, and all missing files of the build are explained: source not reviewed |

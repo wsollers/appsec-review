@@ -335,7 +335,8 @@ class Build:
         others = self.compared.keys() - used - defined - {path}
         limits = {
             "definition_source_differs": "differs" in defining,
-            "definition_source_not_compared": "missing" in defining,
+            "definition_source_not_compared": "missing" in defining and bool(self.unexplained),
+            "definition_source_not_reviewed": "missing" in defining and not self.unexplained,
             "included_source_differs": "differs" in included,
             "included_source_missing": "missing" in included and bool(self.unexplained),
             "included_source_not_reviewed": "missing" in included and not self.unexplained,
@@ -386,12 +387,26 @@ def _generated(build: Build, use: Row) -> dict[str, Any]:
     }
 
 
+def _nested(build: Build, use: Row) -> list[Row]:
+    return [build.definitions[row["definition"]] for row in build.nested.get(use["expansion"], ())]
+
+
+def _told(build: Build, use: Row) -> str:
+    """Whether the counts and calls tell what the use generated. The compiler drops ``__noop`` with its arguments, and the
+    extractor records nothing for it, so that a use that leaves only this word has no code."""
+    text = build.definitions[use["definition"]]["body"]
+    for inner in _nested(build, use):
+        if text != inner["name"]:
+            return use["told"]
+        text = inner["body"]
+    return "yes" if use["told"] == "nothing_recorded" and text == "__noop" else use["told"]
+
+
 def _expansion(build: Build, use: Row) -> dict[str, Any]:
     return {
         "definition": _definition(build.definitions[use["definition"]]),
-        "nested": [{"macro": inner["name"], "definition": _definition(inner)}
-                   for inner in (build.definitions[row["definition"]] for row in build.nested.get(use["expansion"], ()))],
-        "generated": _generated(build, use) if use["told"] == "yes" else None,
+        "nested": [{"macro": inner["name"], "definition": _definition(inner)} for inner in _nested(build, use)],
+        "generated": _generated(build, use) if _told(build, use) == "yes" else None,
     }
 
 
@@ -472,7 +487,7 @@ def _facts(asked: Asked, build: Build) -> dict[str, Any]:
         "not_expanded_in_some_units": bool(uses) and dropped,
     }
     if uses:
-        limits |= {told: any(use["told"] == told for use in uses) for told in UNTOLD}
+        limits |= {told: any(_told(build, use) == told for use in uses) for told in UNTOLD}
     else:
         explained = {
             "definition": place in build.defined_at,

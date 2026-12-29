@@ -368,8 +368,27 @@ def test_the_definition_in_a_file_that_isnt_reviewed_is_another_reason(tmp_path:
     results = _write(tmp_path, others={"Zip/zip.h": b"", "Zip/other.h": b""}, definitions=[inside], expansions=[_use(1, inside[0])],
                      includes=[("src/a.cpp", "zip/zip.h"), ("zip/zip.h", "zip/other.h"), ("src/a.cpp", "src/log.h")])
     tree = _review(tmp_path, {"src/a.cpp": SOURCE, "src/log.h": HEADER})
-    found = entry(_ask(), Build(*results, tree, left_out(LEFT_OUT)))
-    assert found["not_settled_because"] == ["definition_source_not_compared", *NOT_REVIEWED]
+    assert entry(_ask(), Build(*results, tree, left_out(LEFT_OUT)))["not_settled_because"] == [
+        "definition_source_not_reviewed", *NOT_REVIEWED]
+    assert entry(_ask(), Build(*results, tree))["not_settled_because"] == ["definition_source_not_compared", *MISSING]
+
+
+@pytest.mark.parametrize(("texts", "told", "known"), [
+    (["__noop"], "nothing_recorded", True),
+    (["TRACE_2", "TRACE_3", "__noop"], "nothing_recorded", True),
+    (["TRACE_2(x)", "__noop"], "nothing_recorded", False),
+    (["static __noop"], "nothing_recorded", False),
+    (["__noop"], "part_of_code", False),
+    (["int"], "nothing_recorded", False),
+])
+def test_a_use_that_leaves_only_noop_is_known_to_have_no_code(tmp_path: Path, texts: list[str], told: str, known: bool) -> None:
+    names = ["LOG", *(f"TRACE_{number}" for number in range(2, len(texts) + 1))]
+    definitions = [_define(3 + number, name, text) for number, (name, text) in enumerate(zip(names, texts))]
+    build = _build(tmp_path, definitions=definitions, expansions=[(*_use(1, definitions[0][0], told=told)[:7], 0, 0, 1)],
+                   nested_expansions=[(1, inner[0], depth) for depth, inner in enumerate(definitions[1:], 1)])
+    found = entry(_ask(), build)
+    (use,) = found["expansions"]
+    assert (found["settled"], found["reasons"], use["generated"] is not None) == (known, [] if known else [told], known)
 
 
 def test_the_summary_counts_and_lists_the_missing_files(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
