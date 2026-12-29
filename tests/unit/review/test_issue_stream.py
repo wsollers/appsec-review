@@ -474,7 +474,8 @@ def test_an_older_review_stays_readable_with_its_own_setting(tmp_path) -> None:
     review.club("club")
     root = review.publish()
     assert frozen_vetting(root) == parse_vetting(
-        {"severities": ["critical", "high", "medium", "low", "info"], "reachable_only": False, "not_reachable_is_proof": True})
+        {"severities": ["critical", "high", "medium", "low", "info"], "reachable_only": False, "not_reachable_is_proof": True,
+         "allow_missing_reachability": True})
     assert [(issue.gate, issue.source) for issue in filtered_issues(root)] == [
         ("not_in_this_run", "sast"), ("not_in_this_run", "sast"), ("not_in_this_run", "club")]
     assert {issue.issue_id for issue in filtered_issues(root, vetting=HIGH_AND_ABOVE)} == {

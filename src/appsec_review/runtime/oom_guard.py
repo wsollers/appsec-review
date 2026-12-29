@@ -75,6 +75,7 @@ _FAIL_CLOSED_CLASS_SUFFIXES = (
     "PackageAssemblyError",
     "SecurityTaggingError",
     "LeadCheckOutageError",
+    "ReachabilityMissingError",
     "OwaspAssessmentError",
 )
 

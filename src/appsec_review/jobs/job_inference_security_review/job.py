@@ -85,7 +85,7 @@ from appsec_review.retrieval.core import (
 
 _REVIEW_RETRIEVAL_LIMITS = retrieval_limits(None)
 from appsec_review.retrieval.observations import SEVERITY_ORDER
-from appsec_review.reachability.published import published_stores
+from appsec_review.reachability.published import NO_CODEQL_RESULT, PublishedStores, published_stores
 from appsec_review.retrieval.workers import open_worker_core
 from appsec_review.review import hunt_plan, obligations, ship_block, tool_rules
 from appsec_review.review.adjudication import summarize_blue_adjudication
@@ -97,12 +97,14 @@ from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.finding_links import AcceptedLinks
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.issue_gate import IssueGate, ReachStep
+from appsec_review.review.reach_outside_evidence import C_FAMILY
 from appsec_review.review.issue_stream import (
     LANES as ISSUE_LANES, RECORDS_FILE, gate_decisions, merge_records, read_records,
 )
 from appsec_review.review.lead_families import collect_leads
 from appsec_review.review.lead_first_check import (
-    LeadCheckOutageError, first_check_gaps, first_check_states, load_first_check_guidance, run_first_check,
+    ReachabilityMissingError, VettingStoppedError, first_check_gaps, first_check_states, load_first_check_guidance,
+    run_first_check,
 )
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, secret_paths
 from appsec_review.review.lead_gate import gate_leads
@@ -693,6 +695,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             raise IntegrityError("rounds.max_rounds must be 1 while [vetting] filters issues: only the streaming review "
                                  "rates claims before it vets them")
         stores = published_stores(unit.job.run_root, unit.job.metadata_root)
+        if stores.gaps == (NO_CODEQL_RESULT,) and not any(
+                PurePosixPath(item.path).suffix.casefold() in C_FAMILY for item in scope.source_files):
+            stores = PublishedStores()          # nothing to build a C++ database from
 
         step = ReachStep(
             settings=settings, infer=infer or _default_infer(), repository_root=repo(unit),
@@ -811,13 +816,21 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         admission would take them.
 
         An undecided lead stays unknown, a lead without an answer is recorded as such and still reviewed, each with a
-        named gap. Only a model that cannot be reached fails the job (``LeadCheckOutageError``),
-        before the reviews are paid for. ``lead_slots`` says how many reads and model calls either part may have in
-        flight.
+        named gap. Before the reviews are paid for, the job fails when no model can be reached
+        (``LeadCheckOutageError``) or when reachability can't be decided (``ReachabilityMissingError``); the scores are
+        written before that. ``lead_slots`` says how many reads and model calls either part may have in flight.
         """
         settings, gate = _settings(unit), _attempt_issue_gate(unit)
         gaps = list(gate.limits) if gate is not None else []
+
+        def publish(document: dict[str, Any]) -> Mapping[str, Any]:
+            document.update(run_id=unit.job.run_id,
+                            manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"])
+            return _write(unit, "lead-triage.json", document, artifact=LEAD_TRIAGE)
+
         if not settings.triage.enabled and not settings.first_check.enabled:
+            if gate is not None:
+                gate.require_reachability()
             document = disabled_document(settings.triage)
             return {"artifact": _write(unit, "lead-triage.json", document, artifact=LEAD_TRIAGE), "enabled": False,
                     "counts": document["counts"], "gaps": gaps, "terminal_status": _status(gaps)}
@@ -857,6 +870,13 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             if settings.first_check.enabled:
                 checked = first_check(unit, collection, document, core, turn)
                 document["first_check"] = checked.document
+            if gate is not None:
+                try:
+                    gate.require_reachability()
+                except ReachabilityMissingError:
+                    publish(document)
+                    raise
+            if settings.first_check.enabled:
                 if gate is not None:
                     gate_leads(gate, collection.leads, checked.document, facts=_function_sources(core, collection).facts)
                 gaps.extend(first_check_gaps(checked.document))
@@ -865,9 +885,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     critical_types_set_aside=checked.document["critical_types_set_aside"])
         finally:
             core.close()
-        document.update(run_id=unit.job.run_id, manifest_sha256=unit.output("scope.accept_manifest")["manifest_sha256"])
-        return {"artifact": _write(unit, "lead-triage.json", document, artifact=LEAD_TRIAGE),
-                "enabled": settings.triage.enabled, "counts": document["counts"],
+        return {"artifact": publish(document), "enabled": settings.triage.enabled, "counts": document["counts"],
                 **({"first_check": document["first_check"]["counts"]} if "first_check" in document else {}),
                 "gaps": gaps, "terminal_status": _status(gaps)}
 
@@ -1543,7 +1561,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 document = run_lane(ctx, lane, works, other_lane_count=int(packages_doc["lane_counts"][other.value]),
                                     ledger_path=ledger_path, stream=unit.unit_id,
                                     signal_dir=unit.job.attempt_root / "lanes")
-            except (IntegrityError, WorkAccountingError, LeadCheckOutageError):
+            except (IntegrityError, WorkAccountingError, VettingStoppedError):
                 if ctx is not None and hasattr(ctx.core, "close"):
                     ctx.core.close()
                 shared_sem.mark_lane_completed(lane, status="FAILED")

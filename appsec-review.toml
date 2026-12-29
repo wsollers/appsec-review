@@ -330,10 +330,14 @@ stage_stall_seconds = 7200       # a review stage ends when none of its work has
 # fact that every route needs, the issue is held: it stays in the report with its score as "no route found, not ruled out",
 # it isn't vetted, and no model is asked about the missing fact. With true, no route means "not reachable", and a model
 # judges what a missing fact leaves open.
+# allow_missing_reachability = false: when a C++ database of the run has no usable program store, or the run has no
+# tree-sitter output, the review stops after the scoring, before it pays for vetting, and names what is missing. With
+# true, every C++ issue that is severe enough is vetted instead.
 [vetting]
 severities = ["critical", "high"]
 reachable_only = true
 not_reachable_is_proof = false
+allow_missing_reachability = false
 
 # A request that a Copilot model refuses goes unchanged to these models, one call each, in this
 # order, until one answers. The model that refused is skipped. An empty list switches this off,

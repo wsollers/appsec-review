@@ -921,6 +921,8 @@ in, its claims are rated together, those rated high enough are checked for reach
 on are admitted. The others get no further cell. The package's triage row and the decision audit list them as
 `set_aside` with the outcome (`below_severity`, `no_route_found`, `missing_fact`, `set_aside_by_model`), and they are in the
 [filtered issue stream](filtered-issue-stream.md). The gate holds no team, slot or lock, so other packages keep running.
+When reachability can't be decided for the run, the gate
+[stops the job](filtered-issue-stream.md#when-reachability-cant-be-decided) before the first claim is vetted.
 
 - Claims about a library name no place in the project's code. Their reachability is unknown, so they go on.
 - If no model can rate or answer, the job stops. It never sends the unrated claims into vetting.

@@ -3,7 +3,9 @@
 Every potential issue is identified, scored and reported. Refutation, verification, judgment and all later
 stages only take the ones whose severity reaches ``severities`` and, with ``reachable_only``, that untrusted input
 can lead to. Until ``not_reachable_is_proof`` is set, an issue to which the analysis found no route, or for which it
-lacks a named fact, is held: it isn't vetted, and nothing says that input can't get there.
+lacks a named fact, is held: it isn't vetted, and nothing says that input can't get there. Where reachability can't
+be decided at all, because a C++ database has no program store or nothing is parsed, the review stops before it pays for
+vetting; ``allow_missing_reachability`` lets every issue that is severe enough go on instead.
 """
 
 from __future__ import annotations
@@ -29,10 +31,12 @@ class VettingSettings:
     severities: tuple[str, ...] = ("critical", "high")
     reachable_only: bool = True
     not_reachable_is_proof: bool = False
+    allow_missing_reachability: bool = False
 
     def view(self) -> dict[str, Any]:
         return {"severities": list(self.severities), "reachable_only": self.reachable_only,
-                "not_reachable_is_proof": self.not_reachable_is_proof}
+                "not_reachable_is_proof": self.not_reachable_is_proof,
+                "allow_missing_reachability": self.allow_missing_reachability}
 
     @property
     def rates(self) -> bool:
@@ -58,19 +62,22 @@ def valid_severities(value: Any) -> bool:
     return isinstance(value, (list, tuple)) and bool(value) and tuple(value) == SEVERITY_LEVELS[:len(value)]
 
 
+_SWITCHES = ("reachable_only", "not_reachable_is_proof", "allow_missing_reachability")
+
+
 def parse_vetting(raw: Any) -> VettingSettings:
     if raw is None:
         return VettingSettings()
     if not isinstance(raw, Mapping):
         raise ValueError("[vetting] must be a TOML table")
-    unknown = sorted(set(raw) - {"severities", "reachable_only", "not_reachable_is_proof"})
+    unknown = sorted(set(raw) - {"severities", *_SWITCHES})
     if unknown:
         raise ValueError(f"unknown [vetting] field(s): {', '.join(unknown)}")
     severities = raw.get("severities", VettingSettings().severities)
     if not valid_severities(severities):
         raise ValueError("vetting.severities must list the severities to vet from critical downwards without a gap: "
                          + ", ".join(SEVERITY_LEVELS))
-    switches = {name: raw.get(name, getattr(VettingSettings(), name)) for name in ("reachable_only", "not_reachable_is_proof")}
+    switches = {name: raw.get(name, getattr(VettingSettings(), name)) for name in _SWITCHES}
     for name, value in switches.items():
         if not isinstance(value, bool):
             raise ValueError(f"vetting.{name} must be true or false")

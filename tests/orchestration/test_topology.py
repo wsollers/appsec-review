@@ -358,7 +358,8 @@ def test_a_plan_shows_the_vetting_that_will_apply_when_the_review_runs(upstream_
         assert [row["job_id"] for row in rows] == [REVIEW_JOB]
         plan = rows[0]
     assert plan["vetting"]["severities"] == ["critical"]
-    assert plan["vetting"]["reachability_limits"][0].startswith("reachability filters nothing")
+    assert plan["vetting"]["reachability_limits"][0].startswith(
+        "if the target has C or C++ code, the review stops before it pays for vetting: ")
 
 
 def test_a_plan_that_keeps_the_review_says_nothing_about_vetting(upstream_run, small_target, capsys) -> None:

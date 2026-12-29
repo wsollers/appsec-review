@@ -21,7 +21,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from appsec_review.config.vetting import VettingSettings
-from appsec_review.reachability.published import PublishedStores, published_stores
+from appsec_review.reachability.published import NO_CODEQL_RESULT, PublishedStores, published_stores
 from appsec_review.reachability.sweep import VerifiedGraphs
 from appsec_review.storage import atomic_json
 from appsec_review.storage.shared import publication_scope_for_owner
@@ -30,7 +30,7 @@ from .issue_stream import (
     REACHABILITY_STATES, IssueGateWriter, IssueRecord, Rating, Reachability, decide, record_reachability_limits,
     start_records,
 )
-from .lead_first_check import OUTAGE_LEADS, REACHED, UNAVAILABLE, LeadCheckOutageError
+from .lead_first_check import OUTAGE_LEADS, REACHED, UNAVAILABLE, LeadCheckOutageError, ReachabilityMissingError
 from .lead_triage import OVERLOADED
 from .reach_outside_evidence import C_FAMILY, NOT_INPUT
 from .without_input import types_without_input
@@ -61,21 +61,30 @@ GROUPS = ("states", "outside", "in_no_build_by_reason", "kept_in_by_reason", "an
           "missing_facts")
 
 
-def reachability_limits(vetting: VettingSettings, stores: PublishedStores, *, parsed: bool) -> tuple[str, ...]:
-    """In plain words, why reachability can't set aside any issue, or any C++ finding. Empty: nothing stands in its way.
-
-    Such a review vets everything that is severe enough and costs accordingly, so its summary and the plan of a run say
-    this first. ``parsed``: the run has tree-sitter output, without which no line's function can be confirmed.
-    """
+def missing_reachability(vetting: VettingSettings, stores: PublishedStores, *, parsed: bool) -> tuple[str, ...]:
+    """In plain words, what is missing to decide reachability: the program store of a C++ database, or the tree-sitter
+    output, without which no line's function can be confirmed (``parsed``). Empty for a run without a C++ database."""
     if not vetting.reachable_only:
         return ()
     reasons = [gap.removeprefix("reachability: ") for gap in stores.gaps]
-    if not stores.paths:
-        return tuple(f"reachability filters nothing, every issue that is severe enough goes on: {reason}"
-                     for reason in reasons or ["the run has no C++ database"])
-    if not parsed:
+    if (stores.paths or reasons) and not parsed:
         reasons.append("the run has no tree-sitter output to check the lines with")
-    return tuple(f"reachability can't set any C++ finding aside: {reason}" for reason in reasons)
+    return tuple(reasons)
+
+
+def reachability_limits(vetting: VettingSettings, stores: PublishedStores, *, parsed: bool) -> tuple[str, ...]:
+    """What the plan and the summary of a run say first about reachability. Empty: nothing stands in its way.
+
+    When something is missing, the review stops before it pays for vetting. With ``allow_missing_reachability``, it vets
+    everything in C++ that is severe enough and costs accordingly.
+    """
+    missing = missing_reachability(vetting, stores, parsed=parsed)
+    if missing and not vetting.allow_missing_reachability:
+        return tuple(f"the review stops before it pays for vetting: {reason}" for reason in missing)
+    if vetting.reachable_only and not stores.paths:
+        return tuple(f"reachability filters nothing, every issue that is severe enough goes on: {reason}"
+                     for reason in missing or ("the run has no C++ database",))
+    return tuple(f"reachability can't set any C++ finding aside: {reason}" for reason in missing)
 
 
 def planned_vetting(vetting: VettingSettings, run_root: Path, metadata_root: Path, *,
@@ -99,9 +108,13 @@ def planned_vetting(vetting: VettingSettings, run_root: Path, metadata_root: Pat
             parsed = any(item.path.suffix == ".sqlite" for item in resolve_artifact_inputs(run_root, TREE_SITTER_AST))
         except FileNotFoundError:
             pass
+    limits = reachability_limits(vetting, stores, parsed=parsed)
+    # Without a CodeQL result, nothing says yet whether the target has any C++ code to need a store for.
+    unsure = CODEQL_PLAN_AND_SUMMARY.job in again or NO_CODEQL_RESULT in stores.gaps
     return {**vetting.view(),
             "program_stores": [dict(row) for row in stores.rows],
-            "reachability_limits": list(reachability_limits(vetting, stores, parsed=parsed))}
+            "reachability_limits": [f"if the target has C or C++ code, {text}" for text in limits]
+            if unsure and not vetting.allow_missing_reachability else list(limits)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,8 +150,9 @@ class _Ticket:
 class IssueGate:
     """Decides which scored issues are vetted. Safe to use from many threads.
 
-    Without ``judge``, or without a program store, reachability stays unknown and every issue that is severe enough goes on.
-    ``limits`` says so, also in the summary of the attempt.
+    Without what reachability needs, nothing is decided and ``require_reachability`` stops the job. With
+    ``allow_missing_reachability``, or in a run without a C++ database, it stays unknown instead, and every issue that is
+    severe enough goes on. ``limits`` says so, also in the summary of the attempt.
     """
 
     def __init__(self, attempt_root: Path, *, vetting: VettingSettings, stores: PublishedStores,
@@ -146,6 +160,7 @@ class IssueGate:
                  close: Callable[[], None] | None = None, pause: Callable[[float], Any] = time.sleep) -> None:
         self.vetting, self.stores = vetting, stores
         self.limits = reachability_limits(vetting, stores, parsed=parsed)
+        self._missing = () if vetting.allow_missing_reachability else missing_reachability(vetting, stores, parsed=parsed)
         self._root = Path(attempt_root)
         start_records(self._root)
         if self.limits:
@@ -170,9 +185,21 @@ class IssueGate:
                 self._writers[lane] = IssueGateWriter(self._root, lane)
             return self._writers[lane]
 
+    def require_reachability(self) -> None:
+        """Call it before anything is paid for. Without a program store, every severe C++ issue would be vetted."""
+        if self._missing:
+            raise ReachabilityMissingError(
+                f"the review stopped before it paid for vetting, because reachability can't be decided: "
+                f"{'; '.join(self._missing)}. Every C++ database of the run needs a published program store (python -m "
+                "appsec_review.reachability export, load, publish; docs/architecture/reachability-core.md), and the lines "
+                "need the output of job_tree_sitter_ast. Add what is missing and restart this job: the scores so far are "
+                "stored. With [vetting] allow_missing_reachability = true, every issue that is severe enough is vetted "
+                "without it.")
+
     def settle(self, lane: str, package_id: str, issues: Sequence[ScoredIssue], *, scope: str = "",
                ) -> dict[str, IssueRecord]:
         """Decide the issues of one scope, write their records in place of an earlier try's, and return them by id."""
+        self.require_reachability()
         reached = self.reachability([issue for issue in issues if issue.rating.reaches(self.vetting)])
         writer = self.writer(lane)
         scope = scope or package_id

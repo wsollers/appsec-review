@@ -20,7 +20,7 @@ from appsec_review.review.issue_gate import (
     NO_STORE, PAUSES, SILENT_QUESTIONS, STORE_MISSING, SWITCHED_OFF, IssueGate, ReachStep, ScoredIssue, reach_totals,
 )
 from appsec_review.review.issue_stream import LEAD_SCOPE, Rating, merge_records, read_records
-from appsec_review.review.lead_first_check import OUTAGE_LEADS, LeadCheckOutageError
+from appsec_review.review.lead_first_check import OUTAGE_LEADS, LeadCheckOutageError, ReachabilityMissingError
 from appsec_review.review.line_owners import Node, ParsedFile
 from appsec_review.review.reach_judgment_estimate import FolderSources
 from appsec_review.review.reach_judgments import UNPROVED, _Step, judge_reachability, load_reach_judgment_guidance
@@ -34,6 +34,8 @@ from tests.unit.review.test_reach_outside_code import (
 )
 
 ROOT = Path(__file__).parents[3]
+#: A review that goes on when reachability can't be decided.
+WITHOUT_REACHABILITY = VettingSettings(allow_missing_reachability=True)
 HIGH, LOW, UNKNOWN_RATING = Rating("high", "high"), Rating("low", "medium"), Rating()
 STORE = PublishedStores((Path("/stores/server.sqlite"),), ({"build": "server"},))
 SAME_FUNCTIONS = SimpleNamespace(parsed=lambda path, *, name: ParsedFile({Node("function_definition", 1, 9, 0, 99)}))
@@ -117,7 +119,8 @@ def test_an_issue_is_as_reachable_as_the_best_of_its_places(tmp_path) -> None:
 
 @pytest.mark.parametrize(("options", "reason"), [
     ({"judge": None}, NO_STORE),
-    ({"judge": Judge(), "stores": PublishedStores(gaps=("reachability: no program store",))}, NO_STORE),
+    ({"judge": Judge(), "stores": PublishedStores(gaps=("reachability: no program store",)),
+      "vetting": WITHOUT_REACHABILITY}, NO_STORE),
     ({"judge": Judge(), "vetting": VettingSettings(reachable_only=False)}, SWITCHED_OFF),
 ], ids=["no-judge", "no-store", "switched-off"])
 def test_without_a_reachability_answer_severity_alone_decides(tmp_path, options, reason) -> None:
@@ -128,7 +131,7 @@ def test_without_a_reachability_answer_severity_alone_decides(tmp_path, options,
 
 def test_a_database_without_a_store_lets_nothing_be_ruled_out(tmp_path) -> None:
     stores = PublishedStores(STORE.paths, STORE.rows, ("reachability: no program store for the C++ database b",))
-    records = gate(tmp_path, Judge(), stores=stores).settle("hunt", "p", [
+    records = gate(tmp_path, Judge(), stores=stores, vetting=WITHOUT_REACHABILITY).settle("hunt", "p", [
         issue("dead", "not_reachable"), issue("no-path", "set_aside_by_model"), issue("live", "reachable")])
     assert {name: (record.outcome, record.reachability.state, record.reachability.reasons) for name, record in records.items()} == {
         "dead": ("passed", "unknown", (STORE_MISSING,)), "no-path": ("passed", "unknown", (STORE_MISSING,)),
@@ -137,6 +140,37 @@ def test_a_database_without_a_store_lets_nothing_be_ruled_out(tmp_path) -> None:
 
 NO_DATABASE = "reachability: the run has no CodeQL result, so no C++ database"
 OLD_FORMAT = "reachability: no usable program store (the store has format 1) for the C++ database b"
+
+
+NOT_PARSED = "the run has no tree-sitter output to check the lines with"
+
+
+@pytest.mark.parametrize(("stores", "parsed", "missing"), [
+    (PublishedStores(gaps=(OLD_FORMAT,)), True, [OLD_FORMAT[14:]]),
+    (PublishedStores(STORE.paths, STORE.rows, (OLD_FORMAT,)), True, [OLD_FORMAT[14:]]),
+    (STORE, False, [NOT_PARSED]),
+    (PublishedStores(gaps=(OLD_FORMAT,)), False, [OLD_FORMAT[14:], NOT_PARSED]),
+], ids=["no-store", "one-store-of-two-missing", "nothing-parsed", "both"])
+def test_the_review_stops_before_vetting_when_reachability_cannot_be_decided(tmp_path, stores, parsed, missing) -> None:
+    judge = Judge()
+    shared = gate(tmp_path, judge, stores=stores, parsed=parsed)
+    for stopped in (shared.require_reachability, lambda: shared.settle("hunt", "p", [issue("severe", "reachable")])):
+        with pytest.raises(ReachabilityMissingError, match="allow_missing_reachability") as raised:
+            stopped()
+        assert all(reason in str(raised.value) for reason in missing) and is_fail_closed_exception(raised.value)
+    assert judge.asked == [] and shared.limits == tuple(
+        f"the review stops before it pays for vetting: {reason}" for reason in missing)
+
+
+@pytest.mark.parametrize(("stores", "parsed", "vetting"), [
+    (PublishedStores(), False, VettingSettings()),
+    (PublishedStores(gaps=(OLD_FORMAT,)), False, WITHOUT_REACHABILITY),
+    (PublishedStores(gaps=(OLD_FORMAT,)), False, VettingSettings(reachable_only=False)),
+], ids=["no-cpp-code", "allowed", "severity-only"])
+def test_a_review_that_needs_no_program_store_goes_on(tmp_path, stores, parsed, vetting) -> None:
+    shared = gate(tmp_path, Judge(), stores=stores, parsed=parsed, vetting=vetting)
+    shared.require_reachability()
+    assert outcomes(shared.settle("hunt", "p", [issue("severe", "x")])) == {"severe": "passed"}
 
 
 @pytest.mark.parametrize(("stores", "parsed", "limits"), [
@@ -149,7 +183,7 @@ OLD_FORMAT = "reachability: no usable program store (the store has format 1) for
         "can't set any C++ finding aside: the run has no tree-sitter output to check the lines with"]),
 ], ids=["complete", "no-database", "old-format", "no-cpp", "one-store-missing-and-not-parsed"])
 def test_the_summary_says_why_reachability_filters_nothing(tmp_path, stores, parsed, limits) -> None:
-    for name, vetting, expected in (("on", VettingSettings(), limits), ("off", VettingSettings(reachable_only=False), [])):
+    for name, vetting, expected in (("on", WITHOUT_REACHABILITY, limits), ("off", VettingSettings(reachable_only=False), [])):
         root = tmp_path / name
         gate(root, Judge(), stores=stores, parsed=parsed, vetting=vetting).settle("hunt", "p", [issue("low", "x", rating=LOW)])
         summary = merge_records(root, root / "out", vetting=vetting)
@@ -196,7 +230,7 @@ def test_issues_that_the_real_core_holds_do_not_go_on(tmp_path) -> None:
 
     # Without the store of another database, there may be a way that nobody has looked at.
     stores = PublishedStores((store,), ({"build": "server"},), ("reachability: no program store for the C++ database b",))
-    records = gate(tmp_path / "partial", judge, stores=stores).settle("hunt", "p", issues())
+    records = gate(tmp_path / "partial", judge, stores=stores, vetting=WITHOUT_REACHABILITY).settle("hunt", "p", issues())
     assert set(outcomes(records).values()) == {"passed"}
 
 
@@ -401,7 +435,8 @@ def test_the_passes_of_a_gate_verify_the_store_once(tmp_path, monkeypatch) -> No
 def test_a_missing_cpp_program_keeps_what_calls_decide_but_not_scripts(tmp_path) -> None:
     given = Step(tmp_path, always("no"), calls_settle=False)
     stores = replace(given.stores, gaps=("reachability: no program store for the C++ database b",))
-    records = gate(tmp_path / "attempt", given.step, stores=stores).settle("hunt", "p", [scored(SCRIPT_READ), scored(NOT_BUILT)])
+    records = gate(tmp_path / "attempt", given.step, stores=stores, vetting=WITHOUT_REACHABILITY).settle(
+        "hunt", "p", [scored(SCRIPT_READ), scored(NOT_BUILT)])
     assert outcomes(records) == {"script": "set_aside_by_model", "not_built": "passed"}
     assert records["not_built"].reachability.reasons == (STORE_MISSING,)
 

@@ -127,8 +127,16 @@ class FirstCheckAccountingError(IntegrityError):
     """The first check's rows do not cover the in-scope leads exactly once."""
 
 
-class LeadCheckOutageError(RuntimeError):
+class VettingStoppedError(RuntimeError):
+    """The job ends before it pays for vetting. What it has scored so far is stored."""
+
+
+class LeadCheckOutageError(VettingStoppedError):
     """The model is gone. The leads it did not answer would all go to the full review, so the step fails instead."""
+
+
+class ReachabilityMissingError(VettingStoppedError):
+    """Reachability can't be decided, so every severe issue would go to the full review."""
 
 
 class LookSources(Protocol):
@@ -1146,7 +1154,8 @@ def first_check_states(document: Mapping[str, Any]) -> dict[str, str] | None:
 
 __all__ = [
     "ANSWERS", "CACHE_NAMESPACE", "FirstCheckAccountingError", "FirstCheckOutcome", "GUIDANCE_ROLE",
-    "LeadCheckOutageError", "LookSources", "MAX_OUTAGE", "RESULT_SCHEMA", "RULE", "TASK", "build_request",
+    "LeadCheckOutageError", "LookSources", "MAX_OUTAGE", "RESULT_SCHEMA", "RULE", "ReachabilityMissingError", "TASK",
+    "VettingStoppedError", "build_request",
     "check_accounting", "check_reachable", "first_check_gaps", "first_check_states", "lead_score",
     "load_first_check_guidance",
     "queue_key", "read_answers", "run_first_check", "statement_key",

@@ -23,8 +23,9 @@ kept, without reasons. Report the job counts and reasons separately from any top
 runs still require the operator's explicit decision.
 
 When `job_inference_security_review` runs again, read `vetting` in the plan first. It shows which severities are vetted and
-whether reachability can set anything aside. If `reachability_limits` isn't empty, the review vets more and costs more:
-see [filtered issue stream](../architecture/filtered-issue-stream.md).
+whether reachability can be decided. If `reachability_limits` isn't empty, the review stops before it pays for vetting
+until what it names is there. With `[vetting] allow_missing_reachability = true` it goes on, vets more and costs more:
+see [filtered issue stream](../architecture/filtered-issue-stream.md#when-reachability-cant-be-decided).
 
 **Job is the atomic recovery boundary.** Under the immutable directory protocol
 (`appsec-review/immutable-directory/1`, `runtime/resume.py`, `runtime/repair.py`), each job instance

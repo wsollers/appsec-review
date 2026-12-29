@@ -24,6 +24,7 @@ FOLDER = "program-stores"
 MANIFEST = "manifest.json"
 SCHEMA = "appsec-review/program-stores/1"
 LANGUAGE = "cpp"
+NO_CODEQL_RESULT = "reachability: the run has no CodeQL result, so no C++ database"
 _IDENTITY = re.compile(r"[0-9a-f]{64}")
 
 
@@ -48,7 +49,7 @@ def cpp_databases(run_root: Path) -> tuple[dict[str, str], tuple[str, ...]]:
     try:
         inputs = resolve_artifact_inputs(run_root, CODEQL_PLAN_AND_SUMMARY)
     except FileNotFoundError:
-        return {}, ("reachability: the run has no CodeQL result, so no C++ database",)
+        return {}, (NO_CODEQL_RESULT,)
     scopes: dict[str, str | None] = {}
     for item in inputs:
         if item.path.name != "summary.json":

@@ -139,6 +139,7 @@ def test_a_run_without_a_codeql_result_says_so(tmp_path: Path) -> None:
     assert found.gaps == ("reachability: the run has no CodeQL result, so no C++ database",)
 
 
+STOPS = "the review stops before it pays for vetting: "
 NOTHING = "reachability filters nothing, every issue that is severe enough goes on: "
 NO_CPP = "reachability can't set any C++ finding aside: "
 
@@ -154,7 +155,7 @@ NO_CPP = "reachability can't set any C++ finding aside: "
     ("none", (CODEQL_PLAN_AND_SUMMARY.job,), [f"{NOTHING}{CODEQL_PLAN_AND_SUMMARY.job} runs again, and a new C++ database "
                                               "has no program store until one is published for it"]),
 ], ids=["ready", "not-published", "other-format", "not-parsed", "parsed-again", "database-again"])
-def test_the_plan_of_a_run_says_when_reachability_will_filter_nothing(tmp_path, monkeypatch, change, again, limits) -> None:
+def test_the_plan_of_a_run_says_when_reachability_cannot_be_decided(tmp_path, monkeypatch, change, again, limits) -> None:
     metadata, run = tmp_path / "metadata", _run(tmp_path / "run", _cpp("unit-1", SERVER))
     if change != "not-published":
         with monkeypatch.context() as version:
@@ -164,10 +165,15 @@ def test_the_plan_of_a_run_says_when_reachability_will_filter_nothing(tmp_path, 
     if change != "not-parsed":
         (_completed(run, TREE_SITTER_AST) / "part-0.sqlite").touch()
 
-    planned = planned_vetting(VettingSettings(), run, metadata, again=again)
+    planned = planned_vetting(VettingSettings(allow_missing_reachability=True), run, metadata, again=again)
     assert planned["reachability_limits"] == limits
     assert (planned["severities"], planned["reachable_only"]) == (["critical", "high"], True)
     assert [row["build"] for row in planned["program_stores"]] == ([] if limits and limits[0].startswith(NOTHING) else ["server"])
+
+    stops = [text.replace(NOTHING, STOPS).replace(NO_CPP, STOPS) for text in limits]
+    if CODEQL_PLAN_AND_SUMMARY.job in again:        # nobody knows yet whether there will be a C++ database
+        stops = [f"if the target has C or C++ code, {text}" for text in stops]
+    assert planned_vetting(VettingSettings(), run, metadata, again=again)["reachability_limits"] == stops
 
     severity_only = planned_vetting(VettingSettings(reachable_only=False), run, metadata, again=again)
     assert severity_only["reachability_limits"] == []

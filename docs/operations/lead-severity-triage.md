@@ -187,6 +187,10 @@ reports, and waits: it gets no package, and no model is asked about the missing 
 [`[vetting] not_reachable_is_proof`](job-tuning.md#which-issues-are-vetted) switches this.
 [Held issues](../architecture/filtered-issue-stream.md#held-issues) says which leads are held and which go on.
 
+If a program store or tree-sitter's output is missing, the job
+[stops](../architecture/filtered-issue-stream.md#when-reachability-cant-be-decided) here. `lead-triage.json` of that attempt has
+the scores, and a rerun takes them from the stored answers.
+
 **The rating decides about packages, not about truth.** A lead set aside keeps its row with score, location, reason
 and cited lines. It is not called false, and the hunt still covers its code. These rules hold for a rating that would
 set a lead aside (`review/issue_scores.py`, shared with the

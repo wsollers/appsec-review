@@ -24,7 +24,7 @@ fair-share allocation, and the attempt's :class:`JobBudget`. A team runs:
 
 Every cell runs through ``review.cells.reuse_or_run``; every cited relation is re-resolved through
 ``review.evidence.resolve_relation``; every failure is a typed gap with exactly one terminal cell
-record. Only :class:`IntegrityError` and an outage of the scoring models (:class:`LeadCheckOutageError`)
+record. Only :class:`IntegrityError` and a stop before vetting is paid for (:class:`VettingStoppedError`)
 propagate. The lane's events are sealed into one ledger shard.
 """
 from __future__ import annotations
@@ -208,7 +208,7 @@ from appsec_review.review.ledger import (
     relation_json,
 )
 from appsec_review.review import hunter_activity
-from appsec_review.review.lead_first_check import LeadCheckOutageError
+from appsec_review.review.lead_first_check import VettingStoppedError
 from appsec_review.review.lead_triage import menu_effective_severity
 from appsec_review.graph.contract import (
     ADMISSIBILITY_RULE as GRAPH_FACT_ADMISSIBILITY_RULE,
@@ -7537,7 +7537,7 @@ def _gate_package_claims(
                 elif (dispatched := _admit_sca_claim_under_lock(pkg_state, cs, tier)) is not None:
                     to_dispatch.append(dispatched)
         _dispatch_admitted_claims(coord, pkg_state, handle, to_dispatch)
-    except (IntegrityError, LeadCheckOutageError):
+    except (IntegrityError, VettingStoppedError):
         _mark_aborted(ctx)
         raise
     except Exception as exc:  # noqa: BLE001

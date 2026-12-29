@@ -94,17 +94,29 @@ are counted separately.
 None of these states shows that input arrives unchanged. A missing decision, or one that can't be read, counts
 as `unknown` and says so in `reasons`.
 
-Reachability can be switched on and still set nothing aside. Such a review vets everything that is severe enough and costs
-accordingly, so it says this in `reachability_limits` of its summary, as a named gap, in the metrics, and in the
-telemetry report above the numbers:
+#### When reachability can't be decided
 
-- **No program store at all:** nothing is set aside. The reason is given: the run has no C++ database, the database's
-  store wasn't published, or the store has a format that this version doesn't read.
-- **One of several C++ databases has no store:** no C++ finding is set aside, because its callers could be in the missing one.
-- **No tree-sitter output:** no C++ finding is set aside, because nothing confirms that a line belongs to its function.
+The step needs a program store for every C++ database of the run, and tree-sitter's output. Without them it can set nothing
+aside or hold it, and every C++ issue that is severe enough would be paid for. So the review stops with
+`ReachabilityMissingError` after the leads are scored and before anything is vetted, in each of these cases:
+
+- **No program store at all:** the run has C or C++ files but no C++ database, the database's store wasn't published, or
+  the store has a format that this version doesn't read.
+- **One of several C++ databases has no store:** the callers of a function could be in the missing one.
+- **No tree-sitter output:** nothing confirms that a line belongs to its function.
+
+The error names the database or the output that is missing and what to do:
+[make and publish the store](reachability-core.md#whole-program-export), or run the parser job again. The scores are kept
+(`lead-triage.json` of the attempt, and the stored answers), so a rerun doesn't pay for them again. A review of a target
+without C or C++ files needs no store.
+
+`[vetting] allow_missing_reachability = true` lets the review go on. It then vets every C++ issue that is severe enough,
+and says why in `reachability_limits` of its summary, as a named gap, in the metrics, and in the telemetry report above
+the numbers.
 
 `plan-resume` and `plan-repair` print the same sentences before a run starts, under `vetting` with the severities that
-will apply and the program stores that will be used. They do so whenever `job_inference_security_review` runs again.
+will apply, the program stores that will be used, and whether the review will stop. They do so whenever
+`job_inference_security_review` runs again.
 
 ### Held issues
 
@@ -135,7 +147,7 @@ An issue is only held as `missing_fact` if the program store itself is complete 
 - the function's code is in no analysed build, for example code that is only in a header or a file that wasn't built;
 - no function was found for the issue, or a second parser puts the line in another function;
 - another build could reach the place, and its gaps don't name a fact;
-- a C++ database has no program store.
+- a C++ database has no program store, and `allow_missing_reachability` lets the review go on.
 
 If an issue names several functions, it goes on if one of them is `reachable` or goes on as `unknown`.
 

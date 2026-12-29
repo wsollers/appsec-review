@@ -652,7 +652,7 @@ def frozen_vetting(run_root: Path) -> VettingSettings:
     revision = json.loads(claim.read_bytes()).get("resolved_config_sha256") if claim and claim.is_file() else None
     document = run_configuration(Path(run_root), revision) or {}
     return parse_vetting({"severities": SEVERITY_LEVELS, "reachable_only": False, "not_reachable_is_proof": True,
-                          **document.get("vetting", {})})
+                          "allow_missing_reachability": True, **document.get("vetting", {})})
 
 
 def artifact_files(source: Any, artifact: Artifact) -> dict[str, Path]:

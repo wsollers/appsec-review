@@ -14,7 +14,7 @@ from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
-from appsec_review.config import load_config
+from appsec_review.config import VettingSettings, load_config
 from appsec_review.jobs.project_sources import ProjectListing
 from appsec_review.jobs.job_inference_security_review import audit as job_audit
 from appsec_review.jobs.job_inference_security_review.audit import AuditInputs
@@ -27,7 +27,7 @@ from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.worker_process import open_retrieval_core
 from appsec_review.review.decision_audit.publication import AuditUnavailable
 from appsec_review.review.lead_filters import LeadFilters, StylisticRuleClass
-from appsec_review.review.lead_first_check import RESULT_SCHEMA as FIRST_CHECK_RESULT, ROLE as FIRST_CHECKER, LeadCheckOutageError
+from appsec_review.review.lead_first_check import RESULT_SCHEMA as FIRST_CHECK_RESULT, ROLE as FIRST_CHECKER, LeadCheckOutageError, ReachabilityMissingError
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.issue_stream import IssueGateWriter
 from appsec_review.review.ledger import LedgerWriter
@@ -589,7 +589,7 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
             {"lead_id": finding["lead_id"], "evidence": ["O1"], "reason": "Judged from the observation.", "answer": "looks_real",
              "severity": "high", "ceiling": None, "lines": []} for finding in request.task_input["findings"]]})
 
-    def admitted(*functions, attempt):
+    def admitted(*functions, attempt, stops_at=None):
         store = tmp_path / f"{attempt}.sqlite"
         with Builder(store, build="server", producer="test") as builder:
             builder.add_functions(Function(*function, True, False) for function in functions)
@@ -601,6 +601,11 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
         job_ctx = _make_job_ctx(run_root, config_path, _index_template.run_id, job, typed_settings=settings, attempt_id=attempt)
         outputs: dict[str, dict] = {}
         for uid in EARLY_UNITS[:5]:
+            if uid == stops_at:
+                strict = replace(job_ctx, config=replace(job_ctx.config, vetting=VettingSettings()))
+                with pytest.raises(ReachabilityMissingError, match="no tree-sitter output"):
+                    _run_unit(job, strict, uid, outputs)
+                return next(iter(json.loads(path.read_text()) for path in strict.attempt_root.rglob("lead-triage.json")))
             outputs[uid] = _run_unit(job, job_ctx, uid, outputs)
         manifest = _read(job_ctx.run_root, outputs["packages.assemble_lead_packages"]["artifact"])
         packaged = {ids["sast_critical"] for package in manifest["packages"] if package["lane"] == "lead"
@@ -609,6 +614,10 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
         return next(row for row in manifest["admission"] if row["lead_id"] == ids["sast_critical"]), packaged, limits
 
     main, unused = ("main", "main", "server.cpp", 1, 9), ("unused", "unused", "native/src/parse.c", 2, 4)
+    scores = admitted(main, unused, attempt="attempt-stops", stops_at="triage.lead_severity")
+    score = next(row for row in scores["first_check"]["leads"] if row["lead_id"] == ids["sast_critical"])["score"]
+    assert score["status"] == "scored", score
+
     lead, packaged, limits = admitted(main, unused, attempt="attempt-not-parsed")
     assert lead["status"] == "admitted" and packaged
     assert limits == ["reachability can't set any C++ finding aside: the run has no tree-sitter output to check the lines with"]

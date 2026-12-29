@@ -264,8 +264,8 @@ Ids are the rank of the key, or of the path, so the same facts give the same fil
 | `not_in_binary` | `function`, `inlined_at` (as `targets`; NULL for not known), `via` |
 
 The code reads only stores of its own `format`. It refuses any other one and says so, because the same rows can mean
-something else to another version. The export stays usable: load it again. A run whose published store has another format
-goes on without it, with a named gap.
+something else to another version. The export stays usable: load it again. A review whose published store has another format
+[stops before it pays for vetting](filtered-issue-stream.md#when-reachability-cant-be-decided) and says so.
 
 `calls` has one row per source. `targets` is a list of little-endian 32-bit ids, `kinds` one byte per target (the position
 in the table of edge kinds, from 0), `sites` a file id, a line and a `via` id per target. Targets are sorted by kind, then
@@ -274,15 +274,18 @@ id. One row per edge would make the pass several times slower.
 ### Whole-program export
 
 The query pack `rules/codeql-program-calls/cpp` reads a finished CodeQL database: every function and call, no seed, no row
-limit. Two steps turn its results into a store:
+limit. Two steps turn its results into a store, and the third makes the stores of all builds available to the reviews that use
+the database:
 
 ```text
 python -m appsec_review.reachability export --results RESULTS --source-root SOURCE --database-sha256 SHA \
     --compile-list compile_commands.json --source-archive DATABASE/src.zip --output EXPORT
 python -m appsec_review.reachability load --export EXPORT --build NAME --output STORE [--declared ENTRIES.toml] \
     [--evidence BINARY.jsonl ... --binary-of-build SHA256 ...]
+python -m appsec_review.reachability publish --store STORE [--store STORE ...] --database-identity SHA --metadata-root METADATA
 ```
 
+`SHA` is `database_identity` in `summary.json` of the CodeQL job, and `METADATA` the metadata folder beside the runs.
 `RESULTS` holds one `QUERY.RESULTSET.csv` per result set and one `QUERY.json` with the `exit_code` per query. Add
 `--windows-paths` to both commands for a program that was built on Windows. `functions`, `calls`, `roots` and `gaps` must be
 there. The other queries may be missing or partial, and `warnings` in the manifest says what that costs. Without a finished
