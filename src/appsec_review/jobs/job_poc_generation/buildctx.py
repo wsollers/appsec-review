@@ -601,13 +601,21 @@ def _normalise(relative: str) -> str | None:
     return "/".join(parts) if parts else "."
 
 
+def header_files(unit: BuildUnit, headers: Headers) -> list[str]:
+    """Every project header on the compile command's include path."""
+    return sorted(path for path in unit.workspace_manifest
+                  if path.endswith(HEADER_SUFFIXES) and any(
+                      path == directory or path.startswith(directory.rstrip("/") + "/") or directory == "."
+                      for directory in headers.search_directories()))
+
+
 def declarations(unit: BuildUnit, headers: Headers, names: Sequence[str], *, source_bytes: int,
                  max_files: int, max_lines: int, types_only: bool = False) -> list[dict[str, Any]]:
     """Prototype lines of ``names`` in the project headers on the compile command's include path.
 
     Bounded by file count, file size and lines per declaration; the rows carry the file and line so a
     reader can resolve them. A name with no prototype in the searched headers is simply absent (the
-    brief records which headers were searched).
+    brief records how many of the headers were searched).
     """
     base_names = [name.rsplit("::", 1)[-1] for name in names if name]
     if not base_names:
@@ -616,12 +624,8 @@ def declarations(unit: BuildUnit, headers: Headers, names: Sequence[str], *, sou
     calls = "" if types_only else rf"(?:{alternatives})\s*\(|"
     pattern = re.compile(rf"(?<![A-Za-z0-9_])(?:{calls}(?:struct|class|union|enum)(?:\s+class)?\s+"
                          rf"(?:{alternatives})\b|using\s+(?:{alternatives})\s*=|typedef[^;]*\b(?:{alternatives})\s*;)")
-    candidates = sorted(path for path in unit.workspace_manifest
-                        if path.endswith(HEADER_SUFFIXES) and any(
-                            path == directory or path.startswith(directory.rstrip("/") + "/") or directory == "."
-                            for directory in headers.search_directories()))
     rows: list[dict[str, Any]] = []
-    for relative in candidates[:max_files]:
+    for relative in header_files(unit, headers)[:max_files]:
         data = workspace_bytes(unit.workspace, unit.workspace_manifest, relative, byte_limit=source_bytes)
         if data is None:
             continue
@@ -640,7 +644,7 @@ def declarations(unit: BuildUnit, headers: Headers, names: Sequence[str], *, sou
                 end += 1
             rows.append({"path": relative, "lines": f"{index + 1}-{end + 1}",
                          "text": [f"{number + 1}| {lines[number].rstrip()[:200]}" for number in range(index, end + 1)]})
-    return rows[:24]
+    return rows
 
 
 _TU_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*([<"])([^>"]+)[>"]')
@@ -781,5 +785,5 @@ def tu_declarations(
     return rows, "\n".join(header_lines) + "\n"
 
 
-__all__ = ["AcceptedBuilds", "BuildUnit", "CompileCommand", "Headers", "Located", "declarations", "language_of",
-           "tu_declarations"]
+__all__ = ["AcceptedBuilds", "BuildUnit", "CompileCommand", "Headers", "Located", "declarations", "header_files",
+           "language_of", "tu_declarations"]

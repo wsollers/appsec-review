@@ -3041,7 +3041,7 @@ def build_report_document(
         source_date_epoch=SOURCE_DATE_EPOCH,
         ledger_head=str(prov["gate_handoff"]["sha256"]),
         blocks=tuple(blocks),
-        named_gaps=tuple(f"{lim['code']}: {lim['reason']}" for lim in limitations[:24]),
+        named_gaps=tuple(f"{lim['code']}: {lim['reason']}" for lim in limitations),
         renderer=RENDERER_ID,
         head_label="gate handoff",
     )

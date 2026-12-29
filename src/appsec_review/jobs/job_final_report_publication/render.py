@@ -560,7 +560,7 @@ def _lean_verification_lines(lean_context: Any) -> list[str]:
             f"verified finding entries {len(items_list)}"
         )
 
-    for raw_item in items_list[:64]:
+    for raw_item in items_list:
         res = raw_item.result if hasattr(raw_item, "result") else (raw_item.get("result") if isinstance(raw_item, Mapping) and isinstance(raw_item.get("result"), Mapping) else raw_item)
         wit = raw_item.witness if hasattr(raw_item, "witness") else (raw_item.get("witness") if isinstance(raw_item, Mapping) and isinstance(raw_item.get("witness"), Mapping) else None)
         if not isinstance(res, Mapping):

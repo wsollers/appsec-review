@@ -8,7 +8,7 @@ the numeric trigger constraints. None of those come from the model's answer.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import re
 from typing import Any
@@ -18,7 +18,7 @@ from appsec_review.retrieval.source_text import decode_source_lossy
 from appsec_review.review.secret_redaction import redact_source_line
 from appsec_review.storage import canonical_json
 
-from .buildctx import BuildUnit, Headers, declarations, tu_declarations
+from .buildctx import BuildUnit, Headers, declarations, header_files, tu_declarations
 from .candidates import PocCandidate
 from .inputs import core_find, find_identity
 from .policy import Expectation, Requirement, numeric_requirement
@@ -49,6 +49,63 @@ def check_brief_size(document: Mapping[str, Any], byte_limit: int) -> None:
     if size > byte_limit:
         raise BriefTooLarge(f"brief_byte_bound_exceeded: complete brief is {size} bytes; "
                             f"brief.max_brief_bytes is {byte_limit}; no evidence was dropped")
+
+
+def _fit_brief(assemble: Callable[[int, int, Mapping[str, Any]], tuple[dict[str, Any], list[str]]],
+               facts: Callable[[dict[str, Any]], dict[str, Any]], *, places: int, own_rows: int, rows: int,
+               byte_limit: int) -> tuple[dict[str, Any], list[str]]:
+    """The complete brief or, if that is too large, what fits.
+
+    ``assemble`` builds it for a number of call path places and of declarations. Room goes first to the sink's own
+    declarations, then to the small ``facts``, the call path and the other declarations: the writer can look up a
+    declaration, but not a place on the path. One place and one declaration always stay.
+    """
+    own_rows = max(own_rows, min(rows, 1))
+    one = min(places, 1)
+
+    def fits(shown: int, declared: int, extra: Mapping[str, Any]) -> bool:
+        return len(canonical_json(assemble(shown, declared, extra)[0])) <= byte_limit
+
+    def most(low: int, high: int, fit: Callable[[int], bool]) -> int:
+        if fit(high):
+            return high
+        while high - low > 1:
+            middle = (low + high) // 2
+            low, high = (middle, high) if fit(middle) else (low, middle)
+        return low
+
+    for shown, declared in ((places, own_rows), (places, rows), (one, own_rows), (one, min(rows, 1))):
+        if fits(shown, declared, {}):
+            break
+    else:
+        check_brief_size(assemble(places, rows, {})[0], byte_limit)
+    extra = facts(assemble(shown, declared, {})[0])
+    shown = most(shown, places, lambda number: fits(number, declared, extra))
+    declared = most(declared, rows, lambda number: fits(shown, number, extra))
+    return assemble(shown, declared, extra)
+
+
+def _path_ends(path: Sequence[str], shown: int, gaps: list[str]) -> list[str]:
+    """``shown`` places of the path, taken from its two ends; what is left out is named in ``gaps``."""
+    if shown < len(path):
+        gaps.append(f"the brief shows {shown} of the {len(path)} places on the call path; the {len(path) - shown} "
+                    "in its middle do not fit brief.max_brief_bytes")
+    return [*path[:shown - shown // 2], *path[len(path) - shown // 2:]]
+
+
+def _declared(rows: Sequence[dict[str, Any]], ranks: Sequence[int], count: int,
+              gaps: list[str]) -> list[dict[str, Any]]:
+    """The ``count`` declarations with the lowest rank, in their order; how many are left out is named in ``gaps``."""
+    if count < len(rows):
+        gaps.append(f"the brief shows {count} of the {len(rows)} prototypes and type declarations found for the sink "
+                    "and the call path; the others do not fit brief.max_brief_bytes")
+    chosen = set(sorted(range(len(rows)), key=ranks.__getitem__)[:count])
+    return [row for index, row in enumerate(rows) if index in chosen]
+
+
+def _type_words(rows: Iterable[Mapping[str, Any]]) -> set[str]:
+    return {word for row in rows for line in row["text"] for word in _WORD.findall(line.split("|", 1)[-1])
+            if word not in _NOT_TYPES and len(word) > 2}
 
 
 _SKIP_CALL_NAMES = frozenset({
@@ -92,10 +149,8 @@ def _core_row_and_calls(identity: str, item: Mapping[str, Any], *, core: Any = N
     )
     payload = item.get("payload")
     stack: list[Any] = [payload] if isinstance(payload, (Mapping, list, tuple)) else []
-    visited = 0
-    while stack and visited < 128:
+    while stack:
         cur = stack.pop()
-        visited += 1
         if isinstance(cur, Mapping):
             for key in call_keys:
                 val = cur.get(key)
@@ -120,7 +175,7 @@ def _core_row_and_calls(identity: str, item: Mapping[str, Any], *, core: Any = N
                 if isinstance(val, (Mapping, list, tuple)):
                     stack.append(val)
         elif isinstance(cur, (list, tuple)):
-            for elem in reversed(cur[:64]):
+            for elem in reversed(cur):
                 if isinstance(elem, (Mapping, list, tuple)):
                     stack.append(elem)
 
@@ -499,7 +554,7 @@ def build_brief(candidate: PocCandidate, *, finding: Mapping[str, Any], package:
                 core: Any = None, lean_witness: Mapping[str, Any] | None = None,
                 lean_result: Mapping[str, Any] | None = None) -> Brief:
     """Assemble the brief; ``gaps`` names everything the writer was not given."""
-    gaps: list[str] = []
+    unresolved: list[tuple[str, str]] = []
     labels = rows_by_label(view.document) if view is not None else {}
     identities = {row["ref"]: row for row in labels.values() if isinstance(row.get("ref"), str)}
     basis = candidate.poc_basis
@@ -520,9 +575,9 @@ def build_brief(candidate: PocCandidate, *, finding: Mapping[str, Any], package:
                 continue
         if row is None:
             if timed_out:
-                gaps.append(f"poc_basis identity {identity} timed out during bounded retrieval")
+                unresolved.append((identity, f"poc_basis identity {identity} timed out during bounded retrieval"))
             else:
-                gaps.append(f"poc_basis identity {identity} does not resolve in the package view")
+                unresolved.append((identity, f"poc_basis identity {identity} does not resolve in the package view"))
             continue
         resolved[identity] = {key: value for key, value in row.items()
                               if key in {"label", "ref", "summary", "text", "path", "lines", "role", "tag"}}
@@ -539,6 +594,7 @@ def build_brief(candidate: PocCandidate, *, finding: Mapping[str, Any], package:
                     core_path_calls[identity] = extra_calls
             if identity not in core_path_calls and ref.startswith(("asr:sink_site:", "asr:entry_point:")):
                 core_path_calls[identity] = []
+
     path_calls: set[str] = set()
     for identity in basis.path:
         row = resolved.get(identity)
@@ -548,9 +604,11 @@ def build_brief(candidate: PocCandidate, *, finding: Mapping[str, Any], package:
             else:
                 path_calls.update(_function_names(str(row.get("summary", ""))))
     sink_names = (str(sink["name"]),) if sink else ()
+    context_gaps: list[str] = []
     if sink is None:
-        gaps.append("the review package names no function that holds the sink")
-    rows: list[Mapping[str, Any]] = []
+        context_gaps.append("the review package names no function that holds the sink")
+    rows: list[dict[str, Any]] = []
+    ranks: list[int] = []
     synth_hdr: str | None = None
     if unit is not None and headers is not None:
         call_targets = [*sink_names, *sorted(path_calls)]
@@ -561,58 +619,86 @@ def build_brief(candidate: PocCandidate, *, finding: Mapping[str, Any], package:
             allowed_std_headers=tuple(settings.policy.allowed_std_headers),
             source_bytes=65536, max_lines=settings.brief.declaration_lines,
         )
-        if tu_rows:
-            rows = [*rows, *tu_rows]
+        rows = [*rows, *tu_rows]
+        sink_calls = {name.rsplit("::", 1)[-1] for name in sink_names}
+        ranks = [2 if sink_calls.isdisjoint(_WORD.findall(row["text"][0])) else 0 for row in rows]
         # The struct and class layouts the prototypes name (the sizes the trigger must exceed or fit).
-        words = {word for row in rows for line in row["text"] for word in _WORD.findall(line.split("|", 1)[-1])
-                 if word not in _NOT_TYPES and len(word) > 2}
+        words = _type_words(rows)
         if words:
             seen = {(row["path"], row["lines"]) for row in rows}
-            rows += [row for row in declarations(
+            sink_words = _type_words(row for row, rank in zip(rows, ranks) if rank == 0)
+            layouts = [row for row in declarations(
                 unit, headers, sorted(words), source_bytes=65536, max_files=settings.brief.max_source_files,
-                max_lines=settings.brief.declaration_lines, types_only=True) if (row["path"], row["lines"]) not in seen]
+                max_lines=settings.brief.declaration_lines, types_only=True)
+                if (row["path"], row["lines"]) not in seen]
+            rows += layouts
+            ranks += [3 if sink_words.isdisjoint(_WORD.findall(row["text"][0])) else 1 for row in layouts]
+        header_count = len(header_files(unit, headers))
+        if header_count > settings.brief.max_source_files:
+            context_gaps.append(f"declarations were searched in {settings.brief.max_source_files} of the "
+                                f"{header_count} project headers on the include path (brief.max_source_files)")
     if not rows:
-        gaps.append("no prototype of the sink function was found in the project headers on the include path")
-    document: dict[str, Any] = {
-        "schema": BRIEF_SCHEMA,
-        "answer_schema": ANSWER_SCHEMA,
-        "claim": {"label": finding.get("label"), "state": candidate.state, "judge_verdict": candidate.judge_verdict,
-                  "title": finding.get("title"), "lane": finding.get("lane"),
-                  "missing_predicates": list(finding.get("missing_predicates", ()))},
-        "poc_basis": basis.record(),
-        "poc_basis_labels": resolved,
-        "sink": dict(sink) if sink else None,
-        "declarations": list(rows),
-        "build_facts": unit.command.facts() if unit is not None else None,
-        "package_view": view.document if view is not None else None,
-        "limits": limits(settings),
-        "gaps": gaps,
-    }
-    if answer_example is not None:
-        document["answer_shape"] = dict(answer_example)
-    check_brief_size(document, settings.brief.max_brief_bytes)
+        context_gaps.append("no prototype of the sink function was found in the project headers on the include path")
+
+    def assembled(shown: int, declared: int, extra: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        room_gaps: list[str] = []
+        path = _path_ends(basis.path, shown, room_gaps)
+        given = {*basis.entry, *path}
+        shown_rows = _declared(rows, ranks, declared, room_gaps)
+        document: dict[str, Any] = {
+            "schema": BRIEF_SCHEMA,
+            "answer_schema": ANSWER_SCHEMA,
+            "claim": {"label": finding.get("label"), "state": candidate.state,
+                      "judge_verdict": candidate.judge_verdict, "title": finding.get("title"),
+                      "lane": finding.get("lane"), "missing_predicates": list(finding.get("missing_predicates", ()))},
+            "poc_basis": {**basis.record(), "path": path},
+            "poc_basis_labels": {identity: row for identity, row in resolved.items() if identity in given},
+            "sink": dict(sink) if sink else None,
+            "declarations": shown_rows,
+            "build_facts": unit.command.facts() if unit is not None else None,
+            "package_view": view.document if view is not None else None,
+            "limits": limits(settings),
+            "gaps": [*(gap for identity, gap in unresolved if identity in given), *room_gaps, *context_gaps],
+            **extra,
+        }
+        if answer_example is not None:
+            document["answer_shape"] = dict(answer_example)
+        return document, room_gaps
+
     compiled_facts = _compiled_binary_facts(core, sink=sink, path_calls=path_calls)
-    if compiled_facts:
-        for count in range(len(compiled_facts), 0, -1):
-            candidate_doc = {**document, "compiled_functions": compiled_facts[:count]}
-            if len(canonical_json(candidate_doc)) <= settings.brief.max_brief_bytes:
-                document = candidate_doc
-                break
-        else:
-            first = compiled_facts[0]
-            compact_entry: dict[str, Any] = {"function": first["function"], "summary": first["summary"]}
-            if first.get("ref"):
-                compact_entry["ref"] = first["ref"]
-            candidate_doc = {**document, "compiled_functions": [compact_entry]}
-            if len(canonical_json(candidate_doc)) <= settings.brief.max_brief_bytes:
-                document = candidate_doc
-    document = _attach_lean_counterexample(
-        document,
-        _format_lean_counterexample(lean_witness, lean_result),
-        settings.brief.max_brief_bytes,
-    )
+    lean_entry = _format_lean_counterexample(lean_witness, lean_result)
+    fact_gaps: list[str] = []
+
+    def facts(document: dict[str, Any]) -> dict[str, Any]:
+        if compiled_facts:
+            for count in range(len(compiled_facts), 0, -1):
+                candidate_doc = {**document, "compiled_functions": compiled_facts[:count]}
+                if len(canonical_json(candidate_doc)) <= settings.brief.max_brief_bytes:
+                    document = candidate_doc
+                    break
+            else:
+                first = compiled_facts[0]
+                compact_entry: dict[str, Any] = {"function": first["function"], "summary": first["summary"]}
+                if first.get("ref"):
+                    compact_entry["ref"] = first["ref"]
+                candidate_doc = {**document, "compiled_functions": [compact_entry]}
+                if len(canonical_json(candidate_doc)) <= settings.brief.max_brief_bytes:
+                    document = candidate_doc
+            given_facts = len(document.get("compiled_functions", ()))
+            if given_facts < len(compiled_facts):
+                fact_gaps.append(f"the brief shows {given_facts} of the {len(compiled_facts)} compiled functions; "
+                                 "the others do not fit brief.max_brief_bytes")
+        document = _attach_lean_counterexample(document, lean_entry, settings.brief.max_brief_bytes)
+        if lean_entry is not None and "lean_counterexample" not in document:
+            fact_gaps.append("the Lean counterexample does not fit brief.max_brief_bytes")
+        return {key: document[key] for key in ("compiled_functions", "lean_counterexample") if key in document}
+
+    document, room_gaps = _fit_brief(assembled, facts, places=len(basis.path), own_rows=sum(rank < 2 for rank in ranks),
+                                     rows=len(rows), byte_limit=settings.brief.max_brief_bytes)
+    # What was left out comes first: the published candidate names only the first few of these gaps.
     return Brief(document, {"triggers": [dict(row) for row in basis.trigger], "path_calls": sorted(path_calls)},
-                 sink_names, tuple(gaps), synthesized_header=synth_hdr)
+                 sink_names, (*room_gaps, *fact_gaps, *(gap for _, gap in unresolved), *context_gaps),
+                 synthesized_header=synth_hdr)
 
 
 def limits(settings: PocGenerationSettings) -> dict[str, Any]:
@@ -636,7 +722,6 @@ def build_non_native_brief(candidate: PocCandidate, *, finding: Mapping[str, Any
                            lean_result: Mapping[str, Any] | None = None) -> Brief:
     """Assemble a language-aware PoC brief for Python, Java, JS, Go, Rust, C#, Ruby, or PHP."""
     from .buildctx import workspace_bytes
-    gaps: list[str] = []
     labels = rows_by_label(view.document) if view is not None else {}
     identities = {row["ref"]: row for row in labels.values() if isinstance(row.get("ref"), str)}
     basis = candidate.poc_basis
@@ -670,39 +755,53 @@ def build_non_native_brief(candidate: PocCandidate, *, finding: Mapping[str, Any
             "text": [f"{ln}| {lines[ln - 1][:200]}" for ln in range(start, end + 1)],
         })
     lang = str(ws_file.language)
-    document: dict[str, Any] = {
-        "schema": BRIEF_SCHEMA,
-        "answer_schema": ANSWER_SCHEMA,
-        "claim": {"label": finding.get("label"), "state": candidate.state, "judge_verdict": candidate.judge_verdict,
-                  "title": finding.get("title"), "lane": finding.get("lane"),
-                  "missing_predicates": list(finding.get("missing_predicates", ()))},
-        "poc_basis": basis.record(),
-        "poc_basis_labels": resolved,
-        "sink": dict(sink) if sink else None,
-        "declarations": decl_rows,
-        "build_facts": {"language": lang, "source": ws_file.path, "compiler": f"{lang}-static-ast"},
-        "package_view": view.document if view is not None else None,
-        "limits": {
-            **limits(settings),
-            "target_language": lang,
-            "language_instructions": (
-                f"Write BOTH unit-test fixtures in {lang} (`def poc_<case>():` and `def poc_<control>():` for python) "
-                f"with at least one `assert` statement contrasting the vulnerable behavior vs the negative control, "
-                f"referencing `{sink_names[0].rsplit('.', 1)[-1] if sink_names else ''}`, and listing module imports "
-                f"(such as `{ws_file.path.removesuffix('.py').replace('/', '.')}`) in `test_function.includes`. "
-                f"Zero subprocess, socket, network, or destructive filesystem calls."
-            ),
-        },
-        "gaps": gaps,
+    language_limits = {
+        **limits(settings),
+        "target_language": lang,
+        "language_instructions": (
+            f"Write BOTH unit-test fixtures in {lang} (`def poc_<case>():` and `def poc_<control>():` for python) "
+            f"with at least one `assert` statement contrasting the vulnerable behavior vs the negative control, "
+            f"referencing `{sink_names[0].rsplit('.', 1)[-1] if sink_names else ''}`, and listing module imports "
+            f"(such as `{ws_file.path.removesuffix('.py').replace('/', '.')}`) in `test_function.includes`. "
+            f"Zero subprocess, socket, network, or destructive filesystem calls."
+        ),
     }
-    check_brief_size(document, settings.brief.max_brief_bytes)
-    document = _attach_lean_counterexample(
-        document,
-        _format_lean_counterexample(lean_witness, lean_result),
-        settings.brief.max_brief_bytes,
-    )
+
+    def assembled(shown: int, _declared_rows: int, extra: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        gaps: list[str] = []
+        path = _path_ends(basis.path, shown, gaps)
+        given = {*basis.entry, *path}
+        document: dict[str, Any] = {
+            "schema": BRIEF_SCHEMA,
+            "answer_schema": ANSWER_SCHEMA,
+            "claim": {"label": finding.get("label"), "state": candidate.state, "judge_verdict": candidate.judge_verdict,
+                      "title": finding.get("title"), "lane": finding.get("lane"),
+                      "missing_predicates": list(finding.get("missing_predicates", ()))},
+            "poc_basis": {**basis.record(), "path": path},
+            "poc_basis_labels": {identity: row for identity, row in resolved.items() if identity in given},
+            "sink": dict(sink) if sink else None,
+            "declarations": decl_rows,
+            "build_facts": {"language": lang, "source": ws_file.path, "compiler": f"{lang}-static-ast"},
+            "package_view": view.document if view is not None else None,
+            "limits": language_limits,
+            "gaps": list(gaps),
+            **extra,
+        }
+        return document, gaps
+
+    lean_entry = _format_lean_counterexample(lean_witness, lean_result)
+    fact_gaps: list[str] = []
+
+    def facts(document: dict[str, Any]) -> dict[str, Any]:
+        document = _attach_lean_counterexample(document, lean_entry, settings.brief.max_brief_bytes)
+        if lean_entry is not None and "lean_counterexample" not in document:
+            fact_gaps.append("the Lean counterexample does not fit brief.max_brief_bytes")
+        return {key: document[key] for key in ("lean_counterexample",) if key in document}
+
+    document, gaps = _fit_brief(assembled, facts, places=len(basis.path), own_rows=0, rows=0,
+                                byte_limit=settings.brief.max_brief_bytes)
     return Brief(document, {"triggers": [dict(r) for r in basis.trigger], "path_calls": sorted(path_calls)},
-                 sink_names, tuple(gaps))
+                 sink_names, (*gaps, *fact_gaps))
 
 
 __all__ = ["ANSWER_SCHEMA", "BRIEF_SCHEMA", "Brief", "PEELF_DISSECTION_PRODUCER", "build_brief", "build_non_native_brief", "limits", "rows_by_label"]

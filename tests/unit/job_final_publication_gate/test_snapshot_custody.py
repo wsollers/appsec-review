@@ -30,8 +30,8 @@ def _put(root, path, document):
 
 
 @pytest.fixture
-def gate_case(tmp_path):
-    case = review_fixture(tmp_path)
+def gate_case(tmp_path, request):
+    case = review_fixture(tmp_path, **getattr(request, "param", {}))
     built = job.build_job(repository_root=ROOT)
     attempt = case.root / "jobs" / GATE / "default" / "attempt_0001"
     attempt.mkdir(parents=True, exist_ok=True)
@@ -141,6 +141,15 @@ def test_gate_certificate_retains_every_verified_unit_context_without_inlining_i
     assert any(row["limitation_id"] == "decision_audit_not_run" for row in gate["limitations"])
     _invalidate_live_inputs(f)
     assert verify.load_accepted_gate(f.root, f.schemas)[1] == gate
+
+
+@pytest.mark.parametrize("gate_case", [{"long_lists": 257}], indirect=True, ids=["257-more"])
+def test_a_finding_with_more_than_256_evidence_and_gap_entries_passes_the_gate(gate_case):
+    finding = gate_case.case.finding
+    row, = _publish(gate_case)["packages"]
+    for published, produced in (("direct_evidence",) * 2, ("analyst_assessed_evidence",) * 2, ("gap_ids", "gaps")):
+        assert len(row[published]) >= 257
+        assert row[published] == finding[produced]
 
 
 @pytest.mark.parametrize("mutation", ["changed", "missing"])

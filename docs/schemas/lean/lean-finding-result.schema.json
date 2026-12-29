@@ -121,7 +121,7 @@
     },
     "affected_files": {
       "type": "array",
-      "maxItems": 64,
+      "maxItems": 10000000,
       "items": {
         "type": "string",
         "maxLength": 512
