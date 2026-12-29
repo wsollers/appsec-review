@@ -6,6 +6,7 @@ import json
 import threading
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -13,15 +14,19 @@ from typing import Any
 import pytest
 
 from appsec_review.config import VettingSettings
+from appsec_review.config.inference_review import parse_inference_review_settings
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_inference_security_review import teams
 from appsec_review.jobs.job_inference_security_review.teams import run_lane
 from appsec_review.review import claim_gate
 from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore
-from appsec_review.review.issue_stream import merge_records, read_records
+from appsec_review.review.issue_stream import IssueGateWriter, Rating, merge_records, read_records
 from appsec_review.review.lead_first_check import LeadCheckOutageError, UnusableAnswersError
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.models import Lane, Role
+from appsec_review.runtime.work_accounting import unfinished_gap
+from tests.config_support import toml_document
+from tests.issue_stream_support import gate_record
 from tests.unit.review.test_issue_gate import Judge, gate
 from tests.unit.review.test_streaming_teams_reanalysis import (  # noqa: F401 - pytest fixtures
     TURN_SCHEMA, _build_ctx, _configure_settings, _fast_unit_fsync, _find_label_in_view, _make_hunt_work,
@@ -205,6 +210,56 @@ def test_too_many_claims_without_a_score_stop_the_lane(review, monkeypatch) -> N
     assert not VETTING_ROLES & set(review.model.roles)
 
 
+def test_too_many_claims_of_both_lanes_together_without_a_usable_answer_stop_the_job(tmp_path) -> None:
+    root = Path(__file__).resolve().parents[3]
+    limited = parse_inference_review_settings(
+        toml_document(root / "appsec-review.toml")["jobs"]["job_inference_security_review"]["settings"])
+    unlimited = replace(limited, first_check=replace(limited.first_check, max_unusable_share=1.0))
+
+    def attempt(name: str, *lanes: str, cause: str = "refused", unrated: int = 6, issues: int = 20) -> Path:
+        for lane in lanes:
+            writer = IssueGateWriter(tmp_path / name, lane)
+            for number in range(issues):
+                writer.add(gate_record(f"{lane}-{number}", lane=lane, rating=Rating(cause=cause) if number < unrated
+                                       else Rating("high", "high")))
+        return tmp_path / name
+
+    refused = attempt("refused", "lead", "hunt")
+    attempt("refused", "club", unrated=0, issues=100)       # another job's claims, which would make the share small enough
+    with pytest.raises(UnusableAnswersError, match="scoring stopped: 12 of 40 claims have no usable answer"):
+        claim_gate.check_lanes(refused, limited, VettingSettings())
+
+    claim_gate.check_lanes(refused, unlimited, VettingSettings())
+    claim_gate.check_lanes(refused, limited, EVERY_SEVERITY)
+    claim_gate.check_lanes(attempt("one-lane", "lead"), limited, VettingSettings())
+    claim_gate.check_lanes(attempt("budget", "lead", "hunt", cause="budget"), limited, VettingSettings())
+    claim_gate.check_lanes(tmp_path / "no-claims", limited, VettingSettings())
+
+
+def test_a_budget_that_ends_before_every_claim_has_a_score_is_named(tmp_path) -> None:
+    root = Path(__file__).resolve().parents[3]
+    settings = parse_inference_review_settings(
+        toml_document(root / "appsec-review.toml")["jobs"]["job_inference_security_review"]["settings"])
+    causes = ["budget", "stopped", *["refused"] * 2, *["timeout"] * 2, *["missing_item"] * 2]
+
+    def accounting(name: str, vetting: VettingSettings = VettingSettings()) -> dict[str, Any] | None:
+        return claim_gate.check_lanes(tmp_path / name, settings, vetting)
+
+    for name, left in (("ended", causes), ("lasted", causes[1:])):
+        writers = [IssueGateWriter(tmp_path / name, lane) for lane in ("lead", "hunt")]
+        for number, cause in enumerate([*left, *[None] * 80]):
+            writers[number % 2].add(gate_record(
+                f"claim-{number}", lane=writers[number % 2].lane,
+                rating=Rating(cause=cause) if cause else Rating("high", "high")))
+
+    ended = accounting("ended")
+    assert (ended["total"], ended["done"], ended["failed"], ended["waiting"]) == (88, 80, 6, 2)
+    assert unfinished_gap(ended).startswith("claim_scoring_unfinished: 6 failed and 2 waiting of 88: ")
+    assert "the review's call budget is used up (1)" in unfinished_gap(ended)
+    assert accounting("lasted") is None                         # what the models left open has a limit of its own
+    assert accounting("ended", EVERY_SEVERITY) is None          # no score is needed
+
+
 @pytest.mark.parametrize(("family", "goes_on"), [("secret", True), ("source_sast", False)])
 def test_a_claim_about_a_secret_scanners_finding_stays_a_secret_whatever_its_type(tmp_path, family, goes_on) -> None:
     key = "asr:tool_observation:" + "a" * 64
@@ -219,6 +274,25 @@ def test_a_claim_about_a_secret_scanners_finding_stays_a_secret_whatever_its_typ
         gate(tmp_path, judge := PathJudge({"src/dead.cpp": "not_reachable"}), vetting=EVERY_SEVERITY), context,
         SimpleNamespace(package_id="pkg", lane=Lane.LEAD), [(claim, [])])["claim"]
     assert (record.goes_on, record.leads, bool(judge.where)) == (goes_on, (key,), not goes_on)
+
+
+@pytest.mark.parametrize(("lead", "outcome"), [
+    ({"family": "secret"}, "passed"), ({"admission": ["kev_listed"]}, "passed"), ({}, "not_scored"),
+], ids=["secret", "exploited", "ordinary"])
+def test_a_claim_without_a_score_goes_on_only_if_its_lead_is_a_secret_or_known_to_be_exploited(
+        tmp_path, monkeypatch, lead, outcome) -> None:
+    key = "asr:tool_observation:" + "a" * 64
+    view = {"lane": "lead", "source": [], "leads": [{"ref": key, "family": "source_sast", "severity": "high", **lead}]}
+    context = SimpleNamespace(package_view=lambda _work: SimpleNamespace(document=view), settings=None,
+                              location=lambda _entity: {"path": "src/dead.cpp", "start_line": 3})
+    claim = SimpleNamespace(claim_id="claim", weakness_cwe="CWE-200", statement="The token is in the source.",
+                            security_predicate="info_disclosure", affected_entities=(key,))
+    monkeypatch.setattr(claim_gate, "score_issues", lambda *_args, issues, **_options: {
+        issue.issue_id: PreVettingScore(issue.issue_id, UNSCORED, None, None, None, "", cause="refused")
+        for issue in issues})
+    record = claim_gate.gate_claims(gate(tmp_path, PathJudge({})), context,
+                                    SimpleNamespace(package_id="pkg", lane=Lane.LEAD), [(claim, [])])["claim"]
+    assert (record.outcome, record.rating.rated, record.rating.cause) == (outcome, False, "refused")
 
 
 class TwoHunters(Model):

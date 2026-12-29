@@ -666,6 +666,8 @@ def _issue_gate(inputs: TelemetryInputs) -> tuple[Block, ...]:
     for label, numbers in (("SAST", sources[2]), ("Review club", sources[3])):
         reached = _mapping(_mapping(numbers, "steps"), "reachability")
         details.append(_field(f"Why unknown, {label}", _breakdown(reached.get("unknown_because"))))
+        if reached.get("without_a_function"):
+            details.append(_field(f"In no function of any build, {label}", _breakdown(reached["without_a_function"])))
         if "missing_fact" in reached:
             details.append(_field(f"Missing facts, {label}", _breakdown(reached.get("missing_facts"))))
     limits = tuple(Para(f"{text[:1].upper()}{text[1:]}.") for text in section.get("reachability_limits") or ())

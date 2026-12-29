@@ -5,10 +5,11 @@ candidate is true. Which ratings are vetted is ``job.vetting``'s decision (``con
 issue out has to meet more conditions (``review.issue_scores``): it names shown source lines, and where a tool reported
 critical or high or the weakness type usually is, a second conversation that knows nothing of the first one agrees.
 
-An issue without a valid answer is ``unscored`` with the cause and never reads as harmless. ``issue_stream.decide`` holds
-it, unless it is known to be exploited. What one model refuses, the other one is asked. When no configured model can be
-reached any more, the call raises ``LeadCheckOutageError`` and the job stops. A rate limit is waited for. The job also
-stops when too large a share of the attempt's issues has no usable answer (``check_usable``).
+An issue without a valid answer is ``unscored`` with the cause and never reads as harmless. ``issue_stream.decide``
+holds it, except for the kinds that ``issue_gate.ScoredIssue`` names. What one model refuses, the other one is asked.
+When no configured model can be reached any more, the call raises ``LeadCheckOutageError`` and the job stops. A rate
+limit is waited for. The job also stops when too large a share of the attempt's issues has no usable answer
+(``check_claims_usable``).
 
 One request holds issues of one scope (a review package) only. Everything in it follows from the issues themselves: no
 run or attempt id, no time, no running number. A restarted attempt that finds the same candidates therefore sends the
@@ -48,6 +49,7 @@ from appsec_review.review.scoring.factors import ImpactClassExtractor
 from appsec_review.review.scoring.factors import MissingFactor
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.capacity import model_slots
+from appsec_review.runtime.work_accounting import account
 from appsec_review.storage.shared import SharedArtifacts
 
 JOB = "job_inference_security_review"
@@ -710,12 +712,12 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
     later attempt of the run asks only about new or changed issues. Safe to call from many threads; no lock is held
     during a call.
 
-    ``issue_stream.decide`` says which issues go on. One without a rating waits, unless it is known to be exploited. An
-    issue of the hunt or of a lead package whose weakness type usually has a critical impact goes on whatever the models
-    rate it; its rating stays. For another ``lane`` such as the club the run log counts what that would have kept.
+    ``issue_stream.decide`` says which issues go on. An issue of the hunt or of a lead package whose weakness type
+    usually has a critical impact goes on whatever the models rate it; its rating stays. For another ``lane`` such as
+    the club the run log counts what that would have kept.
 
     Raises ``UnusableAnswersError`` when more than ``first_check.max_unusable_share`` of all issues that this process has
-    rated for the attempt so far have no usable answer.
+    rated for the attempt so far have no usable answer. ``claim_gate.check_lanes`` does the same for both lanes together.
 
     An id that comes twice is rated once, or once per content when the rows differ; the higher rating then counts. The
     log names such an id.
@@ -738,7 +740,6 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
                                                  **_estimate(settings, len(rows), entries)))
     scores: dict[str, PreVettingScore] = {}
     doubted: dict[int, list[_Entry]] = {}
-    not_asked: dict[str, str] = {}              # issues whose second opinion is missing, but not because of the model
     for entry in entries:
         score = scores[entry.observation_id] = _score(entry)
         if needs_second_opinion(entry.issue.reported, entry.usual_impact) and score.status == SCORED:
@@ -750,9 +751,10 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
         ask(entries=again, not_first=model)
         for entry in again:
             second = settled(_score(entry), vetting, known_exploited=entry.issue.known_exploited)
-            scores[entry.observation_id] = with_second_opinion(scores[entry.observation_id], second, vetting)
-            if second.cause in NOT_THE_MODELS:
-                not_asked[entry.issue.issue_id] = second.cause
+            score = with_second_opinion(scores[entry.observation_id], second, vetting)
+            if second.cause in NOT_THE_MODELS:          # then that is why there is no rating, and not the model
+                score = replace(score, cause=second.cause)
+            scores[entry.observation_id] = score
     for entry in entries:
         scores[entry.observation_id] = settled(
             scores[entry.observation_id], vetting, reported=entry.issue.reported, usual_impact=entry.usual_impact,
@@ -763,21 +765,37 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
                  replace(reduce(combined, (scores[key] for key in contents)), issue_id=issue_id), vetting,
                  next((critical[key] for key in contents if key in critical), None), goes_on=lane in CLAIM_LANES)
              for issue_id, contents in rows.items()}
-    for issue_id, score in found.items():
-        if score.status != SCORED and any(issue.known_exploited for issue in rows[issue_id].values()):
-            found[issue_id] = replace(score, goes_on=True)
     _event(context, SCORED_EVENT, scope_id, lane, duplicate_ids=len(duplicates),
            **score_counts((lane, score) for score in found.values())[lane])
     if vetting.rates:
-        causes = _reach_of(context).rated(lane, scope_id, {
-            issue_id: None if score.status == SCORED else not_asked.get(issue_id, score.cause or INVALID)
-            for issue_id, score in found.items()})
-        check_usable(causes, checked=causes.total(), stopped=None, limit=settings.first_check.max_unusable_share,
-                     profiles=_profiles(settings), step="scoring", what="claims",
-                     model=f"models.{settings.pre_vetting.model_profile}")
+        check_claims_usable(_reach_of(context).rated(lane, scope_id, {
+            issue_id: None if score.status == SCORED else score.cause or INVALID
+            for issue_id, score in found.items()}), settings)
     return found
 
 
+def check_claims_usable(causes: Counter[str | None], settings: Any) -> None:
+    """Raise when too many claims have no usable answer. ``causes`` counts why, and the rated ones under ``None``."""
+    check_usable(causes, checked=causes.total(), stopped=None, limit=settings.first_check.max_unusable_share,
+                 profiles=_profiles(settings), step="scoring", what="claims",
+                 model=f"models.{settings.pre_vetting.model_profile}")
+
+
+def budget_end(stage: str, causes: Mapping[str, str | None]) -> dict[str, Any] | None:
+    """The accounting of ``stage`` if the review's call budget ended before every issue had a score, else None.
+
+    ``causes`` says for each issue why it has no score, None for a scored one. Issues that only a model left without a
+    score don't make a review incomplete: they were asked about, and their share has a limit of its own. They share one
+    reason here, because the gap text names only the three most frequent ones and has to name the budget.
+    """
+    if "budget" not in causes.values():
+        return None
+    never_asked = {key: CAUSES[cause] for key, cause in causes.items() if cause in {"budget", "stopped"}}
+    return account(stage, causes, done=[key for key, cause in causes.items() if cause is None], waiting=never_asked,
+                   failed=dict.fromkeys((key for key, cause in causes.items() if cause and key not in never_asked),
+                                        "no valid score for another reason"))
+
+
 __all__ = ["CONFIRMED", "CVSS", "IssueLocation", "MISSING", "MODEL", "PreVettingScore", "RAISED", "SCORED",
-           "ScoringIssue", "SourceExcerpt", "UNSCORED", "in_scope", "issues_from_package", "score_counts",
-           "score_issues", "settled", "source_excerpts"]
+           "ScoringIssue", "SourceExcerpt", "UNSCORED", "budget_end", "check_claims_usable", "in_scope",
+           "issues_from_package", "score_counts", "score_issues", "settled", "source_excerpts"]

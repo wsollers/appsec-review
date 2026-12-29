@@ -152,13 +152,14 @@ from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.job_independent_review_club.job import open_club_worker_core
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.issue_gate import IssueGate
-from appsec_review.review.pre_vetting import IssueLocation
+from appsec_review.review.pre_vetting import IssueLocation, budget_end
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.review.warrants import PredicateWarrant, WarrantScope, warrant_from_json, warrant_json
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from appsec_review.runtime.capacity import model_slots
 from appsec_review.runtime.units import UnitContext
+from appsec_review.runtime.work_accounting import unfinished_gap
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import (
     current as current_shared_owner,
@@ -2566,6 +2567,7 @@ def preverify_independent_club_propositions(
 
         vetted = list(enumerate(propositions))
         set_aside: list[dict[str, Any]] = []
+        scoring = None
         if issue_gate is not None and propositions:
             attempt_root = Path(unit.job.attempt_root)
             records = gate_propositions(
@@ -2580,6 +2582,8 @@ def preverify_independent_club_propositions(
             decided = list(zip(vetted, records, strict=True))
             vetted = [item for item, record in decided if record.goes_on]
             set_aside = [not_vetted(idx, prop, record) for (idx, prop), record in decided if not record.goes_on]
+            scoring = budget_end("club_claim_scoring", {
+                prop.proposition_id: record.rating.missing_because for (_idx, prop), record in decided})
 
         out_dir = unit.job.output_dir(INDEPENDENT_CLUB_VERIFICATION).resolve()
         cells_dir = out_dir / "cells"
@@ -3867,7 +3871,7 @@ def preverify_independent_club_propositions(
         blind_raw_core.close()
 
     verified_work = [settled_by_idx[idx] for idx in sorted(settled_by_idx)]
-    preverify_gaps: list[str] = []
+    preverify_gaps: list[str] = [unfinished_gap(scoring)] if scoring is not None else []
     for work in verified_work:
         if work.outcome.record.status is not CellStatus.SUCCEEDED:
             preverify_gaps.append(
