@@ -794,7 +794,7 @@ def compact_control_assessment(assessment: Mapping[str, Any], tier: int) -> dict
             "workbench_reference": dict(wb),
         }
         for key in (
-            "control_identity", "component_id", "applicability", "production_eligible", "verified_gap",
+            "control_identity", "component_id", "applicability", "production_eligible", "verified_gap", "untrusted_input",
             "execution_completion", "coverage_completeness", "unresolved_evidence", "evidence_truncated",
             "rule_cwe", "interpretation", "dispute",
         ):

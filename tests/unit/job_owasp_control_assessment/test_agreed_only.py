@@ -13,9 +13,10 @@ from appsec_review.owasp_workbench.assessment import AGREED_ONLY
 from appsec_review.owasp_workbench.engine import extract_verified_control_gaps
 from appsec_review.owasp_workbench.evidence import EvidenceResolver
 from appsec_review.retrieval import RetrievalCore
+from appsec_review.review.packages import compact_control_assessment
 from appsec_review.review.scope import accept_manifest
 from appsec_review.threat_model.index_view import IndexEvidenceView
-from tests.test_owasp_downstream import _fixture, _record, _references
+from tests.test_owasp_downstream import _fixture, _publish, _record, _references, project_and_assemble
 from tests.unit.job_owasp_control_assessment.test_reviewer_independence import answer, case, run  # noqa: F401
 
 SCHEMA = Path(__file__).resolve().parents[3] / "docs/schemas/owasp-workbench/owasp-control-gap.schema.json"
@@ -60,3 +61,21 @@ def test_the_row_says_that_only_two_models_agree(case, tmp_path, subject, stated
                lambda request, **_: answer(request, served=request.role))["results"]
     assert (row["status"], row["verification_status"]) == ("not_satisfied", "independently_assessed")
     assert (AGREED_ONLY in row["limitations"]) is stated
+
+
+def test_a_failure_without_shown_input_is_still_a_lead_with_that_label(tmp_path):
+    fixture = _fixture(tmp_path)
+    record = _record(*_references(fixture))
+    record.update(verification_status="independently_assessed", limitations=[AGREED_ONLY])
+    [failed] = record["obligations"]
+    failed["disposition"] = "independently_assessed"
+    failed["obligation"]["subject"] = {"name": "lookup", "source_subject": C}
+    _publish(fixture, [record])
+    result = project_and_assemble(fixture)
+    [lead] = [lead for lead in result.collection.leads if lead.family == "owasp_control"]
+    assert lead.control_assessment["untrusted_input"] == "not_shown"
+    assert "verified_gap" not in lead.control_assessment
+    assert any(AGREED_ONLY in gap for gap in lead.control_assessment["limitations"])
+    assert lead.observation_id in {name for package in result.assembly.packages for name in package.lead_ids}
+    for tier in range(1, 5):
+        assert compact_control_assessment(lead.control_assessment, tier=tier)["untrusted_input"] == "not_shown"
