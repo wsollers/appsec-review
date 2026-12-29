@@ -11,6 +11,7 @@ from appsec_review.interchange import TASK_RECEIPT_SCHEMA
 from appsec_review.jobs.job_third_party_data_sync.job import build_job
 from appsec_review.observability import EventLog
 from appsec_review.runtime import JobContext, UnitExecutor
+from appsec_review.runtime.artifacts import unit_step_dir
 from tests.fixtures.reference_feeds import kev_document, kev_entry
 
 from .support import JOB_ID, ROOT, Response, https_server
@@ -53,13 +54,13 @@ def test_boundary_failure_writes_receipts_and_blocks_publication(
         assert result["failed_units"] == [failed_id]
         assert result["skipped_units"] == (
             ["kev_sync.normalize", "kev_sync.publish"] if failed_task == "fetch" else ["kev_sync.publish"])
-        task = failed.attempt_root / f"steps/kev_sync/tasks/{failed_task}"
+        task = unit_step_dir(failed.attempt_root, failed_id)
         receipt = json.loads((task / "status.json").read_bytes())
         assert receipt["schema"] == TASK_RECEIPT_SCHEMA and receipt["status"] == "FAILED"
         assert receipt["error"]["type"] == error_type and receipt["error"]["message"]
         assert error_type in (task / "traceback.txt").read_text()
         assert not (task / "result.json").exists()
-        skipped = json.loads((failed.attempt_root / "steps/kev_sync/tasks/publish/status.json").read_bytes())
+        skipped = json.loads((unit_step_dir(failed.attempt_root, "kev_sync.publish") / "status.json").read_bytes())
         assert skipped["status"] == "SKIPPED" and skipped["blocked_by"] == ["kev_sync.normalize"]
         assert pointer.read_bytes() == before and metadata.read_bytes() == before_metadata
         events = [json.loads(line) for line in

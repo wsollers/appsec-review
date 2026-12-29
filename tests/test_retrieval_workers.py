@@ -115,6 +115,20 @@ def test_worker_answers_equal_the_answers_of_a_core_in_this_process(run):
         assert answer == wanted, call
 
 
+def test_the_answers_of_a_batch_share_their_equal_parts_here_and_from_a_worker(run):
+    ids = [run[1][name] for name in ("sym_main", "sym_parse", "file")]
+    # With a byte limit every answer is built on its own.
+    with RetrievalCore(run[0], RUN_ID, limits=RetrievalLimits(max_response_bytes=10**8)) as separate:
+        expected = _comparable(separate.resolve_identities(ids))
+    with RetrievalCore(run[0], RUN_ID) as plain, opened(run) as core:
+        batches = {"read": plain.resolve_identities(ids), "cached": plain.resolve_identities(ids),
+                   "worker": core.resolve_identities(ids)}
+    for source, batch in batches.items():
+        assert _comparable(batch) == expected, source
+        assert all(answer["results"] and answer["indexes"] for answer in batch.values()), source
+        for part in ("index_manifest", "indexes", "coverage_gaps"):
+            assert len({id(answer[part]) for answer in batch.values()}) == 1, (source, part)
+
 def test_the_time_limit_starts_when_a_worker_takes_the_lookup(run):
     limits = RetrievalLimits(timeout_ms=1000)
     with opened(run, limits=limits, workers_allowed=lambda _live, _waiting: 1) as core, ThreadPoolExecutor(1) as other:

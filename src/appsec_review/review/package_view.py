@@ -178,7 +178,8 @@ class PackageView:
         return replace(
             self,
             labels=labels,
-            packaged_refs=self.packaged_refs | frozenset(added),
+            packaged_refs=(self.packaged_refs if self.packaged_refs.issuperset(added)
+                           else self.packaged_refs | frozenset(added)),
             compiled_debug_layouts=self.compiled_debug_layouts,
         ), added
 

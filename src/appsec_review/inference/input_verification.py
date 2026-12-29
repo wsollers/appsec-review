@@ -29,7 +29,7 @@ _POC_ENTITY = re.compile(r"^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$")
 _HANDOFF_POC_VERDICTS = frozenset({"red_correct", "partly", "unresolved", "not_convened"})
 _POC_STATES = frozenset({"confirmed", "supported"})
 _POC_TEXT_LIMIT = 240
-_POC_LIST_LIMITS = {"entry": 8, "path": 16, "trigger": 8, "preconditions": 8, "unknowns": 8}
+_POC_LIST_LIMITS = {"entry": 8, "trigger": 8, "preconditions": 8, "unknowns": 8}
 _TRIGGER_KEYS = ("constraint", "field", "where", "why")
 
 
@@ -290,8 +290,6 @@ def verify_and_remediate_poc_candidates(
             if _POC_EVREL.fullmatch(r_id) and r_id not in seen_ref:
                 seen_ref.add(r_id)
                 clean_refs.append(r_id)
-                if len(clean_refs) >= 256:
-                    break
         if list(raw_refs) != clean_refs:
             remediations.append(f"{loc}.evidence_refs: normalized/deduplicated {len(raw_refs)} -> {len(clean_refs)} refs")
 
@@ -308,7 +306,7 @@ def verify_and_remediate_poc_candidates(
         path_ids = list(dict.fromkeys(
             s for s in (str(x).strip() for x in (brief.get("path") or ()))
             if _POC_ENTITY.fullmatch(s)
-        ))[:_POC_LIST_LIMITS["path"]]
+        ))
 
         raw_triggers = brief.get("trigger")
         clean_triggers: list[dict[str, str]] = []

@@ -66,7 +66,11 @@ def test_dagster_complete_op_reports_after_its_final_metrics() -> None:
     tree = ast.parse((ROOT / "src/appsec_review/orchestration/dagster/adapter.py").read_text(encoding="utf-8"))
     complete = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "complete")
     body = [ast.unparse(statement) for statement in complete.body]
-    metrics = body.index("write_run_metrics(run_root)")
+    metrics = next(
+        index for index, statement in enumerate(complete.body)
+        if isinstance(statement, ast.Try)
+        and [ast.unparse(item) for item in statement.body] == ["write_run_metrics(run_root)"]
+    )
     assert body[metrics + 1] == ("finalize_telemetry_report(run_root, run_cfg.telemetry_report, "
                                  "repository_root=run_cfg.runtime.repository_root)")
     assert _calls_in(complete).count("finalize_telemetry_report") == 1

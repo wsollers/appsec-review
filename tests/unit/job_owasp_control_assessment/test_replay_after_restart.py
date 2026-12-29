@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 from collections import Counter
+from copy import deepcopy
 from dataclasses import replace
 import json
 import os
 
 import pytest
 
+from appsec_review.guidance import compose as guidance
 from appsec_review.inference import ModelResult, recording
 from appsec_review.jobs.job_owasp_control_assessment import build_job, job as job_module
 from appsec_review.jobs.job_owasp_control_assessment.job import _questions
@@ -19,11 +21,14 @@ from appsec_review.owasp_workbench.recorded_expansions import load
 from appsec_review.owasp_workbench.standards import load_catalogs
 from appsec_review.reporting import owasp_batches
 from appsec_review.runtime import capacity
+from appsec_review.runtime.registry import builtin_registry
 from appsec_review.runtime.runner import JobRunner
 from tests.unit.job_owasp_control_assessment.support import (
-    ScriptedAssessment, _base_app_config, accepted_fixture, context_for,
+    ROOT, ScriptedAssessment, _base_app_config, accepted_fixture, context_for,
 )
 
+builtin_registry()  # the index fixture needs every job module; importing them takes longer than the test
+_base_app_config()
 JOB = "job_owasp_control_assessment"
 CAP = 1
 STORE = """#include <sqlite3.h>
@@ -61,16 +66,21 @@ def linked(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "fsync", lambda _descriptor: None)
     # Fixed worker counts: measuring the host before every task is slow and differs per machine.
     monkeypatch.setattr(capacity, "dispatcher", lambda: None)
-    # The catalogs are read-only files of the repository; one reading of them serves every step of every attempt.
+    # The catalogs and the guidance registry are read-only files of the repository; one reading of them serves every
+    # step of every attempt.
+    registry = guidance.load_registry(ROOT)
+    fresh = deepcopy(registry)
+    monkeypatch.setattr(guidance, "load_registry", lambda _root: registry)
     catalogs = {}
     monkeypatch.setattr(job_module, "load_catalogs", lambda root, sources: (
         catalogs.get(repr(sources)) or catalogs.setdefault(repr(sources), load_catalogs(root, sources))))
-    return accepted_fixture(tmp_path, facets="native-network-service", extra_files={
+    yield accepted_fixture(tmp_path, facets="native-network-service", extra_files={
         "store/store.cpp": ("C++", STORE),
         "store/CMakeLists.txt": ("CMake", "add_library(store store.cpp)\n"),
         "native/CMakeLists.txt": ("CMake", "add_executable(server src/main.cpp)\ntarget_link_libraries(server store)\n"),
         "native/src/main.cpp": ("C++", "int main(int argc, char **argv) {\n  return argc;\n}\n"),
     }, extra_components={"component:0003": ("store", "store/CMakeLists.txt")})
+    assert registry == fresh, "a step changed the shared registry"
 
 
 def attempt(fixture, provider, *, last="publication.publish_handoff", **changes):

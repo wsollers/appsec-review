@@ -344,10 +344,6 @@ class _Projector:
                     if subject.claim_id.value is None else c.AbsenceReason.NOT_PRODUCED
                 )
                 future = replace(future, request_resolutions=c.OptionalSources((), absence))
-        if len(refs) > c.MAX_INLINE_REFERENCES:
-            raise AuditUnavailable("continuation_reference_limit")
-        if len(set(gaps)) > c.MAX_INLINE_REFERENCES:
-            raise AuditUnavailable("gap_reference_limit")
         return c.Context(self.i.origin, subject, inline[c.ReferenceField.SOURCES], inline[c.ReferenceField.RELATIONS],
                          inline[c.ReferenceField.ORIGIN_PROPOSALS], tuple(refs), future, explanation(text),
                          tuple(sorted(set(gaps))))
@@ -666,8 +662,6 @@ class _Projector:
                           qualified if item.kind == RelationKind.QUALIFIES else None)
                 if bucket is not None:
                     bucket.append(item.relation_id)
-            if max(len(supported), len(contradicted), len(qualified)) > c.MAX_INLINE_REFERENCES:
-                raise AuditUnavailable("verifier_predicate_reference_limit")
             unknown = receipt is None or cell.status != CellStatus.SUCCEEDED
             coverage = (c.SupportCoverage.UNKNOWN if unknown else
                         c.SupportCoverage.CONFLICTED if supported and contradicted else
@@ -683,8 +677,6 @@ class _Projector:
         other_artifacts = {(item.entity_id, item.shard_id, item.content_sha256) for item in original.values()
                            if item.producing_cell_id != cell.cell_id}
         overlap = tuple(sorted({identity for identity, _, _ in own_artifacts & other_artifacts}))
-        if len(overlap) > c.MAX_INLINE_REFERENCES:
-            raise AuditUnavailable("evidence_overlap_reference_limit")
         self.add(c.VerificationRecord(
             self.context(subject, sources=(self.i.projection_document.ref(cell.cell_id),),
                          relations=own, proposals=self.origins.get(cell.claim_id, ()),
@@ -752,8 +744,6 @@ class _Projector:
             decisions = tuple(map(c.RecordRef.of, self.decisions_of[identity]))
             verifications = sorted(self.verifications_of[identity],
                                    key=lambda item: (item.existing_r6_passed.value is not True, item.record_id))
-            if len(decisions) > c.MAX_INLINE_REFERENCES:
-                raise AuditUnavailable("decision_basis_reference_limit")
             self.add(c.DecisionBasisRecord(
                 self.context(subject, relations=self.relations(identity), proposals=self.origins.get(identity, ()),
                              gaps=() if self.origins.get(identity) and not self.unavailable_proposal_membership

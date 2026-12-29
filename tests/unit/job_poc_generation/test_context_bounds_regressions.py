@@ -6,13 +6,16 @@ from pathlib import Path
 import pytest
 
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
+from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_poc_generation import brief, buildcheck, buildctx, job, sandbox, writer
 from appsec_review.jobs.job_poc_generation.candidates import parse_candidates
+from appsec_review.jobs.job_poc_generation.inputs import verify_inputs
 from appsec_review.jobs.job_poc_generation.source import WriterAnswer, assemble
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import UnitContext
 from appsec_review.storage import atomic_json, canonical_json
+from tests.downstream_contract_fixture import fixture as review_fixture
 from tests.handoff_fixture import write_fixture_handoff
 from tests.poc_support import FakeExecutor, ROOT, ast_document, relay_unit
 from tests.fixtures.poc_generation import relay
@@ -349,10 +352,52 @@ def test_real_package_and_publish_preserve_nested_qualifications_without_upgradi
         assert published["terminal_status"] == "SUCCEEDED" and not row["gaps"] and not summary["gaps"]
 
 
-@pytest.mark.parametrize("budget", [400, 131072])
-def test_real_handlers_publish_brief_bound_or_decline_without_losing_planning_gaps(tmp_path, budget):
+def test_prototypes_are_shown_as_far_as_they_fit_and_the_sinks_own_first(tmp_path):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    steps = [f"step_{number}" for number in range(40)]
+    data = "".join(f"void {name}(int value);\n" for name in (*steps, "sink")).encode()
+    (workspace / "api.hpp").write_bytes(data)
+    unit = relay_unit(workspace, {"api.hpp": hashlib.sha256(data).hexdigest()},
+                      compile_command=buildctx.CompileCommand(("clang++", "-I."), "x.cpp", "cxx", ".", "exact"))
+    path = [f"asr:call_site:{number:064x}" for number in range(40)]
+    arguments = _brief_arguments() | dict(
+        candidate=parse_candidates([_candidate_dict(1, basis=_basis_dict(path=path))])[0],
+        unit=unit, headers=buildctx.Headers(unit))
+    arguments["view"].document["labels"] = [
+        {"label": f"C{number}", "ref": path[number], "summary": f"main -> {name} (L16)"}
+        for number, name in enumerate(steps)]
+
+    complete = brief.build_brief(**arguments, settings=_cfg()).document
+    assert len(complete["declarations"]) == 41
+    size = len(canonical_json(complete))
+    for room, at_least in ((size - 1, 25), (size - 1600, 1)):
+        tight = brief.build_brief(**arguments, settings=_cfg(brief={"max_brief_bytes": room}))
+        shown = tight.document["declarations"]
+        assert len(canonical_json(tight.document)) <= room
+        assert at_least <= len(shown) < 41 and "sink" in shown[-1]["text"][0]
+        assert tight.document["poc_basis"]["path"] == path
+        assert tight.gaps[0] == (
+            f"the brief shows {len(shown)} of the 41 prototypes and type declarations found for the sink "
+            "and the call path; the others do not fit brief.max_brief_bytes")
+
+
+def test_a_finding_with_more_than_256_evidence_and_gap_entries_passes_the_load_step(tmp_path):
+    case = review_fixture(tmp_path, long_lists=257)
+    loaded = verify_inputs(case.root, review_schemas=SchemaSet(ROOT / SCHEMA_DIRECTORY))
+    candidate, = loaded.candidates
+    assert len(candidate.evidence_refs) > 257
+    finding = loaded.findings[candidate.finding_package_id]
+    assert list(candidate.evidence_refs) == finding["direct_evidence"] and len(finding["gap_ids"]) >= 257
+
+
+@pytest.mark.parametrize("budget,places", [(400, 1), (131072, 1), (20000, 350)], ids=["none", "all", "part"])
+def test_real_handlers_publish_brief_bound_or_decline_without_losing_planning_gaps(tmp_path, budget, places):
     settings = _cfg(brief={"max_brief_bytes": budget})
-    ctx, candidate, item, inputs, outputs = _publication_fixture(tmp_path)
+    # The first place resolves in the package view; the others are only named.
+    path = [_basis_dict()["path"][0], *(f"asr:source_span:{number:064x}" for number in range(places - 1))]
+    ctx, candidate, item, inputs, outputs = _publication_fixture(
+        tmp_path, candidate=_candidate_dict(1, basis=_basis_dict(path=path)))
     raw_settings = dict(ctx.config.settings)
     raw_settings["brief"] = {**raw_settings["brief"], "max_brief_bytes": budget}
     ctx = replace(ctx, config=replace(ctx.config, settings=raw_settings))
@@ -368,7 +413,8 @@ def test_real_handlers_publish_brief_bound_or_decline_without_losing_planning_ga
             input_tokens=1, output_tokens=1)
 
     view = _view_with_resolved_labels()
-    view.document["labels"] = view.document["labels"][:1]  # One basis identity remains unresolved.
+    if places == 1:
+        view.document["labels"] = view.document["labels"][:1]  # One basis identity remains unresolved.
     built_job = job.build_job(infer=infer, builds_factory=lambda _: accepted,
                               core_factory=lambda *_: None, view_factory=lambda *_: view, repository_root=ROOT)
     for unit in built_job.units[1:]:
@@ -384,6 +430,12 @@ def test_real_handlers_publish_brief_bound_or_decline_without_losing_planning_ga
         assert len(calls) == 1
         assert len((ctx.run_root / row["brief"]["path"]).read_bytes()) <= settings.brief.max_brief_bytes
         assert any("poc_basis identity" in gap for gap in row["gaps"])
+        written = read_bound_json(ctx.run_root, row["brief"])["poc_basis"]["path"]
+        if places == 1:
+            assert written == path
+        else:
+            assert 16 < len(written) < places
+            assert row["gaps"][0].startswith(f"the brief shows {len(written)} of the {places} places on the call path")
 
 
 @pytest.mark.parametrize("qualified", [False, True])
