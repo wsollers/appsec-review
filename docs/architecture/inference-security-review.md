@@ -819,12 +819,16 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   - distinct evidenced security-operation sites, not raw tag counts;
   - lead hints by effective severity (critical and high at `lead_hint_high`, then medium, low and info),
     which also appear on the hunt menu;
-  - advisory reference signals (`review-unit-rank/5`): `advisory_kev` is 250 points when any
+  - advisory reference signals (`review-unit-rank/6`): `advisory_kev` is 250 points when any
     dependency/artifact advisory in the unit is KEV-listed, and `advisory_epss` is the unit's highest
     EPSS percentile times 250. A unit with no advisory lead scores a true zero; an advisory whose KEV
     or EPSS feed was unavailable makes the signal `unknown` (`feed_unavailable`), never zero. Both
     weights sit below a full LPS or SII signal (1000) because they order hunting and are not evidence
-    that the target is affected.
+    that the target is affected;
+  - `model_check` (`review-unit-rank/6`): 250 points when the accepted threat model names a line of the unit
+    as an authentication or key-material step, so that such code is hunted early although no scanner reports
+    it. The points go to the operation on those lines, else to the whole-file unit. Without the
+    `threat_boundaries` facts of review-data indexing the signal is `unknown` (`producer_unavailable`).
 
   A unit's rank score is the sum of its known signal points, ties broken by the count of known
   signals, then the unit's lead count, distinct scanners, first path and operation line, and only then by
@@ -845,12 +849,14 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   | `lead_hints_max` | 1000 | cap on the summed lead hints |
   | `advisory_kev` | 250 | any advisory in the unit is KEV-listed |
   | `advisory_epss` | 250 | times the unit's highest EPSS percentile |
+  | `model_check` | 250 | the threat model names a line of the unit as an authentication or key step; not in the shipped table, so that existing runs can continue |
 
   The weights reach `review/units.py` through `PackageSettings.rank_weights`. They are recorded in
   the package manifest's `settings` and are semantic settings, so they enter every fingerprint
-  derived from the settings. Changing a weight changes the order, not the rule; `RANK_RULE` is
-  `review-unit-rank/5`, which weighs high leads (`lead_hint_high`) and breaks ties by the unit's own
-  weight before its key, after `/4` added the `facets` signal (`facet_exposure`, `facet_trust`;
+  derived from the settings (`model_check` only when it isn't 250, so that reviews made before it keep their
+  identity). Changing a weight changes the order, not the rule; `RANK_RULE` is
+  `review-unit-rank/6`, which adds `model_check`; `/5` weighs high leads (`lead_hint_high`) and breaks ties
+  by the unit's own weight before its key, after `/4` added the `facets` signal (`facet_exposure`, `facet_trust`;
   [collation pass](collation-pass.md)).
 
   `lanes.hunt_max_units` is `"all"` in the shipped configuration: every review unit is hunted, highest risk first.

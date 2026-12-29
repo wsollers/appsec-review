@@ -14,7 +14,8 @@ from appsec_review.reporting.benchmark_publication import DIRECTORY, publish_ben
 from appsec_review.reporting.benchmark_job import CATALOG_ENV, delivery, finish_benchmark
 from appsec_review.reporting.benchmark_scorer import PLATFORM_MOUNTS, RUNS, scorer_command
 from appsec_review.reporting.smoke_benchmark import (
-    CONFIG, SCHEMA, Row, _operator_events, change_events, confirmed_counts, generated_count, keyed_counts, triage_counts,
+    CONFIG, SCHEMA, Row, _operator_events, change_events, confirmed_counts, generated_count, keyed_counts, original_lanes,
+    triage_counts,
 )
 from appsec_review.storage import canonical_json
 
@@ -101,6 +102,34 @@ def test_per_run_key_denominators_and_duplicate_origin_credit():
     assert counts == {"hunt_code": [1, 2], "lead_code": [1, 2], "hunt_traps": [1, 1], "lead_traps": [1, 1]}
     with pytest.raises(BenchmarkGap, match="revision"):
         keyed_counts(score, eff, "4"*40)
+
+
+def test_original_lanes_come_only_from_the_manifest_of_the_review_itself(tmp_path):
+    run = tmp_path / "2026-12-06-0001"
+
+    def instance(job, files):
+        directory = run / "jobs" / job / "default/attempt_0001"
+        files = {**files, "status.json": {
+            "schema": "appsec-review/instance-status/1", "run_id": run.name, "job_id": job, "instance": "default",
+            "attempt_id": "attempt_0001", "state": "completed", "terminal_status": "SUCCEEDED",
+            "source_fingerprint": "a" * 64}}
+        for name, value in files.items():
+            (directory / name).parent.mkdir(parents=True, exist_ok=True)
+            (directory / name).write_bytes(canonical_json(value))
+        (directory.parent / "current").symlink_to("attempt_0001")
+        return directory
+
+    items = [{"id": 0, "class": "true_positive_code", "claims": [{"claim_id": "c"}]}]
+    manifest = {"packages": [{"package_id": "p", "lane": "lead"}]}
+    review = instance("job_inference_security_review", {
+        "out/review_packages/assembly/package-manifest.json": manifest,
+        "out/claim_ledger/merge.json": {"proposal_packages": {"c": ["p"]}, "duplicate_proposals": {}}})
+    instance("job_review_package_assembly", {"out/review_packages/manifest.json": {"packages": [{"package_id": "p"}]}})
+    counts = original_lanes(items, Attempt(Evidence(run), "job_inference_security_review"))
+    assert (counts["lead_code"], counts["hunt_code"]) == ([1, 1], [0, 1])
+    (review / "out/review_packages/assembly/package-manifest.json").unlink()
+    with pytest.raises(BenchmarkGap, match="unbound artifact: steps/packages/.*/package-manifest.json"):
+        original_lanes(items, Attempt(Evidence(run), "job_inference_security_review"))
 
 
 def test_challenge_is_not_refutation_and_decisive_blue_counts_exposed_claims_once(tmp_path):
