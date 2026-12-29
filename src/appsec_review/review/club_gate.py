@@ -14,7 +14,7 @@ from typing import Any
 from .credential_context import names_credential
 from .independent_club import NeutralVerifierProposition
 from .issue_gate import IssueGate, ScoredIssue
-from .issue_stream import NOT_RATED, IssueRecord, Rating
+from .issue_stream import COPY_ORDER, NOT_RATED, IssueRecord, Rating
 from .lead_triage import run_queue
 from .models import SecurityPredicate
 from .pre_vetting import JOB, IssueLocation, ScoringIssue, SourceExcerpt, score_issues
@@ -66,8 +66,8 @@ def gate_propositions(
     """One record per proposition, in their order, which is also that of ``places``.
 
     An area is settled in one call, as a package of a lane is. A claim that the club raised in several areas goes on
-    if one of them does. ``ratings`` has earlier ratings by proposition id: a valid one is kept, any other claim is
-    asked about. After ``stop`` no new question is asked.
+    if one of them does, and is only below the setting if all of them are. ``ratings`` has earlier ratings by
+    proposition id: a valid one is kept, any other claim is asked about. After ``stop`` no new question is asked.
     """
     areas: dict[str, dict[str, _Claim]] = {}
     for prop, found in zip(propositions, places, strict=True):
@@ -99,7 +99,7 @@ def gate_propositions(
     records: dict[str, IssueRecord] = {}
     for by_claim in settled:
         for claim_id, record in by_claim.items():
-            if claim_id not in records or record.goes_on and not records[claim_id].goes_on:
+            if claim_id not in records or COPY_ORDER[record.outcome] < COPY_ORDER[records[claim_id].outcome]:
                 records[claim_id] = record
     return tuple(records[prop.claim_id] for prop in propositions)
 

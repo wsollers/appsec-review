@@ -736,7 +736,7 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
    (`review/club_gate.py`, with the scorer and the settings of `job_inference_security_review`). What is below the setting,
    held or not reachable isn't challenged. It stays in the published propositions, `issue_decisions` gives the reason, and
    `propositions_set_aside` in `accounting.json` counts it. When several teams made the same claim, one that was let through is
-   kept.
+   kept, otherwise one without a score, then a held one. A copy below the setting is only kept if all copies are.
 5. Run [`club_blue_challenger`](../generated/guidance.md#roles-club_blue_challenger)
    (`team_composition.blue_per_team = 1`; answer schema `appsec-review/club-blue-challenge/1`,
    published as `appsec-review/independent-club-challenge/1` under `out/embedded_blue_challenges/`) to test

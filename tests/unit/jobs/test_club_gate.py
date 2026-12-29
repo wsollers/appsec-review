@@ -224,6 +224,16 @@ def test_a_claim_raised_in_two_areas_goes_on_if_one_of_them_does(club, tmp_path,
     assert outcomes(2, tmp_path / "dead") == ["not_reachable"] * 2
 
 
+@pytest.mark.parametrize("low", ["first", "second"])
+def test_a_low_rating_in_one_area_never_hides_the_same_claim_in_another(club, tmp_path, settings, low) -> None:  # noqa: F811
+    props = [replace(club["prop"], proposition_id=name, area_id=name) for name in ("first", "second")]
+    records = gate_propositions(
+        gate(tmp_path, PathJudge({})), props, places=[ClaimPlaces()] * 2, settings=settings, open_sources=None, slots=2,
+        context=_context(tmp_path, settings, Model("no level")), ratings={low: Rating(floor="low", ceiling="low")})
+
+    assert [record.outcome for record in records] == ["not_scored"] * 2
+
+
 @pytest.mark.parametrize("places", [
     ClaimPlaces(affected=(IssueLocation(LONG, FLAW, FLAW),)),
     ClaimPlaces(affected=(IssueLocation(LONG, 1, 900),)),

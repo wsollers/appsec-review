@@ -18,7 +18,7 @@ from appsec_review.jobs.job_independent_review_club import job as club_job
 from appsec_review.jobs.job_independent_review_club.manager import ClubManager
 from appsec_review.jobs.job_independent_review_club.publication import serialize_club_run_result
 from appsec_review.review import cells
-from appsec_review.review.issue_stream import Rating, decide
+from appsec_review.review.issue_stream import Rating, Reachability, decide
 from appsec_review.review.lead_first_check import ReachabilityMissingError
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage import canonical_json
@@ -32,14 +32,17 @@ FLAWED = 'def exec_sql(conn, raw):\n    return conn.execute("SELECT * FROM t WHE
 SEVERE = ("exec_sql builds its query from raw.", "sql_injection", "CWE-89")
 MINOR = ("exec_sql opens the path that raw names.", "path_traversal", "CWE-22")
 OPEN = ("exec_sql hands raw to a shell.", "command_injection", "CWE-78")
+COPY = ("raw can end the query of exec_sql.", *SEVERE[1:], "names only the function")    # a second claim about SEVERE
 RATINGS = {"severe": Rating(floor="high", ceiling="high"), "minor": Rating(floor="low", ceiling="low"),
            "refused": Rating(cause="refused"), "budget": Rating(cause="budget"), "stopped": Rating(cause="stopped")}
+HELD = {"no_route_found": Reachability("no_route_found"),
+        "missing_fact": Reachability("missing_fact", reasons=("open_call",))}
 
 
 class Club:
     """Plays every role of the club. The Lead makes ``claims``, and ``again`` after the challenge."""
 
-    def __init__(self, claims: list[tuple[str, str, str]], again: list[tuple[str, str, str]] | None = None) -> None:
+    def __init__(self, claims: list[tuple[str, ...]], again: list[tuple[str, ...]] | None = None) -> None:
         self.claims, self.again = claims, again
         self.calls: list[str] = []
         self.challenged: list[list[str]] = []
@@ -64,8 +67,9 @@ class Club:
             result = {"schema": "appsec-review/club-lead-reconciliation/1",
                       "outcome": "propositions_emitted" if claims else "no_claim", "reconciliation_summary": "Read twice.",
                       "propositions": [{"neutral_predicate": text, "security_predicate": predicate, "cwe_id": cwe,
-                                        "affected_entities": cited, "citations": cited,
-                                        "lead_position": "disagrees_proceed"} for text, predicate, cwe in claims],
+                                        "affected_entities": cited[:1] if one_place else cited, "citations": cited,
+                                        "lead_position": "disagrees_proceed"}
+                                       for text, predicate, cwe, *one_place in claims],
                       "cross_team_questions": [], "followup_requests": []}
         elif request.role == "club_blue_challenger":
             texts = [row["neutral_predicate"] for row in given["propositions"]]
@@ -104,8 +108,9 @@ class Gate:
         self.asked.append([prop.neutral_predicate for prop in propositions])
         return tuple(decide(
             issue_id=prop.claim_id, lane="club", package_id=prop.area_id, weaknesses=(prop.cwe_id,),
-            statement=prop.neutral_predicate, locations=(), rating=RATINGS[self.says[prop.neutral_predicate]],
-            vetting=VettingSettings()) for prop in propositions)
+            statement=prop.neutral_predicate, locations=(), rating=RATINGS.get(says, RATINGS["severe"]),
+            reachability=HELD.get(says), vetting=VettingSettings())
+            for prop in propositions for says in (self.says[prop.neutral_predicate],))
 
 
 @pytest.fixture
@@ -206,6 +211,40 @@ def test_a_proposition_that_nobody_was_asked_about_is_a_gap(area, cause, named) 
     gaps = [gap for gap in result.producer_gaps if gap["scope_id"] == "club_claim_scoring"]
     assert [(gap["code"], gap["reason"].startswith(named)) for gap in gaps] == ([("truncated", True)] if named else [])
     assert _outcomes(result)[MINOR[0]] == "not_scored"
+
+
+@pytest.mark.parametrize("low_one", [SEVERE, COPY], ids=["both_places", "one_place"])
+@pytest.mark.parametrize("cause", ["budget", "refused", "no_route_found", "missing_fact"])
+def test_a_low_rated_copy_never_hides_a_claim_that_waits(area, cause, low_one) -> None:
+    waiting = COPY if low_one is SEVERE else SEVERE
+    target, gate = area(), Gate({low_one[0]: "minor", waiting[0]: cause})
+    outcome = cause if cause in HELD else "not_scored"
+    for number, rows in enumerate(([low_one, waiting], [waiting, low_one])):
+        target.attempt_root = target.attempt_root.with_name(f"attempt_{number + 1:04d}")
+        result = _run(target, Club(rows), gate)
+
+        assert _outcomes(result) == {waiting[0]: outcome}
+        assert dict(result.accounting.propositions_set_aside) == {"below_severity": 1, outcome: 1}
+        gaps = [gap for gap in result.producer_gaps if gap["scope_id"] == "club_claim_scoring"]
+        assert len(gaps) == (cause == "budget")
+
+
+def test_a_claim_without_a_score_is_a_gap_even_if_a_copy_of_it_goes_on(area) -> None:
+    result = _run(area(), Club([COPY, SEVERE]), Gate({SEVERE[0]: "severe", COPY[0]: "budget"}))
+
+    assert _outcomes(result) == {SEVERE[0]: "passed"}
+    assert dict(result.accounting.propositions_set_aside) == {"not_scored": 1}
+    assert [gap["code"] for gap in result.producer_gaps if gap["scope_id"] == "club_claim_scoring"] == ["truncated"]
+
+
+@pytest.mark.parametrize("bounces", [0, 2])
+def test_a_set_aside_claim_that_the_lead_repeats_is_one_proposition(area, bounces) -> None:
+    club = Club([SEVERE, MINOR])                                                     # the same answer after the challenge
+    result = _run(area(), club, Gate({SEVERE[0]: "severe", MINOR[0]: "minor"}), bounces=bounces)
+
+    assert club.challenged == [[SEVERE[0]]]                                          # nothing new to challenge
+    assert result.accounting.propositions_emitted == 2
+    assert dict(result.accounting.propositions_set_aside) == {"below_severity": 1}
 
 
 def _unit(area: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, *, vetting: VettingSettings = VettingSettings(),

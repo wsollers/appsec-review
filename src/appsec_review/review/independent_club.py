@@ -1074,11 +1074,11 @@ class _CanonicalizedPropositionItem:
     constructs: frozenset[str]
     was_refined: bool
     has_symbol: bool
-    preferred: bool = True
+    order: int = 0
 
     def rank_key(self) -> tuple[Any, ...]:
         return (
-            0 if self.preferred else 1,
+            self.order,
             1 if self.was_refined else 0,
             0 if self.has_symbol else 1,
             -len(self.prop.admitted_evidence_ids),
@@ -1181,12 +1181,12 @@ def deduplicate_verifier_propositions(
     propositions: Sequence[NeutralVerifierProposition],
     *,
     accepted_cwe_ids: Collection[str] | None = None,
-    preferred: Collection[str] | None = None,
+    order: Mapping[str, int] | None = None,
 ) -> tuple[NeutralVerifierProposition, ...]:
     """Refine umbrella CWEs and merge cross-team duplicate propositions deterministically.
 
-    Among duplicates one whose proposition id is in ``preferred`` stays, so that an issue the gate let through is not
-    replaced by a copy that it set aside.
+    Among duplicates the one whose proposition id has the lowest number in ``order`` stays (``issue_stream.COPY_ORDER``),
+    so that a copy that the issue gate rated low never replaces one that goes on or still waits.
     """
     if not propositions:
         return ()
@@ -1228,7 +1228,7 @@ def deduplicate_verifier_propositions(
                 constructs=constructs,
                 was_refined=was_refined,
                 has_symbol=has_sym,
-                preferred=preferred is None or prop.proposition_id in preferred,
+                order=(order or {}).get(prop.proposition_id, 0),
             )
         )
 

@@ -379,7 +379,7 @@ def test_cross_team_dedup_merges_refined_propositions_and_enforces_dual_team_bli
 
     # The issue gate let only the second one through: its proposition stays, so what was challenged is what is published.
     assert [prop.proposition_id for prop in deduplicate_verifier_propositions([snap_a, snap_b])] == [snap_a.proposition_id]
-    kept, = deduplicate_verifier_propositions([snap_a, snap_b], preferred=frozenset({snap_b.proposition_id}))
+    kept, = deduplicate_verifier_propositions([snap_a, snap_b], order={snap_a.proposition_id: 1})
     assert kept.proposition_id == snap_b.proposition_id
     assert set(kept.admitted_evidence_ids) == {sym_snapshot, file_bundle}
 

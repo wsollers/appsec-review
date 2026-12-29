@@ -140,7 +140,7 @@ from appsec_review.review.independent_club import (
     derive_club_model_inflight_caps,
     refine_club_proposition_cwe,
 )
-from appsec_review.review.issue_stream import IssueRecord
+from appsec_review.review.issue_stream import COPY_ORDER, IssueRecord
 from appsec_review.review.labels import LabelTable
 from appsec_review.review.models import (
     CellStatus,
@@ -5565,6 +5565,11 @@ class _AreaChallengeState:
     issue_records: dict[tuple[Any, ...], IssueRecord] = field(default_factory=dict)
 
 
+def _claim_made(prop: NeutralVerifierProposition) -> tuple[Any, ...]:
+    """What the proposition says and rests on, without its place in an answer."""
+    return prop.claim_id, prop.neutral_predicate, prop.affected_entities, prop.admitted_evidence_ids
+
+
 @dataclass(frozen=True, slots=True)
 class ClubRunResult:
     """Deterministic in-memory result of ``ClubManager.run()`` ready for artifact publication."""
@@ -9305,26 +9310,30 @@ class ClubManager:
     ) -> tuple[IssueRecord, ...]:
         """The gate's record of each proposition. The gate is asked about the whole area, and only if a claim is new."""
         assert self._issue_gate is not None
-
-        def claim(prop: NeutralVerifierProposition) -> tuple[Any, ...]:
-            return prop.claim_id, prop.neutral_predicate, prop.affected_entities, prop.admitted_evidence_ids
-
-        if any(claim(prop) not in state.issue_records for prop in propositions):
+        if any(_claim_made(prop) not in state.issue_records for prop in propositions):
             records = self._issue_gate(propositions, self._store.is_expired)
-            state.issue_records = dict(zip(map(claim, propositions), records, strict=True))
-        return tuple(state.issue_records[claim(prop)] for prop in propositions)
+            state.issue_records = dict(zip(map(_claim_made, propositions), records, strict=True))
+        return tuple(state.issue_records[_claim_made(prop)] for prop in propositions)
 
     def _set_aside_unvetted(self, state: _AreaChallengeState) -> None:
-        """Leave only the propositions in ``props_list`` that the issue gate lets through."""
+        """Leave only the propositions in ``props_list`` that the issue gate lets through.
+
+        The Lead may repeat one that was set aside in its answer to the challenge. That is still one proposition.
+        """
         if self._issue_gate is None:
             return
         rows = [*state.props_list, *state.set_aside]
-        records = self._issue_decisions(state, self._normalize_verifier_propositions(
+        propositions = self._normalize_verifier_propositions(
             team=state.team, area=state.area, reconciliation={**state.current_rec, "propositions": rows},
-            sealed_pair=state.sealed_pair, blue_by_index={}, actors=(), extra_markers=()))
+            sealed_pair=state.sealed_pair, blue_by_index={}, actors=(), extra_markers=())
+        records = self._issue_decisions(state, propositions)
         admitted = [idx for idx, record in enumerate(records) if record.goes_on]
         state.props_list = [rows[idx] for idx in admitted]
-        state.set_aside = [row for row, record in zip(rows, records, strict=True) if not record.goes_on]
+        set_aside: dict[tuple[Any, ...], dict[str, Any]] = {}
+        for row, prop, record in zip(rows, propositions, records, strict=True):
+            if not record.goes_on:
+                set_aside.setdefault(_claim_made(prop), row)
+        state.set_aside = list(set_aside.values())
         state.current_rec = {**state.current_rec, "propositions": state.props_list}
         state.latest_blue_by_idx = {
             new: state.latest_blue_by_idx[old] for new, old in enumerate(admitted) if old in state.latest_blue_by_idx}
@@ -9872,6 +9881,7 @@ class ClubManager:
                         for idx in range(len(pb_props))
                         if idx in blue_by_idx
                     }
+                    self._set_aside_unvetted(state)
                     with self._lock:
                         existing_doc = self._reconciliations_by_key.get((team.team_id, area.area_id))
                         if existing_doc is not None:
@@ -10223,6 +10233,7 @@ class ClubManager:
             for idx in range(len(new_props_list))
             if idx in state.latest_blue_by_idx
         }
+        self._set_aside_unvetted(state)
         with self._lock:
             existing_doc = self._reconciliations_by_key.get((team.team_id, area.area_id))
             if existing_doc is not None:
@@ -10235,7 +10246,7 @@ class ClubManager:
                     "propositions": new_props_list,
                 }
 
-        new_digest = self._compute_area_propositions_digest(new_props_list)
+        new_digest = self._compute_area_propositions_digest(state.props_list)
         if new_digest in state.prior_digests:
             self._finalize_area_settlement(state, handle, detail="unchanged_proposition_digest")
             return
@@ -10259,7 +10270,7 @@ class ClubManager:
                     "team_id": team.team_id,
                     "area_id": area.area_id,
                     "bounce_index": bounce_index,
-                    "propositions_count": len(new_props_list),
+                    "propositions_count": len(state.props_list),
                 },
             )
             return
@@ -10772,17 +10783,17 @@ class ClubManager:
                 self._propositions,
                 key=lambda p: (p.area_id, p.claim_id, p.proposition_id),
             )
+            # Every record is counted, also that of a copy that the deduplication drops.
+            issue_records = {
+                prop.proposition_id: self._issue_records[prop.proposition_id]
+                for prop in sorted_raw_props if self._issue_gate is not None
+            }
             ordered_props = deduplicate_verifier_propositions(
                 sorted_raw_props,
                 accepted_cwe_ids=self._accepted_cwe_ids,
-                preferred=None if self._issue_gate is None else {
-                    found for found, record in self._issue_records.items() if record.goes_on},
+                order={found: COPY_ORDER[record.outcome] for found, record in issue_records.items()},
             )
             propositions_deduplicated = max(0, len(sorted_raw_props) - len(ordered_props))
-            issue_records = {
-                prop.proposition_id: self._issue_records[prop.proposition_id]
-                for prop in ordered_props if self._issue_gate is not None
-            }
             scoring = budget_end(
                 SCORING_STAGE,
                 {found: record.rating.missing_because for found, record in issue_records.items()},
@@ -10938,7 +10949,7 @@ class ClubManager:
                 producer_gaps=ordered_gaps,
                 stage_transitions=self._stage_transitions,
                 issue_decisions=None if self._issue_gate is None else {
-                    found: decision(record) for found, record in issue_records.items()},
+                    prop.proposition_id: decision(issue_records[prop.proposition_id]) for prop in ordered_props},
             )
         finally:
             try:
