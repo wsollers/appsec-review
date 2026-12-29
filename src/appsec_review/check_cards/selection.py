@@ -6,6 +6,7 @@ import math
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Any
 
 from appsec_review.tag_subjects import subject_components
@@ -99,7 +100,7 @@ class Due:
     detail: str = ""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class Selection:
     library_sha256: str
     settings: Settings
@@ -110,10 +111,9 @@ class Selection:
     count_gaps: Mapping[str, tuple[str, ...]]
 
     def asked(self, location_id: str) -> tuple[str, ...]:
-        return tuple(row.item for row in self.due
-                     if row.subject == location_id and row.owner == "inference" and not row.left_out)
+        return self.questions.get(location_id, ())
 
-    @property
+    @cached_property
     def questions(self) -> dict[str, tuple[str, ...]]:
         """The items of every location that is asked, in one pass."""
         out: dict[str, list[str]] = defaultdict(list)
