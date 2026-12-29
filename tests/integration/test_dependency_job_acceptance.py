@@ -92,6 +92,11 @@ def _prepare(workspace: LaneWorkspace):
     native["artifacts"][1]["loader_dependencies"] = ["libtiny.so.1"]
     atomic_json(manifest_path, manifest)
     native["workspace_manifest"] = _identity(root, manifest_path)
+    # As in a real attempt, the build unit's own output carries its receipts and so binds their files.
+    published = json.loads(handoff.read_text(encoding="utf-8"))
+    published["outputs"]["execute.native"] = {
+        "receipts": receipts, "receipt_count": len(receipts), "gaps": [], "terminal_status": "SUCCEEDED"}
+    atomic_json(handoff, published)
     _publish_changed_language_receipts(root, receipts, accepted, handoff, latest)
     GraphRunner(config, [catalog_job(), _recorded_empty_sbom_job(), artifact_job()]).run(
         run_id=RUN_ID, target_root=target, source_fingerprint=snapshot)
@@ -143,23 +148,26 @@ def test_dependency_job_deduplicates_requests_and_publishes_bound_exposure_and_c
         assert {item["name"]: item["maximal_exposure"] for item in packages} == {
             "tiny": "PROD", "tiny-alias": "QA"}
         assert len(signals) == 2 and all(item["response_artifact"] == response for item in signals)
-        assert any(cache_root.rglob("*.json"))
+        assert {item["cache"]["status"] for item in first["scorecards"]} == {"disabled"}
+        assert not any(cache_root.rglob("*.json"))
         first_handoff = first["handoff_sha256"]
         runner.run(job, run_id=RUN_ID, target_root=target, source_fingerprint=snapshot)
         with validation_scope(root):
             second = load_accepted_dependency_intelligence(root)
         assert second["handoff_sha256"] != first_handoff
-        assert len(calls) == 1, "fresh cache must avoid a second HTTP request"
+        assert len(calls) == 2, "each attempt fetches a repository once and keeps its own response"
         assert second["scorecard_metrics"] == {
-            "request_count": 0, "repository_count": 1, "cache_hit_count": 1}
-        assert all(item["cache"]["status"] == "hit" for item in second["scorecards"])
+            "request_count": 1, "repository_count": 1, "cache_hit_count": 0}
+        assert all(item["cache"]["status"] == "disabled" for item in second["scorecards"])
+        assert second["scorecards"][0]["response_artifact"]["path"] != response["path"]
         assert (root / second["scorecards"][0]["response_artifact"]["path"]).read_bytes() == SCORECARD
         assert second["index_identity"]["relative_path"] != first["index_identity"]["relative_path"]
         assert file_sha256(index_path) == first["index_identity"]["sha256"]
         with sqlite3.connect(root / second["index_identity"]["relative_path"]) as database:
-            cached_signals = [json.loads(row[0]) for row in database.execute(
+            second_signals = [json.loads(row[0]) for row in database.execute(
                 "SELECT payload_json FROM entities WHERE kind = 'review_signal'")]
-        assert len(cached_signals) == 2 and all(item["cache"]["status"] == "hit" for item in cached_signals)
+        assert len(second_signals) == 2 and all(
+            item["cache"]["status"] == "disabled" for item in second_signals)
         assert (root / "data" / "logs" / "pipeline.jsonl").is_relative_to(workspace.root)
     elapsed = time.monotonic() - started
     workspace.emit("ACCEPTANCE_CASE_COMPLETED", duration_ms=elapsed * 1000, outcome="passed",
