@@ -1129,7 +1129,6 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             for int_key in ("max_excerpt_lines", "formulation_workers"):
                 if int_key in settings:
                     keys += typed({int_key: settings[int_key]}, f"{field}.settings", {int_key: int},
-                                  counts=("max_candidates",) if int_key == "max_candidates" else (),
                                   auto=("formulation_workers",) if int_key == "formulation_workers" else ())
                     if settings[int_key] == 0:
                         raise ValueError(f"configuration profile {field}.settings.{int_key} must be >= 1")
