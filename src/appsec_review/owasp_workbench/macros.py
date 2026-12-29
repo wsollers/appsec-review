@@ -220,10 +220,11 @@ class _Files:
 
     def _named(self, folder: str, name: str) -> list[int]:
         """The files of the target that an include can mean: the one beside the includer, or all with that ending."""
+        near = self.build._read.get(self.build._key(_joined(folder, name)))
+        return self._ending(name) if near is None else [near]
+
+    def _ending(self, name: str) -> list[int]:
         build = self.build
-        near = build._read.get(build._key(_joined(folder, name)))
-        if near is not None:
-            return [near]
         if self._ends is None:
             self._ends = {}
             for path, number in build._read.items():
@@ -235,7 +236,9 @@ class _Files:
     def includes(self, number: int) -> tuple[list[int], bool, list[tuple[int, int]]]:
         """The files of the target that this one includes, and whether one it includes is missing from the records.
 
-        Then, with their lines, the includes that no condition can switch off and that can only mean one file.
+        Then, with their lines, the includes that no condition can switch off and that can only mean one file: the one
+        beside this file for a name in quotes, else the only one with that ending, if the build read no file with that
+        name outside the target.
 
         The extractor stops at an include it cannot open. So where no run stopped, a file that is not in the records
         was not opened, and an include of it under a condition was not in force. Without a condition it was: then
@@ -256,9 +259,10 @@ class _Files:
                 name = match[1].replace("\\", "/")
                 named = self._named(folder, name)
                 found.update(dict.fromkeys(named))
-                if arm in certain and len(named) == 1:
-                    sure.append((row.line, named[0]))
                 base = build._key(name.rsplit("/", 1)[-1])
+                beside = '"' in match[0] and build._key(_joined(folder, name)) in build._read
+                if arm in certain and (beside or base not in build._outside and len(self._ending(name)) == 1):
+                    sure.append((row.line, named[0]))
                 missing |= (base not in build._names and base not in _BUILT_IN
                             and (arm in always or not build._complete))
             self._includes[number] = list(found), missing, sure

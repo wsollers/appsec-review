@@ -607,6 +607,10 @@ read. Definitions count when a build that read the asked file also has them.
   `cannot_verify` only because the use as a macro is not proven: a `LOG_X` that every build defines. In all other cases it
   says `only a hint: none found`, and the conclusion must also hold for an ordinary function or variable. A `#define` with
   an `#else` branch is such a case. That nothing was found is never a reason for `satisfied`.
+- An include counts as certain only when the file lies beside the including file and is named in quotes, or when it is
+  the only file with that path ending and no file outside of the target has the same name. Otherwise the build may have
+  read another file, and what the include brings is only possible. Saving a macro and bringing it back (`push_macro`,
+  `pop_macro`) counts like `#undef`: the definition may no longer be in force after it.
 - The condition of an include guard is left out only when the guard covers the whole file and nothing else sets or
   removes its name. Every other condition is given.
 - `list_may_be_incomplete` gives the reasons why a definition can be missing: a build without usable records, an

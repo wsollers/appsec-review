@@ -464,6 +464,30 @@ def test_none_found_is_said_where_every_definition_is_read_before_the_use(tmp_pa
     assert entry["other_meaning"] == macros.NONE_FOUND
 
 
+@pytest.mark.parametrize(("include", "outside", "meaning"), [
+    ("<safe.h>", {}, macros.NONE_FOUND),
+    ("<safe.h>", {"opt/sdk/safe.h": "int a;\n"}, macros.ONLY_A_HINT),
+    ('"base/safe.h"', {"opt/sdk/base/safe.h": "int a;\n"}, macros.ONLY_A_HINT),
+    ('"safe.h"', {"opt/sdk/safe.h": "int a;\n"}, macros.NONE_FOUND),
+], ids=["only-one", "also-outside", "folder-also-outside", "beside"])
+def test_an_include_that_can_mean_a_file_outside_is_not_certain(tmp_path, include, outside, meaning):
+    folder = {"<safe.h>": "lib/", "\"base/safe.h\"": "lib/base/"}.get(include, "app/")
+    files = {MAIN: f"#include {include}\n" + RUN.split("\n", 1)[1], f"{folder}safe.h": SAFER}
+    entry = found(tmp_path, files, name="copy_it", paths=files, read=files.get, outside=outside)
+    assert entry["other_meaning"] == meaning
+
+
+@pytest.mark.parametrize("saved", ['#pragma push_macro("copy_it")', '__pragma(pop_macro("copy_it"))',
+                                   '_Pragma("pop_macro(\\"copy_it\\")")'])
+def test_a_macro_that_is_saved_or_brought_back_counts_as_removed(tmp_path, saved):
+    files = {MAIN: RUN, "app/safe.h": f"// {saved}\n{SAFER}"}
+    entry = found(tmp_path / "comment", files, name="copy_it", paths=files, read=files.get)
+    assert entry["other_meaning"] == macros.NONE_FOUND and "also_removed" not in entry
+    files["app/safe.h"] = f"{SAFER}{saved}\n"
+    entry = found(tmp_path / "used", files, name="copy_it", paths=files, read=files.get)
+    assert entry["other_meaning"] == macros.ONLY_A_HINT and entry["also_removed"]
+
+
 def test_the_rule_drops_the_proof_only_for_exactly_none_found():
     rule = side_context.rule([{"kind": macros.MACRO}])
     assert "Only where it is exactly `none found`" in rule and "starts with `only a hint`" in rule

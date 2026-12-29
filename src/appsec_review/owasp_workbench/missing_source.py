@@ -232,7 +232,8 @@ def _defined_around(names: set[str], path: str, definitions: Mapping[str, Any], 
             continue
         text = "\n".join(source.lines)
         found += [(last - first >= _SMALL, {"kind": DEFINITION, "path": source.path, "lines": [first, last],
-                                            **({"conditions": inside} if (inside := conditions_at(text, first)) else {}),
+                                            **({"conditions": [*map(_hide, inside)]}
+                                               if (inside := conditions_at(text, first)) else {}),
                                             **_elsewhere(names, source.path, first, last, definitions),
                                             "text": side_context.excerpt(source.lines, first, last, hide=_hide)})
                   for first, last in _spans(source, names, set())]
