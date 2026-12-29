@@ -311,9 +311,14 @@ def test_expand_follows_the_identities_a_sink_fact_names_while_graph_requests_ar
     assert {item["tool"] for item in response.get("skipped", ())} == {"query_code_graph"}
 
 
+class BrokenFindCore(FakeCore):
+    def find(self, **parameters):
+        raise ValueError("private detail of the index")
+
+
 def test_tool_errors_record_the_request_and_the_failure_site(tmp_path: Path) -> None:
-    infer = ScriptedInfer(retrieve({"tool": "find", "parameters": {"kind": "not_a_kind"}}), final())
-    outcome = run(tmp_path, infer)
+    infer = ScriptedInfer(retrieve({"tool": "find", "parameters": {"kind": "sink_site"}}), final())
+    outcome = run(tmp_path, infer, core=BrokenFindCore())
     assert outcome.record.status is CellStatus.SUCCEEDED
     gap, = outcome.gaps
     assert gap.gap_class is GapClass.COVERAGE_GAP
@@ -323,7 +328,18 @@ def test_tool_errors_record_the_request_and_the_failure_site(tmp_path: Path) -> 
     assert call["status"] == "tool_error" and call["error_class"] == "ValueError"
     assert "request" not in call and "traceback" not in call
     assert call["activity"]["error_code"] == "invalid_value"
-    assert call["activity"]["omitted"] == 1
+    assert "private detail" not in json.dumps(call)
+
+
+def test_an_unknown_kind_is_denied_before_the_index_is_asked(tmp_path: Path) -> None:
+    infer = ScriptedInfer(retrieve({"tool": "find", "parameters": {"kind": "not_a_kind"}}), final())
+    outcome = run(tmp_path, infer, core=BrokenFindCore())
+    assert outcome.record.status is CellStatus.SUCCEEDED and outcome.counts["denials"] == 1
+    reply = infer.requests[1].transcript[1]["responses"][0]
+    assert (reply["status"], reply["code"]) == ("denied", "schema_violation")
+    receipt = json.loads(next((tmp_path / "cells").rglob("attempt-1.json")).read_text())
+    call = receipt["turns"][0]["retrievals"][0]
+    assert call["status"] == "denied" and call["activity"]["omitted"] == 1
     assert "not_a_kind" not in json.dumps(call)
 
 
@@ -355,8 +371,8 @@ def test_a_locator_names_a_file_and_line_inside_the_package_scope(tmp_path: Path
 
 
 def test_tool_errors_are_coverage_gaps_not_failures(tmp_path: Path) -> None:
-    infer = ScriptedInfer(retrieve({"tool": "find", "parameters": {"kind": "not_a_kind"}}), final())
-    outcome = run(tmp_path, infer)
+    infer = ScriptedInfer(retrieve({"tool": "find", "parameters": {"kind": "sink_site"}}), final())
+    outcome = run(tmp_path, infer, core=BrokenFindCore())
     assert outcome.record.status is CellStatus.SUCCEEDED
     assert [gap.gap_class for gap in outcome.gaps] == [GapClass.COVERAGE_GAP]
 
@@ -596,7 +612,9 @@ def test_a_final_turn_over_the_output_cap_is_still_validated_like_any_other(tmp_
 
 def test_a_retrieve_turn_over_the_output_cap_ends_the_cell_as_a_token_cap_timeout(tmp_path: Path) -> None:
     infer = ScriptedInfer(over_cap(retrieve({"tool": "search", "parameters": {"query": "memcpy"}})), final(LEAD))
-    outcome = run(tmp_path, infer, max_attempts=3, retry_on_timeout=True, retry_on_invalid_output=True)
+    # Reasoning cannot go below "low", so asking the turn again has nothing to change.
+    outcome = run(tmp_path, infer, cell_spec=spec(reasoning="low"), max_attempts=3, retry_on_timeout=True,
+                  retry_on_invalid_output=True)
     assert outcome.record.status is CellStatus.TIMED_OUT and outcome.record.attempts == 1 and outcome.result is None
     assert infer.script == [final(LEAD)]                                 # the cell did not continue
     assert [(gap.gap_class, gap.reason) for gap in outcome.gaps] == [
@@ -605,6 +623,17 @@ def test_a_retrieve_turn_over_the_output_cap_ends_the_cell_as_a_token_cap_timeou
     receipt = json.loads(outcome.receipt_paths[0].read_text(encoding="utf-8"))
     assert receipt["reason"] == "cell_budget_exceeded:cell_token_cap"
     assert [gap["reason"] for gap in receipt["gaps"]] == [gap.reason for gap in outcome.gaps]
+
+
+def test_a_retrieve_turn_over_the_output_cap_is_asked_again_with_less_reasoning(tmp_path: Path) -> None:
+    infer = ScriptedInfer(over_cap(retrieve({"tool": "search", "parameters": {"query": "memcpy"}})),
+                          ModelResult({"schema": TURN_SCHEMA, **final(LEAD)}, 100, 20))
+    outcome = run(tmp_path, infer, cell_spec=spec(reasoning="high"), max_attempts=3, retry_on_timeout=True,
+                  retry_on_invalid_output=True)
+    assert outcome.record.status is CellStatus.SUCCEEDED and outcome.record.attempts == 1
+    assert [request.reasoning for request in infer.requests] == ["high", "medium"]
+    receipt = json.loads(outcome.receipt_paths[0].read_text(encoding="utf-8"))
+    assert receipt["turns"][-1]["execution"]["retry_reason"] == "budget"
 
 
 def test_an_input_token_cap_overrun_keeps_a_valid_final_and_stops_retrieve(tmp_path: Path) -> None:
@@ -864,6 +893,7 @@ def test_receipt_hashes_ignore_response_wall_clock_fields(tmp_path: Path) -> Non
                     "execution_id": "<per-invocation>",
                     "invocation_id": "<per-invocation>",
                 }
+            turn["execution"]["invocation_id"] = "<per-invocation>"
             for item in turn.get("retrievals", ()):
                 if isinstance(item, dict) and "duration_ms" in item:
                     item["duration_ms"] = 0

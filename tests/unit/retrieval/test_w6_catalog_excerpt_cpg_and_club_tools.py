@@ -49,6 +49,7 @@ from appsec_review.review.capability import (
 )
 from appsec_review.review.evidence import resolve_relation
 from appsec_review.review.models import EvidenceRelation, Predicate
+from appsec_review.review.models import RelationKind as EvidenceRelationKind
 from appsec_review.runtime import UnitContext
 from appsec_review.storage import file_sha256
 
@@ -261,11 +262,11 @@ def test_citation_in_windows_1252_source_resolves_against_original_bytes(tmp_pat
     assert excerpt["coverage_gaps"] == []
     assert "strcpy(out, in); } // \u00a9" in excerpt["results"][0]["excerpt"]
     relation = resolve_relation(
-        core, claim_id="claim-" + "1" * 64, predicate=Predicate.AFFECTED_CONSTRUCT, kind=RelationKind.SUPPORTS,
+        core, claim_id="claim-" + "1" * 64, predicate=Predicate.AFFECTED_CONSTRUCT, kind=EvidenceRelationKind.SUPPORTS,
         entity_id=symbol.value, producing_cell_id="cell-" + "1" * 64, retrieval_receipt_sha256="a" * 64,
     )
     assert isinstance(relation, EvidenceRelation)
-    assert relation.kind is RelationKind.SUPPORTS and relation.complete
+    assert relation.kind is EvidenceRelationKind.SUPPORTS and relation.complete
 
 
 def test_narrow_read_excerpt_and_batched_resolve_identities_telemetry(tmp_path: Path) -> None:

@@ -15,7 +15,7 @@ from typing import Any
 
 from appsec_review.config import AppConfig
 from appsec_review.inference.recording import MODE_ENVIRONMENT
-from appsec_review.observability import PipelineLog, write_run_metrics
+from appsec_review.observability import PipelineLog, discard_run_metrics, write_run_metrics
 from appsec_review.runtime.artifacts import read_instance_status, resolve_current_attempt
 from appsec_review.runtime.contracts import TargetAccess
 from appsec_review.runtime.dependencies import graph_dependencies
@@ -237,7 +237,8 @@ class GraphRunner:
         try:
             write_run_metrics(run_root)
         except Exception as exc:  # noqa: BLE001
-            LOGGER.warning("run metrics for %s were not written: %s", run_root.name, type(exc).__name__)
+            LOGGER.warning("run metrics for %s were not written: %s%s",
+                           run_root.name, type(exc).__name__, discard_run_metrics(run_root))
             completed = {}
         try:
             from appsec_review.reporting.telemetry_finalize import finalize_telemetry_report
