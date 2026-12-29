@@ -500,6 +500,7 @@
           "description": "Every configured independent verifier, in order; present only when a review has several.",
           "type": "array",
           "minItems": 2,
+          "maxItems": 8,
           "items": {
             "type": "object",
             "additionalProperties": false,

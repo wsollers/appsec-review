@@ -63,6 +63,23 @@ def models_beside(slots: Iterable[VerifierSlot], name: str) -> tuple[str, ...]:
     return tuple(slot.model for slot in slots if slot.name != name)
 
 
+def stand_ins_for(slots: Iterable[VerifierSlot], name: str, candidates: Collection[str]) -> tuple[str, ...]:
+    """The fallback models of verifier ``name``: one maker for each verifier, its own when that is offered.
+
+    So when several verifiers are refused, they never pick stand-ins that would not count beside each other.
+    """
+    slots, taken = tuple(slots), ()
+    for slot in slots:
+        own = allowed_stand_ins(candidates, (*models_beside(slots, slot.name), *taken))
+        makers = [model_family(model) for model in own]
+        maker = model_family(slot.model) if model_family(slot.model) in makers else next(iter(makers), None)
+        own = tuple(model for model in own if model_family(model) == maker)
+        if slot.name == name:
+            return own
+        taken += own
+    raise ValueError(f"not a configured verifier: {name}")
+
+
 def finding_words(independence: Mapping[str, Any]) -> str:
     """Who checked one finding: every verifier with its result, or that there was only one."""
     rows = independence.get("verifiers")

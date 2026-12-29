@@ -9,42 +9,47 @@ from appsec_review.jobs.job_inference_security_review import stages
 from appsec_review.jobs.job_inference_security_review.stages import adjudication_json
 from appsec_review.review.adjudication import DecidingRow, adjudicate, policy_sha256
 from appsec_review.review.identity import make_id, sha256_hex
+from appsec_review.review.lane_accounting import lane_accounting
 from appsec_review.review.ledger import LedgerWriter, project
 from appsec_review.review.models import (
-    Admissibility, Claim, ClaimState, EvidenceRelation, JudgePredicateVerdict, JudgeVerdict, JudgeVerdictValue, Lane,
-    Predicate, RelationKind,
+    Admissibility, CellRecord, CellStatus, Claim, ClaimState, EvidenceRelation, JudgePredicateVerdict, JudgeVerdict,
+    JudgeVerdictValue, Lane, Predicate, RelationKind, Role,
 )
 from appsec_review.review.obligations import required_predicates_for
+from appsec_review.review.packages import SCA_TIER_VERSION_FIXED
 from appsec_review.review.verifier_models import (
-    VerifierSlot, allowed_stand_ins, model_family, same_model, stand_in_allowed,
+    VerifierSlot, allowed_stand_ins, model_family, same_model, stand_in_allowed, stand_ins_for,
 )
 from appsec_review.review.verifier_pair import (
-    PanelOutcome, VerifierAnswer, VerifierPanel, answer_from_row, panel_counts, record_answer,
+    PanelOutcome, VerifierAnswer, VerifierPanel, answer_from_row, every_verifier_answered, panel_counts,
+    record_answer,
 )
 
 SLOTS = (VerifierSlot("verifier", "copilot-sdk", "claude-opus-5.6"),
          VerifierSlot("verifier_second", "copilot-sdk", "gemini-4-neon"))
-FILE_SHA = sha256_hex("file")
 SITE = f"asr:source_span:{sha256_hex('site')}"
 CLAIM = Claim(claim_id=make_id("claim", 1, {"n": "pair"}), lane=Lane.LEAD, package_id="p", affected_entities=(SITE,),
               weakness_cwe="CWE-120", security_predicate="memory_corruption", preconditions=(), statement="copy",
               origin_cell_ids=(make_id("cell", 1, {"n": "red"}),))
 REQUIRED = required_predicates_for(CLAIM)
 GUARD = Predicate.MISSING_OR_INEFFECTIVE_GUARD
+PLACE, REACH = Predicate.AFFECTED_CONSTRUCT, Predicate.SOURCE_TO_SINK_REACHABILITY
+FINDER = ("copilot-sdk/gemini-4-neon",)
 
 
 def _cell(name):
     return make_id("cell", 1, {"n": name})
 
 
-def _relation(cell, predicate, lines, *, kind=RelationKind.SUPPORTS, complete=True, entity=None, entity_kind="source_span"):
+def _relation(cell, predicate, lines, *, kind=RelationKind.SUPPORTS, complete=True, entity=None, entity_kind="source_span",
+              path="src/handler.c"):
     start, end = lines
-    entity = entity or f"asr:{entity_kind}:{sha256_hex(f'{predicate.value}:{start}-{end}')}"
+    entity = entity or f"asr:{entity_kind}:{sha256_hex(f'{path}:{predicate.value}:{start}-{end}')}"
     return EvidenceRelation(
         relation_id=make_id("evidence_relation", 1, {"c": cell, "p": predicate.value, "k": kind.value, "l": lines, "e": entity}),
         claim_id=CLAIM.claim_id, predicate=predicate, kind=kind, entity_id=entity, entity_kind=entity_kind,
         admissibility=Admissibility.DIRECT, shard_id="analysis/default", content_sha256=sha256_hex("x"),
-        locator=f"src/handler.c:{start}-{end}#b{start}-{end}@{FILE_SHA}", complete=complete, producing_cell_id=_cell(cell),
+        locator=f"{path}:{start}-{end}#b{start}-{end}@{sha256_hex(path)}", complete=complete, producing_cell_id=_cell(cell),
         retrieval_receipt_sha256=sha256_hex(cell))
 
 
@@ -60,9 +65,16 @@ def _answer(cell, slot, disposition="confirmed", **changed):
     return VerifierAnswer(**{**values, **changed})
 
 
-def _decide(relations, answers, **kwargs):
+def _decide(relations, answers, finders=FINDER, **kwargs):
     return adjudicate(CLAIM, relations, True, {SITE}, verifier_panel=VerifierPanel(
-        SLOTS, tuple(answers), ("copilot-sdk/gemini-4-neon",)), **kwargs)
+        SLOTS, tuple(answers), finders), **kwargs)
+
+
+def _fault(cell, place, reach, guard, **options):
+    """A confirmation at the given lines; a point is ``(start, end)`` or ``(start, end, relation options)``."""
+    lines = {PLACE: place, REACH: reach, GUARD: guard}
+    return [_relation(cell, item, lines.get(item, (1, 2))[:2], **{**options, **dict(*lines.get(item, ())[2:])})
+            for item in REQUIRED]
 
 
 def _both(first="confirmed", second="confirmed"):
@@ -136,9 +148,22 @@ def test_one_missing_verifier_is_a_named_gap(changed, reason):
     assert decision.verifier_panel["verifiers_answered"] == 1
 
 
-def test_no_verifier_answer_is_never_an_issue():
-    decision = _decide(_supports("red"), [])
-    _assert_open(decision, PanelOutcome.NONE_ANSWERED, "no verifier answered")
+@pytest.mark.parametrize("found", [True, False], ids=["finder-and-refuter", "refuter-alone"])
+def test_no_verifier_answer_is_never_an_issue_nor_a_refutation(found):
+    _assert_open(_decide(_supports("red"), []), PanelOutcome.NONE_ANSWERED, "no verifier answered")
+    refuted = [*(_supports("red") if found else ()), _relation("blue", GUARD, (130, 131), kind=RelationKind.CONTRADICTS)]
+    for answers in ([], [replace(item, answered=False) for item in _both()]):
+        _assert_open(_decide(refuted, answers), PanelOutcome.NONE_ANSWERED, "no verifier answered")
+
+
+def test_a_claim_confirmed_only_by_models_that_found_it_is_not_confirmed():
+    relations = [*_supports("a"), *_supports("b")]
+    both_found = ("copilot-sdk/claude-opus-5-6", "copilot-sdk/gemini-4-neon")
+    decision = _decide(relations, _both(), finders=both_found)
+    _assert_open(decision, PanelOutcome.ONLY_FINDERS, "every confirming verifier also found the claim")
+    # The shipped verifiers: the finders' own model may be one of the two, the other one then decides nothing alone.
+    for finders in (FINDER, both_found[:1], ("copilot-sdk/gpt-6.3-astra", *FINDER), ()):
+        assert _decide(relations, _both(), finders=finders).state is ClaimState.CONFIRMED
 
 
 def test_a_stand_in_of_a_third_family_member_answers_and_is_recorded():
@@ -164,6 +189,39 @@ def test_a_shared_function_alone_is_not_the_same_fault():
     other = [_relation("b", item, (101, 101)) if item is not Predicate.AFFECTED_CONSTRUCT else other[index]
              for index, item in enumerate(REQUIRED)]
     assert _decide([*mine, *other], _both()).state is ClaimState.CONFIRMED
+
+
+FUNCTION = (90, 400, {"entity": f"asr:symbol:{sha256_hex('handle')}", "entity_kind": "symbol"})
+CALLER = (20, 20, {"entity": f"asr:source_span:{sha256_hex('caller')}"})
+FILE = (1, 900, {"entity": f"asr:source_file:{sha256_hex('file')}", "entity_kind": "source_file"})
+HEADER = {"path": "include/frame.h"}
+
+
+@pytest.mark.parametrize("first,second,how", [
+    (((100, 102), (110, 111), (120, 121)), ((100, 102), (112, 112), (122, 123)), ("same_entity", "adjacent_lines")),
+    (((100, 100), (110, 110), (120, 120)), ((101, 103), (110, 110), (125, 125)), ("adjacent_lines", "same_entity")),
+    (((12, 14, HEADER), (110, 110), (120, 120)), (FUNCTION, (12, 13, HEADER), (120, 120)),
+     ("cited_as_mechanism", "same_entity")),
+    ((FUNCTION, (110, 110), (120, 121)), (FUNCTION, (300, 300), (121, 122)), ("same_function", "overlapping_lines")),
+], ids=["guard-one-line-off", "sink-one-line-off", "header-or-source", "function-and-the-same-guard"])
+def test_the_same_fault_cited_a_little_differently_is_agreement(first, second, how):
+    decision = _decide([*_fault("a", *first), *_fault("b", *second)], _both())
+    assert decision.state is ClaimState.CONFIRMED
+    assert decision.verifier_panel["same_fault"] == dict(zip(("place", "mechanism"), how))
+
+
+@pytest.mark.parametrize("first,second", [
+    # A missing permission check and an overflow in one function, both reached from the same call.
+    ((FUNCTION, CALLER, (110, 111)), (FUNCTION, CALLER, (240, 241))),
+    ((FUNCTION, (110, 110), (120, 120)), (FUNCTION, (111, 111), (121, 121))),
+    ((FUNCTION, FUNCTION, FUNCTION), (FUNCTION, FUNCTION, FUNCTION)),
+    ((FILE, (110, 110), (120, 120)), (FILE, (310, 310), (320, 320))),
+    (((100, 102), (110, 110), (120, 120)), ((240, 242), (250, 250), (260, 260))),
+], ids=["other-check-same-caller", "only-neighbouring-lines", "only-the-function-named", "only-the-file", "other-lines"])
+def test_different_faults_in_one_function_or_file_are_no_agreement(first, second):
+    decision = _decide([*_fault("a", *first), *_fault("b", *second)], _both())
+    _assert_open(decision, PanelOutcome.DIFFERENT_FAULTS, "verifiers confirm different faults")
+    assert decision.verifier_panel["same_fault"] is None
 
 
 def test_the_latest_position_of_a_verifier_counts():
@@ -197,6 +255,32 @@ def test_stand_ins_keep_the_verifiers_in_different_families():
     assert allowed_stand_ins(models, {"claude-opus-5.6"}) == models[:3]
     assert same_model("claude-opus-5.6", "Claude-Opus-5-6") and not stand_in_allowed("gpt-5", {"o3"})
     assert model_family("house-model-1") != model_family("other-model-1")
+    assert [stand_ins_for(SLOTS, slot.name, models) for slot in SLOTS] == [("claude-opus-5.5",), models[:3]]
+
+
+def test_two_refused_verifiers_never_ask_stand_ins_that_would_not_count_together():
+    slots = (SLOTS[0], replace(SLOTS[1], model="gpt-6.3-astra"))
+    neon = ("gemini-4-neon", "gemini-helium")
+    assert [stand_ins_for(slots, slot.name, neon) for slot in slots] == [neon, ()]
+    assert [stand_ins_for(slots, slot.name, (*neon, "grok-4.7")) for slot in slots] == [neon, ("grok-4.7",)]
+
+
+def test_a_claim_is_finished_only_when_every_verifier_answered():
+    def rows(*answers):
+        return [{"verifier_cell_id": answer.cell_id, "verifier": record_answer(answer)} for answer in answers]
+
+    first, second = _both()
+    failed = replace(second, answered=False)
+    assert every_verifier_answered(SLOTS, rows(first, second)) and every_verifier_answered(SLOTS[:1], [])
+    assert not every_verifier_answered(SLOTS, rows(first)) and not every_verifier_answered(SLOTS, rows(first, failed))
+    assert every_verifier_answered(SLOTS, rows(first, failed, replace(second, position=1)))
+    assert not every_verifier_answered(SLOTS, rows(first, second, replace(failed, position=1)))
+    cell = CellRecord(_cell("a"), Lane.LEAD, "p", Role.INDEPENDENT_VERIFIER, "persona", "stack", "verify", CLAIM.claim_id,
+                      CellStatus.SUCCEEDED, 1)
+    for unanswered, done in (((), 1), ((CLAIM.claim_id,), 0)):
+        claims = lane_accounting("lead", packages=(), claims=[CLAIM.claim_id], cells=[cell], judging={},
+                                 unanswered=unanswered)["claims"]
+        assert claims["done"] == done
 
 
 def test_the_policy_stage_applies_the_pair_from_the_lane_rows(tmp_path):
@@ -223,3 +307,23 @@ def test_the_policy_stage_applies_the_pair_from_the_lane_rows(tmp_path):
     assert pair["policy_sha256"] == policy_sha256(verifier_panel=True)
     assert "verifier_decisions" not in single and "verifier_panel" not in single["adjudications"][0]
     assert single == applied("none")
+
+
+def test_an_unaffected_dependency_version_rules_a_jointly_confirmed_claim_out(tmp_path):
+    shard = tmp_path / "lead.jsonl"
+    writer = LedgerWriter(shard, "lead_review.teams")
+    writer.propose_claim(CLAIM)
+    for relation in (*_supports("a"), *_supports("b")):
+        writer.add_relation(relation)
+    writer.seal()
+    rows = [{"verifier_cell_id": answer.cell_id, "independent": True, "status": "succeeded", "gap_ids": [],
+             "verifier": record_answer(answer), "finder_models": list(FINDER)} for answer in _both()]
+    lane = {"proposals": {CLAIM.claim_id: ["p"]}, "independence": {CLAIM.claim_id: rows}, "verifier_gaps": {}}
+    merged = stages.merge_claims([lane], [shard], {"p": [SITE]}, [])
+    projection = project(stages.merge_verified([shard]).events)
+    for tier, state, outcome in ((None, "confirmed", "confirmed"),
+                                 (SCA_TIER_VERSION_FIXED, "contradicted", "confirmed_then_ruled_out")):
+        row, = stages.apply_policy(merged, projection, tmp_path / outcome, "adjudicate.apply_policy",
+                                   sca_tiers={CLAIM.claim_id: tier} if tier else {},
+                                   verifier_slots=SLOTS)["adjudications"]
+        assert (row["state"], row["verifier_panel"]["outcome"]) == (state, outcome)

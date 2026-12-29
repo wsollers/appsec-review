@@ -31,7 +31,7 @@ from appsec_review.review.scoring.cwe_impact import MAX_REASON_CHARS as MAX_OVER
 from appsec_review.review.scoring.risk_model import DEFAULT_MODEL_DOCUMENT, DimensionModel, RiskModel
 from appsec_review.review.ship_block import ShipBlockSettings
 from appsec_review.review.slicing.registry import validate_names as validate_slice_strategies
-from appsec_review.review.verifier_models import VerifierSlot, same_model
+from appsec_review.review.verifier_models import VerifierSlot, model_family, same_model
 from appsec_review.config.attack_chains import AttackChainSettings
 from appsec_review.config.limits import CountLimit, CountOrAuto, parse_count_limit, parse_count_or_auto
 
@@ -424,7 +424,7 @@ class VerificationSettings:
 
     def checked_against(self, field: str, role_profile: str,
                         models: Mapping[str, ModelProfileSettings]) -> "VerificationSettings":
-        """Refuse verifiers that are not configured or that would ask one model twice."""
+        """Refuse verifiers that are not configured or that are not independent of each other."""
         names = self.independent_verifiers
         for name in names:
             if name not in models:
@@ -440,6 +440,9 @@ class VerificationSettings:
                     raise ValueError(f"{field}.independent_verifiers {other} and {name} are the same model "
                                      f"({models[name].provider}/{models[name].model}); two answers of one model "
                                      "confirm nothing")
+                if model_family(models[name].model) == model_family(models[other].model):
+                    raise ValueError(f"{field}.independent_verifiers {other} and {name} are models of the same family "
+                                     f"({models[other].model}, {models[name].model}); they share their mistakes")
         return self
 
 

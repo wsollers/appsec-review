@@ -23,7 +23,7 @@ from appsec_review.review.ledger import claim_from_json, gap_from_json, relation
 from appsec_review.review.models import ClaimState
 from appsec_review.review.team_contracts import SAST_SET_ASIDE_PREFIX
 from appsec_review.review.verifier_models import VerifierSlot
-from appsec_review.review.verifier_pair import VerifierPanel, answer_from_row
+from appsec_review.review.verifier_pair import JOINT_OUTCOMES, VerifierPanel, answer_from_row
 from appsec_review.review.warrants import warrant_from_json
 
 STATUS_REAL_ISSUE = "real_issue"
@@ -837,10 +837,14 @@ def _verifier_panel_of_item(raw_item: Mapping[str, Any]) -> VerifierPanel | None
         [VerifierSlot(item.slot, str(item.provider), str(item.model)) for item in answers], rows)
 
 
-def _panel_words(panel: VerifierPanel) -> tuple[str | None, str | None]:
-    """The joint stance and each verifier's reason."""
-    return (_joint_stance([item.disposition for item in panel.answers]), "; ".join(
-        f"{item.model}: {item.rationale or item.reason or 'no reason given'}" for item in panel.answers) or None)
+def _panel_words(panel: VerifierPanel, decided: Mapping[str, Any] | None) -> tuple[str | None, str | None]:
+    """The joint stance and each verifier's reason; ``decided`` is what the adjudication recorded about them."""
+    stance = _joint_stance([item.disposition for item in panel.answers])
+    outcome = str((decided or {}).get("outcome") or "")
+    if outcome not in JOINT_OUTCOMES and stance in {"confirmed", "supported"}:
+        stance = outcome.replace("_", " ") or None      # all confirm, but not together
+    return stance, "; ".join(
+        f"{item.model}: {item.rationale or item.reason or 'no reason given'}" for item in panel.answers) or None
 
 
 def _preverified_item_to_info(
@@ -892,7 +896,8 @@ def _preverified_item_to_info(
         if isinstance(receipt_ref, Mapping) and isinstance(receipt_ref.get("path"), str)
         else None
     )
-    v_disp, rationale = _extract_verifier_rationale(receipt_doc) if panel is None else _panel_words(panel)
+    v_disp, rationale = _extract_verifier_rationale(receipt_doc) if panel is None else _panel_words(
+        panel, adj.verifier_panel)
     v_status_raw = str(raw_item.get("verifier_status") or "succeeded")
 
     primary_loc: str | None = None
@@ -919,6 +924,8 @@ def _preverified_item_to_info(
     v_disp_norm = (v_disp or "").strip().lower()
     if v_status_raw != "succeeded":
         tri_status = STATUS_UNDETERMINED
+    elif panel is not None:
+        tri_status = _status_from_claim_state(adj_state)
     elif adj.state in {
         ClaimState.CONTRADICTED,
         ClaimState.NOT_REACHABLE,
@@ -1604,7 +1611,8 @@ def collect_downstream_decisions(
                     else None
                 )
                 panel = _verifier_panel_of_item(row)
-                v_disp, rationale = _extract_verifier_rationale(rec_doc) if panel is None else _panel_words(panel)
+                v_disp, rationale = _extract_verifier_rationale(rec_doc) if panel is None else _panel_words(
+                    panel, row.get("verifier_panel"))
                 if rationale is None and prev is not None:
                     rationale = prev.rationale
                 if v_disp is None and prev is not None:
@@ -2176,6 +2184,8 @@ def _collect_inflight_isr_cells(run_root: Path, isr_att: JobAttemptRef, snap: Do
             verifiers_required == 1 and b_norm == "contradicts" and j_norm == "blue_correct"
         ):
             c_status = STATUS_NOT_AN_ISSUE
+        elif verifiers_required > 1:
+            c_status = STATUS_UNDETERMINED      # whether the confirmations belong together is not decided yet
         elif v_norm in {"confirmed", "supported"} and not (
             b_norm == "contradicts" and j_norm in {"", "blue_correct"}
         ):

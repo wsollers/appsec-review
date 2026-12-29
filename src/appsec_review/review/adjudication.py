@@ -340,9 +340,7 @@ def adjudicate(claim: Claim, relations: Iterable[EvidenceRelation], verifier_ind
         duplicate_of = claim.duplicate_of if claim.duplicate_of in existing else claim.claim_id
     elif all(entity not in scope for entity in claim.affected_entities):
         row, state = DecidingRow.OUT_OF_SCOPE, ClaimState.OUT_OF_SCOPE
-    elif panel is not None and panel.gap_reason is not None and not (
-            panel.outcome is PanelOutcome.NONE_ANSWERED
-            and (required_with(PredicateOutcome.CONFLICTED) or required_with(PredicateOutcome.CONTRADICTED))):
+    elif panel is not None and panel.gap_reason is not None:
         row, state = DecidingRow.INSUFFICIENT_EVIDENCE, ClaimState.INSUFFICIENT_EVIDENCE
         gaps.append(gap(panel.gap_reason))
     elif conflicted := required_with(PredicateOutcome.CONFLICTED):

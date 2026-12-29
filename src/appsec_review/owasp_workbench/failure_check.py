@@ -48,13 +48,13 @@ def settle(first: dict[str, Any], second: Mapping[str, Any], third: Mapping[str,
     """The disposition of one agreed failure after the second check, which is recorded on the answer.
 
     ``written`` says which models gave the three answers. A model that stands in for the configured one must not have
-    given an earlier answer, and must come from another maker than the reviewer's.
+    given an earlier answer, and must come from another maker than the assessor's and the reviewer's.
     """
     assessors, reviewers, checkers = map(_models, written)
     answered = "rationale" in third
     independent = bool(checkers) and all(
         not any(same_model(model, other) for other in (*assessors, *reviewers))
-        and (same_model(model, configured) or stand_in_allowed(model, reviewers)) for model in checkers)
+        and (same_model(model, configured) or stand_in_allowed(model, (*assessors, *reviewers))) for model in checkers)
     outcome = third["outcome"]
     if not answered or not independent:
         reason = (f"{completion}: {'; '.join(third['gaps'])}" if not answered

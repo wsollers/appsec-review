@@ -8,7 +8,7 @@ from typing import Any, Mapping
 
 from appsec_review.config.turn_limits import TurnLimitSettings
 from appsec_review.review.dispositions import SourceDispositions
-from appsec_review.review.verifier_models import same_model
+from appsec_review.review.verifier_models import stand_in_allowed
 
 
 # The shipped max_batches: more batches than a review has, so nothing is kept back.
@@ -241,8 +241,9 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
                 raise ValueError(f"OWASP model {key} is outside its bound")
         if value["enabled"] and model["enabled"] != (mode is AssessmentMode.ASSESSMENT):
             raise ValueError("OWASP assessment requires enabled worker/reviewer; qualification forbids inference")
-    if checker and any(same_model(models[checker]["model"], other["model"]) for other in (value["model"], models[profile])):
-        raise ValueError(f"OWASP failure_verifier_profile {checker} must use another model than the assessor and the reviewer")
+    if checker and not stand_in_allowed(models[checker]["model"], (value["model"]["model"], models[profile]["model"])):
+        raise ValueError(f"OWASP failure_verifier_profile {checker} must use another model than the assessor and the "
+                         "reviewer, and a model of another family")
     bounds = {
         "max_evidence_per_component": 1000, "max_source_lines": 2000,
         "max_subjects_per_control": 256, "max_batches": 100000, "max_turns": 16, "max_queries": 100,

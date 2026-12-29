@@ -2,13 +2,14 @@
 
 ``decide`` is a pure function. Every configured verifier checks a claim on its own; this module reads what each
 one proved with its own re-resolved citations and says whether they agree. A claim is confirmed only when every
-verifier confirms it and all of them mean the same fault. A split is kept as a named result: no judge, finder or
-refuter can turn it into a confirmation. The module never reads a verifier's prose to decide anything.
+verifier confirms it, all of them mean the same fault, and at least one of them is a model that did not find it.
+A split is kept as a named result: no judge, finder or refuter can turn it into a confirmation. The module never
+reads a verifier's prose to decide anything.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from itertools import combinations
 from typing import Any, Collection, Iterable, Mapping, Sequence
@@ -30,6 +31,7 @@ MECHANISM_PREDICATES = (
 )
 _WHOLE_FILE_KINDS = frozenset({"source_file", "review_context_file"})
 _FUNCTION_KINDS = frozenset({"symbol", "binary_function"})
+ADJACENT_LINES = 1                           # verifiers end the same statement one line apart
 _LOCATED = re.compile(r"^(?P<path>.+):(?P<start>\d+)-(?P<end>\d+)#b\d+-\d+@(?P<sha>[0-9a-f]{64})$")
 
 
@@ -48,10 +50,14 @@ class PanelOutcome(StrEnum):
     UNDECIDED = "verifiers_undecided"
     MISSING = "verifier_missing"
     NONE_ANSWERED = "no_verifier_answered"
+    ONLY_FINDERS = "verifiers_are_finders"
+    RULED_OUT = "confirmed_then_ruled_out"       # set after the decision: the dependency's version is not affected
 
 
 CONFIRMING_DISPOSITIONS = frozenset({"confirmed", "supported"})
 REJECTING_DISPOSITIONS = frozenset({"contradicted", "not_reachable", "not_exploitable_in_observed_configuration"})
+# The verifiers decided the claim together; every other outcome leaves it open.
+JOINT_OUTCOMES = frozenset({PanelOutcome.CONFIRMED, PanelOutcome.REFUTED, PanelOutcome.RULED_OUT})
 # Outcomes shown together as "verifiers disagree".
 SPLIT_OUTCOMES = frozenset({PanelOutcome.DISAGREE, PanelOutcome.DIFFERENT_FAULTS})
 NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six"}
@@ -174,7 +180,7 @@ class PanelDecision:
     @property
     def gap_reason(self) -> str | None:
         """The named gap an unconfirmed, unrefuted claim carries."""
-        if self.outcome in {PanelOutcome.CONFIRMED, PanelOutcome.REFUTED}:
+        if self.outcome in JOINT_OUTCOMES:
             return None
         if self.outcome is PanelOutcome.MISSING:
             count, total = self.answered, len(self.verdicts)
@@ -182,7 +188,8 @@ class PanelDecision:
         return {PanelOutcome.DISAGREE: "verifiers disagree",
                 PanelOutcome.DIFFERENT_FAULTS: "verifiers confirm different faults",
                 PanelOutcome.UNDECIDED: "no verifier could decide",
-                PanelOutcome.NONE_ANSWERED: "no verifier answered"}[self.outcome]
+                PanelOutcome.NONE_ANSWERED: "no verifier answered",
+                PanelOutcome.ONLY_FINDERS: "every confirming verifier also found the claim"}[self.outcome]
 
     def to_json(self) -> dict[str, Any]:
         return {"rule": DECISION_RULE_VERSION, "outcome": self.outcome.value, "verifiers_required": len(self.verdicts),
@@ -206,16 +213,22 @@ def _location(relation: EvidenceRelation) -> tuple[str, str, int, int] | None:
     return match["path"], match["sha"], int(match["start"]), int(match["end"])
 
 
-def _cited_together(first: Sequence[EvidenceRelation], second: Sequence[EvidenceRelation]) -> str | None:
+def _lines_met(first: Sequence[EvidenceRelation], second: Sequence[EvidenceRelation]) -> str | None:
+    """How closely the code both sides cite meets. A whole function holds many faults, so naming it is no line."""
+    first, second = ([item for item in side if item.entity_kind not in _FUNCTION_KINDS] for side in (first, second))
     if {item.entity_id for item in first} & {item.entity_id for item in second}:
         return "same_entity"
-    # A whole function holds many faults: a line inside it does not meet a citation of the function.
-    first, second = ([item for item in side if item.entity_kind not in _FUNCTION_KINDS] for side in (first, second))
-    for left in filter(None, map(_location, first)):
-        for right in filter(None, map(_location, second)):
-            if left[:2] == right[:2] and left[2] <= right[3] and right[2] <= left[3]:
-                return "overlapping_lines"
-    return None
+    apart = [max(left[2] - right[3], right[2] - left[3])
+             for left in filter(None, map(_location, first)) for right in filter(None, map(_location, second))
+             if left[:2] == right[:2]]
+    if not apart or min(apart) > ADJACENT_LINES:
+        return None
+    return "overlapping_lines" if min(apart) <= 0 else "adjacent_lines"
+
+
+def _shared_functions(first: Iterable[EvidenceRelation], second: Iterable[EvidenceRelation]) -> set[str]:
+    named = [{item.entity_id for item in side if item.entity_kind in _FUNCTION_KINDS} for side in (first, second)]
+    return named[0] & named[1]
 
 
 def _functions_of(items: Iterable[EvidenceRelation], functions: Collection[EvidenceRelation]) -> set[str]:
@@ -237,30 +250,51 @@ def _same_fault(claim: Claim, first: VerifierVerdict, second: VerifierVerdict,
                 functions: Collection[EvidenceRelation]) -> dict[str, str] | None:
     """How two confirmations of ``claim`` meet, or ``None`` when they are about different faults.
 
-    Place and mechanism must both meet. One of them must be the very code both cite; the other may be weaker,
-    namely the same function, or two places the claim itself names.
+    Place and mechanism must both meet, and at least one of them at the lines both cite. Verifiers file the same line
+    under different points, so one's place may be the other's mechanism. The same function alone proves a place,
+    never a fault: then the mechanism must be the very code both cite.
     """
     def cited(verdict: VerifierVerdict, predicates: Collection[Predicate]) -> list[EvidenceRelation]:
         return [item for item in verdict.supports if item.predicate in predicates]
 
-    place = [cited(item, (Predicate.AFFECTED_CONSTRUCT,)) for item in (first, second)]
-    mechanism = [cited(item, MECHANISM_PREDICATES) for item in (first, second)]
-    exact_place = _cited_together(*([item for item in side if item.entity_kind not in _FUNCTION_KINDS]
-                                    for side in place))
-    exact_mechanism = _cited_together(*mechanism)
-    loose_place = loose_mechanism = None
-    if exact_place is None:
-        named = set(claim.affected_entities)
-        if _functions_of(place[0], functions) & _functions_of(place[1], functions):
-            loose_place = "same_function"
-        elif all(any(item.entity_id in named for item in side) for side in place):
-            loose_place = "named_by_claim"
-    if exact_mechanism is None and _functions_of(mechanism[0], functions) & _functions_of(mechanism[1], functions):
-        loose_mechanism = "same_function"
-    if exact_place is None and exact_mechanism is None:
+    def same_function(left: Iterable[EvidenceRelation], right: Iterable[EvidenceRelation]) -> bool:
+        return bool(_functions_of(left, functions) & _functions_of(right, functions))
+
+    all_places = [cited(item, (Predicate.AFFECTED_CONSTRUCT,)) for item in (first, second)]
+    places = [[item for item in side if item.entity_kind not in _WHOLE_FILE_KINDS] for side in all_places]
+    mechanisms = [cited(item, MECHANISM_PREDICATES) for item in (first, second)]
+    crossed = _lines_met(places[0], mechanisms[1]) or _lines_met(mechanisms[0], places[1])
+    if place := _lines_met(*places):
+        mechanism = _lines_met(*mechanisms) or ("same_entity" if _shared_functions(*mechanisms) else None) or (
+            "same_function" if same_function(*mechanisms) else "at_the_shared_place" if crossed else None)
+        return None if mechanism is None else {"place": place, "mechanism": mechanism}
+
+    # Without a shared place, a shared way in proves little when both name the missing check and mean different ones.
+    guards = [[item for item in side if item.predicate is not Predicate.SOURCE_TO_SINK_REACHABILITY]
+              for side in mechanisms]
+    if all(any(item.entity_kind not in _FUNCTION_KINDS for item in side) for side in guards):
+        mechanisms = guards
+    met = _lines_met(*mechanisms)
+    shared = _shared_functions(*mechanisms)
+    if crossed:
+        mechanism = met or ("same_entity" if shared else "same_function" if same_function(*mechanisms) else None)
+        if mechanism is not None:
+            return {"place": "cited_as_mechanism", "mechanism": mechanism}
+    named = set(claim.affected_entities)
+    if same_function(*places):
+        place = "same_function"
+    elif all(any(item.entity_id in named for item in side) for side in all_places):
+        place = "named_by_claim"
+    elif {item.entity_id for item in all_places[0]} & {item.entity_id for item in all_places[1]}:
+        place = "same_file"
+    else:
         return None
-    where, how = exact_place or loose_place, exact_mechanism or loose_mechanism
-    return None if where is None or how is None else {"place": where, "mechanism": how}
+    if met not in {"same_entity", "overlapping_lines"}:
+        around = _functions_of(places[0], functions) | _functions_of(places[1], functions)
+        if not shared - around:
+            return None
+        met = "same_entity"
+    return {"place": place, "mechanism": met}
 
 
 def _stance(own: Sequence[EvidenceRelation], required: Collection[Predicate],
@@ -364,14 +398,28 @@ def decide(claim: Claim, slots: Sequence[VerifierSlot], answers: Iterable[Verifi
     # A point a verifier both supports and contradicts is not one it rejected.
     rejected = {predicate for item in verdicts if outcome is PanelOutcome.REFUTED
                 for predicate in ({row.predicate for row in item.contradicts} - {row.predicate for row in item.supports})}
-    return PanelDecision(outcome, tuple(verdicts), tuple(sorted(set(finder_models))), same_fault,
-                         tuple(sorted(rejected, key=lambda item: item.value)))
+    decision = PanelDecision(outcome, tuple(verdicts), tuple(sorted(set(finder_models))), same_fault,
+                             tuple(sorted(rejected, key=lambda item: item.value)))
+    if outcome is PanelOutcome.CONFIRMED and not decision.distinct_from_finders:
+        return replace(decision, outcome=PanelOutcome.ONLY_FINDERS)
+    return decision
 
 
 def panel_of(adjudication: Mapping[str, Any]) -> Mapping[str, Any] | None:
     """The verifier record of a published adjudication; ``None`` for a review with one verifier."""
     value = adjudication.get("verifier_panel")
     return value if isinstance(value, Mapping) else None
+
+
+def every_verifier_answered(slots: Sequence[VerifierSlot], rows: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether each configured verifier gave a blind answer at its last look at a claim; true for a single verifier."""
+    panel = VerifierPanel.from_rows(slots, rows)
+    if panel is None:
+        return True
+    last = {slot.name: max((item.position for item in panel.answers if item.slot == slot.name), default=None)
+            for slot in panel.slots}
+    return all(any(item.answered and item.blind for item in panel.answers if (item.slot, item.position) == look)
+               for look in last.items())
 
 
 def verifier_summary(adjudication: Mapping[str, Any]) -> list[dict[str, Any]]:

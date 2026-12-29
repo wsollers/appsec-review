@@ -51,7 +51,7 @@ from appsec_review.review.scoring.interface import ScoreProviderResult, ScoreReq
 from appsec_review.review import ship_block
 from appsec_review.review.ship_block import ShipBlockInputs, ShipBlockSettings
 from appsec_review.review.verifier_models import VerifierSlot
-from appsec_review.review.verifier_pair import VerifierPanel, panel_counts, panel_of, verifier_summary
+from appsec_review.review.verifier_pair import PanelOutcome, VerifierPanel, panel_counts, panel_of, verifier_summary
 from appsec_review.review.warrants import PredicateWarrant
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.atomic import atomic_chunks
@@ -471,8 +471,10 @@ def _override_sca_refuted_adjudication(
     }
     if decision.rehomed_to is not None:
         body["rehoming"] = {"from": list(decision.rehomed_from), "to": decision.rehomed_to}
-    if decision.verifier_panel is not None:
-        body["verifier_panel"] = dict(decision.verifier_panel)
+    panel = None if decision.verifier_panel is None else {
+        **decision.verifier_panel, "outcome": PanelOutcome.RULED_OUT.value}
+    if panel is not None:
+        body["verifier_panel"] = panel
     return Adjudication(
         adjudication_id=make_id("adjudication", 1, body),
         claim_id=decision.claim_id,
@@ -488,7 +490,7 @@ def _override_sca_refuted_adjudication(
         linked_gap_ids=decision.linked_gap_ids,
         rehomed_from=decision.rehomed_from,
         rehomed_to=decision.rehomed_to,
-        verifier_panel=decision.verifier_panel,
+        verifier_panel=panel,
     )
 
 

@@ -18,14 +18,15 @@ def _unfinished(cells: Iterable[CellRecord], details: Mapping[str, str], failed:
 
 
 def lane_accounting(lane: str, *, packages: Iterable[str], claims: Iterable[str], cells: Iterable[CellRecord],
-                    judging: Mapping[str, Mapping[str, Any]], rejected: Iterable[str] = (),
+                    judging: Mapping[str, Mapping[str, Any]], rejected: Iterable[str] = (), unanswered: Iterable[str] = (),
                     package_reasons: Mapping[str, str] | None = None,
                     gap_details: Mapping[str, str] | None = None) -> dict[str, dict[str, Any]]:
     """``packages`` and ``claims`` are the queues; the cells' terminal records decide the state of each entry.
 
     A package is done when every analysis cell of it succeeded; one failed or skipped hunter leaves it unfinished
     even though the others reported. A claim is done when its citations were rejected, when it needed no check, or
-    when an independent verifier succeeded and a selected judge gave a verdict.
+    when an independent verifier succeeded and a selected judge gave a verdict. ``unanswered`` names the claims for
+    which one of several configured verifiers gave no answer; they are not done.
     """
     details, reasons = gap_details or {}, package_reasons or {}
     analysis: dict[str, list[CellRecord]] = defaultdict(list)
@@ -49,13 +50,13 @@ def lane_accounting(lane: str, *, packages: Iterable[str], claims: Iterable[str]
             failed[package_id] = reasons.get(package_id, "no analysis cell ran")[:200]
     result = {"packages": account(f"{lane}_packages", queue, done=done, failed=failed, waiting=waiting)}
 
-    proposed, refused = list(claims), set(rejected)
+    proposed, refused, incomplete = list(claims), set(rejected), set(unanswered)
     done, failed, waiting = [], {}, {}
     for claim_id in proposed:
         records = checks.get(claim_id, [])
         judge = judging.get(claim_id) or {}
-        verified = any(cell.role is Role.INDEPENDENT_VERIFIER and cell.status is CellStatus.SUCCEEDED
-                       for cell in records)
+        verified = claim_id not in incomplete and any(
+            cell.role is Role.INDEPENDENT_VERIFIER and cell.status is CellStatus.SUCCEEDED for cell in records)
         judged = not judge.get("selected") or any(row.get("verdict") for row in judge.get("results", ()))
         if (verified and judged) or (not records and (claim_id in refused or judge.get("selected") is False)):
             done.append(claim_id)

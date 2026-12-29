@@ -93,6 +93,7 @@ STOPPED_CODES = {
     "verifiers_undecided": "no independent verifier could decide",
     "verifier_missing": "not every independent verifier answered",
     "no_verifier_answered": "no independent verifier answered",
+    "verifiers_are_finders": "every independent verifier that confirmed the claim also found it",
     "claim_not_reachable": "the claim ended not_reachable",
     "claim_not_exploitable": "the claim ended not_exploitable_in_observed_configuration",
     "claim_duplicate": "the claim is a duplicate of another claim",

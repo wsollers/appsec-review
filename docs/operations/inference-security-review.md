@@ -292,10 +292,10 @@ dual-gated conflict tie-breaking on `roles.adjudication_judge`
 independent_verifiers = ["verifier", "verifier_second"]  # claude-opus-5.6 and gemini-4-neon, both high
 ```
 
-The list must contain the profile of `roles.independent_verifier`. Two profiles with the same model are refused when the
-configuration loads. Each listed model checks the claims of both lanes, the club's claims and the
-weakest link of an attack chain in its own cell, a new conversation with the same evidence and tools. A verifier is not
-told about the finder's reasoning or another verifier, and no prompt names a model. Code decides
+The list must contain the profile of `roles.independent_verifier`. Two profiles with the same model, or with models of the
+same family, are refused when the configuration loads. Each listed model checks the claims of both lanes, the club's
+claims and the weakest link of an attack chain in its own cell, a new conversation with the same evidence and tools. A
+verifier is not told about the finder's reasoning or another verifier, and no prompt names a model. Code decides
 (`review/verifier_pair.py`, `independent-verifiers/1`), not a model:
 
 | Answers | Result | Recorded as |
@@ -306,13 +306,17 @@ told about the finder's reasoning or another verifier, and no prompt names a mod
 | All confirm, but another place or mechanism | `insufficient_evidence` | "verifiers confirm different faults" |
 | None can tell | `insufficient_evidence` | "no verifier could decide" |
 | One gave no valid answer | `insufficient_evidence` | "only one of two verifiers answered" |
+| None gave a valid answer | `insufficient_evidence` | "no verifier answered", whatever the finder and refuter say |
+| All confirm, but every one of them is also a finder of the claim | `insufficient_evidence` | "every confirming verifier also found the claim" |
 
 The same fault means that the citations for the place (`affected_construct`) and for the mechanism (source to sink, guard,
-configuration) meet, and at least one of the two exactly. A judge cannot change such a result. If a verifier's model
+configuration) meet, at least one of them at the same or neighbouring lines. One verifier's place may be the other's
+mechanism. The same function counts as the same place; the mechanism must then be the very lines both cite, so two
+different faults in one function are no agreement. `same_fault` records how they met. A judge cannot change the result. If a verifier's model
 refuses a request, a model of `refusal_fallback_models` may answer for it only when its model and its model family
-differ from the other verifiers'; the record names the model that answered (`answered_by`, `stand_in`).
+differ from the other verifiers' and from the models that may stand in for them; the record names the model that answered (`answered_by`, `stand_in`).
 
-`ship_blocking` needs at least one confirming verifier whose model is none of the claim's finders. Every claim's
+A claim that a dependency's version rules out afterwards is recorded as `confirmed_then_ruled_out`. Every claim's
 adjudication holds `verifier_panel` with the finders' models, each verifier's model, result, reason and citations. The
 handoff lists the claims that were not confirmed by all in `verifier-results.json`; the reports show them under "Not
 confirmed by all verifiers", with their own count, never among the issues. Results of a run with one verifier have no such
@@ -817,7 +821,7 @@ Worker capacity and logical tasks are different:
 | --- | --- |
 | `teams.red_per_team` | Discovery executor width and maximum discovery cells; lane A takes this prefix of the three fixed lenses, lane B takes the routed panel. Values above three do not invent additional lead lenses. |
 | `teams.blue_per_team` | Zero disables blue cells. Any positive value commissions **both** `blue_control` and `blue_reachability` for each admitted claim; the value contributes slots to the shared review executor. |
-| `teams.verifier_per_team` | Contributes slots to that same executor; there is still exactly one blind-verifier task per admitted claim, not this many independent verifiers. |
+| `teams.verifier_per_team` | Contributes slots to that same executor; it does not set the number of verifiers: each admitted claim gets one blind-verifier task for each entry of `independent_verifiers`, one when that is not set. |
 | `roles.independent_verifier.workers` | No separate executor or task multiplicity in this handler; the effective review width is `blue_per_team + verifier_per_team`, larger with more `independent_verifiers`. |
 | `roles.adjudication_judge.judges_per_claim` / `.workers` | Selected judge tasks per claim / per-team judge executor width, capped by available judge tasks. |
 

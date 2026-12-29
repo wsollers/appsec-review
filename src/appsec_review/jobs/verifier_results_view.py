@@ -14,7 +14,7 @@ from typing import Any
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.verifier_models import RESULT_WORDS, VerifierSlot
-from appsec_review.review.verifier_pair import PanelOutcome, panel_counts, panel_of
+from appsec_review.review.verifier_pair import JOINT_OUTCOMES, panel_counts, panel_of
 from appsec_review.runtime.artifacts import completed_instances
 
 FILE_NAME = "verifier-results.json"
@@ -28,8 +28,9 @@ OUTCOME_WORDS = {
     "verifiers_disagree": "verifiers disagree", "verifiers_confirm_different_faults": "verifiers confirm different faults",
     "verifiers_undecided": "no verifier could decide", "verifier_missing": "not all verifiers answered",
     "no_verifier_answered": "no verifier answered",
+    "verifiers_are_finders": "confirmed only by models that also found it",
+    "confirmed_then_ruled_out": "confirmed by all verifiers, ruled out by the dependency's version",
 }
-_JOINT = frozenset({PanelOutcome.CONFIRMED, PanelOutcome.REFUTED})
 HEADINGS = ("Claim", "Result", "What each verifier said")
 
 
@@ -42,7 +43,7 @@ def build(*, run_id: str, ledger_head_sha256: str, slots: Sequence[VerifierSlot]
     rows = [{"source": source, "claim_id": row["claim_id"], "title": title, "outcome": panel["outcome"],
              "verifiers": [dict(item) for item in panel["verifiers"]]}
             for source, items in sources.items() for row, title in items
-            if (panel := panel_of(row)) is not None and panel["outcome"] not in _JOINT]
+            if (panel := panel_of(row)) is not None and panel["outcome"] not in JOINT_OUTCOMES]
     return {
         "schema": SCHEMA, "run_id": run_id, "ledger_head_sha256": ledger_head_sha256,
         "verifiers": [{"verifier": slot.name, "provider": slot.provider, "model": slot.model} for slot in slots],
@@ -87,7 +88,7 @@ def summary_lines(document: Mapping[str, Any]) -> list[tuple[str, str]]:
         for part in document["counts"].values():
             counts.update(part)
         lines.append(("Claims checked", str(sum(counts.values()))))
-        always |= _JOINT
+        always |= {"confirmed", "refuted"}
     else:                      # a risk exception hides a claim: only the listed ones can be counted
         counts = Counter(str(row["outcome"]) for row in document["claims"])
     lines += [(words[0].upper() + words[1:], str(counts[name])) for name, words in OUTCOME_WORDS.items()

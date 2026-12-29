@@ -157,7 +157,7 @@ from appsec_review.review.issue_gate import IssueGate
 from appsec_review.review.pre_vetting import IssueLocation, budget_end
 from appsec_review.review.risk_exceptions import job_policy, keep_propositions, review_tracker_exceptions
 from appsec_review.review.scope import AcceptedScope
-from appsec_review.review.verifier_models import allowed_stand_ins, models_beside, panel_slots
+from appsec_review.review.verifier_models import panel_slots, stand_ins_for
 from appsec_review.review.verifier_pair import VerifierPanel, cell_answer, record_answer, verifier_summary
 from appsec_review.review.warrants import PredicateWarrant, WarrantScope, warrant_from_json, warrant_json
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
@@ -3111,8 +3111,8 @@ def preverify_independent_club_propositions(
                         req_log.append(json.dumps(asdict(req), sort_keys=True, default=str).encode("utf-8"))
                         return infer(req, timeout_seconds=timeout_seconds)
 
-                    stand_ins: dict[str, Any] = {} if verifier is None else {"refusal_models": allowed_stand_ins(
-                        resolve_refusal_fallback_models(run_root=run_root), models_beside(slots, verifier))}
+                    stand_ins: dict[str, Any] = {} if verifier is None else {"refusal_models": stand_ins_for(
+                        slots, verifier, resolve_refusal_fallback_models(run_root=run_root))}
                     eff_remediation = (
                         0
                         if attempts_cap <= 1 or not retry.retry_on_invalid_output

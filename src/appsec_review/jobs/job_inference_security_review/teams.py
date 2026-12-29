@@ -259,8 +259,12 @@ from appsec_review.review.teams import (
     TeamSlot,
     TeamUnavailable,
 )
-from appsec_review.review.verifier_models import VerifierSlot, allowed_stand_ins, models_beside, panel_slots, stand_in_allowed
-from appsec_review.review.verifier_pair import VerifierPanel, cell_answer, record_answer
+from appsec_review.review.verifier_models import (
+    VerifierSlot, models_beside, panel_slots, stand_in_allowed, stand_ins_for,
+)
+from appsec_review.review.verifier_pair import (
+    VerifierPanel, cell_answer, every_verifier_answered, record_answer,
+)
 from appsec_review.review.warrants import (
     PredicateWarrant,
     WARRANT_RULE_VERSION,
@@ -2123,11 +2127,12 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
     )
     stand_ins: dict[str, Any] = {}
     if cell.verifier_slot is not None:
-        beside = models_beside(_verifier_slots(ctx), cell.verifier_slot)
-        if eff_fallback_model is not None and not stand_in_allowed(eff_fallback_model, beside):
+        slots = _verifier_slots(ctx)
+        if eff_fallback_model is not None and not stand_in_allowed(
+                eff_fallback_model, models_beside(slots, cell.verifier_slot)):
             eff_fallback_model = None
-        stand_ins["refusal_models"] = allowed_stand_ins(
-            resolve_refusal_fallback_models(run_root=ctx.run_root), beside)
+        stand_ins["refusal_models"] = stand_ins_for(
+            slots, cell.verifier_slot, resolve_refusal_fallback_models(run_root=ctx.run_root))
     guard = _Guard(ctx, cell, profile, capture=capture)
     try:
         outcome = reuse_or_run(cell.spec, infer=guard.dispatch, core=ctx.core, capability=cell.capability,
@@ -5459,6 +5464,8 @@ def _seal(ctx: ReviewContext | None, lane: Lane, teams: Sequence[TeamResult], al
         cells=[record for team in teams for record in team.cells],
         judging=document["judging"],
         rejected={claim_id for team in teams for claim_id in team.withdrawn_claims},
+        unanswered={claim_id for claim_id, rows in document["independence"].items()
+                    if not every_verifier_answered(_verifier_slots(ctx), rows)},
         package_reasons={team.package_id: team.gaps[0].reason for team in teams if team.gaps},
         gap_details={gap_id: gap.reason for gap_id, gap in gaps.items()},
     )

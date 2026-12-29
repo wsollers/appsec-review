@@ -134,8 +134,8 @@ def test_a_confirmation_whose_citation_does_not_resolve_does_not_count(case, tmp
 
 
 @pytest.mark.parametrize(("served", "counts"), [
-    ("claude-older", True), ("gpt-other", False), ("gemini-assessor", False), ("gemini-other", True)])
-def test_a_stand_in_counts_only_when_it_is_no_earlier_model_and_not_from_the_reviewers_maker(served, counts):
+    ("claude-older", True), ("gpt-other", False), ("gemini-assessor", False), ("gemini-other", False), ("grok-other", True)])
+def test_a_stand_in_counts_only_when_it_is_no_earlier_model_and_not_from_an_earlier_models_maker(served, counts):
     first = {"gaps": []}
     third = {"outcome": "not_satisfied", "rationale": "The input reaches the query.", "gaps": []}
     disposition = failure_check.settle(first, {"outcome": "not_satisfied"}, third, configured="claude-checker",
@@ -172,16 +172,16 @@ def test_the_job_asks_the_second_verifier_and_shares_its_answer_between_componen
     fixture = one_store_in_two_components(tmp_path)
     transport = ScriptedAssessment()
     outputs = execute(fixture, transport, changes={"failure_verifier_profile": "checker", "models": {
-        "checker": {**raw["models"]["reviewer"], "model": "claude-checker"}}})
+        "checker": {**raw["models"]["reviewer"], "model": "gpt-checker"}}})
     rows = {row["component_id"]: row for row in outputs["join.deterministic_join"]["joined"]["results"]
             if row["control_identity"] == "ASVS:5.0.0:V1.2.4"}
     first, second = rows["component:0003"], rows["component:0004"]
-    assert any(call.model == "claude-checker" for call in transport.calls)
+    assert any(call.model == "gpt-checker" for call in transport.calls)
     for row in (first, second):
         failure, = agreed_failures(row)
-        assert failure[failure_check.NAME]["answered_by"] == ["claude-checker"]
+        assert failure[failure_check.NAME]["answered_by"] == ["gpt-checker"]
         # What later prompts are given never names a model.
-        assert "claude-checker" not in json.dumps(_control_assessment(row, {}, {}, None)["obligations"])
+        assert "gpt-checker" not in json.dumps(_control_assessment(row, {}, {}, None)["obligations"])
 
 
 @pytest.fixture(scope="module")
@@ -206,7 +206,7 @@ def test_the_setting_is_off_as_shipped_and_refuses_a_model_that_already_answers(
         parse_settings(changed)
     changed["models"]["checker"] = {**raw["model"], "model": "another-model"}
     assert parse_settings(changed).failure_verifier_profile == "checker"
-    for taken in (raw["model"], raw["models"][raw["reviewer_profile"]]):
+    for taken in (raw["model"], raw["models"][raw["reviewer_profile"]], {**raw["model"], "model": "claude-other"}):
         changed["models"]["checker"] = dict(taken)
         with pytest.raises(ValueError, match="another model than the assessor and the reviewer"):
             parse_settings(changed)

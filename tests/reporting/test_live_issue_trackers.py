@@ -515,12 +515,13 @@ def test_verifier_leads_three_state_progression_and_html_controls(tmp_path: Path
         refresh_run_issue_trackers(run_root, out_dir=run_root / "jobs" / "bad")
 
 
-@pytest.mark.parametrize(("second", "status", "stance"), [
-    ("confirmed", STATUS_REAL_ISSUE, "confirmed"), ("supported", STATUS_REAL_ISSUE, "confirmed"),
-    ("contradicted", STATUS_UNDETERMINED, "verifiers: confirmed / contradicted"),
-    (None, STATUS_UNDETERMINED, "verifiers: confirmed / no answer")])
+@pytest.mark.parametrize(("second", "apart", "status", "stance"), [
+    ("confirmed", 10, STATUS_REAL_ISSUE, "confirmed"), ("supported", 10, STATUS_REAL_ISSUE, "confirmed"),
+    ("confirmed", 500, STATUS_UNDETERMINED, "verifiers confirm different faults"),
+    ("contradicted", 10, STATUS_UNDETERMINED, "verifiers: confirmed / contradicted"),
+    (None, 10, STATUS_UNDETERMINED, "verifiers: confirmed / no answer")])
 def test_a_lead_is_real_only_when_both_verifiers_say_so(
-    tmp_path: Path, second: str | None, status: str, stance: str) -> None:
+    tmp_path: Path, second: str | None, apart: int, status: str, stance: str) -> None:
     claim_id, entity = "claim-" + "1" * 64, "asr:symbol:one"
     predicates = ("affected_construct", "attacker_input_control", "source_to_sink_reachability",
                   "missing_or_ineffective_guard", "security_impact")
@@ -533,7 +534,7 @@ def test_a_lead_is_real_only_when_both_verifiers_say_so(
             "blind": disposition is not None, "position": index, "rationale": f"reason {index}",
             "reason": None if disposition else "refused", "disposition": disposition}})
         if disposition is not None:
-            relations += [{**_rel_json(claim_id, entity, predicate, kind, 10 * index + number + 1),
+            relations += [{**_rel_json(claim_id, entity, predicate, kind, apart * index + number + 1),
                            "producing_cell_id": cell} for number, predicate in enumerate(predicates)]
     item = {"proposition": {"proposition_id": "prop-1"}, "granted_entities": [entity], "relations": relations,
             "claim": {"affected_entities": [entity], "claim_id": claim_id, "duplicate_of": None, "lane": "hunt",
