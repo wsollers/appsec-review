@@ -109,6 +109,7 @@ from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.independence import ActorRecord
 from appsec_review.review.independent_club import (
     BLUE_CHALLENGE_OUTPUT_SCHEMA,
+    BLUE_DISPOSITION_RANK,
     CLUB_ROLES,
     COHORT_ID,
     GUIDANCE_JOB,
@@ -5563,6 +5564,8 @@ class _AreaChallengeState:
     # Propositions that the issue gate doesn't let through: published with the reason, never challenged.
     set_aside: list[dict[str, Any]] = field(default_factory=list)
     issue_records: dict[tuple[Any, ...], IssueRecord] = field(default_factory=dict)
+    # The id of a claim that the Lead worded anew after a challenge, by identity and new statement.
+    reworded: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 def _claim_made(prop: NeutralVerifierProposition) -> tuple[Any, ...]:
@@ -6253,6 +6256,69 @@ class ClubManager:
                 }
             )
         return refined_list
+
+    def _claim(self, prop: Mapping[str, Any]) -> tuple[str, str]:
+        """The identity of what the Lead claims, and the statement."""
+        raw_cwe = prop.get("cwe_id")
+        norm_cwe, sec_pred = refine_club_proposition_cwe(
+            None if raw_cwe is None else str(raw_cwe),
+            str(prop["security_predicate"]),
+            str(prop["neutral_predicate"]),
+            accepted_cwe_ids=self._accepted_cwe_ids,
+        )
+        claim_id = claim_identity(normalize_entities(prop["affected_entities"], self._enclosing_symbol), norm_cwe, sec_pred)
+        return claim_id, " ".join(str(prop["neutral_predicate"]).split())
+
+    def _proposition_ids(self, state: _AreaChallengeState, propositions: Sequence[Mapping[str, Any]]) -> list[str]:
+        """An id for each proposition that doesn't depend on its place, so Blue's records keep pointing to their claim."""
+        found: list[str] = []
+        for claim in map(self._claim, propositions):
+            body = {"run_id": self._run_id, "area_id": state.area.area_id, "claim_id": claim[0], "statement": claim[1]}
+            copy = 0
+            prop_id = state.reworded.get(claim) or _club_id("prp", {**body, "copy": copy})
+            while prop_id in found:
+                copy += 1
+                prop_id = _club_id("prp", {**body, "copy": copy})
+            found.append(prop_id)
+        return found
+
+    def _take_new_answer(
+        self, state: _AreaChallengeState, new_rec: dict[str, Any], propositions: list[dict[str, Any]],
+    ) -> None:
+        """Put the Lead's answer to a challenge in place of the challenged one. Blue's records stay with their claims.
+
+        The same identity is the same claim, and also needs the same statement where an answer has several claims with
+        that identity. A record whose claim isn't there any more is dropped. If the Lead withdrew everything it said so.
+        Otherwise it is open what became of the claim, and a gap has the number.
+        """
+        before, after = ([self._claim(prop) for prop in rows] for rows in (state.props_list, propositions))
+        alike = {claim_id for claims in (before, after)
+                 for claim_id, number in Counter(claim_id for claim_id, _ in claims).items() if number > 1}
+
+        def about(claim: tuple[str, str]) -> tuple[str, ...]:
+            return claim if claim[0] in alike else claim[:1]
+
+        records: dict[tuple[str, ...], BlueChallengeRecord] = {}
+        for idx, record in state.latest_blue_by_idx.items():
+            known = records.setdefault(about(before[idx]), record)
+            if BLUE_DISPOSITION_RANK[record.disposition] > BLUE_DISPOSITION_RANK[known.disposition]:
+                records[about(before[idx])] = record
+        places = [about(claim) for claim in after]
+        lost = sum(about(before[idx]) not in places for idx in state.latest_blue_by_idx)
+        if lost and places:
+            self._add_gap(producer_gap(
+                GapCode.PRODUCER_REPORTED_GAP,
+                f"club_blue_challenge_without_claim: {lost} of {len(state.latest_blue_by_idx)} challenges on "
+                f"{state.area.area_id} are about a claim that the Lead's answer to them doesn't have (round {state.bounce_index})",
+                unit_id=self._unit_id,
+                scope_id=state.area.area_id,
+                retryable=False,
+            ))
+        ids = {about(claim): prop_id for claim, prop_id in zip(before, self._proposition_ids(state, state.props_list))}
+        state.reworded.update((claim, ids[claim[:1]]) for claim in after if claim[:1] in ids)
+        state.latest_blue_by_idx = {idx: records[claim] for idx, claim in enumerate(places) if claim in records}
+        state.current_rec = new_rec
+        state.props_list = propositions
 
     def _reviewer_personas(self, area: ComponentBoardItem) -> tuple[str, str]:
         return "generalist", select_club_specialist_persona(area, _area_number(area))
@@ -8281,6 +8347,7 @@ class ClubManager:
         team: TeamRegistration,
         area: ComponentBoardItem,
         reconciliation: Mapping[str, Any],
+        proposition_ids: Sequence[str],
         sealed_pair: tuple[SealedObservation, SealedObservation],
         blue_by_index: Mapping[int, BlueChallengeRecord],
         actors: Sequence[ActorRecord],
@@ -8329,7 +8396,8 @@ class ClubManager:
             narrative_candidates.append(bch.scope_critique)
             narrative_candidates.append(bch.alternative_explanation)
 
-        for idx, prop in enumerate(reconciliation.get("propositions", ())):
+        rows = reconciliation.get("propositions", ())
+        for idx, (prop, prop_id) in enumerate(zip(rows, proposition_ids, strict=True)):
             raw_cwe = prop.get("cwe_id")
             norm_cwe, sec_pred = refine_club_proposition_cwe(
                 None if raw_cwe is None else str(raw_cwe),
@@ -8363,15 +8431,6 @@ class ClubManager:
                 with self._lock:
                     self._lead_blue_disagreements_preserved += 1
 
-            prop_id = _club_id(
-                "prp",
-                {
-                    "run_id": self._run_id,
-                    "area_id": area.area_id,
-                    "claim_id": cid,
-                    "index": idx,
-                },
-            )
             neutral_text = str(prop["neutral_predicate"]).strip()
             # Ensure no opaque club identifier leaked into neutral_predicate itself.
             for id_marker in identity_markers:
@@ -9325,7 +9384,8 @@ class ClubManager:
         rows = [*state.props_list, *state.set_aside]
         propositions = self._normalize_verifier_propositions(
             team=state.team, area=state.area, reconciliation={**state.current_rec, "propositions": rows},
-            sealed_pair=state.sealed_pair, blue_by_index={}, actors=(), extra_markers=())
+            proposition_ids=self._proposition_ids(state, rows), sealed_pair=state.sealed_pair, blue_by_index={}, actors=(),
+            extra_markers=())
         records = self._issue_decisions(state, propositions)
         admitted = [idx for idx, record in enumerate(records) if record.goes_on]
         state.props_list = [rows[idx] for idx in admitted]
@@ -9403,6 +9463,7 @@ class ClubManager:
                 team=team,
                 area=area,
                 reconciliation={**state.current_rec, "propositions": props_list},
+                proposition_ids=self._proposition_ids(state, props_list),
                 sealed_pair=state.sealed_pair,
                 blue_by_index=remapped_blue,
                 actors=origin_actors,
@@ -9549,31 +9610,7 @@ class ClubManager:
                 if LOGICAL_ID_RE.fullmatch(str(c)) and not str(c).startswith(TOOL_OBSERVATION_PREFIX)
             }))
 
-        def _derive_prop_id(pidx: int) -> str:
-            prop_entry = props_list[pidx]
-            b_cwe, b_sec_pred = refine_club_proposition_cwe(
-                None if prop_entry.get("cwe_id") is None else str(prop_entry["cwe_id"]),
-                str(prop_entry["security_predicate"]),
-                str(prop_entry["neutral_predicate"]),
-                accepted_cwe_ids=self._accepted_cwe_ids,
-            )
-            return _club_id(
-                "prp",
-                {
-                    "run_id": self._run_id,
-                    "area_id": area.area_id,
-                    "claim_id": claim_identity(
-                        normalize_entities(prop_entry["affected_entities"], self._enclosing_symbol),
-                        b_cwe,
-                        b_sec_pred,
-                    ),
-                    "index": pidx,
-                },
-            )
-
-        prop_ids_by_idx: dict[int, str] = {
-            pidx: _derive_prop_id(pidx) for pidx in range(len(props_list))
-        }
+        prop_ids = self._proposition_ids(state, props_list)
         blue_schema_doc = self._schemas.documents.get("blue-challenge.schema.json", {})
         schema_max_items = int(
             ((blue_schema_doc.get("properties") or {}).get("challenges") or {}).get("maxItems") or 16
@@ -9588,7 +9625,7 @@ class ClubManager:
             batch_props = [
                 {
                     "proposition_index": pidx,
-                    "proposition_id": prop_ids_by_idx[pidx],
+                    "proposition_id": prop_ids[pidx],
                     "neutral_predicate": props_list[pidx]["neutral_predicate"],
                     "security_predicate": props_list[pidx]["security_predicate"],
                     "cwe_id": props_list[pidx]["cwe_id"],
@@ -9606,7 +9643,7 @@ class ClubManager:
         blue_outcomes: list[_AssignmentOutcome] = []
         if len(batches) == 1:
             batch0 = batches[0]
-            batch0_ids = {pidx: prop_ids_by_idx[pidx] for pidx in batch0}
+            batch0_ids = {pidx: prop_ids[pidx] for pidx in batch0}
             single_out = self._execute_assignment(
                 token=team.blue,
                 team_id=team.team_id,
@@ -9643,7 +9680,7 @@ class ClubManager:
 
                 def _make_batch_runner(b_idx: int, l_key: str) -> Callable[[ExecutionToken, AssignmentLease], _AssignmentOutcome]:
                     b_indices = batches[b_idx]
-                    b_prop_ids = {pidx: prop_ids_by_idx[pidx] for pidx in b_indices}
+                    b_prop_ids = {pidx: prop_ids[pidx] for pidx in b_indices}
 
                     def _exec_batch(claimant_tok: ExecutionToken, claimed_lease: AssignmentLease) -> _AssignmentOutcome:
                         return self._execute_assignment(
@@ -9741,7 +9778,7 @@ class ClubManager:
             attempt_id: str,
             exec_participant_id: str = team.blue.participant_id,
         ) -> None:
-            prop_id = prop_ids_by_idx[pidx]
+            prop_id = prop_ids[pidx]
             lead_pos = str(props_list[pidx]["lead_position"])
             chl_body: dict[str, Any] = {
                 "area_id": area.area_id,
@@ -9871,16 +9908,10 @@ class ClubManager:
                     pb_rec = dict(post_blue_outcome.payload)
                     pb_props = self._refine_reconciliation_propositions(pb_rec.get("propositions", ()))
                     pb_rec["propositions"] = pb_props
-                    state.current_rec = pb_rec
-                    state.props_list = pb_props
+                    self._take_new_answer(state, pb_rec, pb_props)
                     pb_summary = str(pb_rec.get("reconciliation_summary") or "").strip()
                     if pb_summary:
                         state.narrative_summaries.append(pb_summary)
-                    state.latest_blue_by_idx = {
-                        idx: blue_by_idx[idx]
-                        for idx in range(len(pb_props))
-                        if idx in blue_by_idx
-                    }
                     self._set_aside_unvetted(state)
                     with self._lock:
                         existing_doc = self._reconciliations_by_key.get((team.team_id, area.area_id))
@@ -10226,13 +10257,7 @@ class ClubManager:
 
         new_props_list = self._refine_reconciliation_propositions(raw_new_props)
         new_rec = {**new_rec, "propositions": new_props_list}
-        state.current_rec = new_rec
-        state.props_list = new_props_list
-        state.latest_blue_by_idx = {
-            idx: state.latest_blue_by_idx[idx]
-            for idx in range(len(new_props_list))
-            if idx in state.latest_blue_by_idx
-        }
+        self._take_new_answer(state, new_rec, new_props_list)
         self._set_aside_unvetted(state)
         with self._lock:
             existing_doc = self._reconciliations_by_key.get((team.team_id, area.area_id))

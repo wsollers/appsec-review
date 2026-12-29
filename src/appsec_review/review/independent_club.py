@@ -694,7 +694,7 @@ _COARSE_FILE_OR_FACT_KINDS: frozenset[str] = frozenset({
     "guard_fact",
     "range_fact",
 })
-_BLUE_DISPOSITION_RANK: Mapping[BlueChallengeDisposition, int] = {
+BLUE_DISPOSITION_RANK: Mapping[BlueChallengeDisposition, int] = {
     BlueChallengeDisposition.UNRESOLVED: 1,
     BlueChallengeDisposition.NARROWS: 2,
     BlueChallengeDisposition.CONTRADICTS: 3,
@@ -1116,7 +1116,7 @@ def _merge_proposition_cluster(cluster: Sequence[_CanonicalizedPropositionItem])
     graph_scopes = tuple(sorted({str(gs) for item in ordered for gs in item.prop.graph_scopes if str(gs)}))
     disputed = any(item.prop.disputed_by_embedded_blue for item in ordered)
     dispositions = [item.prop.blue_disposition for item in ordered if item.prop.blue_disposition is not None]
-    blue_disp = max(dispositions, key=lambda d: _BLUE_DISPOSITION_RANK[d]) if dispositions else None
+    blue_disp = max(dispositions, key=lambda d: BLUE_DISPOSITION_RANK[d]) if dispositions else None
     req_preds = tuple(
         sorted(
             {pred for item in ordered for pred in item.prop.required_predicates},

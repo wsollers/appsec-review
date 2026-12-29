@@ -40,10 +40,15 @@ HELD = {"no_route_found": Reachability("no_route_found"),
 
 
 class Club:
-    """Plays every role of the club. The Lead makes ``claims``, and ``again`` after the challenge."""
+    """Plays every role of the club. The Lead makes ``claims``, and ``again`` after the challenge.
 
-    def __init__(self, claims: list[tuple[str, ...]], again: list[tuple[str, ...]] | None = None) -> None:
+    Blue contradicts every claim, or only ``contradicted`` ones.
+    """
+
+    def __init__(self, claims: list[tuple[str, ...]], again: list[tuple[str, ...]] | None = None,
+                 contradicted: list[tuple[str, ...]] | None = None) -> None:
         self.claims, self.again = claims, again
+        self.contradicted = None if contradicted is None else {text for text, *_ in contradicted}
         self.calls: list[str] = []
         self.challenged: list[list[str]] = []
         self.rated: list[str] = []
@@ -76,8 +81,10 @@ class Club:
             with self._lock:
                 self.challenged.append(texts)
             result = {"schema": "appsec-review/club-blue-challenge/1", "challenges": [
-                {"proposition_index": row["proposition_index"], "disposition": "contradicts", "scope_critique": "A caller checks raw.",
-                 "alternative_explanation": "It is bound.", "citations": cited[:1]} for row in given["propositions"]]}
+                {"proposition_index": row["proposition_index"], "scope_critique": "A caller checks raw.",
+                 "disposition": "contradicts" if self.contradicted is None or row["neutral_predicate"] in self.contradicted
+                 else "unresolved", "alternative_explanation": "It is bound.", "citations": cited[:1]}
+                for row in given["propositions"]]}
         else:
             result = {"schema": "appsec-review/club-reviewer-observation/1",
                       "direction": "outside_in" if request.role == "club_outside_in_reviewer" else "inside_out",
@@ -141,6 +148,16 @@ def _outcomes(result: Any) -> dict[str, str]:
             for prop in result.verifier_propositions}
 
 
+def _blue(result: Any) -> dict[str, tuple[str | None, bool]]:
+    """What Blue said about each published proposition, by text."""
+    return {prop.neutral_predicate: (prop.blue_disposition, prop.disputed_by_embedded_blue)
+            for prop in result.verifier_propositions}
+
+
+def _without_claim(result: Any) -> list[str]:
+    return [gap["reason"] for gap in result.producer_gaps if gap["reason"].startswith("club_blue_challenge_without_claim")]
+
+
 def _settled(result: Any) -> list[str]:
     return [event.detail for event in result.stage_transitions if event.stage == "claim_settled"]
 
@@ -188,6 +205,40 @@ def test_a_withdrawal_takes_back_only_what_was_challenged(area) -> None:
     assert _outcomes(result) == {MINOR[0]: "below_severity"}
     kept, = result.verifier_propositions
     assert (kept.disputed_by_embedded_blue, kept.blue_disposition) == (False, None)  # Blue spoke about the other one
+    assert _without_claim(result) == []                                              # the Lead said that it withdraws all
+
+
+@pytest.mark.parametrize("bounces", [0, 1, 2])
+def test_a_challenge_stays_with_its_claim_when_the_lead_changes_the_order(area, bounces) -> None:
+    result = _run(area(), Club([SEVERE, OPEN], again=[OPEN, SEVERE], contradicted=[SEVERE]), None, bounces=bounces)
+
+    said = {SEVERE[0]: ("contradicts", True), OPEN[0]: ("unresolved", False)}
+    assert _blue(result) == said and _without_claim(result) == []
+    text = {prop.proposition_id: prop.neutral_predicate for prop in result.verifier_propositions}
+    assert {(text[record.proposition_id], record.disposition) for record in result.blue_challenges} == {
+        (statement, disposition) for statement, (disposition, _) in said.items()}
+    assert result.accounting.propositions_disputed_by_blue == 1
+
+
+@pytest.mark.parametrize("bounces", [0, 1, 2])
+@pytest.mark.parametrize("kept", [OPEN, COPY], ids=["another_claim", "same_identity"])
+def test_a_challenge_of_a_dropped_claim_marks_no_other_claim(area, kept, bounces) -> None:
+    result = _run(area(), Club([SEVERE, kept], again=[kept], contradicted=[SEVERE]), None, bounces=bounces)
+
+    assert _blue(result) == {kept[0]: ("unresolved", False)}
+    gap, = _without_claim(result)
+    assert gap.startswith("club_blue_challenge_without_claim: 1 of 2 ")
+
+
+@pytest.mark.parametrize("bounces", [0, 1])
+def test_a_challenge_stays_with_a_claim_that_the_lead_words_anew(area, bounces) -> None:
+    again = [OPEN, ("raw ends up in the query of exec_sql.", *SEVERE[1:])]
+    result = _run(area(), Club([SEVERE, OPEN], again=again, contradicted=[SEVERE]), None, bounces=bounces)
+
+    assert _blue(result) == {again[1][0]: ("contradicts", True), OPEN[0]: ("unresolved", False)}
+    assert {record.proposition_id for record in result.blue_challenges} == {
+        prop.proposition_id for prop in result.verifier_propositions}
+    assert _without_claim(result) == []
 
 
 def test_a_claim_that_is_new_after_the_challenge_passes_the_gate_too(area) -> None:

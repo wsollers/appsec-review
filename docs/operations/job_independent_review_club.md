@@ -744,7 +744,9 @@ Source: [job handler](../../src/appsec_review/jobs/job_independent_review_club/j
    veto authority (`BlueChallengeDisposition`), then assemble neutral predicate propositions
    (`NeutralVerifierProposition`, `appsec-review/independent-club-verifier-handoff/1`) under
    `out/verifier_handoffs/` preserving lead/blue disagreements and `proposition.verifier_view()`
-   projections.
+   projections. A challenge stays with its claim when the Lead's answer to it changes the order or drops claims.
+   `club_blue_challenge_without_claim` in `gaps.jsonl` counts the challenges whose claim the answer doesn't have any more, so
+   the job ends as `completed_with_gaps` then.
 
 ### `publication`
 
