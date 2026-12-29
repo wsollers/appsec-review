@@ -15,6 +15,7 @@ from appsec_review.review.evidence import satisfies
 from appsec_review.review.models import EvidenceRelation, Gap, GapClass, Predicate, RelationKind, make_gap
 
 VERIFIER_REQUEST_CHECK_SCHEMA = "appsec-review/verifier-request-check/1"
+VERIFIER_REQUEST_CHECK_NAME = "independence-attempt"
 VERIFIER_STRUCTURE_CAPTURE_SCHEMA = "appsec-review/verifier-structure-capture/1"
 UNVERIFIED_VERIFIER_REQUEST_SENTINEL = b"\x00unverified-verifier-request"
 _STRUCTURAL_BLINDNESS_KEYS = (

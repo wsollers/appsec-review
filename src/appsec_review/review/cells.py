@@ -803,6 +803,7 @@ def _reuse_own_receipt(
     *,
     cell_id: str,
     validate_final: ValidateFinal,
+    request_check: str | None = None,
 ) -> CellOutcome | None:
     """Reuse an integrity-verified ``SUCCEEDED`` receipt in ``cell_root`` across subprocess retries for any role."""
     from appsec_review.review.result_cache import find_reusable_receipt
@@ -815,6 +816,7 @@ def _reuse_own_receipt(
         cell_id=cell_id,
         citable_package=citable_package,
         validate_final=validate_final,
+        request_check=request_check,
     )
     if matched is None:
         return None
@@ -860,10 +862,13 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
              launch_allowed: Callable[[], bool] | None = None,
              refused_reply: Callable[[Any], bool] | None = None,
              refusal_models: Sequence[str] | None = None,
+             request_check: str | None = None,
              clock: Callable[[], float] | None = None, sleep: Callable[[float], None] | None = None) -> CellOutcome:
     """Run one cell to exactly one terminal status, retrying per policy without widening it.
 
-    ``refusal_models`` replaces the run's list of models that may answer when the asked one refuses.
+    With ``request_check`` an earlier answer of this cell is only reused with its blindness check beside it
+    (``review.result_cache.find_reusable_receipt``). ``refusal_models`` replaces the run's list of models that
+    may answer when the asked one refuses.
     """
     _validate_turn_limits(min_requests_per_turn, max_requests_per_turn, max_window_lines, max_transcript_bytes)
     safety.check_running()
@@ -875,6 +880,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
         capability,
         cell_id=cell_id,
         validate_final=validate_final,
+        request_check=request_check,
     )
     if reused_own is not None:
         return reused_own
@@ -1015,6 +1021,7 @@ def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCap
                  max_transcript_bytes: int | None = None,
                  fallback_model: str | None = None,
                  response_remediation_attempts: int | None = None,
+                 request_check: str | None = None,
                  **retry: Any) -> CellOutcome:
     """Reuse a succeeded, revalidated receipt with this fingerprint; otherwise run the cell.
 
@@ -1033,6 +1040,7 @@ def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCap
         capability,
         cell_id=cell_id,
         validate_final=validate_final,
+        request_check=request_check,
     )
     if reused_own is not None:
         return reused_own
@@ -1045,6 +1053,7 @@ def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCap
                         max_transcript_bytes=max_transcript_bytes,
                         fallback_model=fallback_model,
                         response_remediation_attempts=response_remediation_attempts,
+                        request_check=request_check,
                         **retry)
     from appsec_review.review.result_cache import MemoPointer, memo_key
     key = memo_key(spec, capability, memo.run_id)
@@ -1061,6 +1070,7 @@ def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCap
                        max_transcript_bytes=max_transcript_bytes,
                        fallback_model=fallback_model,
                        response_remediation_attempts=response_remediation_attempts,
+                       request_check=request_check,
                        **retry)
     if outcome.record.status is CellStatus.SUCCEEDED and outcome.record.receipt_sha256:
         memo.cache.put_if_absent(key, MemoPointer(cell_id, outcome.record.attempts, outcome.record.receipt_sha256))

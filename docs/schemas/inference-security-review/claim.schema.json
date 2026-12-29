@@ -71,7 +71,7 @@
       "items": {
         "$ref": "common.schema.json#/$defs/cell_id"
       },
-      "maxItems": 64,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "state_history": {
@@ -79,7 +79,7 @@
       "items": {
         "$ref": "common.schema.json#/$defs/state_change"
       },
-      "maxItems": 64
+      "maxItems": 10000000
     },
     "proof_obligations": {
       "type": "array",
@@ -146,7 +146,7 @@
       "items": {
         "$ref": "common.schema.json#/$defs/adjudication_id"
       },
-      "maxItems": 64
+      "maxItems": 10000000
     },
     "origin_lanes": {
       "type": "array",
@@ -163,7 +163,7 @@
         "$ref": "common.schema.json#/$defs/package_id"
       },
       "minItems": 1,
-      "maxItems": 64,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "origin_submissions": {
@@ -192,7 +192,7 @@
               "$ref": "common.schema.json#/$defs/cell_id"
             },
             "minItems": 1,
-            "maxItems": 64,
+            "maxItems": 10000000,
             "uniqueItems": true
           },
           "statement": {
@@ -206,7 +206,7 @@
           }
         }
       },
-      "maxItems": 64
+      "maxItems": 10000000
     },
     "statement_disagreement": {
       "type": "boolean"

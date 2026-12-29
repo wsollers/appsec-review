@@ -420,7 +420,7 @@
       "items": {
         "$ref": "#/$defs/relation_id"
       },
-      "maxItems": 256,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "warrant_ids": {
@@ -428,7 +428,7 @@
       "items": {
         "$ref": "#/$defs/warrant_id"
       },
-      "maxItems": 256,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "predicate_citations": {
@@ -553,7 +553,7 @@
       "items": {
         "$ref": "#/$defs/relation_id"
       },
-      "maxItems": 256,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "gap_ids": {
@@ -561,7 +561,7 @@
       "items": {
         "$ref": "#/$defs/gap_id"
       },
-      "maxItems": 256,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "state_change": {
@@ -1232,6 +1232,59 @@
         }
       }
     },
+    "poc_brief": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entry",
+        "path",
+        "trigger",
+        "input_format",
+        "preconditions",
+        "expected_observation",
+        "unknowns"
+      ],
+      "description": "The brief of a proof-of-concept candidate: the hunter's own (red-discovery-result.schema.json, poc_basis), or one the application builds from the counted evidence. Its path then names every place of that evidence.",
+      "properties": {
+        "entry": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "#/$defs/entity_id"
+          }
+        },
+        "path": {
+          "type": "array",
+          "maxItems": 10000000,
+          "items": {
+            "$ref": "#/$defs/entity_id"
+          }
+        },
+        "trigger": {
+          "$ref": "red-discovery-result.schema.json#/$defs/poc_basis/properties/trigger"
+        },
+        "input_format": {
+          "$ref": "red-discovery-result.schema.json#/$defs/poc_text"
+        },
+        "preconditions": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "red-discovery-result.schema.json#/$defs/poc_text"
+          }
+        },
+        "expected_observation": {
+          "$ref": "red-discovery-result.schema.json#/$defs/poc_text"
+        },
+        "unknowns": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "$ref": "red-discovery-result.schema.json#/$defs/poc_text"
+          }
+        }
+      }
+    },
     "poc_candidate": {
       "type": "object",
       "additionalProperties": false,
@@ -1278,7 +1331,7 @@
               "$ref": "#/$defs/sha256"
             },
             "brief": {
-              "$ref": "red-discovery-result.schema.json#/$defs/poc_basis"
+              "$ref": "#/$defs/poc_brief"
             }
           }
         },

@@ -245,6 +245,7 @@ class CellCapability:
             raise ValueError("capability caps must be positive")
         if not isinstance(scanner_blind, bool):
             raise ValueError("scanner_blind must be a boolean")
+        ordered = tuple(sorted(set(entities)))
         values = {
             "read_view_sha256": read_view_sha256,
             "scanner_blind": scanner_blind,
@@ -252,7 +253,8 @@ class CellCapability:
             "package_id": str(package_id), "package_sha256": str(package_sha256),
             "role": Role(role), "round": int(round),
             "tools": tuple(sorted(set(tools))), "indexes": tuple(sorted(set(indexes))),
-            "entities": tuple(sorted(set(entities))),
+            # A long scope the caller shares between cells stays one object.
+            "entities": entities if isinstance(entities, tuple) and entities == ordered else ordered,
             "entity_prefixes": tuple(sorted(set(entity_prefixes))),
             "graph_scopes": tuple(sorted(set(graph_scopes))),
             "max_queries": int(max_queries), "max_turns": int(max_turns),

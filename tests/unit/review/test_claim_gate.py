@@ -387,6 +387,7 @@ def test_packages_that_wait_at_the_gate_take_no_thread_from_discovery(monkeypatc
     monkeypatch.setattr(teams, "_discover_package", discover)
     monkeypatch.setattr(teams, "_gate_package_claims", lambda _coord, package, _handle: seen.append(all_found.wait(2)))
     monkeypatch.setattr(teams, "_note_package_settled", lambda _coord, _package: None)
+    monkeypatch.setattr(teams, "_release_settled_package", lambda _package: None)
     context = SimpleNamespace(issue_gate=object())
     states = [SimpleNamespace(name=n, ctx=context, lock=threading.Lock(), discovery_finished=False) for n in range(packages)]
     teams._run_packages_open(context, Lane.HUNT, SimpleNamespace(spool=None), states, None)

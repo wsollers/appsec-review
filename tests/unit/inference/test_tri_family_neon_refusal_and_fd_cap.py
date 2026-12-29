@@ -417,7 +417,7 @@ def test_isr_review_lane_closes_core_before_error_logging_on_emfile_and_on_compl
     def _fake_review_context(**kwargs: Any) -> Any:
         fc = _FakeCoreWithClose()
         fake_core_box.append(fc)
-        return SimpleNamespace(core=fc, semaphore=kwargs["semaphore"])
+        return SimpleNamespace(core=fc, semaphore=kwargs["semaphore"], lookup_gaps=lambda: ())
 
     def _fake_lane_failure(lane: Lane, works: Any, reason: str, ledger_path: Path, unit_id: str, **kwargs: Any) -> dict[str, Any]:
         del works, unit_id, kwargs
@@ -433,6 +433,7 @@ def test_isr_review_lane_closes_core_before_error_logging_on_emfile_and_on_compl
             "chain_seeds": {"path": str(seeds_path)},
             "counts": {"gaps": 1},
             "coverage": [],
+            "accounting": {},
         }
 
     run_root = tmp_path / "run-emfile"
@@ -510,6 +511,7 @@ def test_isr_review_lane_closes_core_before_error_logging_on_emfile_and_on_compl
             "chain_seeds": {"path": str(seeds_ok)},
             "counts": {"gaps": 0},
             "coverage": [],
+            "accounting": {},
         },
     )
     out_ok = lead_unit.handler(unit_ctx)
