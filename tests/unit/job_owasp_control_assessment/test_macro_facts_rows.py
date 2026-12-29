@@ -33,15 +33,18 @@ CASES = {
     "not used": {"switched_off": [(MAIN, 3, 2, "never")], "expansions": []},
 }
 
+# The producer only believes a branch whose directive is in the source.
+SOURCES = {"not used": '#include "report.h"\n#ifdef UNSET\n    REPORT_ERROR("failed", 1);\n#endif\n'}
 
-def database(folder, asked, name, text, line, calls, tables):
+
+def database(folder, asked, name, text, line, calls, tables, source):
     """A decoded query result with one use of the macro, as the producer reads it."""
     archive, results, places = folder / name / "db", folder / name / "results", folder / name / "places.csv"
     archive.mkdir(parents=True)
     results.mkdir()
     (archive / "codeql-database.yml").write_text("---\nsourceLocationPrefix: /work/tree\ncolumnKind: utf8\n", encoding="utf-8")
     with zipfile.ZipFile(archive / "src.zip", "w") as sources:
-        for path, content in FILES.items():
+        for path, content in (FILES | {MAIN: source}).items():
             sources.writestr(f"work/tree/{path}", content)
             reviewed = folder / "tree" / path
             reviewed.parent.mkdir(parents=True, exist_ok=True)
@@ -64,14 +67,14 @@ def database(folder, asked, name, text, line, calls, tables):
 def test_the_stored_rows_are_the_ones_the_producer_writes(tmp_path):
     asked = producer.Asked(MAIN, 3, 5, "REPORT_ERROR", ("client", "server"))
     made = {case: producer.row(asked, {
-        "client": database(tmp_path / str(number), asked, "client", QUIET, 3, [(1, "note", "argument", 0)], tables),
-        "server": database(tmp_path / str(number), asked, "server", LOUD, 5, [(1, "ops::write", "macro", 1)], {}),
+        "client": database(tmp_path / str(number), asked, "client", QUIET, 3, [(1, "note", "argument", 0)], tables, SOURCES.get(case, USE)),
+        "server": database(tmp_path / str(number), asked, "server", LOUD, 5, [(1, "ops::write", "macro", 1)], {}, SOURCES.get(case, USE)),
     }) for number, (case, tables) in enumerate(CASES.items())}
     assert facts.SCHEMA == producer.SCHEMA and json.loads(json.dumps(made)) == ROWS
 
 
 def read(tmp_path, name):
-    entries, _summary = tabled(tmp_path, ROWS[name], sha256=hashlib.sha256(USE.encode()).hexdigest())
+    entries, _summary = tabled(tmp_path, ROWS[name], sha256=hashlib.sha256(SOURCES.get(name, USE).encode()).hexdigest())
     return entries
 
 

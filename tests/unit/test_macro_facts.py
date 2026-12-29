@@ -10,7 +10,8 @@ import zipfile
 
 import pytest
 
-from appsec_review.codeql.macro_facts import Asked, Build, TABLES, entry, left_out, main, places_csv, read_asked, row, seal
+from appsec_review.codeql.macro_facts import (
+    Asked, Build, TABLES, branches_row, entry, left_out, main, places_csv, read_asked, read_files, row, seal)
 
 SOURCE = 'int a;\r\n\tLOG(x); LOG(y);\r\n  f("\u00e4\u00f6"); LOG(z);\r\n'.encode()
 HEADER = b"\n\n#define LOG(x) write(x)\n"
@@ -89,7 +90,7 @@ def test_the_row_of_one_proven_expansion(tmp_path: Path) -> None:
         "builds": [{
             "build": "app", "state": "expanded", "source_sha256": hashlib.sha256(SOURCE).hexdigest(), "source_matches": True,
             "extraction_errors": 0, "errors": {"in_file": 0, "in_units": 0, "elsewhere": 0, "other_files": []},
-            "units": {"compiled": 1, "expanded": 1}, "reasons": [], "settled": True, "not_settled_because": [],
+            "units": {"compiled": 1, "expanded": 1}, "reasons": [], "settled": True, "not_settled_because": [], "not_compiled": None,
             "expansions": [{
                 "definition": {"origin": "file", "path": "src/log.h", "line": 3, "head": "LOG(x)", "body": "write(x)"},
                 "nested": [{"macro": "SINK", "definition": nothing | {"origin": "command_line", "head": "SINK(x)", "body": "1"}},
@@ -167,6 +168,82 @@ def test_each_place_without_an_expansion_has_a_reason(
     found = entry(asked, _build(tmp_path, **{"definitions": [CALLS]} | tables))
     assert (found["state"], found["reasons"], found["expansions"]) == (state, [reason] if reason else [], [])
     assert not found["settled"] and found["not_settled_because"][0] == state
+
+
+# The same line 2, below an #if.
+SKIPPED = SOURCE.replace(b"int a;", b"#if A")
+NEVER, SOMETIMES = ("src/a.cpp", 2, 1, "never"), ("src/a.cpp", 2, 1, "sometimes")
+
+
+@pytest.mark.parametrize(("tables", "directive"), [
+    ({"switched_off": [NEVER]}, 1),
+    ({"switched_off": [NEVER], "definitions": []}, 1),
+    # A branch that some unit has, inside or around one that none has.
+    ({"switched_off": [("src/a.cpp", 2, 0, "sometimes"), NEVER]}, 1),
+    ({"switched_off": [("src/a.cpp", 2, 0, "never"), NEVER]}, 1),  # the innermost one
+    # A record of another line or file.
+    ({"switched_off": [NEVER], "expansions": [_use(1, CALLS[0], line=3, column=12)]}, 1),
+    ({"switched_off": [NEVER], "plain_uses": [("src/log.h", 2, "OTHER")]}, 1),
+    ({"switched_off": [NEVER], "files": [("src/a.cpp", 2, 2, 0, 0)]}, 1),
+    ({"switched_off": [SOMETIMES]}, None),  # both
+    ({}, None),  # nothing is recorded
+    ({"switched_off": [NEVER], "files": []}, None),  # no compilation
+    ({"switched_off": [NEVER], "files": [("src/a.cpp", 1, 1, 1, 0)]}, None),  # an error in an included file
+    ({"switched_off": [NEVER], "errors": [("src/a.cpp", "src/a.cpp", 1, 1)]}, None),
+    ({"switched_off": [NEVER], "compilations": [(2, 1, 0)]}, None),
+    ({"switched_off": [NEVER], "files": [("src/a.cpp", 0, 1, 0, 0)]}, None),  # a header
+    # Records that contradict it.
+    ({"switched_off": [NEVER], "plain_uses": [("src/a.cpp", 2, "LOG")]}, None),
+    ({"switched_off": [NEVER], "expansions": [_use(1, CALLS[0])]}, None),
+])
+def test_a_line_is_only_not_compiled_if_a_record_says_so_and_none_disagrees(
+    tmp_path: Path, tables: dict[str, Any], directive: int | None,
+) -> None:
+    found = entry(_ask(), _build(tmp_path, source=SKIPPED, **{"definitions": [CALLS]} | tables))
+    assert found["not_compiled"] == (directive and {"directive": directive})
+
+
+def test_a_line_isnt_called_not_compiled_for_another_source(tmp_path: Path) -> None:
+    tree = _review(tmp_path, {"src/log.h": HEADER, "src/a.cpp": SKIPPED + b"\n"})
+    build = Build(*_write(tmp_path, source=SKIPPED, definitions=[CALLS], switched_off=[NEVER]), tree)
+    assert entry(_ask(), build)["not_compiled"] is None
+
+
+OTHER = ("src/a.cpp:3:1:OTHER", "OTHER", "file", "src/a.cpp", 3, "OTHER", "")
+
+
+@pytest.mark.parametrize("tables", [
+    {"plain_uses": [("src/a.cpp", 2, "OTHER")]},
+    {"lookups": [("src/a.cpp", 2, "OTHER")]},
+    {"definitions": [CALLS, (*OTHER[:4], 2, *OTHER[5:])]},
+    {"expansions": [_use(1, OTHER[0], column=10)], "definitions": [CALLS, OTHER]},
+    # In another line of the same branch.
+    {"plain_uses": [("src/a.cpp", 3, "OTHER")], "branches": [("src/a.cpp", 1, 2, 3, "no")]},
+])
+def test_a_line_isnt_called_not_compiled_if_any_other_name_has_a_record_there(tmp_path: Path, tables: dict[str, Any]) -> None:
+    found = entry(_ask(), _build(tmp_path, source=SKIPPED, switched_off=[NEVER], **{"definitions": [CALLS]} | tables))
+    assert (found["not_compiled"], found["not_settled_because"][-1]) == (None, "switched_off_contradicted")
+
+
+@pytest.mark.parametrize(("first", "found"), [
+    *((text, True) for text in (b"#if A", b"#ifdef A", b"#ifndef A", b"#elif A", b"#elifdef A", b"#elifndef A", b"#else",
+                                b" \t# \tif(A)", b"\xef\xbb\xbf#if A")),
+    *((text, False) for text in (b"", b"int a;", b"#endif", b"#define A", b"#iffy", b"// #if A")),
+])
+def test_the_directive_must_be_in_the_archived_line(tmp_path: Path, first: bytes, found: bool) -> None:
+    source = SOURCE.replace(b"int a;", first)
+    place = entry(_ask(), _build(tmp_path, source=source, definitions=[CALLS], switched_off=[NEVER]))
+    assert (place["not_compiled"] is not None, "directive_not_found" in place["not_settled_because"]) == (found, not found)
+
+
+def test_a_front_end_that_counts_the_lines_in_another_way_proves_nothing(tmp_path: Path) -> None:
+    # It doesn't end a line at the lone CR.
+    source = b"int a;\rint b;\n#if A\n\tLOG(x);\n\tLOG(y);\n#endif\n"
+    build = _build(tmp_path, source=source, definitions=[CALLS], switched_off=[("src/a.cpp", 4, 2, "never")],
+                   branches=[("src/a.cpp", 2, 3, 4, "no")])
+    assert entry(_ask(4), build)["not_compiled"] is None
+    found = branches_row("src/a.cpp", build)
+    assert (found["not_compiled"], found["reasons"]) == (None, ["directive_not_found"])
 
 
 @pytest.mark.parametrize(("argument", "dropped"), [
@@ -334,8 +411,27 @@ def test_the_definition_in_a_file_that_isnt_reviewed_is_another_reason(tmp_path:
     results = _write(tmp_path, others={"Zip/zip.h": b"", "Zip/other.h": b""}, definitions=[inside], expansions=[_use(1, inside[0])],
                      includes=[("src/a.cpp", "zip/zip.h"), ("zip/zip.h", "zip/other.h"), ("src/a.cpp", "src/log.h")])
     tree = _review(tmp_path, {"src/a.cpp": SOURCE, "src/log.h": HEADER})
-    found = entry(_ask(), Build(*results, tree, left_out(LEFT_OUT)))
-    assert found["not_settled_because"] == ["definition_source_not_compared", *NOT_REVIEWED]
+    assert entry(_ask(), Build(*results, tree, left_out(LEFT_OUT)))["not_settled_because"] == [
+        "definition_source_not_reviewed", *NOT_REVIEWED]
+    assert entry(_ask(), Build(*results, tree))["not_settled_because"] == ["definition_source_not_compared", *MISSING]
+
+
+@pytest.mark.parametrize(("texts", "told", "known"), [
+    (["__noop"], "nothing_recorded", True),
+    (["TRACE_2", "TRACE_3", "__noop"], "nothing_recorded", True),
+    (["TRACE_2(x)", "__noop"], "nothing_recorded", False),
+    (["static __noop"], "nothing_recorded", False),
+    (["__noop"], "part_of_code", False),
+    (["int"], "nothing_recorded", False),
+])
+def test_a_use_that_leaves_only_noop_is_known_to_have_no_code(tmp_path: Path, texts: list[str], told: str, known: bool) -> None:
+    names = ["LOG", *(f"TRACE_{number}" for number in range(2, len(texts) + 1))]
+    definitions = [_define(3 + number, name, text) for number, (name, text) in enumerate(zip(names, texts))]
+    build = _build(tmp_path, definitions=definitions, expansions=[(*_use(1, definitions[0][0], told=told)[:7], 0, 0, 1)],
+                   nested_expansions=[(1, inner[0], depth) for depth, inner in enumerate(definitions[1:], 1)])
+    found = entry(_ask(), build)
+    (use,) = found["expansions"]
+    assert (found["settled"], found["reasons"], use["generated"] is not None) == (known, [] if known else [told], known)
 
 
 def test_the_summary_counts_and_lists_the_missing_files(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -429,3 +525,119 @@ def test_a_wrong_place_is_an_error(tmp_path: Path) -> None:
     asked.write_text('{"path": "a.cpp", "line": 1, "column": 1, "macro": "LOG(.*", "builds": ["app"]}\n', encoding="utf-8")
     with pytest.raises(ValueError, match="asked.jsonl:1"):
         read_asked(asked)
+
+
+BRANCHES = [("src/a.cpp", 9, 10, 12, "both"), ("src/a.cpp", 1, 2, 3, "no"), ("src/a.cpp", 4, 5, 8, "yes"),
+            ("src/a.cpp", 13, 14, 20, "unknown")]
+BRANCHED = b"\n".join({1: b"#if A", 4: b"#else", 9: b"# elif B", 13: b"#elifdef C", 21: b"#endif"}.get(line, b"") for line in range(1, 22))
+
+
+def test_the_branches_of_a_file_and_the_lines_that_are_left_out(tmp_path: Path) -> None:
+    assert branches_row("src/a.cpp", _build(tmp_path, source=BRANCHED, branches=BRANCHES)) == {
+        "schema": "appsec-review/compiled-branches/1", "path": "src/a.cpp", "build": "app",
+        "source_sha256": hashlib.sha256(BRANCHED).hexdigest(), "source_matches": True, "compiled": 1, "reasons": [],
+        "not_compiled": [{"first": 2, "last": 3, "directive": 1}], "contradicted": [],
+        "branches": [{"directive": 1, "first": 2, "last": 3, "taken": "no"}, {"directive": 4, "first": 5, "last": 8, "taken": "yes"},
+                     {"directive": 9, "first": 10, "last": 12, "taken": "both"},
+                     {"directive": 13, "first": 14, "last": 20, "taken": "unknown"}],
+    }
+
+
+@pytest.mark.parametrize(("tables", "contradicted"), [
+    ({"plain_uses": [("src/a.cpp", 2, "LOG")]}, True),
+    ({"lookups": [("src/a.cpp", 3, "LOG")]}, True),
+    ({"definitions": [OTHER]}, True),
+    ({"definitions": [CALLS], "expansions": [_use(1, CALLS[0])]}, True),
+    ({"definitions": [CALLS]}, False),  # in line 3 of another file
+    ({"plain_uses": [("src/a.cpp", 1, "LOG"), ("src/a.cpp", 4, "LOG")]}, False),
+])
+def test_a_range_with_a_record_inside_is_left_out_and_listed(tmp_path: Path, tables: dict[str, Any], contradicted: bool) -> None:
+    branches = [*BRANCHES, ("src/a.cpp", 13, 14, 20, "no")]
+    found = branches_row("src/a.cpp", _build(tmp_path, source=BRANCHED, branches=branches, **tables))
+    first, second = {"first": 2, "last": 3, "directive": 1}, {"first": 14, "last": 20, "directive": 13}
+    assert (found["not_compiled"], found["contradicted"], found["reasons"]) == (
+        ([second], [first], []) if contradicted else ([first, second], [], []))
+
+
+@pytest.mark.parametrize("line", [1, 4, 13, 21])
+def test_every_directive_of_a_file_must_be_in_the_archived_source(tmp_path: Path, line: int) -> None:
+    lines = BRANCHED.split(b"\n")
+    lines[line - 1] = b"int a;"
+    found = branches_row("src/a.cpp", _build(tmp_path, source=b"\n".join(lines), branches=BRANCHES))
+    assert (found["not_compiled"], found["reasons"], len(found["branches"])) == (None, ["directive_not_found"], 4)
+
+
+ERROR = [("src/a.cpp", "src/a.cpp", 1, 1)]
+
+
+@pytest.mark.parametrize(("path", "tables", "reasons", "recorded"), [
+    # A header, an error in the file or in another one of its unit, or a compilation of the build that stopped.
+    ("src/a.cpp", {"files": [("src/a.cpp", 0, 1, 0, 0)]}, ["header"], 1),
+    ("src/a.cpp", {"errors": ERROR}, ["compile_errors"], 1),
+    ("src/a.cpp", {"files": [("src/a.cpp", 1, 1, 1, 0)]}, ["errors_in_unit"], 1),
+    ("src/a.cpp", {"compilations": [(2, 1, 0)]}, ["some_compilation_stopped"], 1),
+    ("src/a.cpp", {"starts": []}, ["unknown_includes"], 1),
+    ("src/a.cpp", {"files": [("src/a.cpp", 1, 1, 0, 0), ("src/A.cpp", 1, 1, 0, 0)]}, ["ambiguous_file"], 0),
+    ("src/a.cpp", {"files": []}, ["only_in_archive"], 0),
+    ("src/other.cpp", {}, ["not_in_database"], 0),
+])
+def test_what_a_file_leaves_out_is_unknown_with_a_reason(
+    tmp_path: Path, path: str, tables: dict[str, Any], reasons: list[str], recorded: int,
+) -> None:
+    found = branches_row(path, _build(tmp_path, source=BRANCHED, branches=BRANCHES[1:2], **tables))
+    assert (found["not_compiled"], found["reasons"], len(found["branches"])) == (None, reasons, recorded)
+
+
+@pytest.mark.parametrize(("reviewed", "configuration", "reasons", "known"), [
+    ({"src/a.cpp": b"other"}, LEFT_OUT, ["source_differs", *NOT_REVIEWED], False),
+    ({"src/log.h": b"other"}, LEFT_OUT, ["included_source_differs", *NOT_REVIEWED], False),
+    ({}, LEFT_OUT, NOT_REVIEWED, True),
+    ({}, {}, MISSING, False),
+    (None, LEFT_OUT, ["source_not_compared"], False),
+])
+def test_other_source_can_change_which_lines_are_left_out(
+    tmp_path: Path, reviewed: dict[str, bytes] | None, configuration: dict[str, Any], reasons: list[str], known: bool,
+) -> None:
+    results = _write(tmp_path, source=BRANCHED, others={"Zip/zip.h": b""}, branches=BRANCHES,
+                     includes=[("src/a.cpp", "src/log.h"), ("src/log.h", "zip/zip.h")])
+    tree = None if reviewed is None else _review(tmp_path, {"src/a.cpp": BRANCHED, "src/log.h": HEADER} | reviewed)
+    found = branches_row("src/a.cpp", Build(*results, tree, left_out(configuration)))
+    assert (found["reasons"], found["not_compiled"] is not None) == (reasons, known)
+
+
+def test_the_commands_ask_for_files_and_write_a_row_for_each_file_and_build(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    asked, files, output = tmp_path / "asked.jsonl", tmp_path / "files.jsonl", tmp_path / "branches.jsonl"
+    asked.write_text(json.dumps(vars(_ask()) | {"builds": ["app"]}) + "\n", encoding="utf-8")
+    files.write_text("".join(json.dumps({"path": path, "line": 3, "builds": builds}) + "\n" for path, builds in (
+        ("src/a.cpp", ["app"]), ("src/a.cpp", ["app", "tool"]), ("src/B.cpp", ["tool"]))), encoding="utf-8")
+    assert read_files(files) == [("src/a.cpp", "app"), ("src/a.cpp", "tool"), ("src/B.cpp", "tool")]
+    main(["places", "--asked", str(asked), "--files", str(files), "--output", str(tmp_path / "places.csv")])
+    places = (tmp_path / "places.csv").read_bytes()
+    assert places == b"src/a.cpp,0,#\nsrc/a.cpp,2,LOG\nsrc/b.cpp,0,#\n"
+    builds: list[str] = []
+    for name in ("app", "tool"):
+        _, database, results = _write(
+            tmp_path, name, branches=BRANCHES, switched_off=[NEVER], plain_uses=[("src/a.cpp", 2, "OTHER")] if name == "tool" else [],
+            source=BRANCHED.replace(b"#if A\n", b"#if A\n LOG(x);", 1),
+            asked_places=[tuple(line.split(",")) for line in places.decode().splitlines()])
+        (tmp_path / name / "places.csv").write_bytes(places)
+        seal(tmp_path / name / "places.csv", database, results)
+        builds += ["--build", name, str(database), str(results)]
+    join = ["join", "--asked", str(asked), "--output", str(tmp_path / "facts.jsonl"), *builds]
+    main([*join, "--files", str(files), "--files-output", str(output)])
+    rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    assert [(each["path"], each["build"], len(each["branches"])) for each in rows] == [
+        ("src/a.cpp", "app", 4), ("src/a.cpp", "tool", 4), ("src/B.cpp", "tool", 0)]
+    assert json.loads(capsys.readouterr().out)["not compiled, but another record is there"] == {
+        "app": {"places": 0, "ranges": 0}, "tool": {"places": 0, "ranges": 1}}
+    with pytest.raises(ValueError, match="another list"):
+        main(join)
+
+
+@pytest.mark.parametrize("text", ['{"path": "a.cpp"}', '{"path": "", "builds": ["app"]}', '{"path": "a.cpp", "builds": []}', "[]", "{"])
+def test_a_wrong_line_in_the_asked_files_is_an_error(tmp_path: Path, text: str) -> None:
+    (tmp_path / "files.jsonl").write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="files.jsonl:1: not an asked file"):
+        read_files(tmp_path / "files.jsonl")
