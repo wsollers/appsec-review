@@ -137,7 +137,8 @@ For questions about code without an asked macro, such as a whole function, `--fi
 | `branches` | What is recorded for each `#if`, `#elif` and `#else`, also if the file has reasons: `directive`, `first`, `last`, and `taken`, which is `yes`, `no`, `both` or `unknown` |
 
 `first` and `last` are the lines between two directives. What is nested in a skipped branch has no record of its own, or is `unknown`; the
-range around it covers it. `both` can be two compilations, or two times that one unit reads a header, as with an include guard.
+range around it covers it. `both` can be two compilations, or two times that one unit reads a header. If an include guard is around all of
+a header, the front end doesn't read it again in the same unit, so the guard has `yes`.
 
 The rule for `not_compiled` is that of the places above. An empty list means that nothing is recorded as left out, and a line outside of
 all ranges isn't proven to be compiled. Only `not_compiled` tells what is left out, not a `no` of `branches`. Each recorded directive, and
