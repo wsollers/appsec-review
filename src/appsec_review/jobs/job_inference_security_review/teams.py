@@ -5045,8 +5045,14 @@ def lane_failure(
     spool_root: Path | None = None,
     receipts_root: Path | None = None,
     ctx: ReviewContext | None = None,
+    reopen_core: Callable[[], Any] | None = None,
 ) -> dict[str, Any]:
-    """Seal a degraded lane while harvesting any valid ``settled_done/*.json`` claims already spooled."""
+    """Seal a degraded lane while harvesting any valid ``settled_done/*.json`` claims already spooled.
+
+    With ``reopen_core`` the core of ``ctx`` is closed: the files it held are free to read the spool and to write
+    the record. Only the open evidence requests of a salvaged package are looked up again; one of them opens a new
+    core, which the caller closes.
+    """
     ordered_works = sorted(packages, key=lambda item: (item.rank, item.package_id))
     effective_spool = (
         Path(spool_root)
@@ -5059,6 +5065,14 @@ def lane_failure(
         packages_by_id={w.package_id: w for w in ordered_works},
         receipts_root=receipts_root,
     )
+    no_core = ""
+    if ctx is not None and reopen_core is not None and any(team.requests for team in salvaged_by_pkg.values()):
+        try:
+            ctx.core = reopen_core()
+        except IntegrityError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the requests are then closed without an answer, by name
+            ctx.core, no_core = None, type(exc).__name__
     teams: list[TeamResult] = []
     unreviewed_packages: list[str] = []
     for work in ordered_works:
@@ -5071,6 +5085,10 @@ def lane_failure(
                     f"lane degraded after partial settlement ({len(salvaged_team.claims)} claim(s) salvaged): {reason}",
                 )
             )
+            if no_core and salvaged_team.requests:
+                salvaged_team.gaps.append(make_gap(
+                    GapClass.WORKER_GAP, work.package_id,
+                    f"evidence requests not looked up after the lane failed: {no_core}"))
             teams.append(salvaged_team)
             continue
         unreviewed_packages.append(work.package_id)
