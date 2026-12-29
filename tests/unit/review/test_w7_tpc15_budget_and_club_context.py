@@ -19,6 +19,7 @@ from appsec_review.jobs.job_independent_review_club.manager import (
     _build_area_view,
     audit_sast_blind_read_view,
     build_area_read_view,
+    build_inline_owasp_gaps_context,
     lookup_sast_blind_caller_entities,
 )
 from appsec_review.jobs.job_inference_security_review.independent_club_bridge import (
@@ -830,6 +831,25 @@ def test_club_area_read_view_attaches_sast_blind_doc_drift_and_owasp_gaps_withou
     assert owasp_gaps[0]["control_status"] == "not_satisfied"
     assert owasp_gaps[0]["cwes"] == ["CWE-862"]
     assert owasp_gaps[0]["label"].startswith("A")
+
+
+def test_club_names_each_failing_function_of_a_control_and_puts_the_areas_own_files_first() -> None:
+    def row(name: str, path: str, function: str) -> dict[str, Any]:
+        return {"identity": _eid("precomputed_fact", name), "kind": "precomputed_fact", "index": "precomputed",
+                "payload": {"subject_path": path, "result": {
+                    "control_identity": "owasp-asvs:V8.2.2", "component_id": "comp:billing",
+                    "control_status": "not_satisfied", "message": f"{function} trusts the order number of the client.",
+                    "failure": {"function": function, "start_line": 20, "end_line": 45,
+                                "components": ["comp:billing", "comp:orders"]},
+                    "evidence": [{"resolved": True, "source_identity": _eid("source_file", path)}]}}}
+
+    core = SimpleNamespace(limits=SimpleNamespace(max_results=20), query_owasp_gaps=lambda **_: {"results": [
+        row("a", "src/billing/refund.cpp", "refund"), row("b", "src/api/orders.cpp", "cancel_order")]})
+    records, _ = build_inline_owasp_gaps_context(core, ("src/api/orders.cpp",), component_id="comp:orders", max_items=1)
+    assert records == [{
+        "label": "A1", "control_id": "owasp-asvs:V8.2.2", "control_status": "not_satisfied", "component_id": "comp:orders",
+        "function": "cancel_order", "lines": [20, 45], "paths": ["src/api/orders.cpp"],
+        "summary": "cancel_order trusts the order number of the client."}]
 
 
 def test_cross_team_assignment_stealing_preserves_role_turn_order_and_never_duplicates(

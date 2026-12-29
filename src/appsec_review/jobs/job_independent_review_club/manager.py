@@ -1307,7 +1307,7 @@ _RECOGNIZED_DOC_DRIFT_KINDS: frozenset[str] = frozenset({
 _MAX_CLUB_DOC_DRIFT_ITEMS = 6
 _MAX_CLUB_DOC_DRIFT_CHARS = 2_400
 _MAX_CLUB_OWASP_GAP_ITEMS = 6
-_MAX_CLUB_OWASP_GAP_CHARS = 2_400
+_MAX_CLUB_OWASP_GAP_CHARS = 4_000
 _SAST_PROSE_TOKEN_RE = re.compile(
     r"(?i)\b(?:"
     + "|".join(re.escape(name) for name in sorted(_SAST_PRODUCER_NAMES | set(SAST_PRODUCER_JOBS)))
@@ -1525,9 +1525,22 @@ def build_inline_owasp_gaps_context(
     seen_ids: set[str] = set()
     total_chars = 0
 
+    def _failure_path(row: Any) -> str | None:
+        """The file of a record about one failing function."""
+        payload = row.get("payload") if isinstance(row, Mapping) else None
+        result = payload.get("result") if isinstance(payload, Mapping) else None
+        if not isinstance(result, Mapping) or not isinstance(result.get("failure"), Mapping):
+            return None
+        path = _normalize_rel_path(payload.get("subject_path"))
+        return None if not path or _is_excluded_target_path(path) or _is_excluded_guidance_or_eval_path(path) else path
+
+    def _outside_area(row: Any) -> bool:
+        path = _failure_path(row)
+        return not (path and area_path_variants.intersection(_norm_area_path_variants(path)))
+
     def _ingest_rows(rows: Sequence[Any], *, require_area_match: bool) -> None:
         nonlocal total_chars
-        for row in rows:
+        for row in sorted(rows, key=_outside_area):  # The area's own files first; the list is short.
             if len(records) >= max_items or total_chars >= max_total_chars:
                 break
             if not isinstance(row, Mapping):
@@ -1569,7 +1582,12 @@ def build_inline_owasp_gaps_context(
                 if not blind_ev_ids and not blind_paths:
                     continue
 
+            if (failure_path := _failure_path(row)) and failure_path not in blind_paths:
+                blind_paths.insert(0, failure_path)
+
             row_comp = str(res.get("component_id") or payload.get("component_id") or "").strip()
+            if failure_path and clean_comp_id in (res["failure"].get("components") or ()):
+                row_comp = clean_comp_id  # The function is part of this component too.
             subj_id = str(payload.get("subject_identity") or "").strip()
             if subj_id.startswith(TOOL_OBSERVATION_PREFIX):
                 continue
@@ -1589,7 +1607,7 @@ def build_inline_owasp_gaps_context(
                 continue
             raw_summary = str(
                 res.get("summary") or res.get("rationale") or res.get("description")
-                or res.get("title") or payload.get("summary") or ""
+                or res.get("title") or (res.get("message") if failure_path else "") or payload.get("summary") or ""
             ).strip()
             if _text_mentions_sast_scanner(raw_summary):
                 raw_summary = ""
@@ -1605,6 +1623,12 @@ def build_inline_owasp_gaps_context(
                 "control_id": control_id[:160],
                 "control_status": "not_satisfied",
             }
+            if failure_path:
+                failure = res["failure"]
+                function = str(failure.get("function") or "")
+                if function and not _text_mentions_sast_scanner(function):
+                    entry["function"] = function[:160]
+                entry["lines"] = [failure.get("start_line"), failure.get("end_line")]
             asvs_id = str(res.get("asvs_id") or "").strip()
             if asvs_id and asvs_id != control_id and not _text_mentions_sast_scanner(asvs_id):
                 entry["asvs_id"] = asvs_id[:64]

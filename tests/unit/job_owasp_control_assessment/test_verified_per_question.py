@@ -93,7 +93,7 @@ def test_in_the_index_only_the_agreed_failure_is_verified_and_the_dispute_stays_
     assert summary["failure_count"] == 3
 
     [found] = result.core.query_owasp_gaps()["results"]
-    assert found["payload"]["result"]["control_identity"] == row["control_identity"]
+    assert found["payload"]["result"]["failure"]["function"] == "handle"
 
     # The indexing job adds the published gap to the fact of the row; it is no second fact.
     path = fixture.run_root / "gaps.json"

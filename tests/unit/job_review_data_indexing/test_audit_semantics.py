@@ -695,6 +695,49 @@ def test_bounded_owasp_query_keeps_verification_filters_and_gaps(tmp_path):
         core.query_owasp_gaps(status="satisfied")
 
 
+def _stored_gaps(tmp_path):
+    """Rows as the index holds them: what was asked about a function is a record, the row only lists it."""
+    base = {"assessment_mode": "assessment", "component_id": "component:0001", "control_identity": "ASVS:5.0.0:V8.2.2",
+            "applicability": "applicable", "control_status": "not_satisfied", "unresolved_evidence": 0,
+            "evidence": [{"source_identity": _entity(EntityKind.SOURCE_FILE, "src").identity.value, "resolved": True}]}
+    agreed = {"verification_status": "independently_assessed", "untrusted_input": "shown", "verified_gap": True}
+
+    def of(function, components=("component:0001",), **extra):
+        return {**base, "message": f"{function} checks nothing", "untrusted_input": "shown", **extra, "failure": {
+            "function": function, "start_line": 4, "end_line": 9, "components": list(components),
+            "obligation_ids": [f"o:{function}"], "answers": []}}
+
+    def row(*functions, **extra):
+        listed = [{"function": name, "lead": f"lead:{name}", "obligation_id": f"o:{name}", "path": "src/store.cpp",
+                   "start_line": 4, "end_line": 9, "untrusted_input": "shown"} for name in functions]
+        return {**base, "failures": listed, "failure_count": len(listed), "failures_without_lead": 0,
+                "failures_beyond_fact_bound": 0, **extra}
+
+    return _core(tmp_path, query_set="control_evidence", results=[
+        of("closeStore", **agreed),
+        of("openStore", ("component:0001", "component:0002"), **agreed),
+        of("listStore", verification_status="dissent", control_status="not_satisfied"),
+        of("readStore", verification_status="independently_assessed", untrusted_input="not_shown"),
+        # Another function of the same control is disputed, so the row as a whole is.
+        row("closeStore", "openStore", "listStore", verification_status="dissent"),
+        # Everything in this row was agreed on: its functions are the answer, not the row once more.
+        row("openStore", component_id="component:0002", **agreed),
+        # A function of this row was too much for the index.
+        row("saveStore", control_identity="ASVS:5.0.0:V5.2.1", failures_without_lead=1, failures_beyond_fact_bound=1,
+            **agreed)])[0]
+
+
+@pytest.mark.parametrize("component,functions", [
+    (None, ["closeStore", "openStore", None]), ("component:0001", ["closeStore", "openStore", None]),
+    ("component:0002", ["openStore"]), ("component:0003", [])])
+def test_an_agreed_failure_is_found_although_its_row_holds_a_dispute(tmp_path, component, functions):
+    found = [row["payload"]["result"] for row in
+             _stored_gaps(tmp_path).query_owasp_gaps(component_id=component)["results"]]
+    assert sorted((item.get("failure") or {}).get("function") or "" for item in found) == sorted(
+        name or "" for name in functions)
+    assert all(item["verified_gap"] is True for item in found)
+
+
 def test_filtered_keyset_preserves_byte_withheld_results(tmp_path):
     core, records = _core(tmp_path, count=8)
     sample = core.query_threat_boundaries(limit=3)
