@@ -234,6 +234,7 @@ POC_JOB = "job_poc_generation"
 CODE_GRAPH_JOB = "job_code_graph_index"
 SVF_JOB = "job_svf_alias_analysis"
 REVIEW_JOB = "job_inference_security_review"
+STORE_JOB = "job_program_reachability"
 RUN_ID = "2026-01-01-0001"
 
 
@@ -351,14 +352,24 @@ def test_plan_repair_repeats_every_job_that_reads_the_restarted_one(upstream_run
 def test_a_plan_shows_the_vetting_that_will_apply_when_the_review_runs(upstream_run, small_target, capsys, command) -> None:
     config, dispatch = upstream_run
     config = replace(config, vetting=VettingSettings(severities=("critical",)))
-    dispatch([command, "--run-id", RUN_ID, "--target", small_target], set(), config)
-    plan = json.loads(capsys.readouterr().out)
-    if command == "plan-resume":
-        rows = [row for row in plan if "vetting" in row]
-        assert [row["job_id"] for row in rows] == [REVIEW_JOB]
-        plan = rows[0]
-    assert plan["vetting"]["severities"] == ["critical"]
-    assert plan["vetting"]["reachability_limits"][0].startswith(
+
+    def vetting(stores_enabled: bool) -> dict:
+        resolved = json.loads(config.resolved_json)
+        resolved["jobs"][STORE_JOB]["settings"]["enabled"] = stores_enabled
+        dispatch([command, "--run-id", RUN_ID, "--target", small_target], set(),
+                 replace(_with_job_setting(config, STORE_JOB, stores_enabled), resolved_json=json.dumps(resolved)))
+        plan = json.loads(capsys.readouterr().out)
+        if command == "plan-resume":
+            rows = [row for row in plan if "vetting" in row]
+            assert [row["job_id"] for row in rows] == [REVIEW_JOB]
+            plan = rows[0]
+        assert plan["vetting"]["severities"] == ["critical"]
+        return plan["vetting"]
+
+    built = vetting(True)
+    assert built["reachability_limits"] == [] and "will be built by this run" in built["program_stores_note"]
+    nothing = vetting(False)
+    assert nothing["program_stores_note"] == "" and nothing["reachability_limits"][0].startswith(
         "if the target has C or C++ code, the review stops before its first model call: ")
 
 
