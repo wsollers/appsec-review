@@ -242,9 +242,11 @@ An issue gets there in two steps:
 | `not_reachable_is_proof` | `false` | whether the reachability analysis is trusted when it finds no route. With `false`, an issue without a route, or with a missing fact, is [held](../architecture/filtered-issue-stream.md#held-issues). With `true`, no route means "not reachable", and a model is asked about what a missing fact leaves open |
 | `allow_missing_reachability` | `false` | what happens when reachability can't be decided because a C++ database of the run has no usable program store, or the run has no tree-sitter output. With `false`, the review [stops after the scoring](../architecture/filtered-issue-stream.md#when-reachability-cant-be-decided), before it pays for vetting. With `true`, it vets every C++ issue that is severe enough |
 
-A run that was frozen before one of the last three settings existed keeps the behaviour it started with: without
-`reachable_only` in its configuration the value is `false`, without `not_reachable_is_proof` or
-`allow_missing_reachability` it is `true`. While either step filters anything,
+A finished review is read as it was made: later jobs and reports take a setting that its configuration lacks as
+`reachable_only = false`, `not_reachable_is_proof = true` and `allow_missing_reachability = true`, and without the table
+every severity was vetted. A review that runs again uses the defaults above. If its configuration has no `[vetting]` table
+at all, it [stops before its first model call](../architecture/filtered-issue-stream.md#a-configuration-without-the-table).
+While either step filters anything,
 `jobs.job_inference_security_review.settings.rounds.max_rounds` must be 1.
 
 The issues left out are in the reports with their score, location and reason, and they count in the totals.

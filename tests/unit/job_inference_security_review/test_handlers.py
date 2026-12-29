@@ -27,7 +27,10 @@ from appsec_review.retrieval.core import resolve_accepted_manifest
 from appsec_review.retrieval.worker_process import open_retrieval_core
 from appsec_review.review.decision_audit.publication import AuditUnavailable
 from appsec_review.review.lead_filters import LeadFilters, StylisticRuleClass
-from appsec_review.review.lead_first_check import RESULT_SCHEMA as FIRST_CHECK_RESULT, ROLE as FIRST_CHECKER, LeadCheckOutageError, ReachabilityMissingError
+from appsec_review.review.lead_first_check import (
+    RESULT_SCHEMA as FIRST_CHECK_RESULT, ROLE as FIRST_CHECKER, LeadCheckOutageError, ReachabilityMissingError,
+    VettingNotConfiguredError,
+)
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
 from appsec_review.review.issue_stream import IssueGateWriter
 from appsec_review.review.ledger import LedgerWriter
@@ -632,6 +635,38 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
     lead, packaged, limits = admitted(main, unused, attempt="attempt-unused")
     assert (lead["status"], lead["residual_coverage"]) == ("not_admitted", "first_check_no_route_found") and not packaged
     assert limits == []
+
+
+def test_a_configuration_without_the_vetting_table_pays_for_nothing(_packages_template, tmp_path, monkeypatch) -> None:
+    """As in a run that was frozen before the table existed. Switching both filters off on purpose lets the review go on."""
+    monkeypatch.setattr("appsec_review.jobs.job_inference_security_review.job.open_worker_core", open_retrieval_core)
+    config_path, run_root = _clone_workspace(_packages_template.base, _packages_template.run_id, tmp_path)
+    settings = _fast_settings(load_config(config_path).job(JOB_ID).typed_settings)
+    settings = replace(settings, first_check=FirstCheckSettings(True, 4, model_profile="triage"))
+    roles: Counter[str] = Counter()
+
+    def infer(request, *, timeout_seconds):
+        roles[request.role] += 1
+        return ModelResult({"schema": FIRST_CHECK_RESULT, "items": [
+            {"lead_id": finding["lead_id"], "evidence": ["O1"], "reason": "Judged from the observation.", "answer": "looks_real",
+             "severity": "high", "ceiling": None, "lines": []} for finding in request.task_input["findings"]]})
+
+    job = build_job(infer=infer, repository_root=ROOT)
+    outputs = {uid: _packages_template.outputs[uid] for uid in EARLY_UNITS[:2]}
+    with_table = config_path.read_text()
+    config_path.write_text(with_table.replace("[vetting]\nallow_missing_reachability = true\n", ""))
+    frozen = _make_job_ctx(run_root, config_path, _packages_template.run_id, job, typed_settings=settings, attempt_id="attempt-old")
+    # The lanes and the attack chains refuse as well: a restart can begin with them.
+    for uid in ("triage.lead_severity", "lead_review.teams", "attack_chains.compose_candidates"):
+        with pytest.raises(VettingNotConfiguredError, match="current configuration"):
+            _run_unit(job, frozen, uid, dict(_packages_template.outputs))
+    assert not roles
+
+    config_path.write_text(with_table.replace("allow_missing_reachability = true", (
+        'severities = ["critical", "high", "medium", "low", "info"]\nreachable_only = false')))
+    everything = _make_job_ctx(run_root, config_path, _packages_template.run_id, job, typed_settings=settings, attempt_id="attempt-all")
+    assert "first_check" in _run_unit(job, everything, "triage.lead_severity", outputs)
+    assert set(roles) == {FIRST_CHECKER}
 
 
 @pytest.mark.usefixtures("lookups_in_process")

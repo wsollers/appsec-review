@@ -148,6 +148,10 @@ class ReachabilityMissingError(VettingStoppedError):
     """Reachability can't be decided, so every severe issue would go to the full review."""
 
 
+class VettingNotConfiguredError(VettingStoppedError):
+    """The run's configuration has no ``[vetting]`` table, so nothing says which issues may be paid for."""
+
+
 class LookSources(Protocol):
     def first_look(self, lead: Lead) -> Look: ...
 
@@ -1202,7 +1206,7 @@ def first_check_states(document: Mapping[str, Any]) -> dict[str, str] | None:
 __all__ = [
     "ANSWERS", "CACHE_NAMESPACE", "FirstCheckAccountingError", "FirstCheckOutcome", "GUIDANCE_ROLE",
     "LeadCheckOutageError", "LookSources", "MAX_OUTAGE", "RESULT_SCHEMA", "RULE", "ReachabilityMissingError", "TASK",
-    "UnusableAnswersError", "VettingStoppedError", "build_request",
+    "UnusableAnswersError", "VettingNotConfiguredError", "VettingStoppedError", "build_request",
     "check_accounting", "check_reachable", "check_usable", "first_check_gaps", "first_check_states", "lead_score",
     "load_first_check_guidance",
     "queue_key", "read_answers", "run_first_check", "statement_key",

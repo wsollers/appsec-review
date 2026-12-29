@@ -3,16 +3,17 @@
 Every potential issue is identified, scored and reported. Refutation, verification, judgment and all later
 stages only take the ones whose severity reaches ``severities`` and, with ``reachable_only``, that untrusted input
 can lead to. A tool's lead that has no valid score after all tries is held. Until ``not_reachable_is_proof`` is set,
-an issue to which the analysis found no route, or for which it
-lacks a named fact, is held: it isn't vetted, and nothing says that input can't get there. Where reachability can't
-be decided at all, because a C++ database has no program store or nothing is parsed, the review stops before it pays for
-vetting; ``allow_missing_reachability`` lets every issue that is severe enough go on instead.
+an issue to which the analysis found no route, or for which it lacks a named fact, is held: it isn't vetted, and
+nothing says that input can't get there. Where reachability can't be decided at all, because a C++ database has no
+program store or nothing is parsed, the review stops before it pays for vetting; ``allow_missing_reachability`` lets
+every issue that is severe enough go on instead. A configuration without the table, like that of a run frozen before
+it existed, isn't ``configured``: the review stops before it pays for anything.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 #: From most to least severe.
@@ -33,6 +34,8 @@ class VettingSettings:
     reachable_only: bool = True
     not_reachable_is_proof: bool = False
     allow_missing_reachability: bool = False
+    #: Whether the configuration has the table at all. The review job doesn't pay for anything without it.
+    configured: bool = field(default=True, compare=False)
 
     def view(self) -> dict[str, Any]:
         return {"severities": list(self.severities), "reachable_only": self.reachable_only,
@@ -69,7 +72,7 @@ _SWITCHES = ("reachable_only", "not_reachable_is_proof", "allow_missing_reachabi
 
 def parse_vetting(raw: Any) -> VettingSettings:
     if raw is None:
-        return VettingSettings()
+        return VettingSettings(configured=False)
     if not isinstance(raw, Mapping):
         raise ValueError("[vetting] must be a TOML table")
     unknown = sorted(set(raw) - {"severities", *_SWITCHES})

@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from appsec_review.config.vetting import VettingSettings
+from appsec_review.config.vetting import VettingSettings, parse_vetting
 from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY, TREE_SITTER_AST
 from appsec_review.reachability import Builder, Function, Root, StoreError
 from appsec_review.reachability.published import FOLDER, MANIFEST, publish_stores, published_stores
@@ -177,3 +177,6 @@ def test_the_plan_of_a_run_says_when_reachability_cannot_be_decided(tmp_path, mo
 
     severity_only = planned_vetting(VettingSettings(reachable_only=False), run, metadata, again=again)
     assert severity_only["reachability_limits"] == []
+
+    no_table = planned_vetting(parse_vetting(None), run, metadata, again=again)["reachability_limits"]
+    assert "has no [vetting] table" in no_table[0] and no_table[1:] == stops

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from appsec_review.config.vetting import VettingSettings
+from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
 from appsec_review.reachability.published import NO_CODEQL_RESULT, PublishedStores, published_stores
 from appsec_review.reachability.sweep import VerifiedGraphs
 from appsec_review.storage import atomic_json
@@ -30,7 +30,9 @@ from .issue_stream import (
     REACHABILITY_STATES, IssueGateWriter, IssueRecord, Rating, Reachability, decide, record_reachability_limits, unscored_lead,
     start_records,
 )
-from .lead_first_check import OUTAGE_LEADS, UNAVAILABLE, LeadCheckOutageError, ReachabilityMissingError, unreached
+from .lead_first_check import (
+    OUTAGE_LEADS, UNAVAILABLE, LeadCheckOutageError, ReachabilityMissingError, VettingNotConfiguredError, unreached,
+)
 from .lead_triage import BUSY
 from .reach_outside_evidence import C_FAMILY, NOT_INPUT
 from .without_input import is_secret, types_without_input
@@ -62,6 +64,19 @@ GROUPS = ("states", "outside", "in_no_build_by_reason", "kept_in_by_reason", "an
           "missing_facts")
 
 
+NOT_CONFIGURED = (
+    "the run's configuration has no [vetting] table, so nothing says which issues may be paid for. Restart the run with "
+    "the current configuration, which has one. To vet everything, turn filtering off in it: severities = "
+    f"{json.dumps(list(SEVERITY_LEVELS))} and reachable_only = false")
+
+
+def require_configured(vetting: VettingSettings) -> None:
+    """Call it before anything is paid for. A run that was frozen before the table existed filters nothing, and nobody
+    decided that. Reading what such a run has published needs no table (``issue_stream.frozen_vetting``)."""
+    if not vetting.configured:
+        raise VettingNotConfiguredError(f"the review stopped before its first model call: {NOT_CONFIGURED}")
+
+
 def missing_reachability(vetting: VettingSettings, stores: PublishedStores, *, parsed: bool) -> tuple[str, ...]:
     """In plain words, what is missing to decide reachability: the program store of a C++ database, or the tree-sitter
     output, without which no line's function can be confirmed (``parsed``). Empty for a run without a C++ database."""
@@ -91,7 +106,7 @@ def reachability_limits(vetting: VettingSettings, stores: PublishedStores, *, pa
 def planned_vetting(vetting: VettingSettings, run_root: Path, metadata_root: Path, *,
                     again: Collection[str]) -> dict[str, Any]:
     """What the plan of a run says about vetting: the setting that will apply, the program stores that will be used, and
-    ``reachability_limits``.
+    ``reachability_limits``. A configuration without the table is named there first, because it stops the review, too.
 
     ``again``: the jobs that run again. Their present output is about to be replaced, so it doesn't count.
     """
@@ -109,13 +124,13 @@ def planned_vetting(vetting: VettingSettings, run_root: Path, metadata_root: Pat
             parsed = any(item.path.suffix == ".sqlite" for item in resolve_artifact_inputs(run_root, TREE_SITTER_AST))
         except FileNotFoundError:
             pass
-    limits = reachability_limits(vetting, stores, parsed=parsed)
+    limits = list(reachability_limits(vetting, stores, parsed=parsed))
     # Without a CodeQL result, nothing says yet whether the target has any C++ code to need a store for.
-    unsure = CODEQL_PLAN_AND_SUMMARY.job in again or NO_CODEQL_RESULT in stores.gaps
-    return {**vetting.view(),
-            "program_stores": [dict(row) for row in stores.rows],
-            "reachability_limits": [f"if the target has C or C++ code, {text}" for text in limits]
-            if unsure and not vetting.allow_missing_reachability else list(limits)}
+    if (CODEQL_PLAN_AND_SUMMARY.job in again or NO_CODEQL_RESULT in stores.gaps) and not vetting.allow_missing_reachability:
+        limits = [f"if the target has C or C++ code, {text}" for text in limits]
+    if not vetting.configured:
+        limits.insert(0, f"the review stops before its first model call: {NOT_CONFIGURED}")
+    return {**vetting.view(), "program_stores": [dict(row) for row in stores.rows], "reachability_limits": limits}
 
 
 @dataclass(frozen=True, slots=True)

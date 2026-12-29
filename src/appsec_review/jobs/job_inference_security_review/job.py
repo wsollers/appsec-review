@@ -96,7 +96,7 @@ from appsec_review.review.budget import JobBudget
 from appsec_review.review.claims import normalize_cwe
 from appsec_review.review.finding_links import AcceptedLinks
 from appsec_review.review.identity import sha256_hex
-from appsec_review.review.issue_gate import IssueGate, ReachStep
+from appsec_review.review.issue_gate import IssueGate, ReachStep, require_configured
 from appsec_review.review.reach_outside_evidence import C_FAMILY
 from appsec_review.review.issue_stream import (
     LANES as ISSUE_LANES, RECORDS_FILE, gate_decisions, merge_records, read_records,
@@ -679,8 +679,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
 
     def _attempt_issue_gate(unit: UnitContext) -> IssueGate | None:
         """The gate every issue passes before vetting. One per attempt: the leads, both lanes and the club share it.
-        ``None`` when the run's ``[vetting]`` table filters nothing."""
+        ``None`` when the run's ``[vetting]`` table filters nothing. Without the table the job stops."""
         vetting = unit.job.config.vetting
+        require_configured(vetting)
         if not vetting.filters:
             return None
         attempt_key = Path(unit.job.attempt_root).resolve()
@@ -815,10 +816,12 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         only the claims about it later. For the leads that ``check_admitted`` names the answers decide although
         admission would take them.
 
-        An undecided lead stays unknown, a lead without an answer is recorded as such and still reviewed, each with a
+        An undecided lead stays unknown, a lead without an answer is recorded as such and held as not scored, each with a
         named gap. Before the reviews are paid for, the job fails when no model can be reached
-        (``LeadCheckOutageError``) or when reachability can't be decided (``ReachabilityMissingError``); the scores are
-        written before that. ``lead_slots`` says how many reads and model calls either part may have in flight.
+        (``LeadCheckOutageError``), when too many answers can't be used (``UnusableAnswersError``) or when reachability
+        can't be decided (``ReachabilityMissingError``); the scores are written before that last one. A configuration
+        without a ``[vetting]`` table fails it before anything is asked (``VettingNotConfiguredError``).
+        ``lead_slots`` says how many reads and model calls either part may have in flight.
         """
         settings, gate = _settings(unit), _attempt_issue_gate(unit)
         gaps = list(gate.limits) if gate is not None else []
@@ -1752,6 +1755,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     def chain_compose(unit: UnitContext) -> Mapping[str, Any]:
         started = time.monotonic()
         vetting = unit.job.config.vetting
+        require_configured(vetting)
         decisions = gate_decisions(unit.job.attempt_root) if vetting.filters else None
         ctx = chain_context(unit)
         try:

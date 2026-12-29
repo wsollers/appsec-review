@@ -77,6 +77,7 @@ _FAIL_CLOSED_CLASS_SUFFIXES = (
     "LeadCheckOutageError",
     "ReachabilityMissingError",
     "UnusableAnswersError",
+    "VettingNotConfiguredError",
     "OwaspAssessmentError",
 )
 

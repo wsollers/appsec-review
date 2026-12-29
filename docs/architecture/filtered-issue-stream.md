@@ -129,6 +129,13 @@ the numbers.
 will apply, the program stores that will be used, and whether the review will stop. They do so whenever
 `job_inference_security_review` runs again.
 
+#### A configuration without the table
+
+A run that was frozen before `[vetting]` existed has no setting that says which issues may be paid for. The review of such a
+run stops with `VettingNotConfiguredError` before its first model call, and the plan says so. It goes on once the run is
+restarted with a configuration that has the table, also if that table switches both steps off. A finished review of such a
+run vetted everything. It stays readable, and the later jobs and reports take all of its issues.
+
 ### Held issues
 
 The [reachability analysis](reachability-core.md) is new, and its results aren't confirmed yet. If it finds no route to
