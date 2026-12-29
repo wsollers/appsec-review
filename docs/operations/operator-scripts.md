@@ -198,6 +198,8 @@ whole-graph submission, not a restart cursor.
 
 `--restart-from-job` can be given several times. `--restart-from-step STEP`, also repeatable, starts at
 one Dagster step instead of a whole job; it needs `--parent-run-id` and `--restart-from-job` as well.
+The earlier steps keep the files they wrote, also after a code change; to apply new code to the whole
+job, restart it without a step.
 
 Preview with `--dry-run` first and inspect the selected/retained step counts. Use the terminal
 parent that actually produced the required outputs, not a guessed latest run or an unrelated
