@@ -55,7 +55,7 @@ from appsec_review.review.repeated_patterns import (
     RepeatedPattern, accepted_source_lines, group_repeated_patterns, grouped_members,
 )
 from appsec_review.review.scope import AcceptedScope, ScopeGap, sorted_gaps
-from appsec_review.review.secret_redaction import redact_message
+from appsec_review.review.secret_redaction import redact_message_for_request
 
 if TYPE_CHECKING:
     from appsec_review.review.risk_exceptions import ExceptionPolicy
@@ -1164,7 +1164,7 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                 if rule_id == GENERIC_KEY_RULE and key_hit(
                         path, native_results(scope.run_root, payload, native_report)) is KeyHit.ORDINARY_CODE:
                     ordinary_code.add(row["identity"])
-                rule_id, message = redact_message(rule_id, bound=128) or "unknown", redact_message(message)
+                rule_id, message = redact_message_for_request(rule_id, bound=128) or "unknown", redact_message_for_request(message)
                 rule_cwe = tuple(sorted({*rule_cwe, SECRET_CWE}, key=lambda item: int(item[4:])))
             state = states.get(row["identity"], {}) if family in {"source_sast", "codeql"} else {}
             if row["identity"] in sast_classified and states:

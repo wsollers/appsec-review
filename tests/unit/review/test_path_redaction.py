@@ -11,9 +11,11 @@ from appsec_review.reporting.threat_model_report import _clean_locator
 from appsec_review.review.secret_redaction import (
     redact_code_secrets,
     redact_keeping_technology_names,
-    redact_message,
+    redact_message_for_people,
+    redact_message_for_request,
     redact_path_field,
-    redact_prose_secrets,
+    redact_prose_for_people,
+    redact_prose_for_request,
     redact_source_line,
 )
 
@@ -31,26 +33,35 @@ AWS_KEY_ID = "AKIA" + "QWERTYUIOPASDFGH"
 BASE64_WITH_SLASHES = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
 
 
+@pytest.fixture(params=[(redact_prose_for_request, redact_message_for_request),
+                        (redact_prose_for_people, redact_message_for_people)], ids=["request", "people"])
+def redactors(request):
+    """What holds for text in a model request holds for text for people too."""
+    return request.param
+
+
 @pytest.mark.parametrize("separator", ["/", "\\"], ids=["posix", "windows"])
 @pytest.mark.parametrize("suffix", ["", ":270", ":12:5", ":270-275", "."], ids=["bare", "line", "col", "range", "dot"])
 @pytest.mark.parametrize("form", ["{}", "Copy at {}, unchecked", "'{}'", '"{}"', "`{}`", "({})"])
-def test_source_path_stays_readable(separator, suffix, form):
+def test_source_path_stays_readable(separator, suffix, form, redactors):
+    redact_prose, redact_message = redactors
     for path in PATHS:
         text = form.format(path.replace("/", separator) + suffix)
-        assert redact_prose_secrets(text) == text
+        assert redact_prose(text) == text
         assert redact_code_secrets(text) == text
         assert redact_message(text) == text
 
 
 @pytest.mark.parametrize("secret", [TOKEN, GITHUB_TOKEN, AWS_KEY_ID], ids=["random", "github", "aws"])
 @pytest.mark.parametrize("separator", ["/", "\\"], ids=["posix", "windows"])
-def test_only_the_secret_segment_of_a_path_is_hidden(secret, separator):
+def test_only_the_secret_segment_of_a_path_is_hidden(secret, separator, redactors):
+    redact_prose, _ = redactors
     path = separator.join(("src", "win32", secret, "net_socket.cpp"))
-    for shown in (redact_prose_secrets(f"see {path}:12"), redact_path_field(f"{path}:12")):
+    for shown in (redact_prose(f"see {path}:12"), redact_path_field(f"{path}:12")):
         assert secret not in shown
         assert "<redacted:" in shown
         assert shown.endswith(f"{separator}net_socket.cpp:12")
-    assert secret not in redact_prose_secrets(separator.join(("src", "win32", f"{secret}.cpp")))
+    assert secret not in redact_prose(separator.join(("src", "win32", f"{secret}.cpp")))
 
 
 @pytest.mark.parametrize(
@@ -67,8 +78,9 @@ def test_only_the_secret_segment_of_a_path_is_hidden(secret, separator):
     ],
     ids=["base64", "url-login", "url-token", "connection", "password-path", "bearer", "random", "named-secret"],
 )
-def test_secrets_next_to_or_shaped_like_paths_stay_hidden(text, secret):
-    assert secret not in redact_prose_secrets(text)
+def test_secrets_next_to_or_shaped_like_paths_stay_hidden(text, secret, redactors):
+    redact_prose, redact_message = redactors
+    assert secret not in redact_prose(text)
     assert secret not in redact_message(text)
 
 
@@ -76,9 +88,10 @@ def test_secrets_next_to_or_shaped_like_paths_stay_hidden(text, secret):
     "symbol",
     ["Foo2BarHandlerForWin32", "net::Win32SocketBuffer2::ReadPacket64", "decode_utf8_to_utf16_buffer"],
 )
-def test_code_symbol_with_digits_stays_readable(symbol):
+def test_code_symbol_with_digits_stays_readable(symbol, redactors):
+    redact_prose, _ = redactors
     text = f"{symbol} copies the packet"
-    assert redact_prose_secrets(text) == text
+    assert redact_prose(text) == text
 
 
 def test_flagged_secret_line_stays_strict():
@@ -153,11 +166,12 @@ def test_a_technology_name_given_as_a_credential_stays_hidden():
 
 def test_technology_names_do_not_change_text_a_model_is_sent():
     text = "src/net/BQWebChannel_Win32.cpp:12"
-    assert redact_prose_secrets(text) == "src/net/<redacted:18 chars>.cpp:12"
-    assert redact_keeping_technology_names(text, redact_prose_secrets) == text
+    assert redact_prose_for_request(text) == "src/net/<redacted:18 chars>.cpp:12"
+    assert redact_keeping_technology_names(text, redact_prose_for_request) == text
 
 
-def test_random_secrets_beside_technology_words_leak_no_more_than_without_the_rule():
+def test_random_secrets_beside_technology_words_leak_no_more_than_without_the_rule(redactors):
+    redact_prose, _ = redactors
     draw = random.Random(20261227)
     everything = string.ascii_letters + string.digits
     words = ("win32", "Win32", "Aes256", "sha256", "GCM", "Psk", "D3D12", "XAudio2", "rfc6520", "PS4", "x64", "Key")
@@ -168,6 +182,6 @@ def test_random_secrets_beside_technology_words_leak_no_more_than_without_the_ru
         secret = draw.choice(("{0}_{1}", "{0}{1}", "{1}_{0}", "{0}_{1}_{0}", "{1}")).format(draw.choice(words), body)
         for form in forms:
             text = form.format(secret)
-            before += secret in redact_prose_secrets(text)
-            after += secret in redact_keeping_technology_names(text, redact_prose_secrets)
+            before += secret in redact_prose(text)
+            after += secret in redact_keeping_technology_names(text, redact_prose)
     assert 0 < after <= before

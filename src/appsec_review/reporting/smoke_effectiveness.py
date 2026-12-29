@@ -20,7 +20,7 @@ import uuid
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor, ExecutionRequest, Mount
 from appsec_review.observability.findings.target_identity import normalize_target_id
-from appsec_review.review.secret_redaction import redact_message
+from appsec_review.review.secret_redaction import redact_message_for_people
 from appsec_review.signing.core import SignatureVerificationError
 from appsec_review.storage import atomic_bytes, canonical_json, platform_file_sha256
 
@@ -1632,7 +1632,7 @@ def render_latex_pdf_with_receipt(
                         pdf_bytes = candidate
                         atomic_bytes(out / pdf_name, pdf_bytes)
             except (OSError, RuntimeError, ValueError, SignatureVerificationError) as exc:
-                detail = redact_message(f"{type(exc).__name__}: {exc}", bound=240) or type(exc).__name__
+                detail = redact_message_for_people(f"{type(exc).__name__}: {exc}", bound=240) or type(exc).__name__
                 gaps.append("latex_renderer_unavailable")
                 execution = {"error": detail}
             finally:

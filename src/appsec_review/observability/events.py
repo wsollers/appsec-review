@@ -15,6 +15,7 @@ import threading
 import time
 from typing import Any, Callable, Mapping, Sequence
 
+from appsec_review.review.secret_redaction import redact_assignments_for_people
 from appsec_review.storage import LockUnavailable
 
 
@@ -109,6 +110,22 @@ def redact_secret_text(text: str) -> str:
     return out
 
 
+def _log_text(text: str) -> str:
+    """Text for a log, which only people read: also without a short password after its name.
+
+    ``redact_secret_text`` itself also cleans recorded model answers, which are found again by their bytes.
+    """
+    return redact_assignments_for_people(redact_secret_text(text))
+
+
+def _log_values(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _log_values(child) for key, child in value.items()}
+    if isinstance(value, list):
+        return [_log_values(child) for child in value]
+    return redact_assignments_for_people(value) if isinstance(value, str) else value
+
+
 def _is_exact_secret_value_key(key: str) -> bool:
     norm = _KEY_NORM_RE.sub("_", key.lower()).strip("_")
     if not norm:
@@ -176,10 +193,10 @@ def _bounded(value: Any, *, depth: int = 0) -> Any:
     if isinstance(value, str):
         if _SYNTHETIC_SECRET_MARKER_RE.fullmatch(value):
             return "<redacted>"
-        return redact_secret_text(value)[:8192]
+        return _log_text(value)[:8192]
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    return redact_secret_text(str(value))[:8192]
+    return _log_text(str(value))[:8192]
 
 
 @lru_cache(maxsize=256)
@@ -617,7 +634,7 @@ class PipelineLog:
             "process": {"pid": os.getpid(), "name": _NODE_NAME},
             "trigger": trigger,
             "orchestrator": orchestrator,
-            "message": redact_secret_text(message) if message else event_type.replace("_", " ").lower(),
+            "message": _log_text(message) if message else event_type.replace("_", " ").lower(),
             "details": _bounded(dict(details or {})),
             "event_id": _EVENT_ID_SLOT,
         }
@@ -893,7 +910,7 @@ class EventLog:
         self.base = dict(base or {})
 
     def write(self, event: str, **fields: Any) -> None:
-        scrubbed_fields = redact_secret_values(fields)
+        scrubbed_fields = _log_values(redact_secret_values(fields))
         record = {
             "time": datetime.now(timezone.utc).isoformat(),
             "event": event,

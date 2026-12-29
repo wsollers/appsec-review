@@ -12,7 +12,7 @@ from appsec_review.review.adjudication import DecidingRow
 from appsec_review.review.ledger import Projection
 from appsec_review.review.lead_families import LeadCollection
 from appsec_review.review.models import Admissibility, CellStatus, IntegrityError, Predicate, RelationKind, Role
-from appsec_review.review.secret_redaction import redact_message
+from appsec_review.review.secret_redaction import redact_message_for_people
 from appsec_review.review.evidence_obligations import ObligationState, obligation_from_json
 from appsec_review.review.warrants import WarrantResult, warrant_from_json
 from appsec_review.storage import canonical_json
@@ -43,7 +43,7 @@ def check(value: bool | None, absence: c.AbsenceReason = c.AbsenceReason.LEGACY_
 def explanation(text: str | None) -> c.Explanation:
     if not text:
         return c.Explanation(None, c.AbsenceReason.NOT_PRODUCED, link())
-    safe = redact_message(text, bound=c.MAX_EXPLANATION) or ""
+    safe = redact_message_for_people(text, bound=c.MAX_EXPLANATION) or ""
     return c.Explanation(safe, None, link("redacted_or_bounded" if safe != text else None))
 
 

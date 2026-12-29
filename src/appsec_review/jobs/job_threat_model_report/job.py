@@ -58,7 +58,7 @@ from appsec_review.jobs.artifacts import (
     THREAT_MODEL_REPORTS,
 )
 from appsec_review.review.models import IntegrityError
-from appsec_review.review.secret_redaction import redact_message
+from appsec_review.review.secret_redaction import redact_message_for_people
 from appsec_review.runtime import DispatchClass, Job, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, platform_file_sha256
 from appsec_review.storage.shared import safe_path
@@ -622,7 +622,7 @@ def _render_threat_model_pdf(
                 "threat_model_report_pdf_renderer_unavailable: "
                 + type(exc).__name__
                 + ": "
-                + (redact_message(str(exc), bound=240) or "No diagnostic supplied.").replace("<redacted:", "[redacted:")
+                + (redact_message_for_people(str(exc), bound=240) or "No diagnostic supplied.").replace("<redacted:", "[redacted:")
             )
         finally:
             shutil.rmtree(inputs, ignore_errors=True)

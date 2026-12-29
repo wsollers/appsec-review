@@ -58,10 +58,10 @@ from appsec_review.reporting.review_scope import issue_box, issue_markdown
 from appsec_review.reporting.tokens import BoxKind
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.secret_redaction import (
-    redact_code_secrets,
+    redact_code_for_people,
     redact_keeping_technology_names,
     redact_path_field,
-    redact_prose_secrets,
+    redact_prose_for_people,
 )
 from appsec_review.storage import atomic_bytes
 
@@ -144,7 +144,7 @@ def sanitize_report_text(value: Any, *, code: bool = False, single_line: bool = 
 
     text = _OWASP_GAP_RE.sub(_stash_gap, text)
     text = redact_keeping_technology_names(
-        text, lambda plain: redact_prose_secrets(redact_code_secrets(plain) if code else plain)
+        text, redact_code_for_people if code else redact_prose_for_people
     )
     for idx, tok in enumerate(saved_gaps):
         text = text.replace(f"__OWASP_GAP_TOK_{idx}__", tok)
@@ -2464,8 +2464,7 @@ def _sanitize_code_block(
         return f"__OWASP_GAP_TOK_{idx}__"
 
     text = _OWASP_GAP_RE.sub(_stash_gap, text)
-    text = redact_code_secrets(text)
-    text = redact_prose_secrets(text)
+    text = redact_code_for_people(text)
     for idx, tok in enumerate(saved_gaps):
         text = text.replace(f"__OWASP_GAP_TOK_{idx}__", tok)
     text = _REDACT_MARKER_RE.sub("[REDACTED]", text)

@@ -16,7 +16,7 @@ from typing import Any, NamedTuple, Protocol
 
 from appsec_review.review.line_owners import C_FAMILY
 from appsec_review.review.reach_judgments import FunctionSources, Read, _Evidence
-from appsec_review.review.secret_redaction import redact_message
+from appsec_review.review.secret_redaction import redact_message_for_request
 from appsec_review.review.without_input import reason_without_input
 
 WORKFLOW, IMAGE, DEPENDENCY, DECLARATION, PROGRAM, CONFIG, NO_PLACE = KINDS = (
@@ -268,7 +268,7 @@ class Outside:
         """What the question shows, and why it isn't asked, if it isn't."""
         path, line = str(item.get("path") or ""), _line(item)
         issue = {"path": path, "line": item.get("line"), "rule": item.get("rule"),
-                 "statement": redact_message(item.get("statement"), bound=STATEMENT_CHARS)}
+                 "statement": redact_message_for_request(item.get("statement"), bound=STATEMENT_CHARS)}
         content: dict[str, Any] = {"question": kind, "issue": {name: value for name, value in issue.items() if value}}
         try:
             if not path:

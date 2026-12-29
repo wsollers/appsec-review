@@ -14,15 +14,25 @@ from appsec_review.review.decision_audit import contracts as c
 from appsec_review.review.models import Predicate, Role
 from appsec_review.review.decision_audit.query import Query, Template, execute
 from appsec_review.review.secret_redaction import (
-    redact_message,
-    redact_prose_secrets,
+    redact_message_for_people,
+    redact_message_for_request,
+    redact_prose_for_people,
+    redact_prose_for_request,
     redact_source_line,
 )
 from appsec_review.storage import canonical_json
 from tests.unit.review_decision_audit_consumers.helpers import Fixture, link
 
 
-def test_defect_27a_preserves_canonical_scale_refs_and_benign_kv_tokens(tmp_path):
+@pytest.fixture(params=[(redact_prose_for_request, redact_message_for_request),
+                        (redact_prose_for_people, redact_message_for_people)], ids=["request", "people"])
+def redactors(request):
+    """What holds for text in a model request holds for text for people too."""
+    return request.param
+
+
+def test_defect_27a_preserves_canonical_scale_refs_and_benign_kv_tokens(tmp_path, redactors):
+    redact_prose, redact_message = redactors
     scale_values = (
         "application_risk_matrix/3",
         "exploitability_evidence/1",
@@ -30,7 +40,7 @@ def test_defect_27a_preserves_canonical_scale_refs_and_benign_kv_tokens(tmp_path
     )
     for scale in scale_values:
         assert "<redacted:" not in redact_source_line(scale, assignments=False)
-        assert redact_prose_secrets(scale) == scale
+        assert redact_prose(scale) == scale
         assert redact_message(scale, bound=256) == scale
 
     benign_prose = (
@@ -38,7 +48,7 @@ def test_defect_27a_preserves_canonical_scale_refs_and_benign_kv_tokens(tmp_path
         "technical_severity critical; provider application_risk_matrix/3; band critical; "
         "max_paths_per_sink=8; max_depth=12."
     )
-    assert redact_prose_secrets(benign_prose) == benign_prose
+    assert redact_prose(benign_prose) == benign_prose
     assert redact_message(benign_prose, bound=512) == benign_prose
 
     fixture = Fixture(tmp_path)
@@ -95,8 +105,9 @@ _STRIPE_PREFIX = "sk_" + "live_"
         ("session_key=0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef"),
     ],
 )
-def test_defect_27a_still_redacts_secret_bearing_kv_and_tokens(sample, secret_fragment):
-    redacted_prose = redact_prose_secrets(sample)
+def test_defect_27a_still_redacts_secret_bearing_kv_and_tokens(sample, secret_fragment, redactors):
+    redact_prose, _ = redactors
+    redacted_prose = redact_prose(sample)
     redacted_line = redact_source_line(sample, assignments=False)
     assert "<redacted:" in redacted_prose
     assert secret_fragment not in redacted_prose
@@ -104,7 +115,8 @@ def test_defect_27a_still_redacts_secret_bearing_kv_and_tokens(sample, secret_fr
     assert secret_fragment not in redacted_line
 
 
-def test_defect_27b_preserves_possessive_apostrophes_and_c_char_literals_in_prose(tmp_path):
+def test_defect_27b_preserves_possessive_apostrophes_and_c_char_literals_in_prose(tmp_path, redactors):
+    redact_prose, redact_message = redactors
     samples = [
         "In handle_request's buffer validation path, the caller's privileges reach the service's boundary.",
         "main's loop increments the parser's size_t count before checking bounds.",
@@ -113,7 +125,7 @@ def test_defect_27b_preserves_possessive_apostrophes_and_c_char_literals_in_pros
         "Single-quoted 'multi word English explanation' and \"double quoted normal prose\" stay intact.",
     ]
     for text in samples:
-        assert redact_prose_secrets(text) == text
+        assert redact_prose(text) == text
         assert redact_message(text, bound=512) == text
 
     fixture = Fixture(tmp_path)
@@ -152,7 +164,8 @@ def test_defect_27b_preserves_possessive_apostrophes_and_c_char_literals_in_pros
     assert "putchar('\\n')" in dossier["remediation"][0]["violated_invariant"]
 
 
-def test_defect_27b_redacts_genuine_secrets_in_prose_and_honors_secret_context(tmp_path):
+def test_defect_27b_redacts_genuine_secrets_in_prose_and_honors_secret_context(tmp_path, redactors):
+    redact_prose, _ = redactors
     secret_cases = [
         ('password = "private-value"', "private-value"),
         ('A redacted "literal-secret" explanation.', "literal-secret"),
@@ -173,11 +186,11 @@ def test_defect_27b_redacts_genuine_secrets_in_prose_and_honors_secret_context(t
         ),
     ]
     for raw, secret_sub in secret_cases:
-        out = redact_prose_secrets(raw, secret_context=False)
+        out = redact_prose(raw, secret_context=False)
         assert "<redacted:" in out, f"expected redaction for {raw!r}, got {out!r}"
         assert secret_sub not in out
 
-    strict = redact_prose_secrets('config_value = "ordinary_looking_literal"', secret_context=True)
+    strict = redact_prose('config_value = "ordinary_looking_literal"', secret_context=True)
     assert "<redacted:" in strict
     assert "ordinary_looking_literal" not in strict
 
