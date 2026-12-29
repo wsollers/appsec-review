@@ -69,6 +69,36 @@ def test_calls_over_the_bound_are_counted_and_the_way_of_the_input_is_kept(tmp_p
     assert [call.caller for call in found.calls] == ["forward"] and found.left_out == 1
 
 
+STORED = (function("Server::fill()::lambda_52", 52, 52, key="made", path="src/list.inl"),
+          function("lib::invoke(int)", 100, 109, key="invoke", path="lib/invoke.h"),
+          function("lib::function<int>::operator()(int)", 200, 209, key="run", path="lib/function.h"))
+DISPATCHED = (Edge("serve", "run", "direct_call", "src/a.cpp", 5), Edge("run", "invoke", "virtual_call", "lib/function.h", 205),
+              Edge("run", "check", "virtual_call", "lib/function.h", 205), Edge("invoke", "made", "direct_call", "lib/invoke.h", 105),
+              Edge("made", "load", "direct_call", "src/list.inl", 52), Edge("check", "made", "address_taken", "src/a.cpp", 35))
+
+
+def behind(*edges, functions=(), tmp_path):
+    found = ProgramCallers([build(tmp_path / "s", edges, [INPUT], functions=[*FUNCTIONS, *STORED, *functions])])
+    try:
+        return found.beyond("src/a.cpp", 21, 29, "Loader::load", lambda call: call.path == "src/a.cpp")
+    finally:
+        found.close()
+
+
+def test_the_dispatcher_behind_library_code_is_found_and_stays_possible(tmp_path):
+    (call,), many = behind(*DISPATCHED, tmp_path=tmp_path)
+    assert (call.caller, call.line, call.how, call.certain, call.targets, many) == ("serve", 5, "virtual", False, 2, False)
+    assert call.toward == ("operator", "invoke", "lambda_52") and call.from_input
+
+
+@pytest.mark.parametrize("bound", ["MAX_BEYOND", "_MAX_FAN_IN", "_MAX_BETWEEN"])
+def test_too_many_callers_behind_library_code_are_not_named(tmp_path, monkeypatch, bound):
+    monkeypatch.setattr(callers, bound, 1)
+    others = [function(f"use{at}()", 300 + at, 300 + at) for at in range(2)]
+    edges = [Edge(item.key, "run", "direct_call", "src/a.cpp", item.start_line) for item in others]
+    assert behind(*DISPATCHED, *edges, functions=others, tmp_path=tmp_path) == ((), True)
+
+
 def test_calls_that_only_the_linked_program_shows(program):  # noqa: F811
     names = [f"other{number}" for number in range(40)]
     program.load((ONE, [target_set("T", ["first", *names]), candidates("parse", "T")]),

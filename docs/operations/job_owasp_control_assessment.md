@@ -24,6 +24,12 @@ from `jobs/job_code_graph_index/*/current/out/alternate_cpg_index/`. This permis
 establish a satisfied control, complete graph coverage or a model citation; unavailable evidence
 remains a named gap.
 
+The summary of [`job_program_reachability`](job_program_reachability.md) is optional too. From its stores a question gets
+[callers](../architecture/owasp-control-workbench.md#callers-from-the-program-stores) that the code graph doesn't have,
+such as those through a base class, a function pointer or a table of handlers. Without a store the questions are asked as before
+and the job has a gap that starts with `reachability:`. If that job fails, this one isn't started. When it finishes for the
+first time in a run that already has OWASP results, a restart runs this job again.
+
 ### Blue-team reference lookup
 
 The assessment job does **not** produce or consume the [control/failure-mode crosswalk](../architecture/owasp-control-workbench.md#control-to-failure-mode-reference).

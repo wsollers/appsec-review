@@ -9,7 +9,7 @@ For each build the call graph is read once, turned round and dropped, so only a 
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 import sqlite3
@@ -29,6 +29,8 @@ HOW = {
     "binary_call": BINARY_ONLY, "callback": REFERENCE, "address_taken": REFERENCE, "data_table": REFERENCE,
 }
 MAX_CALLS = 200  # of one function in one build; the rest is counted
+MAX_BEYOND, _MAX_HOPS = 4, 8  # callers behind functions without source, and the calls from them to the asked function
+_MAX_FAN_IN, _MAX_BETWEEN = 32, 200  # callers of a function in between, and such functions, that are followed
 _REACHED = (DATA, CERTAIN, JUDGED, POSSIBLE, HANDED_BACK)  # with outside input, the best first
 _FROM_INPUT = frozenset((DATA, CERTAIN, JUDGED))
 
@@ -47,6 +49,8 @@ class Call:
     targets: int = 1  # functions known to run at this line by a call of this kind; there can be more
     on_route: bool = False
     from_input: bool = False  # outside input is known to reach the caller
+    within: str = ""  # the function that a calling lambda is in
+    toward: tuple[str, ...] = ()  # functions between: the caller calls the first, the last calls the asked function
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +125,36 @@ class _Build:
                 found.append(self._made(source, BINARY_ONLY, False, path, line or None, sizes[item], False))
         return found, left_out
 
+    def beyond(self, number: int, readable: Callable[[Call], bool]) -> list[Call] | None:
+        """The nearest readable functions behind callers without readable source: library code that runs a stored function,
+        or a function that a macro makes. None if there are too many to say which of them is meant.
+
+        Only calls are followed, not places that merely take an address."""
+        found: dict[int, Call] = {}
+        seen, level = {number}, [(number, ())]
+        for _ in range(_MAX_HOPS):
+            further = []
+            for target, after in level:
+                callers = self.sources[self.start[target]:self.start[target + 1]]
+                if after and len(callers) > _MAX_FAN_IN:
+                    return None
+                for source in sorted(callers[:MAX_CALLS]):
+                    call = None if source in seen else self._call(source, target, False)
+                    if call is None or call.how == REFERENCE:
+                        continue
+                    seen.add(source)
+                    if readable(call):
+                        if after:
+                            weakest = max((call, *after), key=lambda item: (not item.certain, item.targets))
+                            found[source] = replace(call, how=weakest.how, certain=False, targets=weakest.targets,
+                                                    toward=tuple(item.caller for item in after))
+                    else:
+                        further.append((source, (call, *after)))
+                if len(found) > MAX_BEYOND or len(seen) > _MAX_BETWEEN:
+                    return None
+            level = further
+        return [found[source] for source in sorted(found)]
+
     def _call(self, source: int, target: int, on_route: bool) -> Call | None:
         """The best established call of ``target`` in ``source``."""
         row = self.program.store.execute(
@@ -146,7 +180,7 @@ class _Build:
         caller = self.view.function(source)
         return Call(how, certain, path or caller["path"], line, short_name(caller["name"]),
                     (caller["start_line"], caller["end_line"]), (self.program.build,), targets, on_route,
-                    self.view.order[source] in _FROM_INPUT)
+                    self.view.order[source] in _FROM_INPUT, _within(caller["name"]))
 
     def route(self, number: int) -> tuple[tuple[int, int], Route] | None:
         """The way that the store's pass took from a place where input comes in, with its rank; None without one."""
@@ -213,10 +247,30 @@ class ProgramCallers:
         return Known(tuple(calls[key] for key in sorted(calls, key=lambda key: (key[0], key[1] or 0, key[2]))),
                      left_out, best if best is not None and len(best.steps) > 1 else None)
 
+    def beyond(self, path: str, first: int, last: int, name: str, readable: Callable[[Call], bool]
+               ) -> tuple[tuple[Call, ...], bool]:
+        """The callers behind functions without readable source, and if there are more than can be named."""
+        calls: dict[tuple[str, int | None, str], Call] = {}
+        many = False
+        for build in self._opened():
+            for number in build.find(path, first, last, short_name(name)):
+                found = build.beyond(number, readable)
+                many |= found is None
+                for call in found or ():
+                    key = call.path.casefold(), call.line, call.caller
+                    calls[key] = _both(calls[key], call) if key in calls else call
+        return tuple(calls[key] for key in sorted(calls, key=lambda key: (key[0], key[1] or 0, key[2]))), many
+
     def close(self) -> None:
         for build in self._builds or ():
             build.program.store.close()
         self._builds = []
+
+
+def _within(name: str) -> str:
+    """The short name of the function that a lambda is in."""
+    outer, _, last = name.rpartition("::")
+    return short_name(outer) if outer and last.startswith("lambda_") else ""
 
 
 def _both(one: Call, other: Call) -> Call:

@@ -585,6 +585,36 @@ name is no failure unless a rule of the product is shown, but it leaves the cont
 `cannot_verify`, so that a person can decide. An agreed `satisfied` would be a fact for other jobs, which do not read the
 rationale.
 
+### Callers from the program stores
+
+The code graph doesn't follow most calls through a base class or a function pointer. The stores of
+[`job_program_reachability`](../operations/job_program_reachability.md) have many of them, for every build with a finished C++
+database. `reachability/callers.py` reads them, and `call_context.py` puts them together with the callers from the graph, each
+place once, within the same bounds.
+
+- **How it is called.** `call` in a link, or the words in the brackets of a listed call, say `virtual`, `pointer`,
+  `binary only`, `thread start` or `reference`. A plain call by name has no such word. `builds` names the builds that have the
+  call, unless all have it.
+- **What is established.** Only a call by name, or one that the linked program shows, is `exact`. A call through a base class or
+  a pointer is always `possible`, also with a single known target, because other functions can run there too.
+- **Behind library code.** Often the direct caller is code whose source can't be shown, such as the library function that runs a
+  stored lambda. The reader then goes up to the nearest functions with readable source, for example the dispatcher that picks
+  a handler from a table. Such a caller has `toward` with the functions between and is always `possible`. It goes up at most 8 calls, stops where a
+  function has more than 32 callers, and names at most 4. If there are more, it names none and the line says that
+  the function between is called from too many places.
+- **A way of the input.** `input_route` lists one known way of outside input to the asked function, a line for each function
+  with its call of the next. Up to 2 functions further up go along as plain lines within 6,000 bytes, because a check is often
+  made there. A way in which no call has a place is left out. A handler that is only reached through a table has no such entry.
+- **Which come first.** Callers on that way, then those that input reaches, then established calls, then the others by number
+  of targets, place and line. `not_listed` counts what is left out.
+
+A missing call shows nothing: the package never says that all callers are there or that there are none. The stores don't
+hold file hashes, so a call is used only if the function at its place in the accepted source is the one that the store names.
+
+The summary of the stores is an optional input. If a database has no store, or the job is off, the job has a gap that starts
+with `reachability:`, and the questions are asked with the callers from the graph alone. If `job_program_reachability` fails, this job isn't
+started. There is no cycle: that job needs only the target catalog, the build and the CodeQL databases.
+
 ### Macros and the builds that use them
 
 A log line such as `REPORT_ERROR("...")` does not show whether time and place are added, and in one build the macro can

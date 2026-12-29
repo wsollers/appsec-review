@@ -80,13 +80,16 @@ SITE_BYTES = 3_000  # of these lists, per question
 _MAX_STATEMENT = 240  # characters of one listed call
 SITES = "call_sites"
 _NO_SOURCE = "[source not shown]"
+_ONE_LINE = "[only this line is readable]"
 side_context.register(SITES, (
     " A `call_sites` entry lists calls of the function `name`, one a line: place, calling function, the statement with what "
     "it passes and does with the result. With `toward`, `name` is itself a caller that hands its own parameter or the "
     "result on, in the direction of the asked function. A line with `possible` in its brackets is not an established call. "
     "`recorded` counts the calls that are known, those in linked functions included, and `not_listed` those of them that "
     "are neither listed nor in a linked function; there can be others. Of a line that ends in `" + _NO_SOURCE + "` only the "
-    "place is known, not what it passes. What the calling function does before the call is not shown and can hold a check."))
+    "place is known, not what it passes. One that ends in `" + _ONE_LINE + "` is no written function, mostly an entry of a "
+    "macro list: what the macro makes of it, such as a check, is not shown. What the calling function does before the call "
+    "is not shown and can hold a check."))
 ROUTE = "input_route"
 _MAX_STEPS, _FIRST_STEPS = 8, 3  # functions of a route that are listed, and how many of them from its start
 _MAX_ABOVE, ROUTE_BYTES = 2, 6_000  # functions further up a route that are sent as plain lines, and their bytes
@@ -117,6 +120,9 @@ HOW_CALLED = (" `call`, or a word in the brackets of a listed call, says that a 
               "run; `binary only` is seen in the linked program and not in the source facts; `thread start` and `reference` "
               "hand the function over there, for a new thread or to be called later. `builds`, or `in` and names in the "
               "brackets, says that the call was seen in these builds only; that shows nothing about the others.")
+BEYOND = (" A link or entry of a caller with `toward`, or a listed call with `by way of`, doesn't call the asked function "
+          "itself: it calls the function named first, which calls the next, and the last of them calls the asked function.")
+_BY_WAY = "the call goes through functions whose source can't be shown, such as library code that runs a stored function; {known}"
 # Why a call from the program stores is only possible.
 _NOT_BY_NAME = {
     program.DIRECT: "the program store does not establish this call",
@@ -127,7 +133,7 @@ _NOT_BY_NAME = {
     program.REFERENCE: "the address of the function is taken or registered here; the call itself is somewhere else",
 }
 _FEW_TARGETS = 4  # as in ``cpg_callers``
-_MARKED = re.compile(r" \[(?:virtual|pointer|binary only|thread start|reference|(?:possible, )?in )[^\]\n]*\]$", re.MULTILINE)
+_MARKED = re.compile(r" \[(?:virtual|pointer|binary only|thread start|reference|possible, by way of|(?:possible, )?in )[^\]\n]*\]$", re.MULTILINE)
 
 NEAR_RULE = ("The linked functions call the function a question asks about (`caller`) or are called by it (`callee`). They "
              "are context for its prerequisites and never the assessed subject: an answer needs evidence of the asked "
@@ -246,6 +252,7 @@ class CallContext:
         # Per question and direction: the linked records, what is left out by cause, and what is sent as plain lines.
         self._found: dict[tuple[Any, ...], tuple[list[tuple[dict[str, Any], dict[str, Any]]], list[Any], list[Any]]] = {}
         self._bodies: dict[Any, dict[str, Any] | None] = {}
+        self._clean: dict[str, list[str]] = {}  # files of single lines, without credentials
         self._incoming: dict[Any, tuple[bool, list[dict[str, Any]], bool]] = {}
         self._causes = {name: _Cause(text) for name, text in _CAUSES.items()}
         self._callee_causes = {name: _Cause(text) for name, text in _CALLEE_CAUSES.items()}
@@ -329,6 +336,9 @@ class CallContext:
             link["relation"] == "callee" for link in links.values()) else RULE
         if any("through" in item for item in (*links.values(), *beside)):
             rule += THROUGH
+        if any("toward" in item for item in (*links.values(), *(entry for entry in beside if entry["kind"] == side_context.CALL))) \
+                or any(", by way of " in (entry.get("text") or "") for entry in beside if entry["kind"] == SITES):
+            rule += BEYOND
         if any("call" in item or "builds" in item or _MARKED.search(item.get("text") or "")
                for item in (*links.values(), *(entry for entry in beside if entry["kind"] in {
                    SITES, ROUTE, side_context.CALL}))):
@@ -477,7 +487,7 @@ class CallContext:
                 calls, complete = _merged([*found, *calls]), complete and whole
             stored = self._known_to_stores(function)
             if stored is not None:
-                calls = self._with_stored(calls, stored)
+                calls = self._beyond(function, self._with_stored(calls, stored))
             self._incoming[key] = bool(known or symbols or stored), sorted(calls, key=lambda item: (
                 item["rank"] >= _NAME_ONLY, not item.get("on_route"), not item.get("from_input"), item["rank"],
                 item.get("targets", 0), item["path"] or "", item["line"] or 0, item["caller"])), complete
@@ -491,6 +501,18 @@ class CallContext:
         if key not in self._stored:
             self._stored[key] = self._stores.look_up(*key)
         return self._stored[key]
+
+    def _beyond(self, function: Mapping[str, Any], calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The calls, with those from the nearest readable functions behind callers without readable source."""
+        if all(self._body(call) is not None for call in calls if "extent" in call):
+            return calls
+        locator = function["reference"]["locator"]
+        found, many = self._stores.beyond(locator["path"], *locator["lines"], _short(function["source_subject"]["name"]),
+                                          lambda call: self._body(self._from_store(call)) is not None)
+        places = {(call["path"], call["line"]) for call in calls}
+        further = [call for call in map(self._from_store, found) if (call["path"], call["line"]) not in places]
+        return [*({**call, "many_beyond": True} if many and "extent" in call and self._body(call) is None else call
+                  for call in calls), *further]
 
     def _with_stored(self, calls: Iterable[dict[str, Any]], stored: program.Known) -> list[dict[str, Any]]:
         """The calls of the code graph and of the program stores, each place once. The better established word about a call
@@ -524,13 +546,14 @@ class CallContext:
                  if call.targets == 1 else f"{call.targets} functions are known that it can run")
         by_name = call.certain and call.how in {program.DIRECT, program.BINARY_ONLY}
         file = self._files.get(_spelling(call.path))
-        return {"reason": None if by_name else _NOT_BY_NAME[call.how].format(known=known),
+        return {"reason": None if by_name else (_BY_WAY if call.toward else _NOT_BY_NAME[call.how]).format(known=known),
                 "rank": 0 if by_name else 1 if call.targets <= _FEW_TARGETS and call.how != program.REFERENCE else 2,
                 "path": file.path if file else call.path, "sha256": self._sha256(file),
                 "line": call.line or call.extent[0], "caller": call.caller, "sited": call.line is not None,
                 "approximate": False, "extent": call.extent, "call": call.how, "targets": call.targets,
                 "builds": () if set(call.builds) == set(self._stores.builds) else call.builds,
-                "on_route": call.on_route, "from_input": call.from_input}
+                "on_route": call.on_route, "from_input": call.from_input, "within": call.within,
+                **({"toward": list(call.toward)} if call.toward else {})}
 
     def _sha256(self, file: Any | None) -> str | None:
         """The accepted content of a file. The stores were made from the same source but don't record its hash, so the
@@ -548,6 +571,8 @@ class CallContext:
             return []
         steps = stored.route.steps
         made = [self._from_store(step.call) if step.call else None for step in steps[:-1]]
+        if not any(made):
+            return []  # Without a single call it would only name functions.
         lines = []
         for step, call in zip(steps, made):
             if call is None:
@@ -606,8 +631,10 @@ class CallContext:
                     continue
                 said = self._statement(call) if len(lines) < most else None
                 if said is None and len(lines) < most and not elsewhere:
-                    unread.append(f"{call['path']}:{call['line']}{call['caller'] and ' '}{call['caller']}:"
-                                  f"{_marks(call)} {_NO_SOURCE}")
+                    named = call["caller"] + (f" in {call['within']}" if call.get("within") else "")
+                    line = self._line(call)
+                    unread.append(f"{call['path']}:{call['line']}{named and ' '}{named}:{line and ' '}{line}"
+                                  f"{_marks(call)} {_ONE_LINE if line else _NO_SOURCE}")
                 elif said is not None and used + len(said) <= SITE_BYTES:
                     used += len(said)
                     lines.append(said)
@@ -634,7 +661,7 @@ class CallContext:
         try:
             passing: dict[Any, dict[str, Any]] = {}
             for call in listed(primary, MAX_SITES, []):
-                if len(passing) < _MAX_PASSING and (body := self._body(call)) is not None \
+                if len(passing) < _MAX_PASSING and "toward" not in call and (body := self._body(call)) is not None \
                         and _hands_on(body, call["line"]):
                     place = body["reference"]["locator"]
                     passing.setdefault((place["path"], *place["lines"]), body)
@@ -644,6 +671,24 @@ class CallContext:
             if "interrupted" not in str(exc):
                 raise
         return entries
+
+    def _line(self, call: Mapping[str, Any]) -> str:
+        """The line of a call that no written function is around, such as an entry of a macro list; empty if there is one,
+        because then the source isn't the one that the store knows."""
+        file = self._files.get(_spelling(call["path"])) if call["path"] and call["line"] else None
+        if file is None or not self._resolver._is_first_party(file.path):
+            return ""
+        try:
+            source = self._resolver.source_text(file.identity)
+        except (ValueError, OSError, UnicodeError):
+            return ""
+        if source.sha256 != call["sha256"] or call["line"] > len(source.lines) or any(
+                item.kind == "function" and item.first <= call["line"] <= item.last for item in source.subjects):
+            return ""
+        if file.identity not in self._clean:
+            self._clean[file.identity] = side_context.hidden(source.lines, lambda text: redact(text)[0])
+        said = " ".join(self._clean[file.identity][call["line"] - 1].split())
+        return said if len(said) <= _MAX_STATEMENT else said[:_MAX_STATEMENT] + " [cut]"
 
     def _statement(self, call: Mapping[str, Any]) -> str | None:
         """One recorded call as a line: its place, the calling function and the statement around it."""
@@ -824,6 +869,7 @@ class CallContext:
                         "relation": relation, "match": "possible" if call["reason"] else "exact",
                         **({"reason": call["reason"]} if call["reason"] else {}),
                         **({"through": call["through"]} if call.get("through") else {}),
+                        **({"toward": call["toward"]} if call.get("toward") else {}),
                         **_call_kind(call),
                         **({"call_line": call["line"]} if call["sited"] else {})}))
                     continue
@@ -1070,7 +1116,9 @@ def _call_kind(call: Mapping[str, Any]) -> dict[str, Any]:
 def _marks(call: Mapping[str, Any]) -> str:
     said = _call_kind(call)
     words = [*([said["call"]] if "call" in said else []), *(["possible"] if call["reason"] else []),
-             *([f"in {' and '.join(said['builds'])}"] if "builds" in said else [])]
+             *([f"by way of {', '.join(call['toward'])}"] if call.get("toward") else []),
+             *([f"in {' and '.join(said['builds'])}"] if "builds" in said else []),
+             *(["itself called from too many places to name"] if call.get("many_beyond") else [])]
     return f" [{', '.join(words)}]" if words else ""
 
 

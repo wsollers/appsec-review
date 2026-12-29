@@ -12,8 +12,9 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 
 `job_program_reachability` builds one program store for each finished C++ CodeQL database of the run. The store holds every
 function, call, untrusted input and known gap of that build. `job_inference_security_review` reads it to decide which issues
-untrusted input can reach before it pays for their vetting. What the answers mean is in the
-[reachability core](../architecture/reachability-core.md).
+untrusted input can reach before it pays for their vetting. `job_owasp_control_assessment` reads it to show a question the
+[callers of its function](../architecture/owasp-control-workbench.md#callers-from-the-program-stores). What the answers mean is in
+the [reachability core](../architecture/reachability-core.md).
 
 The finished database is never written. CodeQL writes only to a working copy, which is deleted in every case, also after a failure.
 The job asks no model and runs no target code.
@@ -209,6 +210,8 @@ flowchart LR
   build --> store["program store"] --> summary["job_program_reachability summary"]
   summary --> gate["job_inference_security_review"]
   store --> gate
+  summary --> owasp["job_owasp_control_assessment"]
+  store --> owasp
 ```
 
 ## Settings
@@ -253,7 +256,7 @@ If a part fails for good, the others still run. The job gives up early only if n
 if the container itself keeps failing.
 
 `gaps`, `functions`, `calls` and `roots` are required. If one of them has no result after the last try, the job fails, and
-`job_inference_security_review` and everything after it don't start. `job_independent_review_club` runs beside this job and
+`job_inference_security_review`, `job_owasp_control_assessment` and everything after them don't start. `job_independent_review_club` runs beside this job and
 doesn't wait for it. If another query or a part of one has no result, the store is published with what there is and says what is
 missing.
 
@@ -351,9 +354,10 @@ starts after a query did can still take the memory away from it.
 - A changed query pack, changed code that builds the store, another database, other declared entry points, other accepted empty
   tables or other binary evidence need a new store. A changed query also runs again. None of them invalidates
   `job_codeql_analysis` or anything before it.
-- A run that was frozen before this job existed can be restarted. With `enabled = true`, this job, `job_inference_security_review`
-  and everything after it run; accepted jobs before that are kept. To keep the finished vetting too, set `enabled = false` in the
-  overlay of the host.
+- A run that was frozen before this job existed can be restarted. With `enabled = true`, this job, `job_inference_security_review`,
+  `job_owasp_control_assessment` and everything after them run; accepted jobs before that are kept. The OWASP job then asks the
+  questions again whose package has changed, and only identical requests use their paid answers. To keep the finished vetting and
+  OWASP answers too, set `enabled = false` in the overlay of the host.
 - Runs with the same database share a store only if everything else it is made from is the same too. The first run builds it, and
   the others wait. The wait ends when the run is stopped, and says every ten minutes what it waits for.
 - The summary of the job names the store files of its run with their hashes, and the run reads only those. Another run with other

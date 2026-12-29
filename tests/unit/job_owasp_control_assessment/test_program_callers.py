@@ -114,10 +114,20 @@ def test_nothing_is_concluded_from_a_missing_call(world, stores):  # noqa: F811
 def test_a_function_that_is_not_where_the_store_says_is_not_shown(world, stores):  # noqa: F811
     moved = [*FUNCTIONS[:2], FUNCTIONS[2]._replace(name="Server::pass(const char *)"), *FUNCTIONS[3:]]
     package, provider = world(SOURCES).package(stores=stores(*WAY, functions=moved))
-    assert not _links(package) and [entry["name"] for entry in _of_kind(package, "call")] == ["Server::serve"]
+    (name, link), = _links(package).items()
+    assert (name, link["match"], link["toward"]) == ("Server::serve", "possible", ["pass"])
     route, = _of_kind(package, "input_route")
     assert route["text"].split("\n")[1] == "pass: calls the next one; its source can't be shown [virtual, possible]"
     assert any("source" in reason for reason in provider.gaps())
+
+
+def test_a_way_without_a_single_call_is_not_sent(world, stores):  # noqa: F811
+    returned = Edge("forward", "parse", "input_returned", "src/serve.cpp", 8)
+    package, _ = world(SOURCES).package(stores=stores(returned, roots=(INPUT._replace(function="forward"),)))
+    assert not _of_kind(package, "input_route")
+    package, _ = world(SOURCES).package(stores=stores(WAY[0], returned))
+    route, = _of_kind(package, "input_route")
+    assert route["text"].split("\n") == ["src/serve.cpp:4 serve: forward(data);", "forward: hands the input back to the next one"]
 
 
 def test_a_long_way_keeps_its_start_and_its_end(world, stores):  # noqa: F811
@@ -129,3 +139,30 @@ def test_a_long_way_keeps_its_start_and_its_end(world, stores):  # noqa: F811
     lines = route["text"].split("\n")
     assert len(lines) == 9 and lines[3] == "[6 function(s) not shown]"
     assert lines[0].startswith("serve") and "forward" in lines[-1]
+
+
+LISTED = {**SOURCES, "src/list.inl": "ENTRY(Other)\nENTRY(Parse) // password = \"hunter2hunter2\"\n"}
+MADE = Function("made", "Tool::fill()::lambda_2", "src/list.inl", 2, 2)
+RUN = Function("run", "lib::function<int>::operator()(int)", "lib/function.h", 200, 209)
+BY_LIST = (Edge("made", "parse", "direct_call", "src/list.inl", 2), Edge("run", "made", "virtual_call", "lib/function.h", 205),
+           Edge("forward", "run", "direct_call", "src/serve.cpp", 8), WAY[0])
+
+
+def test_a_caller_from_a_macro_list_shows_its_line_and_who_runs_it(world, stores):  # noqa: F811
+    package, _ = world(LISTED).package(stores=stores(*BY_LIST, functions=(*FUNCTIONS, MADE, RUN)))
+    link, = _links(package).values()
+    assert (link["match"], link["call"], link["toward"]) == ("possible", "virtual", ["operator", "lambda_2"])
+    assert "library code" in link["reason"]
+    sites, = (entry for entry in _of_kind(package, "call_sites") if "toward" not in entry)
+    assert sites["text"].startswith("src/list.inl:2 lambda_2 in fill: ENTRY(Parse)")
+    assert sites["text"].endswith("[only this line is readable]") and "hunter2" not in sites["text"]
+    rule = package["call_context"]["rule"]
+    assert "doesn't call the asked function itself" in rule and "other functions than the known one can run" in rule
+
+
+def test_too_many_places_behind_library_code_are_said_and_not_chosen_from(world, stores, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("appsec_review.reachability.callers.MAX_BEYOND", 0)
+    package, _ = world(LISTED).package(stores=stores(*BY_LIST, functions=(*FUNCTIONS, MADE, RUN)))
+    assert not _links(package)
+    sites, = _of_kind(package, "call_sites")
+    assert "[itself called from too many places to name]" in sites["text"]
