@@ -171,6 +171,14 @@ def test_a_boundary_from_the_flows_of_an_operation_is_kept() -> None:
     assert [item["boundary_id"] for item in placed.record["candidates"]] == ["tb-file"]
 
 
+def test_the_view_of_a_hunt_shows_a_check(linked) -> None:
+    core = RetrievalCore(linked.fixture.runs_dir, linked.fixture.run_id, manifest_path=linked.manifest)
+    rows = [row for package in native_hunts(linked)
+            for row in build_view(package, core, ViewLimits(48 * 1024, 160, 6)).files["unit_context.jsonl"]
+            if row["role"] == "model_check"]
+    assert {(row["path"], row["line"], row["end_line"]) for row in rows} == {(PARSE, 2, 4)}
+
+
 def test_publication_accepts_the_packages(linked, tmp_path: Path) -> None:
     assert linked.assembly.manifest["assembly_rule"] == ASSEMBLY_RULE == "appsec-review/assemble-review-packages/19"
     publish_packages(linked.assembly, tmp_path / "packages")

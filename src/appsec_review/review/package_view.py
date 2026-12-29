@@ -2219,7 +2219,7 @@ def build_view(
             found = core.find(identity=ref, indexes=("precomputed",), limit=1)["results"]
             if not found:
                 raise IntegrityError("a threat model fact of the package context is no longer in the accepted index")
-            linked = ThreatLinks.shown(role, found[0]["payload"]["result"])
+            linked = ThreatLinks.shown(role, found[0]["payload"])
         if unit_reference is not None:
             tag = entry.get("tag") or tag_names.get(ref)
             unit_rows.append({"ref": ref, "role": role, "kind": entry["kind"], **({"tag": tag} if tag else {}),

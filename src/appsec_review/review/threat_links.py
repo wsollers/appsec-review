@@ -186,12 +186,14 @@ class ThreatLinks:
         return tuple(item.component_id for item in scope.components_for(path))
 
     @staticmethod
-    def shown(role: str, result: Mapping[str, Any]) -> dict[str, Any]:
+    def shown(role: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         """What a view says about a boundary or check in its package's context; the index has the rest."""
+        result = payload["result"]
         if role == BOUNDARY_ROLE:
             return {BOUNDARY_ROLE: {key: result.get(key) for key in ("boundary_id", "name", "trust_level")}}
         listed = {key: list(result.get(key) or ()) for key in ("interactions", "proves", "boundary_ids")}
-        return {"path": result["path"], "line": result.get("start_line"), "end_line": result.get("end_line"),
+        # Retrieval takes every "path" out of a fact's result; the file of a check is its subject.
+        return {"path": payload["subject_path"], "line": result.get("start_line"), "end_line": result.get("end_line"),
                 MODEL_CHECK_ROLE: {
                     "authority": result.get("authority"), **{key: items[:MAX_SHOWN] for key, items in listed.items()},
                     **({"omitted": omitted} if (omitted := {
