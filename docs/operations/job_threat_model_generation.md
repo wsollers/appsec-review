@@ -443,7 +443,9 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
    function that failed; the threat cites it and its mitigation is `gap_identified`. The step's count
    `threats_with_verified_failure` says how many there are. A protection lowers no threat.
    A control that both assessments found satisfied in a function of the flow is shown as partial support
-   with its place; `threats_with_partial_control_support` counts those threats.
+   with its place, unless another answer about that function is open; `threats_with_partial_control_support`
+   counts those threats. When the gap `declarations.max_declaration_records` names lost verified control
+   failures, raise that limit: a lost failure raises no threat.
    `asset_ids` starts with the `relevant_asset_count` assets tied to the threat or seen in its files.
    The points and the asset rules are in the
    [design](../architecture/dfd-and-threat-model-generation.md#63-threat-model).

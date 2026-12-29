@@ -209,6 +209,12 @@ class Reference:
                      if item.interaction == interaction and item.boundary_kind == boundary_kind
                      and item.direction == direction)
 
+    def controls_for_flow(self, interaction: Interaction, direction: str) -> tuple[ExpectedControl, ...]:
+        """What the threats of such a flow may expect, whichever trust boundary it crosses."""
+        return tuple(dict.fromkeys(control for item in self.templates
+                                   if item.interaction == interaction and item.direction == direction
+                                   for control in self.expected_controls_for(item.template_id)))
+
     def element_templates_for(self, element_kind: ElementKind,
                               interaction: Interaction | None = None) -> tuple[ElementTemplate, ...]:
         return tuple(

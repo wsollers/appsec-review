@@ -82,7 +82,8 @@ ELABORATED_ORIGIN = Origin("r", "a", "s", {}, {"provider": "p", "model": "m", "g
 LANE = LaneResult((FACT, INTERACTION, LINK), (GAP,), (ROW,), (UNKNOWN,))
 ASSEMBLY = Assembly((ELEMENT, EXTERNAL), (FLOW_RECORD,), (BOUNDARY_RECORD,), (ENTRY,), (ACTOR,), (UNKNOWN,), (GAP,),
                     (ASSET,), (ROLE,), (ASSUMPTION,), (PIECE,), ("doc:architecture.md",),
-                    {FLOW_RECORD.id: ("src/a.c", "src/b.c")})
+                    {FLOW_RECORD.id: ("src/a.c", "src/b.c")}, {FLOW_RECORD.id: ("src/a.c:4", "src/b.c:9")},
+                    {FLOW_RECORD.id: ("src/a.c:4",)})
 
 RECORDS: dict[str, tuple[Any, Callable[[Any], Any]]] = {
     "actor": (ACTOR, codec.actor_from_plain),

@@ -33,7 +33,8 @@ from appsec_review.threat_model.contract import (
     Basis, BoundaryKind, ControlAssessmentState, ElementKind, EvidenceRef, Flow, Mitigation, MitigationState,
     Threat, UnknownKind, unknown,
 )
-from appsec_review.threat_model.threats import failure_note, without_failure
+from appsec_review.threat_model.control_places import failure_note
+from appsec_review.threat_model.threats import without_failure
 
 _EVIDENCED_STATES = frozenset({
     MitigationState.EVIDENCE_FOUND, MitigationState.PARTIALLY_MITIGATED, MitigationState.GAP_IDENTIFIED,
@@ -301,6 +302,7 @@ def resolve_citations(assembly: Assembly, threats: Sequence[Threat], resolves: C
         elements, flows, tuple(boundaries), entry_points, actors,
         tuple(unknowns[identity] for identity in sorted(unknowns)), assembly.gaps,
         assets, roles, assumptions, pieces, assembly.supplied_documents, assembly.evidence_files,
+        assembly.flow_operations, assembly.unweighted_locations,
     ), remaining, tuple(gaps))
 
 

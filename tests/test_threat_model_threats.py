@@ -752,8 +752,8 @@ def _answer(path: str = "server/net.c", start: int = 30, end: int = 60, *, requi
             "independent_assessment": {**verdict, **(review or {})}, **more}
 
 
-def _result_facts(*answers: dict) -> tuple[Fact, ...]:
-    """The facts of one control-result row for each answer, or for all of them when they share the control."""
+def _result_view(*answers: dict) -> FakeEvidenceView:
+    """One control-result row for each answer, or for all of them when they share the control."""
     rows: dict[tuple[str, str], list[dict]] = {}
     for answer in answers:
         question = answer["obligation"]
@@ -765,7 +765,11 @@ def _result_facts(*answers: dict) -> tuple[Fact, ...]:
                 "row_id": f"row-{number}", "control_identity": control, "control_status": "cannot_verify",
                 "target_snapshot": "target", "component_id": component, "assessment_mode": "assessment",
                 "obligations": found}), artifact_pointer=f"/records/{number}"))
-    facts = extract_declarations(view, reference(), LIMITS).facts
+    return view
+
+
+def _result_facts(*answers: dict) -> tuple[Fact, ...]:
+    facts = extract_declarations(_result_view(*answers), reference(), LIMITS).facts
     return tuple(fact for fact in facts if fact.kind is FactKind.MITIGATION_HINT)
 
 
@@ -884,7 +888,7 @@ def test_a_satisfied_control_is_shown_with_its_place_and_lowers_no_threat() -> N
     row, = (item for item in shown.control_assessments if item.expected.requirement_id == "V15.2.2")
     assert row.state is ControlAssessmentState.PARTIALLY_SUPPORTED
     assert row.established.count("ASVS:5.0.0:V15.2.2 in dispatch at server/net.c:30") == 1
-    assert "only the named code, not the threat" in row.established and "every other operation" in row.missing_fact
+    assert "Only for the named code, not for the threat" in row.established and "every other operation" in row.missing_fact
     proof, = (item for item in shown.mitigation.evidence if item.rule == "owasp.reviewed_function")
     assert proof.locator in {"/records/0/obligations/0/final_outcome", "/records/1/obligations/0/final_outcome"}
     assert {item.ref for item in shown.mitigation.evidence} == set(row.evidence_refs)
@@ -893,7 +897,7 @@ def test_a_satisfied_control_is_shown_with_its_place_and_lowers_no_threat() -> N
                            assembly, tuple(threats.values()), (), [])
     model = plain(docs.threat_model)
     validate_documents(plain(docs.dfd), model, plain(docs.evidence), plain(docs.result))
-    assert "only the named code, not the threat" in str(_stride_catalog_rows(
+    assert "Only for the named code, not for the threat" in str(_stride_catalog_rows(
         item for item in model["threats"] if item["id"] == shown.id))
 
 
@@ -910,6 +914,9 @@ def test_a_satisfied_control_is_shown_with_its_place_and_lowers_no_threat() -> N
     pytest.param([_answer(supporting=[])], id="nothing-cited"),
     pytest.param([_answer(subject={"complete": False})], id="function-cut-off"),
     pytest.param([_answer(), _answer(outcome="cannot_verify", disposition="pending")], id="second-question-open"),
+    pytest.param([_answer(), _answer(outcome="cannot_verify", component="component:b")], id="open-for-another-component"),
+    pytest.param([_answer(), _answer(outcome="not_satisfied", component="component:b")], id="failed-without-a-gap-row"),
+    pytest.param([_answer(outcome="cannot_verify", component="component:b"), _answer()], id="open-row-comes-first"),
 ])
 def test_an_answer_that_is_open_or_about_other_code_is_not_shown(answers: Sequence[dict]) -> None:
     facts = (_in_component(process("server", paths=_SERVER_FILES), "component:net"),
@@ -945,3 +952,89 @@ def test_satisfied_answers_never_push_a_failed_function_out_of_the_cited_evidenc
     assert all(len(flow.evidence) <= 3 for flow in assembly.flows)
     raised, = (item for item in threats.values() if item.mitigation.state is MitigationState.GAP_IDENTIFIED)
     assert any(row.evidence_refs for row in raised.control_assessments)
+
+
+def test_control_results_do_not_change_the_pieces_of_a_program() -> None:
+    limits = replace(LIMITS, max_evidence_refs_per_element=3)
+    facts = (process("server", paths=("server/net.c", "server/database.c")),
+             *(site(Interaction.NETWORK_RECEIVE, "server/net.c", line) for line in (10, 20, 30)),
+             *(site(Interaction.NETWORK_RECEIVE, "server/database.c", line) for line in range(10, 610, 10)))
+    rows = [_gap_row(*(_failure(start=line, end=line + 5) for line in (10, 20, 30)))]
+    pieces, cited = [], []
+    for found in ([], rows):
+        assembly, _ = _raised(found, *facts, limits=limits)
+        cited.append({item.locator.split(":")[0] for flow in assembly.flows for item in flow.evidence})
+        assembly = assign_pieces(assembly, reference(), limits)
+        pieces.append([(item.id, item.piece_ids) for item in (*assembly.elements, *assembly.flows)])
+    assert "server/database.c" in cited[0] and cited[1] == {"server/net.c"}
+    assert pieces[0] == pieces[1]
+
+
+_MANY = (_in_component(process("server", paths=_SERVER_FILES), "component:net"),
+         *(site(Interaction.NETWORK_RECEIVE, "server/net.c", line) for line in range(10, 610, 10)))
+
+
+@pytest.mark.parametrize("unrelated", [{"requirement": "V16.5.3"}, {"component": "component:other"}])
+@pytest.mark.parametrize("passed", [False, True])
+def test_unrelated_results_take_no_place_from_the_one_that_concerns_the_threat(unrelated: dict, passed: bool) -> None:
+    lines = range(10, 170, 10)
+    assert len(lines) == LIMITS.max_evidence_refs_per_element == 16
+    if passed:
+        answers = [*(_answer(start=line, end=line + 5, **unrelated) for line in lines), _answer(start=600, end=605)]
+        assembly, threats = _raised([], *_MANY, answers=answers)
+    else:
+        rows = [_gap_row(*(_failure(start=line, end=line + 5) for line in lines), number=2, **unrelated),
+                _gap_row(_failure(start=600, end=605))]
+        assembly, threats = _raised(rows, *_MANY)
+    _, before = _raised([], *_MANY)
+    concerned, = (item for item in threats.values() if item.mitigation.evidence)
+    assert concerned.template_id == "receive-resource-exhaustion"
+    assert _score(concerned) == _score(before[concerned.id]) + (0 if passed else 2)
+    row, = (item for item in concerned.control_assessments if item.expected.requirement_id == "V15.2.2")
+    assert "in dispatch at server/net.c:600" in (row.established if passed else row.missing_fact)
+    assert all(len(flow.evidence) <= 16 for flow in assembly.flows)
+
+
+def test_all_matching_failures_and_satisfied_places_are_counted() -> None:
+    limits = LIMITS.max_mitigation_refs_per_threat
+    failures = [_failure(start=line, end=line + 5) for line in range(10, 310, 10)]
+    assembly, threats = _raised([_gap_row(item, number=number) for number, item in enumerate(failures)], *_MANY)
+    raised, = (item for item in threats.values() if item.mitigation.state is MitigationState.GAP_IDENTIFIED)
+    factor, = (item for item in raised.priority_factors if item.factor is PriorityFactorKind.MITIGATION)
+    assert factor.reason.endswith("at server/net.c:10 and 29 more") and len(raised.mitigation.evidence) == limits // 2
+
+    answers = [_answer(start=line, end=line + 5) for line in range(10, 310, 10)]
+    assembly, threats = _raised([], *_MANY, answers=answers)
+    shown, = (item for item in threats.values() if item.mitigation.evidence)
+    row, = (item for item in shown.control_assessments if item.expected.requirement_id == "V15.2.2")
+    listed = row.established.count("in dispatch at ")
+    assert 0 < listed == limits // 2
+    # A report cuts the text after 512 characters: the scope and the count must be before the places.
+    cut = row.established[:200]
+    assert cut.startswith("Only for the named code, not for the threat: ")
+    assert f"{30 - listed} more satisfied places are not listed (reference limit)" in cut
+
+    _, threats = _raised([], *_MANY, answers=answers, limits=replace(LIMITS, max_mitigation_refs_per_threat=1))
+    row, = (item for item in threats[shown.id].control_assessments if item.expected.requirement_id == "V15.2.2")
+    assert row.state is ControlAssessmentState.CANNOT_VERIFY
+    assert row.missing_fact.startswith("30 satisfied places are not listed (reference limit). ")
+
+
+def test_the_record_limit_drops_satisfied_functions_first_and_names_lost_failures() -> None:
+    view = _result_view(*(_answer(start=line, end=line + 5) for line in range(10, 310, 10)))
+    path = "jobs/job_owasp_control_assessment/default/current/out/owasp_control_gaps/owasp-control-gaps.json"
+    view.add_artifact(EvidenceRecord(path, "owasp_control_gaps", "owasp-control-gaps.json",
+        IndexEvidenceView._normalize_owasp_control_gaps_payload({
+            "schema": "appsec-review/owasp-control-gap/1", "control_gaps": [
+                _gap_row(_failure(start=line, end=line + 5), number=line) for line in (400, 410, 420)]}),
+        Publication("job_owasp_control_assessment", "owasp_control_gaps", None, None, "a" * 64)))
+
+    def read(limit: int) -> tuple[int, str]:
+        result = extract_declarations(view, reference(), replace(LIMITS, max_declaration_records=limit))
+        reason, = (gap["reason"] for gap in result.gaps if gap["scope_id"] == "declarations.max_declaration_records")
+        return sum("failed_places" in fact.attributes for fact in result.facts), reason
+
+    kept, reason = read(10)
+    assert kept == 3 and "functions with a satisfied control" in reason and "verified control failures" not in reason
+    kept, reason = read(2)
+    assert kept < 3 and f"{3 - kept} verified control failures" in reason

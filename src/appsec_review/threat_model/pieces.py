@@ -89,6 +89,7 @@ def _element_keyword_surface(
     elem: Element,
     ep_symbols: Sequence[str | None],
     touching_flows: Sequence[Flow],
+    unweighted_locations: Mapping[str, tuple[str, ...]],
 ) -> tuple[tuple[frozenset[str], str], tuple[frozenset[str], str]]:
     tag_items: list[Any] = []
     path_items: list[Any] = []
@@ -108,8 +109,8 @@ def _element_keyword_surface(
         if (lp := _locator_path(ev.locator)) is not None:
             path_items.append(lp)
     for flow in touching_flows:
-        for ev in flow.evidence:
-            if (lp := _locator_path(ev.locator)) is not None:
+        for locator in unweighted_locations.get(flow.id) or [ev.locator for ev in flow.evidence]:
+            if (lp := _locator_path(locator)) is not None:
                 path_items.append(lp)
     return _tokenize(*tag_items), _tokenize(*path_items)
 
@@ -165,7 +166,8 @@ def assign_pieces(
                 cats.add(cat)
         elem_dep_cats[elem.id] = frozenset(cats)
         ep_syms = [ep.enclosing_symbol for ep in eps_by_proc.get(elem.id, ())]
-        elem_tokens[elem.id] = _element_keyword_surface(elem, ep_syms, flows_by_elem.get(elem.id, ()))
+        elem_tokens[elem.id] = _element_keyword_surface(
+            elem, ep_syms, flows_by_elem.get(elem.id, ()), assembly.unweighted_locations)
 
     specialized_rules = sorted(
         (r for r in reference.piece_rules if r.kind is not PieceKind.CORE_APPLICATION),

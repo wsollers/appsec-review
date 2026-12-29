@@ -629,8 +629,15 @@ How elements are established:
   reports support, not failures. A failure of the same requirement in another function, a row that names
   no function, and component-level OWASP results stay context. Element threats have no operation of
   their own, so a failure never raises them. When no citation of the failure resolves, the state and the
-  points are taken back. A flow with more operations than it may cite keeps one of each function that
-  failed.
+  points are taken back.
+
+  The rule looks at every operation of the flow, not only at the ones it may cite
+  (`max_evidence_refs_per_element`), and counts are taken before any citation is cut. When a flow has
+  more operations than it may cite, it keeps one of each function judged for a requirement that its
+  threats expect, in a component of the flow: failures first, satisfied answers in at most half of the
+  citations. Results about other requirements or components take no place.
+  The choice only changes which operations are shown: a program is assigned to its pieces from the
+  citations it would have without control results.
 
   Evidence of a protection lowers no threat. It shows one place, and a threat is about every operation
   of its flow; nothing recorded today shows that all of them were reviewed.
@@ -639,13 +646,19 @@ How elements are established:
   inside the function, and the template expects the requirement. A control result covers one requirement
   in one whole component and is `satisfied` only when every question about it is, so the lane reads the
   answers for single functions in `obligations[]`. It takes an answer only when both assessments say
-  `satisfied`, cite the function, and name no gap and nothing that speaks against it; when the function
-  was read completely; and when the row has no other, open question about the same function. That control
-  becomes `partially_supported`: `established` names the requirement, function, file and line and says
-  that it covers only that code, the citation points at the answer, and `missing_fact` asks for the other
-  operations. The mitigation then reads `partially_mitigated`, which never means that the threat is
+  `satisfied`, cite the function, and name no gap and nothing that speaks against it; and when the function
+  was read completely. Any other answer about the same requirement and function leaves the function open
+  and is not outvoted, whichever row or component it is in: one that is not `satisfied`, was not
+  independently assessed or names a gap. An open function is not shown as satisfied. That control
+  becomes `partially_supported`: `established` starts with its scope (only the named code, not the
+  threat) and the number of satisfied places left out at the reference limit, then names the requirement,
+  function, file and line; the citation points at the answer, and `missing_fact` asks for the other
+  operations. When no place can be cited, or another proof is already shown, `missing_fact` gives the
+  number of satisfied places instead. The mitigation then reads `partially_mitigated`, which never means that the threat is
   mitigated. A verified failure wins: the state is `gap_identified`, and a satisfied answer for the same
-  requirement and function is not shown. A flow whose program is not known gets no such support.
+  requirement and function is not shown. A flow whose program is not known gets no such support. At the
+  limit `max_declaration_records` satisfied functions are dropped before any other record, and the gap
+  says how many verified control failures were lost, if any.
 
   The process attribute `reviewed_builds` (`included`, `not_included`, `unknown`) says whether a
   reviewed or captured build contains the program. Only the program's own build unit can say no:

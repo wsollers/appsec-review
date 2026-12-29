@@ -23,15 +23,19 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.graph.bounds import BOUNDS_RULE
 from appsec_review.threat_model.assemble import (
-    IN_REVIEWED_BUILDS, NOT_IN_REVIEWED_BUILDS, REVIEWED_BUILDS_UNKNOWN, SOURCE_ROOT, Assembly, CheckedPlace,
-    bounded_evidence, contacts_other_machine, evidence_files, failed_places, passed_places, possible_remote_sender,
-    remote_sender, takes_remote_input,
+    IN_REVIEWED_BUILDS, NOT_IN_REVIEWED_BUILDS, REVIEWED_BUILDS_UNKNOWN, SOURCE_ROOT, Assembly,
+    bounded_evidence, contacts_other_machine, evidence_files, possible_remote_sender, remote_sender,
+    takes_remote_input,
 )
 from appsec_review.threat_model.contract import (
     Asset, AssetKind, AssetSensitivity, Basis, BoundaryKind, ControlAssessment, ControlAssessmentState, Element, ElementKind,
     EvidenceRef, ExpectedControl, Fact, FactKind, Flow, Interaction,
     Limits, Mitigation, MitigationState, PriorityFactor, PriorityFactorKind, Stride, Threat, ThreatPriority, ThreatState,
     element_id,
+)
+from appsec_review.threat_model.control_places import (
+    CheckedPlace, cited_operation, concerning, context_only_source, failure_note, failure_of, judged_places,
+    lines_by_file, operation_of, same_control,
 )
 from appsec_review.threat_model.languages import runtime_family
 from appsec_review.threat_model.reference import Reference
@@ -70,15 +74,8 @@ def _evidence_path(ev: EvidenceRef) -> str | None:
     return ev.locator.split(":", 1)[0]
 
 
-def _context_only_source(path: str) -> bool:
-    parts = path.replace("\\", "/").casefold().split("/")
-    stem = parts[-1].rsplit(".", 1)[0]
-    return (not {"test", "tests", "fixtures", "examples", "docs", "__tests__"}.isdisjoint(parts[:-1])
-            or stem.startswith("test_") or stem.endswith(("_test", ".test", ".spec")))
-
-
 def _test_source(path: str) -> bool:
-    return _context_only_source(path) and {"examples", "docs"}.isdisjoint(path.casefold().split("/")[:-1])
+    return context_only_source(path) and {"examples", "docs"}.isdisjoint(path.casefold().split("/")[:-1])
 
 
 _GENERIC_ROOT_DIRS = frozenset({
@@ -225,21 +222,9 @@ def bind_boundary_controls(
     return replace(assembly, flows=tuple(updated_flows))
 
 
-_FAILURE_FOUND = "Fix or refute the verified failure of "
-_AND_THEN = ". Also: "
-
-
-def _same_control(control_id: str, expected: ExpectedControl) -> bool:
-    """Whether ``ASVS:<version>:<requirement>`` is the requirement of the expected control's release."""
-    standard, _, rest = control_id.partition(":")
-    version, _, requirement = rest.partition(":")
-    return (requirement == expected.requirement_id and bool(version)
-            and f"{expected.release}-".startswith(f"{standard.lower()}-{version}-"))
-
-
 def _places_text(places: Sequence[CheckedPlace]) -> str:
     first = places[0]
-    more = len({(item.path, item.start_line, item.control_id) for item in places}) - 1
+    more = len({item.key for item in places}) - 1
     return (f"{first.control_id} in {first.function or 'the function'} at {first.path}:{first.start_line}"
             f"{f' and {more} more' if more else ''}")
 
@@ -247,14 +232,12 @@ def _places_text(places: Sequence[CheckedPlace]) -> str:
 def _distinct(places: Iterable[CheckedPlace]) -> list[CheckedPlace]:
     found: dict[tuple[str, str, int], CheckedPlace] = {}
     for item in places:
-        found.setdefault((item.control_id, item.path, item.start_line), item)
+        found.setdefault(item.key, item)
     return list(found.values())
 
 
-def failure_note(missing_fact: str) -> str:
-    """The part of a control's missing fact that names a found failure, or nothing."""
-    head, then, _ = missing_fact.partition(_AND_THEN)
-    return head + then if head.startswith(_FAILURE_FOUND) else ""
+def _not_listed(count: int, more: str = "") -> str:
+    return f"{count} {more}satisfied place{' is' if count == 1 else 's are'} not listed"
 
 
 def without_failure(threat: Threat, assessments: Sequence[ControlAssessment],
@@ -274,7 +257,16 @@ def _assess_controls(
 ) -> tuple[Mitigation, tuple[ControlAssessment, ...]]:
     # Several components share a function, and each has its own row for the same failure: cite one.
     distinct = _distinct(failures)
-    failed = {item.evidence.ref: item.evidence for item in distinct[:max(1, ref_limit // 2)]}
+    failed: dict[str, EvidenceRef] = {}
+    first_of_control = {item.control_id: item for item in reversed(distinct)}
+    for item in (*first_of_control.values(), *distinct):
+        if len(failed) < max(1, ref_limit // 2):
+            failed.setdefault(item.evidence.ref, item.evidence)
+    # The operations a satisfied place can be shown with: the ones this threat cites.
+    cited_at: dict[str, list[tuple[int, EvidenceRef]]] = {}
+    for ev in evidence:
+        if (found := cited_operation(ev)) is not None:
+            cited_at.setdefault(found[0], []).append((found[1], ev))
     proofs = []
     if assess_operation:
         for anchor in evidence:
@@ -321,29 +313,37 @@ def _assess_controls(
                                          tuple(sorted(citations)), rest, supplier)
             break
         if assess_operation and decision.state is ControlAssessmentState.CANNOT_VERIFY:
+            satisfied = [item for item in _distinct(passes) if same_control(item.control_id, expected)]
             shown, support = [], {}
-            for item in _distinct(passes):
-                if not _same_control(item.control_id, expected):
+            for item in satisfied:
+                anchor = next((ev for line, ev in cited_at.get(item.path, ())
+                               if item.start_line <= line <= item.end_line), None)
+                if anchor is None:
                     continue
-                anchor = next(ev for ev in evidence if item.holds(ev))
                 more = {**support, item.evidence.ref: item.evidence, anchor.ref: anchor}
                 if len(used.keys() | more.keys() | failed.keys()) <= ref_limit:
                     shown.append(item)
                     support = more
+            hidden = len(satisfied) - len(shown)
+            left_out = f"{_not_listed(hidden, 'more ' if shown else '')} (reference limit). " if hidden else ""
             if shown:
                 used.update(support)
                 decision = ControlAssessment(
                     expected, ControlAssessmentState.PARTIALLY_SUPPORTED,
-                    f"Two independent assessments found the control satisfied: "
-                    f"{', '.join(_places_text([item]) for item in shown)}. "
-                    "This covers only the named code, not the threat.",
+                    "Only for the named code, not for the threat: two independent assessments found the control "
+                    f"satisfied. {left_out}Listed: {', '.join(_places_text([item]) for item in shown)}.",
                     tuple(sorted(support)),
                     f"Check {expected.requirement_id} in every other operation and entry path of the flow. {missing}",
                     supplier)
-        broken = [item for item in distinct if _same_control(item.control_id, expected)]
+            elif left_out:
+                decision = replace(decision, missing_fact=f"{left_out}{decision.missing_fact}")
+        elif assess_operation and (others := sum(same_control(item.control_id, expected) for item in _distinct(passes))):
+            decision = replace(decision, missing_fact=(
+                f"{_not_listed(others)} (other evidence is shown). {decision.missing_fact}"))
+        broken = [item for item in distinct if same_control(item.control_id, expected)]
         if broken:
             decision = replace(decision, missing_fact=(
-                f"{_FAILURE_FOUND}{_places_text(broken)}{_AND_THEN}{decision.missing_fact}"))
+                f"{failure_of(_places_text(broken))}{decision.missing_fact}"))
         assessments.append(decision)
     if not assessments:
         assessments.append(ControlAssessment(None, ControlAssessmentState.CANNOT_VERIFY, None, (), missing,
@@ -646,32 +646,16 @@ def enumerate_threats(
                 or not isinstance(anchor, str) or len(flow_membership.get(anchor, ())) != 1):
             continue
         paths = {str(fact.attributes.get("path") or ""), *(_evidence_path(ev) or "" for ev in fact.evidence)}
-        if any(_context_only_source(path) for path in paths):
+        if any(context_only_source(path) for path in paths):
             continue
         scoped[anchor].append(fact)
 
-    def in_flows(places: Iterable[CheckedPlace]) -> dict[str, list[CheckedPlace]]:
-        reviewed = [item for item in places if not _context_only_source(item.path)]
-        return {flow.id: [item for item in reviewed if any(map(item.holds, flow.evidence))]
-                for flow in assembly.flows}
-
-    failed = failed_places(mitigation_facts)
-    failed_at = {(item.control_id, item.path, item.start_line) for item in failed}
-    flow_failures = in_flows(failed)
-    flow_passes = in_flows(item for item in passed_places(mitigation_facts)
-                           if (item.control_id, item.path, item.start_line) not in failed_at)
-
-    def concerning(places: Mapping[str, list[CheckedPlace]], template_id: str, flow: Flow | None,
-                   element_ids: tuple[str, ...]) -> list[CheckedPlace]:
-        """The places inside the flow whose control the threat's template expects."""
-        found = places.get(flow.id, ()) if flow is not None else ()
-        if not found:
-            return []
-        components = {item for eid in element_ids for item in elements_by_id[eid].component_ids}
-        return [item for item in found
-                if (not components or not item.component_id or item.component_id in components)
-                and any(_same_control(item.control_id, expected)
-                        for expected in reference.expected_controls_for(template_id))]
+    judged = judged_places(mitigation_facts)
+    in_flow: dict[str, tuple[list[CheckedPlace], ...]] = {}
+    for flow in assembly.flows:
+        whole = assembly.flow_operations.get(flow.id)
+        operations = lines_by_file(map(cited_operation, flow.evidence) if whole is None else map(operation_of, whole))
+        in_flow[flow.id] = tuple(places.holding(operations) for places in judged)
 
     def make_threat(
         *,
@@ -691,12 +675,15 @@ def enumerate_threats(
         crosswalk = {key: list(values) for key, values in reference.crosswalk_for(template_id).items()}
         assess_operation = (flow_obj is not None and flow_obj.attributes.get("ownership") != SOURCE_ROOT
                             and not any(elements_by_id[eid].attributes.get("test_only") for eid in element_ids))
-        failures = concerning(flow_failures, template_id, flow_obj, element_ids)
+        # A judged function concerns a threat when it is in the threat's flow and the template expects its control.
+        components = frozenset(item for eid in element_ids for item in elements_by_id[eid].component_ids)
+        failures, passes = (concerning(places, reference.expected_controls_for(template_id), components)
+                            for places in (in_flow[flow_obj.id] if flow_obj is not None else ((), ())))
         mitigation, assessments = _assess_controls(
             reference, template_id, flow_ids or element_ids, obligations, evidence, scoped,
             assess_operation=assess_operation, examined=bool(mitigation_facts),
             ref_limit=limits.max_mitigation_refs_per_threat, failures=failures,
-            passes=concerning(flow_passes, template_id, flow_obj, element_ids),
+            passes=passes,
         )
 
         held = {a.id: a for eid in element_ids for a in assets_by_holder.get(eid, ())}

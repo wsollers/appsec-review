@@ -245,6 +245,8 @@ def assembly_from_plain(value: Any) -> Assembly:
         _each(record["pieces"], "pieces", piece_from_plain),
         _texts(record["supplied_documents"], "supplied_documents"),
         _files(record["evidence_files"], "evidence_files"),
+        _files(record["flow_operations"], "flow_operations"),
+        _files(record["unweighted_locations"], "unweighted_locations"),
     )
 
 
