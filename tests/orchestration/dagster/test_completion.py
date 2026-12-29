@@ -11,6 +11,7 @@ from appsec_review.config import load_config
 from appsec_review.observability import PipelineLog
 from appsec_review.orchestration.dagster import adapter
 from appsec_review.orchestration.dagster.adapter import build_definitions
+from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, TargetAccess, Unit
 from appsec_review.runtime.artifacts import resolve_current_attempt, unit_step_dir
 from tests.capture_fakes import build_capture_toml
@@ -246,11 +247,12 @@ def test_real_split_failure_records_live_step_then_terminal_run_once(tmp_path: P
     root = config.runtime.runs_dir / accepted["status"]["run_id"]
     current_before = resolve_current_attempt(root, "job_fixture", "default")
     assert current_before is not None and current_before.name == "attempt_0001"
-    observed: list[Path] = []
+    observed_log = tmp_path / "observed.json"
 
     def fail(unit):
-        file_sha256(platform)
-        pytest.fail("strict scope accepted platform payload")
+        with pytest.raises(ValueError, match="supplied platform payload"):
+            file_sha256(platform)
+        raise IntegrityError("strict scope rejected platform payload")
 
     with dagster.instance_for_test() as instance:
         def observe(unit):
@@ -260,7 +262,7 @@ def test_real_split_failure_records_live_step_then_terminal_run_once(tmp_path: P
             assert len(paths) == 1
             assert not (config.runtime.runs_dir / "metadata/dagster-error-state" / f"{run_id}.log").exists()
             assert not (root / f"data/orchestration/dagster/{run_id}.json").exists()
-            observed.extend(paths)
+            observed_log.write_text(json.dumps([str(path) for path in paths]), encoding="utf-8")
             return {"terminal_status": "SUCCEEDED"}
 
         def forbidden(unit):
@@ -278,15 +280,19 @@ def test_real_split_failure_records_live_step_then_terminal_run_once(tmp_path: P
             raise_on_error=False,
             tags={"appsec/application_run_id": root.name, "appsec/restart_from_job": "job_fixture"},
         )
-        assert not result.success and len(observed) == 1
+        assert not result.success
+        observed = [Path(path) for path in json.loads(observed_log.read_bytes())]
+        assert len(observed) == 1
         terminal = record_error_state(instance, result.run_id, config.runtime.runs_dir)
         receipt = root / f"data/orchestration/dagster/{result.run_id}.json"
         assert json.loads(receipt.read_bytes())["status"] == "FAILURE"
         attempt = root / "jobs/job_fixture/default/attempt_0002"
-        assert json.loads((unit_step_dir(attempt, "first.fail") / "status.json").read_bytes())["status"] == "FAILED"
+        failed = json.loads((unit_step_dir(attempt, "first.fail") / "status.json").read_bytes())
+        assert failed["status"] == "FAILED"
+        assert failed["error"]["message"] == "strict scope rejected platform payload"
         assert json.loads((unit_step_dir(attempt, "second.observe") / "status.json").read_bytes())["status"] == "SUCCEEDED"
         assert not (attempt / "export" / "publish").exists()
-        assert not (attempt / "status.json").exists()
+        assert json.loads((attempt / "status.json").read_bytes())["terminal_status"] == "FAILED"
         assert resolve_current_attempt(root, "job_fixture", "default") is None
         assert (current_before / "status.json").is_file()
         retained = {
