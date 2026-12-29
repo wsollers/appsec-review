@@ -129,6 +129,15 @@ def answer(book, chosen, subject, item, outcome="no_problem_found", source="infe
     return Answer(book.sha256, subject, item, outcome, source, **given)
 
 
+@pytest.mark.parametrize(("reason", "unfinished"), [("set_aside", 4), ("refusal", 5)])
+def test_a_question_set_aside_before_is_no_gap_and_a_refused_one_is(case, reason, unfinished):
+    book, chosen = case
+    rest = [entry for entry in answer_all(book, chosen, skip={"b"}) if entry.subject != "a" or entry.item != "copy.size"]
+    record = build_coverage(book, chosen, [*rest, answer(book, chosen, "a", "copy.size", "not_checked", reason=reason)])
+    assert record["total"]["not_checked_reasons"][reason] == 1
+    assert record["total"]["unfinished"] == unfinished  # with the two items of b and the two tool items
+
+
 @pytest.mark.parametrize(("subject", "item", "changes", "message"), [
     ("component:server", "copy.protections", {}, "a inference answer to a tool item"),
     ("a", "copy.size", {"source": "tool", "citations": (), "evidence": ("row",)}, "a tool answer to a inference item"),

@@ -19,9 +19,10 @@ CITED = frozenset({"no_problem_found", "problem_found", "does_not_apply"})
 # How the model call ended -> why an item without an answer was not checked.
 CALL_STATES = {"complete": "no_answer", "truncated": "truncated", "refused": "refusal", "failed": "failure",
                "budget": "budget", "limit": "limit", "off": "turned_off"}
-# Left out by a setting or because no card speaks the language. Every other reason is an unfinished checklist.
+# Left out by a setting, by the workbench's first pass (``set_aside``) or because the card does not speak the
+# language. Every other reason is an unfinished checklist.
 # ``answered_for_another_control`` occurs only where answers are counted by control.
-BY_CHOICE = frozenset({"below_minimum_size", "not_in_sample", "language_unsupported", "turned_off",
+BY_CHOICE = frozenset({"below_minimum_size", "not_in_sample", "language_unsupported", "turned_off", "set_aside",
                        "answered_for_another_control"})
 REJECTED = frozenset({"invalid_answer", "citation_rejected", "no_reason_given", "answered_more_than_once"})
 NOT_CHECKED_REASONS = frozenset({*CALL_STATES.values(), *BY_CHOICE, *REJECTED, "tool_result_missing"})
