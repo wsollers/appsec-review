@@ -6,7 +6,7 @@ query with at least ``exit_code``. Rows are read and written one at a time. See 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import nullcontext
 import csv
 import hashlib
@@ -28,6 +28,7 @@ from .outside import (
     CompileList,
     Export,
     SourceArchive,
+    assembly_names,
     definition_file,
     export,
     match_compile_lists,
@@ -35,7 +36,7 @@ from .outside import (
     pragma_exports,
     read_compile_list,
 )
-from .prebuilt import CALLED_BY_LIBRARY, USES, Prebuilt, find
+from .prebuilt import CALLED_BY_LIBRARY, SETS, USES, Known, Prebuilt, find
 from .store import Progress, short_name
 
 SCHEMA = "appsec-review/program-export/1"
@@ -63,6 +64,8 @@ _CLASSES_NOT_CHECKED = "gaps.faulty_classes is missing: a class with compile err
     "shows what overrides a function of it, so nothing can be ruled out. Run gaps.ql of the current query pack again"
 _LOST_CODE_NOT_CHECKED = "the database has compile errors, and these results don't say what they cost: {} missing. Nothing shows " \
     "what the lost code calls, so nothing can be ruled out. Run gaps.ql of the current query pack again"
+_LIBRARIES_NOT_CHECKED = "these results don't say which headers belong to the program: {} missing. A library may call a function of " \
+    "any other header, so nothing can be ruled out. Run gaps.ql of the current query pack again"
 _FINISHED = {"pointer_calls": "pointer_targets"}
 _CALLS = {"lambda": "direct", "library_callback": "callback"}
 # Code that several functions may own has a node of its own. Only one of them has it, so what it calls is no certain call.
@@ -112,7 +115,7 @@ class _Tables:
         # Plain name, number of parameters and linkage of the functions that the database only has a declaration of.
         self.declarations: dict[str, tuple[str, int, str]] = {}
         self.declared: dict[str, list[str]] = {}    # their keys, by the words that code which uses them can contain
-        self.bodies: dict[str, list[tuple[int, str]]] = {}      # number of parameters and key, by plain name
+        self.bodies: dict[str, list[tuple[int, str, str]]] = {}         # number of parameters, key and linkage, by plain name
         self.used: dict[str, int] = {}              # those that something calls or names, and how, see prebuilt.USES
         self.templates: Templates | None = None     # only needed if there are compile errors
         self.unchecked: list[str] = []              # result sets about lost code that are missing although code was lost
@@ -243,16 +246,19 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
         manifest = {
             "schema": SCHEMA, "key_version": KEY_VERSION, "database_sha256": database_sha256,
             "complete": all(records[query]["finished"] for query in COMPLETE) and joined
-            and _names_faulty_classes(tables) and not tables.without_row and not tables.unchecked,
+            and _names_faulty_classes(tables) and not tables.without_row and not tables.unchecked and not _without_library_sets(tables),
             "finished": [_FINISHED.get(query, query) for query, record in records.items()
                          if query not in REQUIRED and record["finished"]],
             "warnings": [f"{query} is {'partial' if records[query]['present'] else 'missing'}: {text}"
                          for query, text in WARNINGS.items() if not records[query]["finished"]]
             + ([] if joined else [_NOT_JOINED])
             + ([] if _names_faulty_classes(tables) else [_CLASSES_NOT_CHECKED])
-            + ([_LOST_CODE_NOT_CHECKED.format(", ".join(tables.unchecked))] if tables.unchecked else []) + _function_warnings(tables) + _list_warnings(compile_list),
+            + ([_LOST_CODE_NOT_CHECKED.format(", ".join(tables.unchecked))] if tables.unchecked else [])
+            + ([_LIBRARIES_NOT_CHECKED.format(", ".join(sets))] if (sets := _without_library_sets(tables)) else [])
+            + _function_warnings(tables) + _list_warnings(compile_list),
             "queries": records, "rows": dict(sorted(tables.written.items())), "left_out": dict(sorted(tables.left_out.items())),
-            "compile_time": _compile_time(tables), "source_files": files, "compile_list": compile_list and compile_list._asdict()}
+            "compile_time": _compile_time(tables), "source_files": files, "compile_list": compile_list and
+            {name: value for name, value in compile_list._asdict().items() if name != "assembly"}}
         (partial / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         partial.rename(destination)
     finally:
@@ -460,7 +466,7 @@ def _functions(tables: _Tables, has_shapes: bool) -> None:
                     tables.trivial[key] = set()
                 if _deallocator(row["name"]):
                     tables.deallocators.add(key)
-                tables.bodies.setdefault(plain_name(row["name"]), []).append((parameters, key))
+                tables.bodies.setdefault(plain_name(row["name"]), []).append((parameters, key, linkage))
             elif row["kind"] != "shared_code":
                 tables.declarations[key] = plain_name(row["name"]), parameters, linkage
                 for word in _words(row):
@@ -582,22 +588,54 @@ def _not_joined(tables: _Tables) -> dict[str, str]:
     found = {}
     for declaration in sorted(tables.used):
         name, parameters, _ = tables.declarations[declaration]
-        for number, key in tables.bodies.get(name, ()):
+        for number, key, _ in tables.bodies.get(name, ()):
             if number == parameters or -1 in (number, parameters):
                 found[key] = name
     return found
 
 
-def _prebuilt(tables: _Tables, files: list[tuple[str, bool]], same: Callable[[str], str]) -> Prebuilt:
-    """The functions with a body that a library can call, see prebuilt.py."""
+def _prebuilt(tables: _Tables, files: list[tuple[str, bool]], assembled: Collection[str], same: Callable[[str], str]) -> Prebuilt:
+    """The functions with a body that a library can call, see prebuilt.py. ``assembled``: the names that assembly code defines."""
+    def rows(result_set: str) -> Iterable[dict[str, str]]:
+        return tables.rows("gaps", result_set) if tables.has("gaps", result_set) else ()
+
+    def pairs(result_set: str, first: str, second: str, by: Callable[[str], str | None] = str) -> dict[str, set[str]]:
+        found: dict[str, set[str]] = {}
+        for row in rows(result_set):
+            if (each := by(row[first])) is not None:
+                found.setdefault(each, set()).add(row[second])
+        return found
+
+    linkages = {(tables.key(row["function_key"]), row["kind"]) for row in rows("linkages")}
+
     def has_a_body(declaration: str) -> bool:
         name, parameters, _ = tables.declarations[declaration]
-        return any(number == parameters or -1 in (number, parameters) for number, _ in tables.bodies.get(name, ()))
+        in_c = (declaration, "c") in linkages
+        return in_c and name in assembled or any(
+            (number == parameters or -1 in (number, parameters)) and in_c == (linkage != "") and (key, "internal") not in linkages
+            for number, key, linkage in tables.bodies.get(name, ()))
 
     def identity(key: str) -> str:
         return place[4] if (place := tables.place(key)) else ""
 
-    return find(lambda: tables._read_rows("functions", "functions"), identity, tables.key, tables.used, has_a_body, files, same)
+    known = Known(files, pairs("includes", "path", "included"), pairs("declared_in", "function_key", "path", tables.key),
+                  pairs("class_declarations", "class_name", "path"), pairs("member_definitions", "path", "source"))
+    return find(lambda: tables._read_rows("functions", "functions"), identity, tables.key, tables.used, has_a_body, known, same)
+
+
+def _without_library_sets(tables: _Tables) -> list[str]:
+    return [f"gaps.{name}" for name in SETS if not tables.has("gaps", name)]
+
+
+def _assembled(root: Path, on_disk: Mapping[str, str], compile_list: CompileList | None, same: Callable[[str], str]) -> set[str]:
+    """The names that the assembly code of the program defines, from the files that the build's own lists have."""
+    paths = {on_disk[same(path)] for path in compile_list.assembly if same(path) in on_disk} if compile_list else ()
+    return set().union(*(assembly_names((root / path).read_bytes()) for path in paths))
+
+
+def _use_from_lost_code(tables: _Tables, keys: Iterable[str]) -> None:
+    for key in keys:
+        tables.use(key, "direct")
 
 
 def _more_instances(tables: _Tables, templates: Iterable[tuple[str, int, int, str]]) -> Iterator[str]:
@@ -766,13 +804,12 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
                 "destructor or a failed new expression calls it", function=key)
         named = _named_functions(tables, damage) if damage else {}
         unnamed = sorted(damage.unnamed.items()) if damage else []
-        for key in (*named, *(key for key, _ in unnamed)):
-            tables.use(key, "direct")
+        _use_from_lost_code(tables, (*named, *(key for key, _ in unnamed)))
         not_joined = _not_joined(tables)
         for key, name in sorted(not_joined.items()):
             gap("callers_not_recorded", "", f"the database also has a declaration of {name} with callers and as many parameters, "
                 "and doesn't say that it is another function", function=key)
-        prebuilt = _prebuilt(tables, files, same)
+        prebuilt = _prebuilt(tables, files, _assembled(root, on_disk, compile_list, same), same)
         inline = sorted(set(prebuilt.functions) - tables.program_roots)
         for key in (*inline, *_more_instances(tables, prebuilt.templates)):
             gap("callers_not_recorded", "", CALLED_BY_LIBRARY, function=key)

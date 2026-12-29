@@ -19,6 +19,7 @@ from .store import clean_path
 COMPILED = frozenset(".c .cc .cpp .cxx .c++ .cp .m .mm .cu .ino .ixx .cppm".split())
 HEADERS = frozenset(".h .hh .hpp .hxx .h++ .inl .ipp .tpp .txx".split())
 # Another compiler builds these and the linker adds them. They know C names, or C++ names in the linker's form.
+ASSEMBLY = frozenset((".s", ".asm"))
 LINKED = frozenset(".s .asm .rs .go .swift .d".split())
 # These reach the program only through its exports, and those are roots.
 MANAGED = frozenset((".java", ".kt", ".cs"))
@@ -47,17 +48,22 @@ _MESSAGE = re.compile(rb"[ \t]*(?:#|%:)[ \t]*(?:error|warning|pragma|include\w*|
 _DIGRAPH = re.compile(rb"<::(?![:>])|<[:%]|[:%]>")       # in `a<::b>`, `<` and `::` are two tokens
 _DIGRAPHS = {b"<:": b"[ ", b":>": b"] ", b"<%": b"{ ", b"%>": b"} "}
 _LINKER_NAME = re.compile(rb"\?[?\w]\w*@|_Z\w+")
+_ASSEMBLY_CONDITION = re.compile(rb"^[ \t]*(?:[#%.]?[ \t]*(?:if|comment\b|macro\b|rept\b)|[\w$]+[ \t]+macro\b)", re.MULTILINE | re.IGNORECASE)
+_ASSEMBLY_PROCEDURE = re.compile(rb"^[ \t]*([A-Za-z_$][\w$]*)[ \t]+proc\b(?![^\n;]*\bprivate\b)", re.MULTILINE | re.IGNORECASE)
+_ASSEMBLY_LABEL = re.compile(rb"^[ \t]*([A-Za-z_$][\w$]*):", re.MULTILINE)
+_ASSEMBLY_SHARED = re.compile(rb"^[ \t]*(?:\.globa?l|global)[ \t]+([\w$, \t]+)", re.MULTILINE | re.IGNORECASE)
 _LENGTH = re.compile(r"\d+")
 _SECTION = re.compile(r"(NAME|LIBRARY|EXPORTS|IMPORTS|SECTIONS|SEGMENTS|STUB|HEAPSIZE|STACKSIZE|VERSION|DESCRIPTION|CODE|DATA)\b(.*)")
 _PRAGMA = re.compile(r"[/-]export:([^\s\")]+)", re.IGNORECASE)
 
 
 class CompileList(NamedTuple):
-    """``missing``: listed files that the database doesn't have. ``unlisted``: compiled files that no list has."""
+    """``missing``: listed files that the database doesn't have. ``unlisted``: compiled files that no list has. ``assembly``: listed ones."""
 
     files: int
     missing: tuple[str, ...]
     unlisted: tuple[str, ...]
+    assembly: tuple[str, ...] = ()
 
 
 def read_compile_list(path: Path) -> list[str]:
@@ -82,6 +88,7 @@ def match_compile_lists(lists: Mapping[str, Iterable[str]], database: Collection
     """
     listed: set[str] = set()
     missing: dict[str, str] = {}
+    assembly: set[str] = set()
     for label, names in lists.items():
         files = sorted({path for path in map(clean_path, names) if is_compiled(path)})
         roots: Counter[str] = Counter()
@@ -98,8 +105,23 @@ def match_compile_lists(lists: Mapping[str, Iterable[str]], database: Collection
             listed.add(same(path))
             if same(path) not in database:
                 missing[same(path)] = path
+        for path in map(clean_path, names):
+            if PurePosixPath(path).suffix.lower() in ASSEMBLY:
+                assembly.add(path[len(root):] if same(path).startswith(same(root)) else path)
     return CompileList(len(listed), tuple(sorted(missing.values())),
-                       tuple(sorted(path for path in compiled if is_compiled(path) and same(path) not in listed)))
+                       tuple(sorted(path for path in compiled if is_compiled(path) and same(path) not in listed)), tuple(sorted(assembly)))
+
+
+def assembly_names(data: bytes) -> set[str]:
+    """The functions that an assembly file defines for others. None of a file with conditions or macros: they may leave some of them out."""
+    if (text := source_text(data, linked=True)) is None:
+        return set()
+    text = re.sub(rb"/\*.*?(\*/|\Z)", b" ", text, flags=re.DOTALL)
+    if _ASSEMBLY_CONDITION.search(text):
+        return set()
+    shared = {name for found in _ASSEMBLY_SHARED.finditer(text) for name in re.split(rb"[\s,]+", found[1])}
+    names = {found[1] for found in _ASSEMBLY_PROCEDURE.finditer(text)} | {found[1] for found in _ASSEMBLY_LABEL.finditer(text)} & shared
+    return {name.decode() for name in names}
 
 
 def is_compiled(path: str) -> bool:

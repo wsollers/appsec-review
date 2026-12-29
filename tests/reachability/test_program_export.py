@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import json
 from pathlib import Path
+import re
 import zipfile
 
 import pytest
@@ -50,6 +51,13 @@ DAMAGE = {        # what compile errors can have cost
     "gaps.template_heads": "class_name,path,line",
     "gaps.namespaces": "path,name,kind",
 }
+HEADER_SETS = {   # which headers belong to the program
+    "gaps.includes": "path,included",
+    "gaps.declared_in": "function_key,path",
+    "gaps.linkages": "function_key,kind",
+    "gaps.class_declarations": "class_name,path",
+    "gaps.member_definitions": "path,source",
+}
 MAIN, RUN, PARSE, PLUGIN = "k2|src/main.cpp:1:5:main()", "k2|src/main.cpp:9:6:Server::Run()", \
     "k2|src/parse.cpp:3:6:parse(char*)", "k2|src/parse.cpp:20:16:plugin_init()"
 SOURCE = {"src/main.cpp": "int main() {}\n", "src/parse.cpp": "void parse(char*) {}\n"}
@@ -76,7 +84,7 @@ class Case:
                 "gaps.files": [[path, "true", "true"] for path in SOURCE],
                 **{name.replace("__", "."): table for name, table in tables.items()}}
         self.results.mkdir()
-        for name, header in (HEADERS | DAMAGE).items():
+        for name, header in (HEADERS | DAMAGE | HEADER_SETS).items():
             query = name.partition(".")[0]
             if query in missing or name in missing:
                 continue
@@ -191,7 +199,8 @@ def test_a_body_may_be_the_one_of_a_declaration_with_callers_that_was_not_joined
                 shapes__shapes=[[key, names[name], "false", ""] for name, key in keys.items()]
                 + [[f"k2|{name}", number, "false", ""] for name, number in declared.items()],
                 roots__roots=[[MAIN, "main", "src/main.cpp", 1], ["k2|handler(Kind)", "address_in_global_data", "src/main.cpp", 2]],
-                calls__calls=[call(MAIN, f"k2|{name}") for name in called] + [call(MAIN, keys["Box<int>::put(int)"], line=8)])
+                calls__calls=[call(MAIN, f"k2|{name}") for name in called] + [call(MAIN, keys["Box<int>::put(int)"], line=8)],
+                gaps__files=[[path, "true", "true"] for path in (*SOURCE, "src/box.cpp")])
     assert case.export()["source_files"]["functions_with_a_declaration_not_joined"] == 5
     assert case.gaps() == {("callers_not_recorded", "", name) for name in (
         "Box<int>::put(int)", "Box<Mode>::put(Mode)", "Item::operator<<(int)", "Item::operator()<int>(int)", "handler(int)")}
@@ -214,9 +223,9 @@ def declaration(key, path, *, virtual=False, line=1):
 
 
 def named(key, kind="function", **options):
-    """A row whose name has its template arguments, as those of the queries do."""
+    """A row whose name has the template arguments of its classes, as those of the queries do."""
     row = function(key, kind=kind, **options)
-    return [row[0], key.split(":", 3)[3].partition("(")[0], *row[2:]]
+    return [row[0], re.sub(r"(?<!operator)<.*>$", "", row[9].partition(" in ")[0].partition("(")[0]), *row[2:]]
 
 
 def library_case(tmp_path, *rows, calls=(), source=None, **tables):
@@ -225,9 +234,10 @@ def library_case(tmp_path, *rows, calls=(), source=None, **tables):
         function(MAIN), function(PARSE), named("k2|src/parse.cpp:40:3:game::Item::use()"),
         *(named(key, kind) for key, kind in LIBRARY_CODE.items()), *rows],
         gaps__files=[[path, "true", "true"] for path in SOURCE] + [[path, "false", "true"] for path in sorted(files - set(SOURCE))],
-        calls__calls=list(calls), **tables)
+        **{"calls__calls": list(calls), "gaps__class_declarations": CLASSES, **tables})
 
 
+CLASSES = [["game::Item", "src/parse.cpp"], ["net::Conn", f"{LIB}/conn.h"], ["Both", "src/parse.cpp"], ["Both", "src/shared/a.h"]]
 PLACES = [f"{LIB}/conn.h:{line}" for line in (12, 22, 32, 42)] + [f"{LIB}/detail/ring.h:12"]
 LIBRARY_GAP = ("unknown", "callers_not_recorded")
 
@@ -301,16 +311,17 @@ def test_a_declaration_whose_body_the_program_has_shows_no_library(tmp_path):
     assert set(case.states(*PLACES).values()) == {("not_reachable",)}
 
 
-def test_a_library_does_not_reach_beyond_its_header_and_class_where_the_program_has_its_own_code(tmp_path):
-    """A header beside compiled files says nothing about the others there, except about members of its own class."""
+def test_a_library_does_not_reach_a_header_with_a_class_that_the_program_has_the_code_of(tmp_path):
+    """A header that needs a library makes compiled files beside it no proof for the other headers there."""
     lent = declaration("k2|Pad::poll()", "src/pad.h")
     inside, member, other = "k2|src/pad.h:10:3:Pad::clear()", "k2|src/pad_impl.h:10:3:Pad::sum()", "k2|src/other.h:10:3:Other::run()"
     space, neighbour = declaration("k2|util::poll()", "src/util.h"), "k2|src/more.h:10:3:util::more()"
     made = [named("k2|src/pad.h:5:3:Pad::Pad(int)"), *map(named, (inside, member, other, neighbour))]
-    case = library_case(tmp_path, lent, space, *made, calls=[call(MAIN, lent[0]), call(MAIN, space[0])])
+    case = library_case(tmp_path, lent, space, *made, calls=[call(MAIN, lent[0]), call(MAIN, space[0])],
+                        gaps__member_definitions=[["src/other.h", "src/parse.cpp"], ["src/pad_impl.h", "src/parse.cpp"], ["src/more.h", "src/x.h"]])
     assert case.states("src/pad.h:12", "src/pad_impl.h:12", "src/other.h:12", "src/more.h:12", PLACES[0]) == {
-        "src/pad.h:12": LIBRARY_GAP, "src/pad_impl.h:12": LIBRARY_GAP, "src/other.h:12": ("not_reachable",), "src/more.h:12": ("not_reachable",),
-        PLACES[0]: ("not_reachable",)}
+        "src/pad.h:12": LIBRARY_GAP, "src/pad_impl.h:12": LIBRARY_GAP, "src/other.h:12": ("not_reachable",), "src/more.h:12": LIBRARY_GAP,
+        PLACES[0]: LIBRARY_GAP}
 
 
 def test_a_header_that_compiled_code_outside_the_source_lies_beside_belongs_to_the_program(tmp_path):
@@ -323,17 +334,105 @@ def test_a_header_that_compiled_code_outside_the_source_lies_beside_belongs_to_t
         "/sdk/kit/a/x.h:12": ("not_reachable",), "/sdk/kit/b/y.h:12": LIBRARY_GAP}
 
 
+def test_a_library_can_have_every_header_that_nothing_shows_to_be_the_programs(tmp_path):
+    """The library was compiled with a header that only it uses, or that the program uses too."""
+    only, compiled, own, defined, unproved = (f"k2|{path}:10:3:{name}::run()" for path, name in (
+        ("deps/json/json.h", "json"), ("deps/zlib/inflate.h", "zlib"), ("src/own.h", "own"), ("include/app/item.h", "Item"),
+        ("include/app/pure.h", "pure")))
+    rows = [*map(named, (only, compiled, own, defined, unproved))]
+    tables = {"gaps__member_definitions": [["include/app/item.h", "src/parse.cpp"], ["include/app/pure.h", "src/not_compiled.cpp"]]}
+    places = [f"{key[3:].split(':')[0]}:12" for key in (only, compiled, own, defined, unproved)]
+    for library in (True, False):
+        case = library_case(tmp_path / str(library), declaration(OPEN, f"{LIB}/conn.h"), *rows, calls=[call(MAIN, OPEN)] * library, **tables)
+        with (case.results / "gaps.files.csv").open("a") as stream:
+            stream.write("deps/zlib/inflate.c,true,true\n")
+        assert case.states(*places) == {place: LIBRARY_GAP if library and place in (places[0], places[4]) else ("not_reachable",) for place in places}
+
+
+@pytest.mark.parametrize("through", ["include", "source", "folder"])
+def test_a_library_has_what_its_headers_include_also_beside_compiled_files(tmp_path, through):
+    ring, conn, impl = f"{LIB}/detail/ring.h", f"{LIB}/conn.h", f"{LIB}/detail/conn_impl.cpp"
+    includes = {"include": [[conn, f"{LIB}/mid.h"], [f"{LIB}/mid.h", ring]], "source": [[conn, impl], [impl, ring]],
+                "folder": [["other/kit/deep/a.h", ring]]}[through]
+    header = conn if through != "folder" else "other/kit/go.h"
+    inside, part = named(f"k2|{impl}:10:3:net::Impl::go()"), named("k2|src/part.cpp:10:3:game::part()")
+    case = library_case(tmp_path, declaration(OPEN, header), inside, part, calls=[call(MAIN, OPEN)],
+                        gaps__includes=[*includes, ["src/main.cpp", "src/part.cpp"], ["src/part.cpp", "src/more.cpp"]],
+                        gaps__member_definitions=[[ring, "src/parse.cpp"]])
+    with (case.results / "gaps.files.csv").open("a") as stream:
+        stream.write(f"{LIB}/detail/sample.cpp,true,true\n{LIB}/sample.cc,true,true\nother/kit/deep/a.h,false,true\n")
+    # A source file that only headers include is a header. One that a source file includes is compiled as a part of that.
+    assert case.states(f"{ring}:12", f"{impl}:12", "src/part.cpp:12") == {
+        f"{ring}:12": LIBRARY_GAP, f"{impl}:12": LIBRARY_GAP if through == "source" else ("not_reachable",), "src/part.cpp:12": ("not_reachable",)}
+
+
+def test_a_function_shows_its_library_although_another_one_looks_like_its_body(tmp_path):
+    header, parse, other = f"{LIB}/conn.h", "k2|net::parse<int>(int)", f"k2|{LIB}/conn.h:50:3:net::parse<char>(char)"
+    init, static, plain, own = "k2|init()", "k2|src/parse.cpp:50:3:init()", "k2|stop()", "k2|src/parse.cpp:60:3:stop()"
+    hidden = "k2|net::hidden()"
+    explicit = [*declaration(parse, header)[:7], "template_instance", "true", parse[3:]]
+    cases = {
+        "instance": ([explicit, named(other, "template_instance")], parse, {}, True),
+        "static": ([declaration(init, header), named(static)], init, {"gaps__linkages": [[static, "internal"]]}, True),
+        "of C": ([declaration(plain, header), named(own)], plain, {"gaps__linkages": [[plain, "c"]]}, True),
+        "in several files": ([declaration(hidden, "src/a.cpp")], hidden, {"gaps__declared_in": [[hidden, "src/a.cpp"], [hidden, header]]}, True),
+        "in a source file": ([declaration(hidden, "src/main.cpp")], hidden, {}, True),
+        "same function": ([declaration(plain, header), named(own)], plain, {}, False),
+        "same C function": ([declaration(plain, header), named(own)], plain,
+                            {"gaps__linkages": [[plain, "c"]], "shapes__shapes": [[plain, 0, "false", ""], [own, 0, "false", "extern_c"]]}, False)}
+    for name, (rows, used, tables, library) in cases.items():
+        case = library_case(tmp_path / name, *rows, calls=[call(MAIN, used)], **tables)
+        assert set(case.states(*PLACES).values()) == {LIBRARY_GAP if library else ("not_reachable",)}, name
+
+
+@pytest.mark.parametrize(("text", "listed", "in_c", "defined"), [
+    ("fast_sum PROC\n  ret\nfast_sum ENDP\n", True, True, True), (".globl fast_sum\nfast_sum:\n  ret\n", True, True, True),
+    ("fast_sum PROC\n  ret\n", False, True, False), ("fast_sum PROC\n  ret\n", True, False, False),
+    ("IFDEF AVX\nfast_sum PROC\n  ret\nENDIF\n", True, True, False), ("fast_sum PROC PRIVATE\n  ret\n", True, True, False),
+    ("fast_sum:\n  ret\n", True, True, False), ("EXTERN fast_sum:PROC\n", True, True, False),
+    ("/*\nfast_sum PROC\n*/\n", True, True, False), ("sum MACRO\nfast_sum PROC\n  ret\nENDM\n", True, True, False)])
+def test_the_assembly_code_that_the_build_lists_is_no_library(tmp_path, text, listed, in_c, defined):
+    key = "k2|fast_sum(int)"
+    case = library_case(tmp_path, declaration(key, "include/app/fast.h"), calls=[call(MAIN, key)], source={"src/fast.asm": text},
+                        gaps__linkages=[[key, "c"]] * in_c)
+    files = [f"/workspace/{path}" for path in (*SOURCE, *["src/fast.asm"] * listed)]
+    assert set(case.states(*PLACES, listed=files).values()) == {("not_reachable",) if defined else LIBRARY_GAP}
+
+
+@pytest.mark.parametrize("name", HEADER_SETS)
+def test_nothing_is_ruled_out_if_the_results_do_not_say_whose_headers_these_are(tmp_path, name):
+    manifest = Case(tmp_path, missing=[name]).export()
+    assert not manifest["complete"] and any(name in text and "gaps.ql" in text for text in manifest["warnings"])
+
+
 @pytest.mark.parametrize(("argument", "of_program"), [
     ("game::Item", True), ("std::vector<game::Item *>", True), ("Local@src/parse.cpp:7:3:", True), ("Local@src/shared/a.h:7:3:", False),
     ("int game::Item::*", False), ("game::Unknown", False), ("net::Conn", False), ("Both", False), ("game::Item" + ", int" * 300, False)])
 def test_an_instance_is_only_of_the_program_if_a_type_in_it_provably_is(tmp_path, argument, of_program):
-    both = [named("k2|src/parse.cpp:70:3:Both::a()"), named("k2|src/shared/a.h:10:3:Both::b()")]
     instance = f"k2|{LIB}/conn.h:60:6:net::keep<{argument}>()"
-    case = library_case(tmp_path, declaration(OPEN, f"{LIB}/conn.h"), *both, named(instance, "template_instance"), calls=[call(MAIN, OPEN)])
+    case = library_case(tmp_path, declaration(OPEN, f"{LIB}/conn.h"), named(instance, "template_instance"), calls=[call(MAIN, OPEN)])
     assert case.states(f"{LIB}/conn.h:62") == {f"{LIB}/conn.h:62": LIBRARY_GAP}
     gaps = {row[4] for row in case.rows("gaps")}
     key = next(row[0] for row in case.rows("functions") if row[2] == f"{LIB}/conn.h" and row[3] == 60 and row[5])
     assert (key not in gaps) == of_program
+
+
+@pytest.mark.parametrize(("name", "identity", "of_program"), [
+    # CodeQL's names have no namespaces in template arguments. ``Item`` is another class, of the program.
+    ("net::Keep<Item>::run", "net::Keep<Item>::run() in <net::Item>", False),
+    ("net::Keep<Item>::run", "net::Keep<Item>::run() in <game::Item>", True),
+    ("net::Keep<Item>::run", "net::Keep<Item>::run(game::Item) in <net::Item>", True),
+    ("net::Keep<Item>::run::Local::go", "net::Keep<Item>::run::Local::go() in net::Keep<Item>::run<net::Item>()", False),
+    ("net::Keep<Item>::run::Local::go", "net::Keep<Item>::run::Local::go() in net::Keep<Item>::run<game::Item>()", True),
+    ("net::Keep<Item>::run", "Keep<Item>::run() in Item::other()", False)])
+def test_only_the_spelled_out_arguments_say_whose_type_an_instance_has(tmp_path, name, identity, of_program):
+    key = f"k2|{LIB}/conn.h:60:6:{identity}"
+    row = [key, name, f"{LIB}/conn.h", 60, 65, "true", "false", "template_instance", "true", identity]
+    case = library_case(tmp_path, declaration(OPEN, f"{LIB}/conn.h"), row, calls=[call(MAIN, OPEN)],
+                        gaps__class_declarations=[*CLASSES, ["Item", "src/parse.cpp"], ["net::Item", f"{LIB}/conn.h"]])
+    case.export()
+    gaps = {row[4] for row in case.rows("gaps")}
+    assert (next(row[0] for row in case.rows("functions") if row[3] == 60 and row[5]) not in gaps) == of_program
 
 
 def test_a_start_of_the_program_needs_no_library_to_call_it_and_a_reachable_instance_stays_reachable(tmp_path):

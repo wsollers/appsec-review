@@ -423,7 +423,8 @@ of the file counts, and the file gets a row of its own, so everything in it is k
 - a place whose code is not clear: brackets that don't match, `#include` in the middle, coroutines, or a file whose text isn't known
 
 `places_of_errors`, `names_at_places_of_errors`, `functions_named_at_places_of_errors` and `functions_called_there_without_name` in the
-manifest count the rest. Results of a query pack without `gaps.damage` count every file with an error whole.
+manifest count the rest. If there are errors and the results are from a query pack without one of these
+result sets, the export isn't `complete`, so nothing is `not_reachable`.
 
 One effect leaves no trace in the database: a class that lost a member has another size, so a template argument, constant or
 `static_assert` condition computed from `sizeof` of it can choose other code. So can a template that tests
@@ -447,29 +448,51 @@ functions gets `callers_not_recorded` with its key. Nobody has to call the start
 `#pragma comment(linker, "/EXPORT:...")` names.
 
 **Libraries that call their own inline functions** (`prebuilt.py`). A library that is linked prebuilt was compiled with its own
-headers, and the database doesn't have that code. So a function with a body in such a header, also a free one or a template,
-gets `callers_not_recorded` with its key, whatever the database says about its callers. The rows show which headers these are:
+headers and with those of other libraries, and the database doesn't have that code. So a function with a body in such a
+header, also a free one or a template, gets `callers_not_recorded` with its key, whatever the database says about its callers.
 
-- The program calls a function that is only declared in the header, or takes the address of one that isn't virtual, and no
-  body has its name and number of parameters. A virtual call counts if it has no other target. A destructor, an assignment, a
-  comparison and a default, copy or move constructor don't count, because they may be `= default`.
-- With the header go all headers in the largest folder around it that has no compiled file, not even further down. If a
-  compiled file lies beside the header, only the header itself counts, and members of the same class in other headers.
+*Is there such a library?* Yes, if the program calls a function that has no body, or takes the address of one that isn't
+virtual. A virtual call counts if it has no other target. Code that the database lost, or a listed file that it doesn't have,
+uses every such function that it can name or call. A destructor, an assignment, a comparison and a default, copy or move
+constructor don't count, because they may be `= default`. These are no body of the function:
 
-An instance of a template with a type of the program gets no gap, because the library can't have made it. That type has to be
-declared in a compiled file or in a header beside one; every other instance keeps the gap. The library can still have
-another instance of the same lines. So each template gets one more function without a body and with the gap, and
+- one that only its own file knows (`static`, or in an unnamed namespace), and a C++ function for a C one, or the other way
+  round (`gaps.linkages`)
+- the template, or another instance, for an explicit instance that is only declared
+
+A C function that an assembler file of the build's own compile list defines has its body there (`name PROC`, or a label
+with `.globl`). A file with conditions or macros proves nothing.
+
+*Which headers can it have?* All of them, except those that provably are the program's: a compiled file lies in the same folder,
+or a compiled file has the body of a member function of one of the header's classes (`gaps.member_definitions`). That proof doesn't
+count for these headers:
+
+- every file that declares the used function (`gaps.declared_in`), and the other headers in its folder
+- all headers in the largest folder around it that has no compiled file, not even further down
+- what one of these headers includes, directly or not (`gaps.includes`)
+
+A source file that only headers include counts as a header. A member of the same class as the used function counts wherever its
+header is.
+
+An instance of a template with a type of the program gets no gap, because the library can't have made it. The type has to be in
+the written-out template arguments, and every file that declares a class with its name has to be the program's
+(`gaps.class_declarations`). A function's own name has no namespaces in its arguments, so it proves nothing. The library can
+still have another instance of the same lines. So each template gets one more function without a body and with the gap, and
 the answer for a line of the template includes it. `functions_of_libraries_without_code`, `headers_of_these_libraries`,
-`functions_that_these_libraries_may_call` and `templates_that_these_libraries_may_use` in the manifest count all this.
+`functions_that_these_libraries_may_call` and `templates_that_these_libraries_may_use` in the manifest count all this. Without one
+of these five result sets the export isn't `complete`.
 
 A `no_other_callers` row for every binary lifts this gap like any other. If the library is a shared one, the list of binaries
 has to have it too, because it holds its own copy of the function.
 
-Nothing shows these cases, and such a function can still be `not_reachable`: a library without code of its own that only
-another prebuilt library uses; a library of which the program only uses members that may be defaulted, virtual functions with
-several targets or explicit instances; a library whose headers lie beside compiled files, apart from those headers that the first
-rule finds; and a library that declares a type of the program and uses it in a template. The other way round, a header of
-the program that declares a function whose source file is missing looks like one of a library. That only leaves more functions `unknown`.
+Nearly every program uses the C library, so nearly every program has such a library. A header of the program with only inline
+code, and no compiled file beside it, then leaves its functions `unknown`: nothing in the database tells it from a header
+of a library.
+
+What the program compiles counts as its own. So these can still be wrong: a function in a file that the program compiles from
+the source of a library, if a prebuilt library was built with the same file; a header of a library copied into a folder with
+compiled files of the program, if nothing without a body is declared there; and a class of a library
+whose member functions the program defines.
 
 Left out, with the number in `left_out`: unresolved calls in a template that is never instantiated, and calls through a
 pointer that a library filled.

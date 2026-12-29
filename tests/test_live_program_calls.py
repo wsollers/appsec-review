@@ -213,7 +213,8 @@ OWNERS_BUILD += " && (g++ -c broken.cpp -o /tmp/broken.o || true)"
 OWNERS_BUILD += " && g++ -std=c++20 -c never.cpp -o /tmp/never.o && gcc -c never.c -o /tmp/never_c.o"
 QUERIES = {"functions": ["functions", "same_function"], "calls": ["calls", "compile_time"], "roots": ["roots"], "gaps": [
                "gaps", "files", "compile_time", "faulty_classes", "damage", "place_classes", "named_types", "class_parts",
-               "class_functions", "result_types", "parameter_types", "template_heads", "default_calls", "command_macros", "namespaces"],
+               "class_functions", "result_types", "parameter_types", "template_heads", "default_calls", "command_macros", "namespaces",
+               "includes", "declared_in", "linkages", "class_declarations", "member_definitions"],
            "inputs": ["inputs"], "input_returned": ["input_returned"]}
 
 
@@ -238,6 +239,7 @@ class Results:
         (self.folder / "source").mkdir(parents=True)
         (self.folder / "results").mkdir()
         for path, text in files.items():
+            (self.folder / "source" / path).parent.mkdir(parents=True, exist_ok=True)
             (self.folder / "source" / path).write_text(text)
         (self.folder / "source" / "build.sh").write_text(build + "\n")
         script = """set -e
@@ -575,6 +577,89 @@ def test_live_only_what_an_error_can_hide_stays_unknown(tmp_path: Path) -> None:
         "closed_one::lost_argument": "not_reachable", "closed_one::lost_there": "not_reachable",
         # Their names are in the files with errors, but not in the code that an error can have changed.
         "in_other_function": "not_reachable", "outside_region": "not_reachable", "unused": "not_reachable"}
+
+
+# `kit_start` is all that shows a prebuilt library. `src/item.cpp` has another function with that name.
+PREBUILT = {
+    "vendor/kit/api.h": """\
+#include "detail.h"
+extern "C" int kit_start(int);
+inline int in_api() { return 1; }
+""",
+    "vendor/kit/detail.h": """\
+inline int in_detail() { return 2; }
+template <class T> struct Keep { int hold() { return 3; } };
+""",
+    "vendor/only/json.h": "inline int in_json() { return 4; }\n",
+    "include/item.h": """\
+struct Item { int run(); };
+inline int in_item() { return 5; }
+""",
+    "include/broken.h": """\
+int broken( ;
+""",
+    "include/made.h": """\
+struct Made { Made(int); };
+struct Maker { typedef Made Out; Out give(); };
+""",
+    "src/item.cpp": """\
+#include "../include/item.h"
+#include "../include/made.h"
+static int kit_start(int value) { return value; }
+int Item::run() { return kit_start(6); }
+Made::Made(int) {}
+int unused() { return 7; }
+""",
+    "src/main.cpp": """\
+#include "../include/item.h"
+#include "../vendor/only/json.h"
+#include "../vendor/kit/api.h"
+extern "C" int kit_start(int);
+int never() { return Keep<Item>().hold() + Keep<int>().hold(); }
+int main() { return kit_start(1) + Item().run(); }
+""",
+    "src/wide.cpp": """\
+#include "../include/made.h"
+#include "../include/broken.h"
+Maker::Out Maker::give() { return 3; }
+""",
+}
+PREBUILT_BUILD = "for name in item main wide; do g++ -std=c++17 -c src/$name.cpp -o /tmp/$name.o || true; done"
+
+
+@pytest.mark.time_budget(1500, reason="builds a CodeQL database and compiles eight queries of the pack")
+def test_live_a_library_may_call_what_is_in_headers_that_nothing_shows_to_be_the_programs(tmp_path: Path) -> None:
+    results = Results(tmp_path, PREBUILT, PREBUILT_BUILD,
+                      {**QUERIES, "input_parameters": ["input_parameters"],
+                       "shapes": ["shapes", "unresolved", "callbacks", "exports"]}, 1400)
+
+    def pairs(table: str) -> set[tuple[str, ...]]:
+        return {tuple(row.values()) for row in results.rows("gaps", table)}
+
+    assert {("src/main.cpp", "vendor/kit/api.h"), ("vendor/kit/api.h", "vendor/kit/detail.h")} <= pairs("includes")
+    assert {path for key, path in pairs("declared_in") if "kit_start" in key} == {"src/main.cpp", "vendor/kit/api.h"}
+    assert sorted(kind for key, kind in pairs("linkages") if "kit_start" in key) == ["c", "internal"]
+    assert {("Item", "include/item.h"), ("Keep", "vendor/kit/detail.h")} <= pairs("class_declarations")
+    assert {path for path, source in pairs("member_definitions") if source == "src/item.cpp"} == {"include/item.h", "include/made.h"}
+    # The file has no error of its own, and nothing in it names the class that this `return` makes.
+    assert "src/wide.cpp" in {row["path"] for row in results.rows("gaps", "place_classes")}
+    export, store, answers = tmp_path / "export", tmp_path / "store", tmp_path / "answers"
+    (tmp_path / "files.txt").write_text("".join(f"{path}\n" for path in PREBUILT if path.endswith(".cpp")))
+    manifest = build_export(results.folder / "results", export, database_sha256="d" * 64, source_root=results.folder / "source",
+                            compile_lists=[tmp_path / "files.txt"], source_archive=results.folder / "db" / "src.zip")
+    assert manifest["complete"]
+    load_export(export, store, build="live")
+    places = {"in_api": ("vendor/kit/api.h", 3), "in_detail": ("vendor/kit/detail.h", 1), "in_json": ("vendor/only/json.h", 1),
+              "in_item": ("include/item.h", 2), "Made": ("src/item.cpp", 5), "unused": ("src/item.cpp", 6)}
+    query([store], [{"item": item, "path": path, "line": line} for item, (path, line) in places.items()], answers)
+    assert {row["item"]: row["result"] for row in map(json.loads, answers.read_text().splitlines())} == {
+        "in_api": "unknown", "in_detail": "unknown", "in_json": "unknown", "in_item": "not_reachable", "Made": "unknown",
+        "unused": "not_reachable"}
+    # The library can't have made the instance for `Item`.
+    with_gap = {row[4] for row in map(json.loads, (export / "gaps.jsonl").read_text().splitlines())}
+    instances = {row[9]: row[0] in with_gap for row in map(json.loads, (export / "functions.jsonl").read_text().splitlines())
+                 if row[9] and "::hold(" in row[9] and row[5]}
+    assert sorted(instances.values()) == [False, True] and all("Item" in name for name, gap in instances.items() if not gap)
 
 
 @pytest.mark.time_budget(1500, reason="builds a CodeQL database and compiles eight queries of the pack")

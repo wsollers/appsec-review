@@ -272,6 +272,75 @@ query predicate default_calls(string name, string function_key, string called_ke
 /** The macros that a command line defines, such as `-DNAME=value`, if there are errors. */
 query predicate command_macros(string text) { Damage::commandMacro(text) }
 
+/** Which file includes which other one. */
+query predicate includes(string path, string included) {
+  exists(Include i | path = Program::path(i.getFile()) and included = Program::path(i.getIncludedFile()))
+}
+
+/** The files with a declaration of a function that has no body, if there are several: `functions` has only one of them. */
+query predicate declared_in(string function_key, string path) {
+  exists(Function f |
+    Program::inProgram(f) and
+    not exists(f.getBlock()) and
+    strictcount(File each | each = f.getADeclarationLocation().getFile()) > 1 and
+    function_key = Program::key(f) and
+    path = Program::path(f.getADeclarationLocation().getFile())
+  )
+}
+
+/**
+ * Functions that can't be the same one as others with their name: `internal` has a body that only one file knows, and `c` is
+ * the declaration of a C function, whose body the database doesn't have.
+ */
+query predicate linkages(string function_key, string kind) {
+  exists(Function f |
+    Program::inProgram(f) and
+    function_key = Program::key(f)
+  |
+    kind = "internal" and
+    exists(f.getBlock()) and
+    (
+      f.isStatic() and not f instanceof MemberFunction
+      or
+      Program::name(f).matches("%(unnamed namespace)%")
+    )
+    or
+    kind = "c" and
+    not exists(f.getBlock()) and
+    not f instanceof MemberFunction and
+    (f.hasCLinkage() or f.getADeclarationLocation().getFile().compiledAsC())
+  )
+}
+
+/** Every file that declares a class or an enum with this name. The instances of a template have the name of the template. */
+query predicate class_declarations(string class_name, string path) {
+  exists(UserType t, string name |
+    (t instanceof Class or t instanceof Enum) and
+    not t instanceof Closure and
+    name = t.getQualifiedName() and
+    not name.matches("%(unnamed%") and
+    class_name = name.regexpReplaceAll("<.*", "") and
+    class_name != "" and
+    path = Program::path(t.getADeclarationEntry().getFile())
+  )
+}
+
+/** The header `path` has a class, and the body of a member function of it is in `source`. Templates and their instances don't count. */
+query predicate member_definitions(string path, string source) {
+  exists(MemberFunction f, File header, File file |
+    exists(f.getBlock()) and
+    not f.isFromUninstantiatedTemplate(_) and
+    not f.isFromTemplateInstantiation(_) and
+    not exists(f.getATemplateArgument()) and
+    not Program::className(f.getDeclaringType()).matches("%<%") and
+    header = f.getDeclaringType().getDefinitionLocation().getFile() and
+    file = f.getDefinitionLocation().getFile() and
+    file != header and
+    path = Program::path(header) and
+    source = Program::path(file)
+  )
+}
+
 /** The number of calls behind `compile_time_call`, by what they are a part of. */
 query predicate compile_time(string context, int calls) {
   calls =

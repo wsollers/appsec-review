@@ -51,7 +51,7 @@ _CAUSES = (
     ("it is a deallocation function", "use_of_a_deallocation_function"),
     ("it has C linkage", "caller_with_c_linkage"),
     ("a library may call it through its base class", "class_is_created"),
-    ("its body is in a header of a library", "library_calls_its_inline_function"),
+    ("its body is in a header, and a library", "library_calls_its_inline_function"),
 )
 _SKIP = 255
 _ADDRESS = 254              # an edge from the code that takes an address
