@@ -237,6 +237,11 @@ class AcceptedAudit:
     def available(self) -> bool:
         return self.manifest is not None
 
+    @property
+    def records_by_id(self) -> Mapping[str, c.Product]:
+        """The records in their order. A record's ID is a hash of its contents, so look one up here, don't compute it."""
+        return self._records
+
     def relations(self, record: c.Product) -> tuple[c.RelationRef, ...]:
         if self._records.get(record.record_id) != record:
             raise IntegrityError("record is not a member of this accepted audit")

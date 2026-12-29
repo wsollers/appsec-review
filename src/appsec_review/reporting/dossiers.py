@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass
 import difflib
 import hashlib
 import re
-from typing import Any, Mapping, Sequence, cast
+from typing import Any, Mapping, Sequence
 
 from appsec_review.jobs.completion_contracts import (
     DOSSIER_SCHEMA, DossierKind, FindingBinding, nonexecution_assurance, verify_nonexecution_assurance,
@@ -615,7 +615,7 @@ def _decision_basis(audit: AcceptedAudit, finding: Mapping[str, Any], relations:
             "source": relation["source"],
             "notice": "Original policy attribution, not added supporting evidence."})
     linked = {ref.record_id for ref in basis.decisions}
-    decisions = [{"record_id": row.record_id, "stage": row.stage.value, "outcome": row.outcome,
+    decisions = [{"record_id": record_id, "stage": row.stage.value, "outcome": row.outcome,
                   "reason_code": row.reason_code.value, "basis_status": row.basis_status.value,
                   "explanation": project.text(
                       _recover_decision_explanation(
@@ -626,13 +626,16 @@ def _decision_basis(audit: AcceptedAudit, finding: Mapping[str, Any], relations:
                       "decision_basis.explanation",
                   ),
                   "explanation_absence_reason": row.context.explanation.absence_reason}
-                 for row in audit.records if isinstance(row, DecisionRecord) and row.record_id in linked]
+                 for record_id, row in audit.records_by_id.items()
+                 if record_id in linked and isinstance(row, DecisionRecord)]
     verification = None
     if basis.verification.value is not None:
-        record = cast(VerificationRecord, next(
-            row for row in audit.records if row.record_id == basis.verification.value.record_id))
+        record_id = basis.verification.value.record_id
+        record = audit.records_by_id.get(record_id)
+        if not isinstance(record, VerificationRecord):
+            raise IntegrityError("dossier decision basis names a verification that is not in the accepted audit")
         verification = {
-            "record_id": record.record_id, "status": record.status.value,
+            "record_id": record_id, "status": record.status.value,
             "blindness": record.blindness.passed.to_dict(), "diversity": record.diversity.to_dict(),
             "confirmation_eligible": record.confirmation_eligible.to_dict(),
             "existing_r6_passed": record.existing_r6_passed.to_dict(),
