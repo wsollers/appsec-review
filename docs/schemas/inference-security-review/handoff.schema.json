@@ -38,6 +38,10 @@
     "bounded_club_report": {
       "$ref": "chain-records.schema.json#/$defs/artifact"
     },
+    "verifier_results": {
+      "$ref": "chain-records.schema.json#/$defs/artifact",
+      "description": "The joint results of several independent verifiers. Absent when the review had one verifier."
+    },
     "independent_club_verification": {
       "oneOf": [
         {

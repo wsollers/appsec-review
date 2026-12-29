@@ -4439,7 +4439,8 @@ def finalize_independent_club_verification(
               "gap_ids": list(adj.gap_ids),
               "gaps": prop_gaps,
               **(
-                  {"verifier_panel": dict(adj.verifier_panel), "verifiers": verifier_rows}
+                  {"statement": prop.neutral_predicate, "verifier_panel": dict(adj.verifier_panel),
+                   "verifiers": verifier_rows}
                   if adj.verifier_panel is not None
                   else {}
               ),

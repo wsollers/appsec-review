@@ -40,6 +40,7 @@ from appsec_review.guidance.coverage import crosswalk_tags
 from appsec_review.guidance.compose import pin_bundle
 from appsec_review.guidance.routing import unit_sources
 from appsec_review.indexing.store import open_shard
+from appsec_review.jobs import verifier_results_view
 from appsec_review.jobs.accepted_review import (
     SOURCE_CONTEXT_ARTIFACTS,
     accepted_handoff_binding,
@@ -2133,10 +2134,19 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 "path": irc_verification.report_ref["path"],
                 "sha256": irc_verification.report_ref["sha256"],
             }
-            schemas.validate("handoff", handoff)
             irc_gap = bool(irc_verification.gaps)
             unit.job.events.write("INFERENCE_INDEPENDENT_CLUB_VERIFIED", **irc_verification.counts,
                                   gaps=len(irc_verification.gaps))
+        if len(settings.verifier_slots()) > 1:
+            club_report = None if irc_verification is None else _read(unit.job.run_root, irc_verification.report_ref)
+            results_ref = _write(unit, verifier_results_view.FILE_NAME, verifier_results_view.build(
+                run_id=unit.job.run_id, ledger_head_sha256=projection.head, slots=settings.verifier_slots(),
+                adjudications=adjudications,
+                titles={claim_id: view.claim.statement for claim_id, view in projection.claims.items()},
+                club=() if club_report is None else club_report["propositions"],
+                chains=verified_chain_manifest["items"]), artifact=SCORES_AND_FINDINGS)
+            handoff["verifier_results"] = {"path": results_ref["path"], "sha256": results_ref["sha256"]}
+        schemas.validate("handoff", handoff)
         artifact = _write(unit, "inference-review-handoff.json", handoff, artifact=SCORES_AND_FINDINGS)
         if projection.cells:
             _write(

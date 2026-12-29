@@ -12,7 +12,7 @@ from collections import Counter
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
-from appsec_review.jobs import library_reachability_view, source_only_view
+from appsec_review.jobs import library_reachability_view, source_only_view, verifier_results_view
 from appsec_review.observability.funnel import (
     COST_BASIS,
     FUNNEL_STAGE_ORDER,
@@ -111,6 +111,7 @@ def _finding(index: int, item: Mapping[str, Any], settings: Mapping[str, int], *
              f"- independence: independent verifier {'yes' if independence['independent'] else 'no'}, provider distinct "
              f"{'yes' if independence['provider_distinct'] else 'no'}, verifier model distinct "
              f"{'yes' if independence['verifier_model_distinct'] else 'no'}",
+             f"- verifiers: {plain(verifier_results_view.finding_words(independence))}",
              f"- judge: {_judge(item['judge_verdict'], independence)}",
              f"- direct evidence relations ({len(item['direct_evidence'])}): "
              f"{_ids(item['direct_evidence'], settings['evidence'])}",
@@ -479,6 +480,20 @@ def _source_only_lines(document: Mapping[str, Any] | None) -> list[str]:
     return [*lines, ""]
 
 
+def _verifier_lines(document: Mapping[str, Any] | None) -> list[str]:
+    """The claims on which the verifiers have no joint result, apart from the findings."""
+    if document is None:
+        return []
+    lines = [f"## {verifier_results_view.TITLE}", "", verifier_results_view.NOTE, ""]
+    lines += [f"- {label.lower()}: {plain(text)}" for label, text in verifier_results_view.summary_lines(document)]
+    lines += [f"- {plain(text)}" for text in verifier_results_view.chain_lines(document)]
+    rows = verifier_results_view.table_rows(document)
+    if rows:
+        lines += ["", "| " + " | ".join(verifier_results_view.HEADINGS) + " |", "|---|---|---|"]
+        lines += ["| " + " | ".join(plain(value) for value in row) + " |" for row in rows]
+    return [*lines, ""]
+
+
 def _library_lines(document: Mapping[str, Any] | None) -> list[str]:
     """Known vulnerabilities of bundled libraries, the reachable ones first."""
     if document is None:
@@ -728,6 +743,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
               for name, record in sorted(report["capabilities"].items())] + [""]
     lines += _section("Verification backlog (unconfirmed)", report["verification_backlog"], settings,
                       "The verification backlog is empty.", unconfirmed=True)
+    lines += _verifier_lines(report.get("verifier_results"))
     lines += ["## Withheld packages", ""]
     if not report["withheld"]:
         lines += ["No finding package is withheld.", ""]

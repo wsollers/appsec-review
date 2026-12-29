@@ -6,12 +6,16 @@ from types import SimpleNamespace
 import pytest
 
 from appsec_review.indexing.store import accepted_handoff
+from appsec_review.jobs import verifier_results_view
 from appsec_review.jobs.accepted_review import accepted_handoff_binding
 from appsec_review.jobs.accepted_review import REVIEW_JOB, load_accepted_review
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.job_final_publication_gate import job, verify
+from appsec_review.jobs.job_final_report_publication.render import render_markdown
+from appsec_review.jobs.job_final_report_publication.report import build_report, report_schema_name
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
 from appsec_review.observability import EventLog
+from appsec_review.reporting.executive_report import render_executive_html, with_attached_records
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.packages import PackageSettings, assemble_packages, publish_packages, verify_package_manifest
 from appsec_review.review.scope import accept_manifest
@@ -150,6 +154,46 @@ def test_a_finding_with_more_than_256_evidence_and_gap_entries_passes_the_gate(g
     for published, produced in (("direct_evidence",) * 2, ("analyst_assessed_evidence",) * 2, ("gap_ids", "gaps")):
         assert len(row[published]) >= 257
         assert row[published] == finding[produced]
+
+
+@pytest.mark.parametrize("gate_case", [{"two_verifiers": True}], indirect=True, ids=["two-verifiers"])
+def test_two_confirmations_pass_the_gate_and_a_split_is_reported_apart(gate_case):
+    f = gate_case
+    gate = _publish(f)
+    row, = gate["packages"]
+    assert row["claim_id"] == f.case.finding["claim_id"] and row["state"] == "confirmed"
+    assert [(item["model"], item["result"]) for item in row["independence"]["verifiers"]] == [
+        ("claude-opus-5.6", "confirm"), ("gemini-4-neon", "confirm")]
+    assert row["independence"]["verifier_model_distinct"] is True
+    assert len(row["direct_evidence"]) == len(set(row["direct_evidence"])) == 2 * f.case.relations_per_verifier
+
+    results = verifier_results_view.certified(f.root, gate)
+    split, = results["claims"]
+    assert split["outcome"] == "verifiers_disagree" and split["claim_id"] != row["claim_id"]
+    assert results["counts"]["review"] == {"confirmed": 1, "verifiers_disagree": 1}
+
+    published = f.outputs["acceptance.publish_handoff"]["artifact"]
+    report = build_report(gate, gate_handoff=published, gate_document=published)
+    assert f.schemas.errors(report_schema_name(report), report) == []
+    shown = with_attached_records(report, verifier_results=results)
+    markdown = render_markdown(shown, evidence_ids=8, gap_ids=8)
+    findings, _, rest = markdown.partition(f"## {verifier_results_view.TITLE}")
+    assert split["claim_id"] not in findings and split["claim_id"] in rest
+    assert "verifiers: claude-opus-5.6 confirms, gemini-4-neon confirms" in findings
+    assert "gemini-4-neon: rejects - Synthetic contradicted reason. \\[src/parse.c:1-3\\]" in rest
+    html = render_executive_html(shown, ())
+    assert verifier_results_view.TITLE in html and "Verifiers disagree" in html
+
+
+def test_a_review_with_one_verifier_says_so_and_has_no_split_section(gate_case):
+    f = gate_case
+    gate = _publish(f)
+    assert verifier_results_view.certified(f.root, gate) is None
+    published = f.outputs["acceptance.publish_handoff"]["artifact"]
+    markdown = render_markdown(build_report(gate, gate_handoff=published, gate_document=published),
+                               evidence_ids=8, gap_ids=8)
+    assert f"verifiers: {verifier_results_view.ONE_VERIFIER}" in markdown
+    assert verifier_results_view.TITLE not in markdown
 
 
 @pytest.mark.parametrize("mutation", ["changed", "missing"])

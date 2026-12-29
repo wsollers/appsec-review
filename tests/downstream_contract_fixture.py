@@ -12,6 +12,7 @@ import re
 from types import SimpleNamespace
 
 from appsec_review.config import load_config
+from appsec_review.jobs import verifier_results_view
 from appsec_review.jobs.accepted_review import REVIEW_SCHEMA, accepted_handoff_binding
 from appsec_review.jobs.bound_artifacts import artifact_ref
 from appsec_review.jobs.job_inference_security_review import stages
@@ -51,6 +52,8 @@ from appsec_review.review.models import (
 from appsec_review.review.obligations import required_predicates_for
 from appsec_review.review.packages import PackageSettings, assemble_packages, publish_packages
 from appsec_review.review.scope import accept_manifest
+from appsec_review.review.verifier_models import VerifierSlot
+from appsec_review.review.verifier_pair import VerifierAnswer, record_answer
 from appsec_review.runtime import JobRunner
 from appsec_review.runtime.artifacts import resolve_current_attempt, unseal_tree
 from appsec_review.runtime.configuration import CONFIGURATION_SCHEMA
@@ -120,7 +123,7 @@ def configuration(tmp_path, *, engineering=()):
     return config
 
 
-def fixture(tmp_path, *, engineering=(), coverage_producers=(), long_lists=0):
+def fixture(tmp_path, *, engineering=(), coverage_producers=(), long_lists=0, two_verifiers=False):
     config = configuration(tmp_path, engineering=engineering)
     registry = builtin_registry()
     runner = JobRunner(config)
@@ -353,14 +356,53 @@ def fixture(tmp_path, *, engineering=(), coverage_producers=(), long_lists=0):
         publish=publish,
         coverage_gaps=coverage_gaps,
     )
-    result.review = publish_review(result, long_lists=long_lists)
+    result.review = publish_review(result, long_lists=long_lists, two_verifiers=two_verifiers)
     return result
 
 
-def publish_review(case, *, long_lists=0):
+VERIFIER_PAIR = (VerifierSlot("verifier", "copilot-sdk", "claude-opus-5.6"),
+                 VerifierSlot("verifier_second", "copilot-sdk", "gemini-4-neon"))
+FINDER_MODEL = "copilot-sdk/gemini-4-neon"
+
+
+def _second_verifier(writer, write, claim, first_cell, relations):
+    """The second verifier confirms ``claim``, and the two disagree on another claim. Returns its rows by claim."""
+    split = replace(claim, claim_id=make_id("claim", 1, {"split of": claim.claim_id}), affected_entities=claim.affected_entities[:1],
+                    statement="Synthetic second copy violates the destination capacity.", origin_cell_ids=())
+    writer.propose_claim(split)
+    rows = {}
+    for item, answers in ((claim, ("confirmed", "confirmed")), (split, ("confirmed", "contradicted"))):
+        rows[item.claim_id] = []
+        for position, (slot, disposition) in enumerate(zip(VERIFIER_PAIR, answers)):
+            cell_id = first_cell
+            if item is split or position:
+                cell_id = make_id("cell", 1, {"claim": item.claim_id, "verifier": slot.name})
+                receipt = write(f"{cell_id}.json", {"synthetic": True, "role": Role.INDEPENDENT_VERIFIER.value})
+                writer.cell_terminal(CellRecord(
+                    cell_id, Lane.LEAD, item.package_id, Role.INDEPENDENT_VERIFIER, "memory_safety_native",
+                    "cpp_native_service", "fixture", item.claim_id, CellStatus.SUCCEEDED, 1, (), receipt["sha256"], None))
+                for relation in relations:
+                    against = disposition == "contradicted" and relation.predicate is Predicate.ATTACKER_INPUT_CONTROL
+                    writer.add_relation(replace(
+                        relation, claim_id=item.claim_id, producing_cell_id=cell_id,
+                        kind=RelationKind.CONTRADICTS if against else RelationKind.SUPPORTS,
+                        relation_id=make_id("evidence_relation", 1, {
+                            "claim": item.claim_id, "predicate": relation.predicate.value, "cell": cell_id})))
+            rows[item.claim_id].append({
+                "verifier_cell_id": cell_id, "status": "succeeded", "independent": True,
+                "review_id": make_id("review", 1, {"cell": cell_id}), "provider_distinct": False,
+                "verifier_model_distinct": slot.model != FINDER_MODEL.partition("/")[2], "finder_models": [FINDER_MODEL],
+                "verifier": record_answer(VerifierAnswer(
+                    slot.name, cell_id, True, True, slot.provider, slot.model, position,
+                    f"Synthetic {disposition} reason.", None, disposition))})
+    return rows
+
+
+def publish_review(case, *, long_lists=0, two_verifiers=False):
     """Bind this pre-audit producer's capabilities, not new outputs added to the real publisher.
 
     ``long_lists`` adds that many direct relations, analyst-assessed relations and gaps to the one claim.
+    ``two_verifiers`` has two verifiers confirm that claim and disagree on a second one.
     """
     root = case.root
     directory = root / "data/inputs/contract-review"
@@ -444,6 +486,7 @@ def publish_review(case, *, long_lists=0):
                 (("A", "red"), ("B", "blue")) if role is Role.ADJUDICATION_JUDGE else None,
             )
         )
+    relations = []
     for predicate in sorted(required_predicates_for(claim), key=lambda item: item.value):
         identity = case.ids["entry" if predicate is Predicate.ATTACKER_INPUT_CONTROL else "affected"]
         core = RetrievalCore(root.parent, root.name, manifest_path=root / case.manifest["path"])
@@ -465,6 +508,9 @@ def publish_review(case, *, long_lists=0):
             excerpt["sha256"],
         )
         writer.add_relation(relation)
+        relations.append(relation)
+    pair_rows = {} if not two_verifiers else _second_verifier(
+        writer, write, claim, cells[Role.INDEPENDENT_VERIFIER], relations)
     for number in range(long_lists):
         for admissibility in (Admissibility.DIRECT, Admissibility.ANALYST_ASSESSED):
             writer.add_relation(replace(
@@ -492,14 +538,16 @@ def publish_review(case, *, long_lists=0):
                     "provider_distinct": False,
                     "verifier_model_distinct": False,
                 }
-            ]
+            ],
+            **pair_rows,
         },
         "verifier_gaps": {},
-        "scope_entities": {claim_id: claim.affected_entities},
+        "scope_entities": {claim_id: claim.affected_entities, **dict.fromkeys(pair_rows, claim.affected_entities)},
     }
     initial = stages.merge_verified([writer.path])
     decision_path = directory / "adjudications.jsonl"
-    decisions = stages.apply_policy(metadata, project(initial.events), decision_path, "adjudicate.apply_policy")
+    decisions = stages.apply_policy(metadata, project(initial.events), decision_path, "adjudicate.apply_policy",
+                                    verifier_slots=VERIFIER_PAIR if two_verifiers else ())
     merged = stages.merge_verified([writer.path, decision_path])
     projection = project(merged.events)
     stages.write_ledger(merged, projection, directory / "ledger")
@@ -535,7 +583,7 @@ def publish_review(case, *, long_lists=0):
     finding = json.loads((directory / "findings" / findings[0]["file"]).read_bytes())
     accounting = exact_accounting(
         projection,
-        {value: Lane.LEAD for value in cells.values()},
+        {value: Lane.LEAD for value in projection.cells},
         {package.package_id: Lane.LEAD},
         incomplete_gap_ratio=settings.lanes.incomplete_gap_ratio,
     )
@@ -581,6 +629,12 @@ def publish_review(case, *, long_lists=0):
         attack_chain_manifest=chains,
         poc_candidate_list=candidates,
     )
+    if two_verifiers:
+        handoff["verifier_results"] = write(verifier_results_view.FILE_NAME, verifier_results_view.build(
+            run_id=root.name, ledger_head_sha256=projection.head, slots=VERIFIER_PAIR,
+            adjudications=decisions["adjudications"],
+            titles={name: view.claim.statement for name, view in projection.claims.items()}))
+        schemas.validate("handoff", handoff)
     outputs["publication.publish_handoff"] = {"schema": REVIEW_SCHEMA, "artifact": write("review.json", handoff)}
     review_job_def = builtin_registry().build(REVIEW)
     selected_artifacts = tuple(
@@ -600,6 +654,7 @@ def publish_review(case, *, long_lists=0):
     review = load_review(root, ROOT, case.config.job("job_remediation_planning").typed_settings.bounds)
     case.package = package.document()
     case.finding = finding
+    case.relations_per_verifier = len(relations)
     case.accepted_review = accepted
     return review
 

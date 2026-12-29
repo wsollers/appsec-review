@@ -168,7 +168,7 @@
         },
         "verifier_model_distinct": {
           "type": "boolean",
-          "description": "Decision 2: the verifier's model profile (provider and model) differs from every red cell's on the claim. Never gates confirmation; ship-block-policy/1 requires it for ship_blocking."
+          "description": "Decision 2: the verifier's model profile (provider and model) differs from every red cell's on the claim. With several verifiers: at least one confirming verifier does. Never gates confirmation; ship-block-policy/1 requires it for ship_blocking."
         },
         "judge_model_distinct": {
           "type": [
