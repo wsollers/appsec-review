@@ -39,7 +39,11 @@ distinct content-addressed manifests (`review-package-manifest/2` for catalog pa
 for inference packages), independent membership checks, and separate consumers. The document
 packages are consumed by `job_document_issue_analysis`, which retains private candidates and
 publishes a bounded provisional `document_navigation` projection for inference's own source-scoped
-packages. Inference does not consume those document hunts directly. A declared route, test assertion, or
+packages. Inference does not consume those document hunts directly. Its `threat_model_hunt` variant
+has no scanner lead either: `model_checks` holds source locations that the generated threat model cites for
+an authentication or key-material step (`model_check` facts of `threat_boundaries`). Its packages name every
+candidate trust boundary in `scope.trust_boundaries` and set `trust_boundary_id` only when there is exactly
+one; the inference producer described below still leaves it `null`. A declared route, test assertion, or
 exact route registration is not proof of control enforcement.
 
 For this separate catalog-derived producer (`src/appsec_review/review_packages.py`), the
@@ -351,7 +355,8 @@ The three view bounds live next to the package bounds:
    `missing` gap and a stale feed a `stale` gap, with ids from `make_id("gap", 1, ...)`. Then
    normalize every accepted lead of every family with its versioned rule
    `appsec-review/lead-family/<family>/<n>` from `review/lead_families.py::FAMILY_RULES`.
-   OWASP uses `lead-family/owasp_control/3` for provisional evidence-bound hypotheses:
+   OWASP uses `lead-family/owasp_control/4` for provisional evidence-bound hypotheses, one per
+   [failing function](owasp-control-workbench.md#one-lead-per-failing-function):
 
    | Family | Accepted records | Reported severity |
    |---|---|---|

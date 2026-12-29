@@ -235,6 +235,7 @@ refusal_fallback_models = ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"
 | --- | --- |
 | Which calls | Every model call of a review job that uses `copilot-sdk`. Other providers keep their behavior, and nothing is sent to a provider that the run doesn't use. |
 | What starts it | Only a refusal: a content-filter error, a reply that says the model won't answer, or such a sentence inside the JSON answer. Timeouts, invalid answers and other errors take their usual path, including the Gemini steps after a timeout. |
+| Part of a reply | In the OWASP assessment a reply can refuse some questions and answer others. Only the refused ones go to the next model ([verification](job_owasp_control_assessment.md#verification)). |
 | What is sent | The same request. Only the model changes. A reasoning level that the next model doesn't have becomes its next lower one, and its token limits can only make the request's limits smaller. |
 | How often | One call per model, without the model that refused. These calls don't use up the job's own attempts (`max_attempts`). They do count in its token budget, its cost and its deadline, so either can end the list early. |
 | After an answer | The answering model keeps the rest of that conversation, for example the next turns of a review cell. A new cell starts with the configured model again. |

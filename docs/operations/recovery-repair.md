@@ -241,6 +241,22 @@ unlinking `current` across the invalidated closure guarantees downstream jobs ca
 read stale outputs from superseded attempts, and `<job_id>` plus its descendants execute fresh
 `attempt_NNNN/` directories in topological order.
 
+**A plain resume does not pick up changed code.** `REUSE` depends on the terminal status, the configuration and the
+source fingerprint, not on the implementation. After a change to how review data is indexed or packages are
+assembled, name the first job whose output changed:
+
+| Changed | `--restart-from-job` |
+| --- | --- |
+| Rules in `job_review_data_indexing` (such as trust boundary links and checks named by the threat model), with or without package assembly | `job_review_data_indexing` |
+| Only package assembly | `job_review_package_assembly` |
+| File ownership rules, or a run whose `job_security_tagging` output predates them | `job_security_tagging` |
+
+Without the restart, packages keep the old links, or a later reader stops with `review package directory or assembly
+rule mismatch`. To see whether the tagging output can stay, compare `schema` and `ownership_rules` in its `scope.json`
+with `jobs/file_owners.py`, and check that it has `project_sources`. If they do not match, indexing
+does not fail: it records a `component ownership` gap, trust boundaries keep only the components that the threat
+model declares, and scanner leads keep their folder-root component.
+
 Before Dagster submission, the wrapper verifies the same application run (`runs/<run_id>/run.json`),
 compatible frozen configuration and profile/overlay selection, stopped workers, and retained
 upstream `current` instances. It refuses missing upstream outputs, failed steps outside the selected

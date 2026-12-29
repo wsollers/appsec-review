@@ -655,14 +655,34 @@ The [handler](../../src/appsec_review/jobs/job_review_package_assembly/job.py) c
    compiled-function context. When a package has more context records than its bound, the first
    records are kept, `truncation.omitted_context` counts the rest and a `truncated` gap names the
    numbers; the job goes on. More leads in one package than `max_findings_per_package`, more scopes
-   than `max_scopes` or more units in one scope than `max_units_per_scope` still fail the job.
+   than `max_scopes` or more units in one scope than `max_units_per_scope` still fail the job. Checks that
+   the threat model names are the exception: components beyond `max_scopes` get no such hunt, and a gap says so.
+   Three fields say what is known and what is not:
+   - `scope.trust_boundaries` lists the threat-model boundaries that hold the package's files, at most 8,
+     with `state` `unique`, `partial`, `ambiguous`, `none` or `unknown`. `unknown` means that no lead has a
+     path, or that the index cut the file list of a boundary that may hold one of the files. Such a boundary is
+     named in a `truncated` gap of the package, unless none of its files belong to a component of the package.
+     `scope.trust_boundary_id` is set only for `unique`: every file is in that boundary and in no other.
+   - `lead_menu[].origin` is present on a lead that has no source path, such as a finding in a class of an
+     archive. Its `state` is `undecided` when nothing shows whose code it is.
+   - `compiled_context` holds Clang functions when there are any. Otherwise it holds functions that the
+     CodeQL database of the build places exactly in the package's files, nearest to a lead first, at most 8
+     per lead and 64 per package, each with `"source": "codeql_database"`. A function is listed once per
+     source line, with the shortest recorded name (cut at 400 characters); `records` counts the builds and
+     template instances behind it and `unit_ids` names up to 8 of the builds. The code graph keeps only
+     functions near a recorded call, so a function that is missing there proves nothing.
+   Emit `threat_model_hunt` packages for the `model_check` facts of `threat_boundaries`, grouped by component
+   and split at `max_page_size`. These are places where the threat model says a caller is checked or key
+   material is read. They need no scanner lead; `model_checks` holds the place, what the check proves
+   (`shared_key` does not identify a user) and the flows and entry points that name it. A check in a file that
+   several components list is filed under the first; its `component_ids` names them all.
 4. Emit one `document_hunt` package per accepted document-context fact. Keep its anchor and at
    most `max_entry_points_per_package - 1` additional document records (199 as shipped), with an
    explicit omission count and implementation-mapping obligation. Document statements remain hypotheses.
 5. Validate package membership and schema (`appsec-review/review-package/3`; the manifest is
    `appsec-review/review-package-manifest/2`) and write canonical
    package JSON files plus `manifest.json` directly into
-   `jobs/job_review_package_assembly/default/attempt_<NNNN>/out/review_packages/`
+   `jobs/job_review_package_assembly/default/attempt_<NNNN>/out/review_packages/<content_sha256>/`
    (`ASSEMBLED_REVIEW_PACKAGES`).
 6. Reverify exact directory membership, bytes, package identities, input manifest SHA-256, counts,
    menu membership and coverage-gap union in `_validate_output`. Stream every manifest coverage gap
@@ -678,7 +698,7 @@ flowchart LR
   job["job_review_package_assembly"] --> publish["publication.publish_packages"]
   index["job_review_data_indexing / INDEX_MANIFEST + PRECOMPUTED_PRODUCTS"] --> publish
   context["SOURCE_CONTEXT_ARTIFACTS (priority / tags / source / analysis SQLite shards)"] --> publish
-  publish --> kinds["chunked finding_lead / hunt / document_hunt packages"]
+  publish --> kinds["chunked finding_lead / hunt / threat_model_hunt / document_hunt packages"]
   kinds --> output["current/out/review_packages/ + manifest.json + status.json"]
   publish -. "missing matching context or document bound" .-> gaps["streaming gaps.jsonl"]
   gaps --> output
@@ -705,9 +725,13 @@ directly into a typed `appsec-review/producer-gap/1` record (`producer_reported_
 | `build_provenance`: ambiguous build context, no source-matched safe build-action facts, or no safe compile command explicitly naming the source | No inferred compile authority or fabricated command. |
 | `history_context`: no source-matched accepted metric vector | Ranking/history context absent for the package's paths. |
 | `security_tagging`: no accepted matching tag assignment | Routing context absent, not absence of security behavior. |
-| `compiled_analysis`: no accepted matching Clang function declaration | Native function context unavailable. |
+| `compiled_analysis`: `no Clang facts for these files: <reason>` | The compiled analysis could not use the build, for example because Linux tools cannot replay an MSVC build. The reason is that job's own and comes only from the build units that compile the file. When some units succeeded and no accepted fact says which unit compiles the file, the gap says that and how many units failed. State `partial` means that CodeQL functions were listed instead. One gap for each kind of file. |
+| `compiled_analysis`: no accepted matching Clang function declaration | Clang facts exist for the file, but none matches a resolved function. Native function context unavailable. |
+| `threat_boundaries`: reasons of a `model_check` fact | References of that check were cut. |
+| `threat_boundaries`: `N of M files are missing from the file list of this trust boundary` (state `truncated`, scope is the boundary) | The index lists at most 10,000 files per boundary. A file of the package may belong to it without being listed. |
+| `threat_boundaries`: scope `threat-model-checks` (state `truncated`) | Components beyond `max_scopes` have checks without a hunt package. |
 | `document_context`: inherited reasons, document grant bound, or route/boundary not mapped to a unique implementation component | Document evidence remains bounded and unmapped; not behavioral proof. |
-| `history_context`, `build_provenance`, `security_tagging`, `compiled_analysis`: `N of M context records exceeded the package bound` (state `truncated`) | The package holds the first records only: 10,000 metrics, `max_dependencies_per_package` commands, environments and artifacts, `max_guards_per_package` tags (a lead's own tags before its file's tags), `max_sinks_per_package` compiled functions. |
+| `history_context`, `build_provenance`, `security_tagging`, `compiled_analysis`, `codeql_functions`: `N of M context records exceeded the package bound` (state `truncated`) | The package holds the first records only: 10,000 metrics, `max_dependencies_per_package` commands, environments and artifacts, `max_guards_per_package` tags (a lead's own tags before its file's tags), `max_sinks_per_package` compiled functions, 8 CodeQL functions per lead and 64 in all. |
 
 Gaps that belong only to leads in code the source dispositions mark as not first-party are left out.
 
@@ -722,7 +746,7 @@ successful coverage.
    `out/review_packages/`. Record the frozen `max_page_size` and package bounds.
 2. **B. Independent comparison:** Independently count scanner leads, chunked menu continuation
    partitions and document-context facts from their upstream SQLite shards. Compare `finding_lead`,
-   `hunt`, `document_hunt`, high/critical and unknown counts; compare every menu's observation IDs
+   `hunt`, `threat_model_hunt`, `document_hunt`, high/critical and unknown counts; compare every menu's observation IDs
    and next partition. Verify package files in `out/review_packages/` exactly match `manifest.json`
    and sample source/build attachments against upstream evidence.
 3. **C. Gaps:** Reconcile `gaps.jsonl` (`appsec-review/producer-gap/1`) with the deduplicated

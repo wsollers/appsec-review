@@ -327,12 +327,15 @@ class RunReader:
     # -- review packages -----------------------------------------------------------------------
 
     def assembled_package(self, package_id: str) -> tuple[Path, dict[str, Any]] | None:
+        from appsec_review.review_packages import published_package_directories
+
         if not _SAFE_SEGMENT.match(package_id):
             return None
         for job_id in (PACKAGE_ASSEMBLY_JOB, JOB):
             for attempt_dir in self._job_attempt_dirs(job_id):
-                direct = attempt_dir / "out" / "assembled_review_packages" / "packages" / f"{package_id}.json"
-                candidates = [direct] if direct.is_file() else sorted(attempt_dir.glob(f"**/packages/{package_id}.json"))
+                published = [directory / f"{package_id}.json" for directory in published_package_directories(attempt_dir)]
+                candidates = [path for path in published if path.is_file()] or sorted(
+                    attempt_dir.glob(f"**/packages/{package_id}.json"))
                 for path in candidates:
                     value = self.read_json(path, f"assembled package {package_id[:24]}")
                     if isinstance(value, dict):

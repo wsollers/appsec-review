@@ -31,6 +31,7 @@ from . import c_subjects
 from .obligations import PROCEDURES
 from .build_files import COMPILED, NOT_COMPILED, NOT_IN_BUILDS, UNKNOWN, BuildFiles, is_header
 from .linked_classes import apply_linked_classes
+from .not_asked import library_files
 from .preprocessor import Range, compiled_definitions, overlap, without_lines
 from .read_focus import SourceText
 from .subject_selection import (
@@ -1542,6 +1543,26 @@ def _coalesce_classifying(records: list[dict[str, Any]]) -> list[dict[str, Any]]
     return [item for _, item in coalesced] + passthrough
 
 
+def _library_files(resolver: EvidenceResolver, components: Sequence[Mapping[str, Any]],
+                   names: Mapping[str, str]) -> dict[str, dict[str, str]]:
+    """The accepted source files of bundled libraries whose release the dependency analysis identified and looked up."""
+    def recorded(index: str, kind: str) -> list[Mapping[str, Any]]:
+        shards = tuple(shard for (name, _), shard in resolver.shards.items()
+                       if name == index and shard["producer"]["job"] == "job_dependency_intelligence")
+        return [row["payload"] for row in resolver.scope.store.entities(shards, kinds=(kind,), limit=None)
+                if resolver._original(row)] if shards else []
+
+    lookups = recorded("observations", "tool_observation")
+    if not lookups:
+        return {}
+    owners: dict[str, list[str]] = {}
+    for component in components:
+        for path in component["paths"]:
+            owners.setdefault(path, []).append(component["component_id"])
+    return library_files(
+        recorded("inventory", "dependency_package"), lookups, owners, {item["component_id"]: {**item, "name": names.get(item["component_id"])} for item in components})
+
+
 def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_path: Path,
                     builds: BuildFiles | None = None) -> dict[str, Any]:
     scope = accept_manifest(core.run_root, manifest_path=manifest_path,
@@ -1647,9 +1668,11 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
         )
 
     # Inventory walks are over accepted indices, never the target tree, and stop at named bounds.
+    component_names: dict[str, str] = {}
     for component in sorted(scope.components, key=lambda item: item.component_id):
         raw = resolver._entity(component.identity)
         payload = raw["payload"]
+        component_names[component.component_id] = str(payload.get("name") or raw.get("name") or "")
         refs = []
         try:
             refs.append(resolver.materialize(component.identity, component_id=component.component_id)["reference"])
@@ -1740,6 +1763,7 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
     limitations.extend(apply_linked_classes(resolver, components))
     absent = sorted({source.path for source in scope.source_files if builds is not None
                      and builds.leaves_out(source.path)})
+    libraries = _library_files(resolver, components, component_names)
     scope.verify()
     return {
         "components": components, "evidence": evidence, "input_mode": "accepted_indexes",
@@ -1753,4 +1777,5 @@ def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_pa
                                   if getattr(scope, "selection", None) is not None else {})},
         "limitations": limitations, "gaps": gaps, "retrieval_metrics": dict(resolver.metrics),
         **({"not_in_builds": absent} if absent else {}),
+        **({"library_files": libraries} if libraries else {}),
     }

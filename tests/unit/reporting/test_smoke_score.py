@@ -16,8 +16,9 @@ import pytest
 
 from appsec_review.reporting import smoke_score, smoke_scorecard
 from appsec_review.reporting.smoke_score import (
-    SCHEMA, SmokeScoreError, load_answer_key, main, render_summary, score_run, validate_document, write_outputs,
+    SCHEMA, RunData, SmokeScoreError, load_answer_key, main, render_summary, score_run, validate_document, write_outputs,
 )
+from tests.unit.published_packages import write_published_packages
 
 SNAPSHOT = "7" * 64
 REVIEW = smoke_score.REVIEW_JOB
@@ -576,6 +577,20 @@ def test_checks_are_not_applicable_when_their_dataset_was_not_published(tmp_path
     assert document["keyed"]["publication_available"] == {"review_assembly": False, "claim_projection": False, "finding_packages": False,
                                                           "gate": False, "report": False, "facets": False}
     assert document["keyed"]["metrics"]["precision"] is None and document["keyed"]["metrics"]["recall"] is None
+
+
+def test_packages_of_a_run_that_stopped_before_the_review_are_read_from_the_assembly_job(tmp_path) -> None:
+    run = build_run(tmp_path, review=False)
+    write_published_packages(run, [{"package_id": "finding_lead-1", "kind": "finding_lead",
+                                    "lead_menu": [{"observation_id": ID["obs-tp"]}],
+                                    "scope": {"source_ids": [ID[REQUEST]]}}])
+    data = RunData(run)
+    assembly = data.assembly()
+    assert [(item["package_id"], item["lead_ids"], item["source_ids"], item["lane"]) for item in assembly["packages"]] == [
+        ("finding_lead-1", [ID["obs-tp"]], [ID[REQUEST]], "unassigned")]
+    checks = _checks(score_run(run, load_answer_key(answer_key(tmp_path))))
+    assert {checks[name]["status"] for name in ("units_cover_first_party_once", "no_lead_outside_first_party")} == {
+        "not_applicable"}
 
 
 def test_without_a_report_planted_items_are_not_evaluable(tmp_path) -> None:

@@ -845,7 +845,7 @@ class RunData:
         manifests = self.attempt_json(REVIEW_JOB, "steps/packages/tasks/*/assembly/package-manifest.json",
                                       "review package manifest")
         if not manifests:
-            manifests = self.attempt_json("job_review_package_assembly", "**/package-manifest.json",
+            manifests = self.attempt_json("job_review_package_assembly", "out/review_packages/*/manifest.json",
                                           "review package manifest")
         if not manifests:
             self._assembly = None
@@ -873,8 +873,11 @@ class RunData:
                 package_id = entry["package_id"]
                 if not _IDENTIFIER_SAFE.match(package_id):
                     continue
-                body_path = manifest_path.parent / "packages" / f"{package_id}.json"
+                beside = manifest_path.name == "manifest.json"  # the assembly job's own layout
+                body_path = manifest_path.parent / ("" if beside else "packages") / f"{package_id}.json"
                 body = self.read_json(body_path, f"review package {package_id[:24]}")
+                if beside:
+                    del self._json[body_path]  # tens of thousands of packages, each read once
                 lead_ids: list[str] = []
                 source_ids: list[str] = []
                 if isinstance(body, Mapping):
@@ -887,12 +890,17 @@ class RunData:
                         unit_doc = self.read_json(manifest_path.parent / reference["path"], "package unit context")
                         if isinstance(unit_doc, Mapping) and isinstance(unit_doc.get("scope"), Mapping):
                             source_ids = [str(x) for x in unit_doc["scope"].get("source_ids", ())]
-                packages.append({"package_id": package_id, "kind": str(entry.get("kind")), "lane": str(entry.get("lane")),
+                packages.append({"package_id": package_id, "kind": str(entry.get("kind")),
+                                 "lane": _string(entry.get("lane")) or "unassigned",
                                  "unit_key": entry.get("unit_key"), "lead_ids": lead_ids,
                                  "source_ids": sorted(set(source_ids)), "path": self.rel(body_path)})
         packages.sort(key=lambda item: item["package_id"])
         units.sort(key=lambda item: item["unit_key"])
         self._assembly = {"admission": admission, "packages": packages, "units": units, "counts": counts,
+                          # The assembly job names neither: a run that stopped before the review admitted nothing yet.
+                          "admission_recorded": any("admission" in item for _, item in manifests
+                                                    if isinstance(item, Mapping)),
+                          "units_recorded": any("units" in item for _, item in manifests if isinstance(item, Mapping)),
                           "manifests": [self.rel(path) for path, _ in manifests]}
         return self._assembly
 
@@ -1187,6 +1195,8 @@ def check_units(run: RunData) -> dict[str, Any]:
     assembly = run.assembly()
     if assembly is None:
         return _check(check_id, "not_applicable", "the review job published no package assembly (no review units)")
+    if not assembly["units_recorded"]:
+        return _check(check_id, "not_applicable", "the run has assembled packages but no review units yet")
     files = run.first_party_code_files()
     by_identity = {item["identity"]: path for path, item in run.source_files().items()}
     membership: Counter[str] = Counter()
@@ -1225,6 +1235,8 @@ def check_scope(run: RunData) -> dict[str, Any]:
     assembly = run.assembly()
     if assembly is None:
         return _check(check_id, "not_applicable", "the review job published no package assembly (no admitted leads, packages or claims)")
+    if not assembly["admission_recorded"]:
+        return _check(check_id, "not_applicable", "the run has assembled packages but the review admitted no lead yet")
     dispositions = run.dispositions()
     by_id = {item.identity: item for item in run.observations()}
     by_identity = {item["identity"]: path for path, item in run.source_files().items()}
@@ -2740,7 +2752,7 @@ def _team_grades(
             if isinstance(u, Mapping) and u.get("hunted") and _string(u.get("unit_key"))
         ]
         configured_units_count = None
-        assigned_units_count = len(assigned_units) if assembly is not None else None
+        assigned_units_count = len(assigned_units) if assembly is not None and assembly["units_recorded"] else None
         completed_units_count = None
         incomplete_units_count = None
         scope_complete = None
