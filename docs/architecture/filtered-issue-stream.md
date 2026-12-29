@@ -19,7 +19,8 @@ flowchart LR
   score -->|"reaches the setting, not rated, or kept for its type"| reach["Reachability"]
   score -->|"below the setting"| aside["Set aside, listed in the reports"]
   reach -->|"reachable, or not known"| vet["Refutation, verification, judgment"]
-  reach -->|"no way in"| aside
+  reach -->|"no route found, or a fact is missing"| held["Held, listed in the reports"]
+  reach -->|"a model closed every way in"| aside
   vet --> final["Severity after vetting"]
   final -->|"reaches the setting"| stream["Filtered issue stream"]
   final -->|"below the setting"| finding["Ordinary finding in the reports"]
@@ -31,7 +32,8 @@ rule, and `filtered_issues` is the only reader for the stages after it.
 
 ## What goes on
 
-Severity decides first, then reachability. What isn't known never stops an issue. It goes on with a mark.
+Severity decides first, then reachability. An issue without a severity score goes on with a mark, and so does one whose
+reachability isn't known, unless the reachability step can name why it doesn't know.
 
 | What is known | Goes on? | Shown in the reports as |
 | --- | --- | --- |
@@ -41,7 +43,8 @@ Severity decides first, then reachability. What isn't known never stops an issue
 | The code shows a way from untrusted input to the issue | Yes | |
 | A model confirmed the steps that the code alone doesn't show | Yes | "reachable by model judgement" |
 | Reachability is neither shown nor ruled out | Yes | "reachability unknown" |
-| Nothing in the analysed builds leads to the issue | No | "not reachable" |
+| The analysis found no route from untrusted input to the issue | No, it is held | "no route found, not ruled out" |
+| Reachability isn't known, and a named fact is missing on every path to the issue | No, it is held | "a fact is missing: class of the object", for example |
 | A model closed every way in, each with cited source lines and twice independently | No | "no input path found (model-judged)" |
 
 The setting is `[vetting] severities`, by default critical and high.
@@ -49,7 +52,8 @@ The setting is `[vetting] severities`, by default critical and high.
 
 An issue that doesn't go on is **set aside**. It keeps its score, place and reason in the reports and counts in
 the totals. Nobody examined it further, so no text may call it false, rejected or safe. It isn't in the claim
-ledger and doesn't count against the limit of finding packages.
+ledger and doesn't count against the limit of finding packages. For an issue that is **held** the same applies, and the
+reports say that it isn't ruled out. [Held issues](#held-issues) explains when that happens.
 
 There is no limit on the number of issues, neither for those that go on nor for those set aside.
 
@@ -74,16 +78,18 @@ never becomes a claim. It is still in the list and in the totals, with its score
 
 ### Reachability
 
-The reachability step gives each issue one of five states. What the code shows and what a model judged are
-separate states and are counted separately.
+The reachability step gives each issue a state. What the code shows and what a model judged are separate states and
+are counted separately.
 
 | State | Decision | What it rests on |
 | --- | --- | --- |
 | `reachable` | goes on | Data flow (`data_flow`) or calls (`call_path`) from code that handles untrusted input |
 | `model_judged` | goes on | A path on which a model confirmed at least one step, with cited lines |
 | `unknown` | goes on | Nothing decided it. `reasons` and `open` say why |
-| `not_reachable` | set aside | Nothing in the analysed builds leads to the function |
 | `set_aside_by_model` | set aside | A model answered no for every way in, twice and with cited lines |
+| `no_route_found` | held | The analysis found nothing in the analysed builds that leads to the function |
+| `missing_fact` | held | Every path to the function lacks a fact that the analysis can name. `reasons` has the names |
+| `not_reachable` | set aside | The same as `no_route_found`, but only with `not_reachable_is_proof = true` |
 
 None of these states shows that input arrives unchanged. A missing decision, or one that can't be read, counts
 as `unknown` and says so in `reasons`.
@@ -99,6 +105,37 @@ telemetry report above the numbers:
 
 `plan-resume` and `plan-repair` print the same sentences before a run starts, under `vetting` with the severities that
 will apply and the program stores that will be used. They do so whenever `job_inference_security_review` runs again.
+
+### Held issues
+
+The [reachability analysis](reachability-core.md) is new, and its results aren't confirmed yet. If it finds no route to
+an issue, that is a result of the analysis and not proof. It can also name what it lacks to answer, for example the class
+of an object whose virtual function is called (`class_of_the_object`). `FACTS` in
+[`reachability/unknowns.py`](../../src/appsec_review/reachability/unknowns.py) lists these facts.
+
+`[vetting] not_reachable_is_proof` decides what happens to such issues:
+
+| | `false` (default) | `true` |
+| --- | --- | --- |
+| No route found | held as `no_route_found` | set aside as `not_reachable` |
+| Every path lacks a named fact | held as `missing_fact`; no model is asked about it | a model is asked about the steps that aren't known; without a clear answer the issue goes on |
+
+A held issue is scored and listed, isn't vetted, and reaches no later stage. The totals say how many issues are held for
+each reason, how many of them are critical or high, and how often each fact is missing. So the reports show what a better
+analysis could still bring into vetting.
+
+An issue is only held as `missing_fact` if the program store itself is complete enough to say so. These issues go on as
+`unknown`, as they do with `true`:
+
+- untrusted input possibly reaches the function, or the function that starts the path is only possibly an entry point;
+- a path to the function exists that lacks no named fact;
+- the function's code is in no analysed build, for example code that is only in a header or a file that wasn't built;
+- no function was found for the issue, or a second parser puts the line in another function;
+- the weakness does harm without any input, for example a secret in the code;
+- another build could reach the place, and its gaps don't name a fact;
+- a C++ database has no program store.
+
+If an issue names several functions, it goes on if one of them is `reachable` or goes on as `unknown`.
 
 ### The club's propositions
 
@@ -176,8 +213,10 @@ with the claim's id.
 For each lane (`lead`, `hunt`, `club`), for SAST together (`sast`) and for all (`total`):
 
 ```text
-in = passed + below_severity + not_reachable + set_aside_by_model
+in = passed + below_severity + set_aside_by_model + no_route_found + missing_fact
 ```
+
+With `not_reachable_is_proof = true`, `not_reachable` takes the place of the last two.
 
 An issue that two lanes found counts in the column of each lane, but only once in `sast` and in `total`. So the
 columns don't add up to the total.
@@ -186,14 +225,16 @@ columns don't add up to the total.
   `usually_critical` counts, for each weakness type, the issues that were set aside although that type is usually
   critical. An issue that went on through another proposal isn't among them, so this is what the rule would have
   kept.
-- `steps.reachability` has the number per state, the reasons for `unknown` and the questions still open.
+- `steps.reachability` has the number per state, the reasons for `unknown` and the questions still open. `held` has the
+  held issues by severity for each reason. `missing_facts` counts the missing facts by name. An issue with two of them
+  counts twice there.
 - `marks` counts the marks of the issues that went on.
 - `lead_scoring` counts all leads that were scored without a package, including those that went on.
 
 The [run metrics](../operations/metrics.md#filter-before-vetting) have the same numbers in the section
 `issue_gate`. Every lead that a tool delivered still has exactly one disposition in the review's lead accounting.
-For a lead that was set aside it is `set_aside:below_severity`, `set_aside:not_reachable` or
-`set_aside:set_aside_by_model`.
+For a lead that didn't go on it is `set_aside:` with the outcome, for example `set_aside:below_severity` or
+`set_aside:no_route_found`.
 
 ## What the reports show
 
@@ -203,9 +244,10 @@ its issue lists. The live report builds the same view from the accepted review, 
 The view has:
 
 - the totals for SAST leads, SAST hunt, SAST together, the club, and all issues once;
-- a list for each group: not vetted, not reachable, no input path found (model-judged), severity not rated,
-  rated below the setting but kept for its weakness type, reachable by model judgement, reachability unknown, vetted
-  without a record of the filter, and severity after vetting below the setting;
+- a list for each group: not vetted, no input path found (model-judged), no route found (not ruled out), a fact is
+  missing, severity not rated, rated below the setting but kept for its weakness type, reachable by model judgement,
+  reachability unknown, vetted without a record of the filter, and severity after vetting below the setting;
+- for each of the two reasons to hold an issue, how many are held and how many of them are critical or high;
 - how many issues were not vetted although their weakness type is usually critical, by type, for the SAST leads and
   the club;
 - how many attack chains the review made. They combine issues that were already vetted, so they have no record of the

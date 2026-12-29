@@ -46,7 +46,9 @@ from appsec_review.review.team_contracts import (
 )
 from appsec_review.storage.shared import canonical_json
 from tests.fixtures.inference_review.builder import build_accepted_index_set
-from tests.issue_stream_support import HIGH_AND_ABOVE, NOT_REACHABLE, claim_id, gate_record, lead_id, lead_record
+from tests.issue_stream_support import (
+    HIGH_AND_ABOVE, MISSING_FACT, NO_ROUTE_FOUND, NOT_REACHABLE, claim_id, gate_record, lead_id, lead_record,
+)
 from tests.test_triage_reduction_metrics import (
     Claim as TriageClaim,
     Lead as TriageLead,
@@ -536,9 +538,12 @@ def test_assemble_packages_cluster_linkage_and_scanner_blind_invariants(
     assert uctx_blind.document["context"] == []
 
 
-def test_an_alert_that_the_issue_gate_set_aside_is_neither_complete_nor_lost(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("reached", "disposition"), [
+    (NOT_REACHABLE, "set_aside:not_reachable"), (NO_ROUTE_FOUND, "set_aside:no_route_found"),
+    (MISSING_FACT, "set_aside:missing_fact")], ids=["proved", "no-route", "missing-fact"])
+def test_an_alert_that_the_issue_gate_set_aside_is_neither_complete_nor_lost(tmp_path: Path, reached, disposition) -> None:
     alone, mixed = _pkg_id(1), _pkg_id(2)
-    for record in (lead_record("rated_low"), gate_record("no_path", package_id=alone, reachability=NOT_REACHABLE),
+    for record in (lead_record("rated_low"), gate_record("no_path", package_id=alone, reachability=reached),
                    gate_record("low_claim", package_id=mixed, rating=lead_record("x").rating),
                    gate_record("vetted", package_id=mixed)):
         IssueGateWriter(tmp_path, "lead").add(record)
@@ -563,8 +568,8 @@ def test_an_alert_that_the_issue_gate_set_aside_is_neither_complete_nor_lost(tmp
 
     alerts = {row["observation_id"]: row for row in doc["alerts"]}
     assert {name: alerts[lead_id(name)]["disposition"] for name in ("rated_low", "no_path", "sibling", "mixed", "lost")} == {
-        "rated_low": "set_aside:below_severity", "no_path": "set_aside:not_reachable",
-        "sibling": "set_aside:not_reachable", "mixed": "claim", "lost": "incomplete:unaccounted"}
+        "rated_low": "set_aside:below_severity", "no_path": disposition,
+        "sibling": disposition, "mixed": "claim", "lost": "incomplete:unaccounted"}
     assert alerts[lead_id("rated_low")]["suppression_or_rationale"] == "not vetted: severity low"
     assert alerts[lead_id("no_path")]["claim_ids"] == [claim_id("no_path")]
     assert (doc["eligible_total"], doc["complete_total"], doc["set_aside_total"], doc["incomplete_total"]) == (5, 1, 3, 1)

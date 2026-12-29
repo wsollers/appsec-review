@@ -664,6 +664,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting(None, ('inference', 'refusal_fallback_models'), category='execution', value_type='model_list'),
     OperationalSetting(None, ('vetting', 'severities'), category='coverage', value_type='vetting_severities'),
     OperationalSetting(None, ('vetting', 'reachable_only'), category='coverage', value_type='boolean'),
+    OperationalSetting(None, ('vetting', 'not_reachable_is_proof'), category='coverage', value_type='boolean'),
     OperationalSetting(None, ('timeouts', 'quick_model_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('timeouts', 'detailed_model_seconds'), category='execution', value_type='positive_integer'),
     OperationalSetting(None, ('timeouts', 'lookup_seconds'), category='execution', value_type='positive_integer'),
@@ -942,6 +943,7 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float | str | list[s
     ('jobs', 'job_threat_model_generation', 'settings', 'max_core_bundle_kb'): 6144,
     ('turn_limits', 'response_remediation_attempts'): 3,
     ('vetting', 'reachable_only'): False,
+    ('vetting', 'not_reachable_is_proof'): True,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'admit_true_but_harmless'): True,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'admit_not_real'): False,
     ('jobs', 'job_inference_security_review', 'settings', 'first_check', 'outage_fallback_model'): "",
@@ -964,7 +966,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
         ("capacity",): CapacitySettings().view(),
         ("timeouts",): TimeoutSettings().view(),
         # A run frozen before the table existed vetted every issue.
-        ("vetting",): {"severities": list(SEVERITY_LEVELS), "reachable_only": False},
+        ("vetting",): {"severities": list(SEVERITY_LEVELS), "reachable_only": False, "not_reachable_is_proof": True},
         ("turn_limits",): {
             "min_requests_per_turn": 1,
             "max_requests_per_turn": 12,

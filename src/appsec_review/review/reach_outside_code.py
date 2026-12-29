@@ -28,8 +28,8 @@ from appsec_review.review.budget import JobBudget
 from appsec_review.review.lead_first_check_sources import SourceBlock
 from appsec_review.review.lead_triage import TriageGuidance, estimated_tokens, load_triage_guidance
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
-from appsec_review.review.reach_judgments import (GUIDANCE_ROLE, JUDGMENT, NO, STATES, YES, Subject, _Answers, _Judge, _no_call,
-                                                  _publish, _Question, _Step, judge_for)
+from appsec_review.review.reach_judgments import (GUIDANCE_ROLE, JUDGMENT, NO, YES, Subject, _Answers, _Judge, _no_call,
+                                                  _publish, _Question, _Step, judge_for, states_of)
 from appsec_review.review.reach_outside_evidence import (C_FAMILY, KINDS, NO_LOCATION, SHORTENED, Outside, OutsideSources,
                                                          Reference)
 from appsec_review.review.without_input import REASONS as WITHOUT_INPUT_REASONS
@@ -68,7 +68,8 @@ def judge_outside_code(decisions: Path | str, items: Iterable[Mapping[str, Any]]
                        budget: JobBudget | None = None, slots: Slots = model_slots, max_attempts: int = 2,
                        retry_on_timeout: bool = False, retry_on_provider_error: bool = False,
                        backoff_seconds: Sequence[int] = (), response_remediation_attempts: int | None = None,
-                       log: Callable[[str], None] | None = None, estimate_only: bool = False) -> dict[str, Any]:
+                       log: Callable[[str], None] | None = None, estimate_only: bool = False,
+                       not_reachable_is_proof: bool = False) -> dict[str, Any]:
     """Write the rows of ``decisions`` to ``output``, with an answer for the issues that aren't in a C++ function.
 
     ``decisions`` is the output of ``judge_reachability`` and ``items`` are the ones it got, in the same order. An item is
@@ -103,6 +104,7 @@ def judge_outside_code(decisions: Path | str, items: Iterable[Mapping[str, Any]]
         with ExitStack() as stack:
             answers = stack.enter_context(_Answers(output.parent))
             step = _OutsideStep(check, sources, list(items), [], output, log or _LOG.info, answers)
+            step.states = states_of(not_reachable_is_proof)
             step.select(_rows(decisions))
             if settings.enabled or estimate_only:
                 step.ask(estimate_only)
@@ -118,6 +120,7 @@ class _OutsideStep(_Step):
     """The questions, looks and answers of ``_Step``, for issues instead of the steps of a path."""
 
     sources: OutsideSources
+    states: tuple[str, ...]
 
     def __init__(self, *arguments: Any):
         super().__init__(*arguments)
@@ -212,7 +215,7 @@ class _OutsideStep(_Step):
         summary = {
             "schema": SUMMARY, "enabled": self.settings.enabled, "items": len(self.items),
             "items_without_a_function": len(self.cases), "estimate": self.estimate,
-            "states": {state: states[""][state] for state in STATES},
+            "states": {state: states[""][state] for state in self.states},
             "kept_in_by_reason": dict(sorted((kept + self.unproved).items())),
             "kinds": {kind: {**self.kinds.get(kind, {}), "states": dict(sorted(states[kind].items()))} for kind in KINDS},
             **self._answered(), "seconds": round(time.monotonic() - started, 1)}

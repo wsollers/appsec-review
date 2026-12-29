@@ -15,7 +15,7 @@ from appsec_review.config import VettingSettings
 from appsec_review.config.inference_review import ReachJudgmentSettings
 from appsec_review.inference.errors import ProviderError
 from appsec_review.reachability.published import PublishedStores
-from appsec_review.reachability.store import Program
+from appsec_review.reachability.store import Gap, Program
 from appsec_review.review.issue_gate import (
     NO_STORE, PAUSES, SILENT_QUESTIONS, STORE_MISSING, SWITCHED_OFF, IssueGate, ReachStep, ScoredIssue, reach_totals,
 )
@@ -71,7 +71,7 @@ class Judge:
         summary = {
             "items": len(items), "states": {state: states[state] for state in self.STATES}, "items_in_no_build": 0,
             "items_without_a_function": 0, "outside": {},
-            "in_no_build_by_reason": {}, "kept_in_by_reason": {}, "calls": 1, "reused_answers": 0, "second_looks": 0,
+            "in_no_build_by_reason": {}, "kept_in_by_reason": {}, "missing_facts": {}, "calls": 1, "reused_answers": 0, "second_looks": 0,
             "second_look_disagreements": 0, "citations_not_found": 0, "tokens": {"input": 10}, "stopped": None,
             "seconds": 0.1, "answers": {"yes": 1} if not unanswered else {"yes": 0}, "unanswered": unanswered, **given}
         return summary
@@ -161,7 +161,8 @@ def test_the_real_core_rules_out_only_what_nothing_calls(tmp_path) -> None:
 
     def judge(stores, items, output):
         summary = judge_reachability(stores, items, output, settings=ReachJudgmentSettings(enabled=False), profile=PROFILE,
-                                     infer=_no_call, guidance=load_reach_judgment_guidance(ROOT), schemas=None, sources=SAME_FUNCTIONS)
+                                     infer=_no_call, guidance=load_reach_judgment_guidance(ROOT), schemas=None, sources=SAME_FUNCTIONS,
+                                     not_reachable_is_proof=True)
         return {**summary, "items_without_a_function": 0, "outside": {}}
 
     records = gate(tmp_path / "attempt", judge, stores=PublishedStores((store,), ({"build": "server"},))).settle(
@@ -170,6 +171,33 @@ def test_the_real_core_rules_out_only_what_nothing_calls(tmp_path) -> None:
     assert outcomes(records) == {"parse": "passed", "dead2": "not_reachable", "absent": "passed"}
     assert reach_totals(tmp_path / "attempt")["states"] == {
         "model_judged": 0, "not_reachable": 1, "reachable": 1, "set_aside_by_model": 0, "unknown": 1}
+
+
+def test_issues_that_the_real_core_holds_do_not_go_on(tmp_path) -> None:
+    gap = Gap("callers_not_recorded", function="lone", detail="the database also has a declaration of lone")
+    store = build(tmp_path / "s.sqlite", [("main", "startup"), ("reader", "parse"), ("dead", "dead2"), ("lone", "lost")], gaps=[gap])
+
+    def judge(stores, items, output):
+        summary = judge_reachability(stores, items, output, settings=ReachJudgmentSettings(enabled=True), profile=PROFILE,
+                                     infer=_no_call, guidance=load_reach_judgment_guidance(ROOT), schemas=None, sources=SAME_FUNCTIONS)
+        return {**summary, "items_without_a_function": 0, "outside": {}}
+
+    def issues() -> list[ScoredIssue]:
+        return [ScoredIssue(name, (), name, tuple({"path": f"{file}.cpp", "start_line": 3} for file in files), HIGH)
+                for name, files in {"live": ["parse"], "no-route": ["dead2"], "no-fact": ["lost"], "both": ["dead2", "lost"],
+                                    "one-live": ["dead2", "lost", "parse"]}.items()]
+
+    stores = PublishedStores((store,), ({"build": "server"},))
+    records = gate(tmp_path / "attempt", judge, stores=stores).settle("hunt", "p", issues())
+    assert outcomes(records) == {"live": "passed", "no-route": "no_route_found", "no-fact": "missing_fact",
+                                 "both": "missing_fact", "one-live": "passed"}
+    assert not records["no-fact"].goes_on and records["no-fact"].reachability.reasons == ("declaration_not_joined",)
+    assert reach_totals(tmp_path / "attempt")["missing_facts"] == {"declaration_not_joined": 3}      # places
+
+    # Without the store of another database, there may be a way that nobody has looked at.
+    stores = PublishedStores((store,), ({"build": "server"},), ("reachability: no program store for the C++ database b",))
+    records = gate(tmp_path / "partial", judge, stores=stores).settle("hunt", "p", issues())
+    assert set(outcomes(records).values()) == {"passed"}
 
 
 def _no_call(*args, **options):
@@ -320,7 +348,8 @@ class Step:
             infer=infer, repository_root=ROOT, schemas=SCHEMAS, slots=lambda _live, _waiting: 1,
             shared=SharedArtifacts(run, tmp_path / "attempt", {
                 "run_id": "2026-12-27-0001", "job_id": "job_inference_security_review", "attempt_id": "attempt_0001"}),
-            cache=tmp_path / "sweeps", open_sources=self.open, pin=self.pinned.append, **options)
+            cache=tmp_path / "sweeps", open_sources=self.open, pin=self.pinned.append,
+            **{"not_reachable_is_proof": True, **options})
         self.stores = PublishedStores((program(tmp_path),), ({"build": "server"},))
 
     def open(self):

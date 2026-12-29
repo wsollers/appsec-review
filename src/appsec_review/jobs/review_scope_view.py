@@ -45,6 +45,10 @@ MEASURES = (
     (USUALLY_CRITICAL, "– although their weakness type is usually critical"),
     (Outcome.NOT_REACHABLE.value, "Not reachable"),
     (Outcome.NO_INPUT_PATH.value, "No input path found (model-judged)"),
+    (Outcome.NO_ROUTE_FOUND.value, "Held: no route found, not ruled out"),
+    (f"{Outcome.NO_ROUTE_FOUND}_severe", "– no route found, critical or high"),
+    (Outcome.MISSING_FACT.value, "Held: a fact is missing"),
+    (f"{Outcome.MISSING_FACT}_severe", "– a fact is missing, critical or high"),
     (Outcome.PASSED.value, "Went on to vetting"),
     (SEVERITY_NOT_RATED, "– severity not rated"),
     (KEPT_FOR_TYPE, "– rated below the setting, kept for its weakness type"),
@@ -66,6 +70,13 @@ GROUPS: Mapping[str, tuple[str, str]] = {
     Outcome.NO_INPUT_PATH.value: (
         "No input path found (model-judged)",
         "A model ruled out every path from untrusted input. This is a judgment and not a proof."),
+    Outcome.NO_ROUTE_FOUND.value: (
+        "Held: no route found, not ruled out",
+        "The analysis found no route from untrusted input to them. It isn't confirmed yet, so input may still get there."),
+    Outcome.MISSING_FACT.value: (
+        "Held: a fact is missing",
+        "Every route from untrusted input to them that was found has a step that the program data doesn't settle. Each "
+        "issue names what is missing. Input may get there."),
     SEVERITY_NOT_RATED: (
         "Vetted with severity not rated", "They have no valid score, so they went on."),
     KEPT_FOR_TYPE: (
@@ -144,8 +155,11 @@ def _issues(source: Any, run_root: Path) -> dict[str, Any] | None:
     if summary is not None:
         by_column = {column: summary["lanes"][column] if column in LANES else summary[column]
                      for column, _title in COLUMNS}
-        for name in ("in", *(outcome.value for outcome in Outcome)):
+        # A summary names only the outcomes that its setting allows.
+        for name in ("in", *(outcome.value for outcome in Outcome if outcome.value in summary["total"])):
             totals[name] = {column: counts[name] for column, counts in by_column.items()}
+        for name in _held(summary["total"]):
+            totals[f"{name}_severe"] = {column: sum(_severe(_held(counts)[name])) for column, counts in by_column.items()}
         for mark in GATE_MARKS:
             # A summary from before a mark existed doesn't name it.
             totals[mark] = {column: counts["marks"].get(mark, 0) for column, counts in by_column.items()}
@@ -178,7 +192,17 @@ def _issues(source: Any, run_root: Path) -> dict[str, Any] | None:
 
 def _summary(totals: Mapping[str, Mapping[str, int]]) -> str:
     return (f"{totals['in']['total']:,} potential issues: {totals[Outcome.PASSED.value]['total']:,} went on to vetting, "
-            + ", ".join(f"{totals[outcome.value]['total']:,} {label}" for outcome, label in LABELS.items()))
+            + ", ".join(f"{totals[outcome.value]['total']:,} {label}" for outcome, label in LABELS.items()
+                        if outcome.value in totals))
+
+
+def _held(counts: Mapping[str, Any]) -> Mapping[str, Mapping[str, int]]:
+    """By outcome, the issues that the reachability step only holds, by severity. Older summaries have none."""
+    return counts["steps"]["reachability"].get("held") or {}
+
+
+def _severe(by_severity: Mapping[str, int]) -> tuple[int, int]:
+    return by_severity["critical"], by_severity["high"]
 
 
 def _usually_critical(counts: Mapping[str, Any]) -> Mapping[str, int]:
@@ -194,8 +218,16 @@ def _attack_chains(source: Any) -> int:
 def _notes(summary: Mapping[str, Any] | None, chains: int) -> list[str]:
     if summary is None:
         return ["This review vetted every issue: it ran without the filter for severity and reachability."]
+    held = _held(summary["total"])
     lines = [f"This review vets issues of severity {' or '.join(summary['severities'])} that untrusted input can reach. "
-             "An issue without a severity or with unknown reachability is vetted too.", NOTE]
+             + ("An issue without a severity or with unknown reachability is vetted too." if not held else
+                "An issue without a severity is vetted too, and so is one with unknown reachability, unless the program "
+                "data lacks a named fact about it."), NOTE]
+    if any(sum(levels.values()) for levels in held.values()):
+        lines.append("Some issues are held: they were not vetted, although untrusted input may reach them. " + " ".join(
+            f"{label.capitalize()}: {sum(held[outcome.value].values()):,}, of them {_severe(held[outcome.value])[0]:,} "
+            f"critical and {_severe(held[outcome.value])[1]:,} high." for outcome, label in LABELS.items()
+            if outcome.value in held))
     leads = summary["lead_scoring"]
     if leads["in"]:
         lines.append(f"{leads['in']:,} leads of the scanners were rated before the review looked at them. "

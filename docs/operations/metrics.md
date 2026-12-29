@@ -170,28 +170,31 @@ section is `available: false` with null counts and ratios, never zero.
 ## Filter before vetting
 
 The `issue_gate` section (`appsec-review/issue-gate-metrics/1`) says how many issues the severity score and the
-reachability step let through, and how many they set aside. It has the numbers of the review's own summary. The
+reachability step let through, set aside and held. It has the numbers of the review's own summary. The
 [filtered issue stream](../architecture/filtered-issue-stream.md) describes the rule.
 
 - `status`: `published`, `not_in_this_run` (the review ran without the filter) or `review_not_published`.
-- `severities`: the severities that were vetted.
+- `severities`: the severities that were vetted. `not_reachable_is_proof`: the setting with which the review ran.
 - `reachability_limits`: why reachability couldn't set any issue, or any C++ finding, aside. Empty if nothing stood in its way.
 - `lanes`: one entry each for `lead` and `hunt` (SAST) and for `club`. `sast` has both SAST lanes together, and
   `total` has all. An issue that two lanes found counts in both of them, but once in `sast` and in `total`.
-- Each entry has `in` = `passed` + `below_severity` + `not_reachable` + `set_aside_by_model`, and `marks` for
-  issues that went on although something about them isn't known, or only because of their weakness type.
+- Each entry has `in` = `passed` + `below_severity` + `set_aside_by_model` + `no_route_found` + `missing_fact`, and
+  `marks` for issues that went on although something about them isn't known, or only because of their weakness type.
+  With `not_reachable_is_proof = true`, `not_reachable` takes the place of the last two outcomes.
 - `steps.severity`: issues per level (`by_severity`, with `not_rated`), and `from_cvss`, the number whose level is a
   published CVSS score instead of a model's. `usually_critical` counts, by weakness type (the CWE, or the
   review's own type when there is none), the issues that a model's rating set aside although that type is usually
   critical. It differs from the first check's `critical_types_set_aside`. That one also has leads that were set aside
   for other reasons, and it counts a lead with two such CWEs under both.
-- `steps.reachability`: issues per state, and why it stayed `unknown`.
+- `steps.reachability`: issues per state, and why it stayed `unknown`. `held` counts the issues that weren't vetted and
+  aren't ruled out, for each of the two reasons (`no_route_found`, `missing_fact`) by severity. `missing_facts` counts the
+  facts by name.
 - `lead_scoring`: all leads that were scored without a lead package.
 - `proposals`: rows before issues found several times were joined, and how many of those were set aside although the
   same issue went on elsewhere.
 - `vetted_without_record`: supported or confirmed findings that the filter has no record of. Normally empty.
 
-An issue that was set aside is unexamined, not disproved. Without a published summary the section has
+An issue that was set aside or held is unexamined, not disproved. Without a published summary the section has
 `available: false` and null values, never zeros.
 
 ## Judgment from the source alone

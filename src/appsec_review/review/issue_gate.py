@@ -46,7 +46,7 @@ NO_STORE = "no_program_store"
 STORE_MISSING = "program_store_missing"
 SWITCHED_OFF = "reachability_not_required"
 #: An issue with several places is as reachable as the best of them.
-BEST = ("reachable", "model_judged", "unknown", "set_aside_by_model", "not_reachable")
+BEST = ("reachable", "model_judged", "unknown", "missing_fact", "no_route_found", "set_aside_by_model", "not_reachable")
 #: Hard-coded credentials and keys do harm without any input, so no path to them is asked for.
 SECRETS = frozenset({"CWE-259", "CWE-321", "CWE-798"})
 #: Seconds to wait before a pass that got no answer at all is tried again.
@@ -57,7 +57,8 @@ SILENT_QUESTIONS = 3
 #: The counts of a pass, and those that are split by a reason, a state or an answer.
 SINGLE = ("items", "items_in_no_build", "items_without_a_function", "calls", "reused_answers", "second_looks",
           "second_look_disagreements", "citations_not_found")
-GROUPS = ("states", "outside", "in_no_build_by_reason", "kept_in_by_reason", "answers", "unanswered", "tokens")
+GROUPS = ("states", "outside", "in_no_build_by_reason", "kept_in_by_reason", "answers", "unanswered", "tokens",
+          "missing_facts")
 
 
 def reachability_limits(vetting: VettingSettings, stores: PublishedStores, *, parsed: bool) -> tuple[str, ...]:
@@ -98,7 +99,7 @@ def planned_vetting(vetting: VettingSettings, run_root: Path, metadata_root: Pat
             parsed = any(item.path.suffix == ".sqlite" for item in resolve_artifact_inputs(run_root, TREE_SITTER_AST))
         except FileNotFoundError:
             pass
-    return {"severities": list(vetting.severities), "reachable_only": vetting.reachable_only,
+    return {**vetting.view(),
             "program_stores": [dict(row) for row in stores.rows],
             "reachability_limits": list(reachability_limits(vetting, stores, parsed=parsed))}
 
@@ -238,7 +239,8 @@ class IssueGate:
             silent = _silent(summary)
             if self._record is not None:
                 self._record("INFERENCE_REVIEW_REACHABILITY_CHECKED", places=len(items), folder=folder.name, attempt=number,
-                             **{key: summary[key] for key in ("states", "kept_in_by_reason", "items_in_no_build", "calls",
+                             **{key: summary[key] for key in ("states", "missing_facts", "kept_in_by_reason",
+                                                              "items_in_no_build", "calls",
                                                               "reused_answers", "unanswered", "stopped", "seconds")})
             if not silent or summary["stopped"] in _GONE or pause is None:
                 break
@@ -252,7 +254,7 @@ class IssueGate:
         return found
 
     def _sure(self, found: Reachability, asked: Asked, row: Mapping[str, Any]) -> Reachability:
-        if not self.stores.gaps or REACHABILITY_STATES[found.state] != "set_aside":
+        if not self.stores.gaps or REACHABILITY_STATES[found.state] == "goes_on":
             return found
         if row.get("outside") and PurePosixPath(asked.get("path", "")).suffix.casefold() not in C_FAMILY:
             return found                    # a missing C++ program says nothing about a workflow or a script
@@ -335,7 +337,7 @@ def reach_totals(attempt_root: Path) -> dict[str, Any]:
             totals.update({name: summary[name] for name in SINGLE if last or name == "calls"})
             for name in GROUPS:
                 if last or name == "tokens":
-                    split[name].update(summary[name])
+                    split[name].update(summary.get(name, {}))       # an older attempt has no ``missing_facts``
     return {"passes": passes, **{name: totals[name] for name in SINGLE},
             **{name: dict(sorted(counts.items())) for name, counts in split.items()}}
 
@@ -344,13 +346,14 @@ class ReachStep:
     """Both reachability steps with the review's settings: the calls of the program, then what is in no C++ function.
 
     ``open_sources`` runs before the first pass. With ``calls_settle=False`` no model is asked about calls, because a C++
-    program is missing and no answer could set anything aside.
+    program is missing and no answer could set anything aside. ``not_reachable_is_proof`` is that of ``[vetting]``.
     """
 
     def __init__(self, *, settings: Any, infer: Callable[..., Any], repository_root: Path, schemas: Any, shared: Any,
                  slots: Any, cache: Path, open_sources: Callable[[], tuple[Any, Callable[[], None]]],
-                 pin: Callable[[Any], Any], calls_settle: bool = True) -> None:
+                 pin: Callable[[Any], Any], calls_settle: bool = True, not_reachable_is_proof: bool = False) -> None:
         from .reach_judgments import load_reach_judgment_guidance
+        from .reach_missing_facts import MissingFacts
         from .reach_outside_code import load_outside_code_guidance
 
         self._shared, self._open, self._cache = shared, open_sources, cache
@@ -365,7 +368,8 @@ class ReachStep:
             "profile": settings.models[judging.model_profile], "max_attempts": retry.max_attempts,
             "backoff_seconds": retry.backoff_seconds, "retry_on_timeout": retry.retry_on_timeout,
             "retry_on_provider_error": retry.retry_on_provider_error}
-        self._graphs = VerifiedGraphs()     # for all passes of this process
+        self._graphs, self._facts = VerifiedGraphs(), MissingFacts()        # for all passes of this process
+        self._proof = not_reachable_is_proof
         self._sources: tuple[Any, Callable[[], None]] | None = None
 
     def __call__(self, stores: Sequence[Path], items: Sequence[Mapping[str, Any]], output: Path) -> Mapping[str, Any]:
@@ -374,10 +378,11 @@ class ReachStep:
 
         if self._sources is None:
             self._sources = self._open()
-        turn = {**self._turn, "sources": self._sources[0]}
+        turn = {**self._turn, "sources": self._sources[0], "not_reachable_is_proof": self._proof}
         by_calls = output.with_name(f"{output.stem}-calls.jsonl")
         with publication_scope_for_owner(self._shared):
-            calls = judge_reachability(stores, items, by_calls, cache=self._cache, graphs=self._graphs, **self._calls, **turn)
+            calls = judge_reachability(stores, items, by_calls, cache=self._cache, graphs=self._graphs, facts=self._facts,
+                                       **self._calls, **turn)
             if calls["stopped"] in _GONE and _unreached(calls):
                 return {**calls, "items_without_a_function": 0, "outside": {}}
             outside = judge_outside_code(by_calls, items, output, **self._outside, **turn)
@@ -396,7 +401,7 @@ def _together(calls: Mapping[str, Any], outside: Mapping[str, Any]) -> dict[str,
     split = {name: dict(Counter(calls[name]) + Counter(outside[name])) for name in (
         "kept_in_by_reason", "answers", "unanswered", "tokens")}
     return {
-        **{name: calls[name] for name in ("items", "items_in_no_build", "in_no_build_by_reason")},
+        **{name: calls[name] for name in ("items", "items_in_no_build", "in_no_build_by_reason", "missing_facts")},
         **added, **split, "states": outside["states"],
         "items_without_a_function": outside["items_without_a_function"],
         "outside": {f"{kind}:{state}": count for kind, row in outside["kinds"].items() for state, count in row["states"].items()},

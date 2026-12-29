@@ -94,8 +94,8 @@ from appsec_review.review.dispositions import DISPOSITION_RULE, FIRST_PARTY, UND
 from appsec_review.review.fact_summary import SUMMARY_RULE, is_own_declaration, summarize_fact
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_families import (
-    FAMILIES, FAMILY_RULES, FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, SET_ASIDE_BY_GATE, Lead, LeadCollection,
-    collect_leads, lead_manifest_group_key, scanner_of,
+    FAMILIES, FAMILY_RULES, FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, SET_ASIDE_BY_GATE, STOPPED_BY_REACHABILITY,
+    Lead, LeadCollection, collect_leads, lead_manifest_group_key, scanner_of,
 )
 from appsec_review.review.memory_context import C_FAMILY_SUFFIXES, MEMORY_CONTEXT_RULE, MemoryContext
 from appsec_review.review.models import (
@@ -5475,16 +5475,18 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
     represented_by = {member: representatives[0]
                       for pattern, representatives in reviewed_groups for member in pattern.members}
     # The other sites of a group whose representatives the first check set aside share that answer; no severity rule
-    # leaves them out.
-    set_aside: dict[str, Lead] = {}
+    # leaves them out. Whether input reaches a representative says nothing about them, so they only weren't checked.
+    set_aside: dict[str, tuple[str, str]] = {}      # site -> the representative, and what the manifest says of the site
     lead_of = {lead.observation_id: lead for lead in collection.leads}
     for pattern in collection.repeated_patterns:
-        checked = next((lead_of[lead_id] for lead_id in pattern.representatives
-                        if lead_of[lead_id].first_check in FIRST_CHECK_RESIDUALS), None)
+        checked = {lead_id: REPEATED_PATTERN_RESIDUAL if state in STOPPED_BY_REACHABILITY else FIRST_CHECK_RESIDUALS[state]
+                   for lead_id in pattern.representatives
+                   if (state := lead_of[lead_id].first_check) in FIRST_CHECK_RESIDUALS}
         members = [lead_id for lead_id in pattern.members if severity_admission(lead_of[lead_id], settings)]
-        if checked is None or not members or not admitted_ids.isdisjoint(pattern.representatives):
+        if not checked or not members or not admitted_ids.isdisjoint(pattern.representatives):
             continue
-        set_aside.update(dict.fromkeys(members, checked))
+        set_aside.update(dict.fromkeys(members, min(
+            checked.items(), key=lambda item: item[1] == REPEATED_PATTERN_RESIDUAL)))
         assembler.extra_gaps.append(ScopeGap(
             "repeated_patterns", pattern.group_id, "partial",
             f"{pattern.statement}; {pattern.scanner} {pattern.rule_id}: {pattern.shape}; the first check took none of "
@@ -5599,8 +5601,7 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                "reasons": [] if lead.observation_id in set_aside else admission_reasons(lead, settings),
                "residual_coverage": "review_pending" if lead.observation_id in admitted_ids
                else REPEATED_PATTERN_RESIDUAL if lead.observation_id in represented_by
-               else FIRST_CHECK_RESIDUALS[set_aside[lead.observation_id].first_check]
-               if lead.observation_id in set_aside
+               else set_aside[lead.observation_id][1] if lead.observation_id in set_aside
                else FIRST_CHECK_RESIDUALS[lead.first_check] if lead.first_check in FIRST_CHECK_RESIDUALS
                else "exploration_reserve_cutoff" if admission_reasons(lead, settings)
                else "unassessed_unknown" if lead.effective_severity == "unknown"
@@ -5610,7 +5611,7 @@ def assemble_packages(scope: AcceptedScope, settings: PackageSettings | None = N
                   if lead.observation_id in clustered_siblings else {}),
                **({"canonical_lead_id": represented_by[lead.observation_id]}
                   if lead.observation_id in represented_by else {}),
-               **({"canonical_lead_id": set_aside[lead.observation_id].observation_id}
+               **({"canonical_lead_id": set_aside[lead.observation_id][0]}
                   if lead.observation_id in set_aside else {})} for lead in collection.leads),
             # Leads outside the review scope (T-165 dispositions, T-167 stylistic classes): not admitted
             # by scope, with the reason; the observation remains scanner coverage, never a gap.

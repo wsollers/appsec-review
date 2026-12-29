@@ -2,7 +2,8 @@
 
 Every potential issue is identified, scored and reported. Refutation, verification, judgment and all later
 stages only take the ones whose severity reaches ``severities`` and, with ``reachable_only``, that untrusted input
-can lead to.
+can lead to. Until ``not_reachable_is_proof`` is set, an issue to which the analysis found no route, or for which it
+lacks a named fact, is held: it isn't vetted, and nothing says that input can't get there.
 """
 
 from __future__ import annotations
@@ -27,9 +28,11 @@ def severity_level(value: object) -> str | None:
 class VettingSettings:
     severities: tuple[str, ...] = ("critical", "high")
     reachable_only: bool = True
+    not_reachable_is_proof: bool = False
 
     def view(self) -> dict[str, Any]:
-        return {"severities": list(self.severities), "reachable_only": self.reachable_only}
+        return {"severities": list(self.severities), "reachable_only": self.reachable_only,
+                "not_reachable_is_proof": self.not_reachable_is_proof}
 
     @property
     def rates(self) -> bool:
@@ -60,14 +63,15 @@ def parse_vetting(raw: Any) -> VettingSettings:
         return VettingSettings()
     if not isinstance(raw, Mapping):
         raise ValueError("[vetting] must be a TOML table")
-    unknown = sorted(set(raw) - {"severities", "reachable_only"})
+    unknown = sorted(set(raw) - {"severities", "reachable_only", "not_reachable_is_proof"})
     if unknown:
         raise ValueError(f"unknown [vetting] field(s): {', '.join(unknown)}")
     severities = raw.get("severities", VettingSettings().severities)
     if not valid_severities(severities):
         raise ValueError("vetting.severities must list the severities to vet from critical downwards without a gap: "
                          + ", ".join(SEVERITY_LEVELS))
-    reachable_only = raw.get("reachable_only", VettingSettings().reachable_only)
-    if not isinstance(reachable_only, bool):
-        raise ValueError("vetting.reachable_only must be true or false")
-    return VettingSettings(tuple(severities), reachable_only)
+    switches = {name: raw.get(name, getattr(VettingSettings(), name)) for name in ("reachable_only", "not_reachable_is_proof")}
+    for name, value in switches.items():
+        if not isinstance(value, bool):
+            raise ValueError(f"vetting.{name} must be true or false")
+    return VettingSettings(tuple(severities), **switches)

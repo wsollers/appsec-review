@@ -577,10 +577,18 @@ _GATE_ROWS = (
     ("– reachability unknown, went on", ("steps", "reachability", "unknown")),
     ("– not reachable", ("steps", "reachability", "not_reachable")),
     ("– no input path found (model-judged)", ("steps", "reachability", "set_aside_by_model")),
+    ("– held: no route found, not ruled out", ("steps", "reachability", "no_route_found")),
+    ("– – no route found, critical", ("steps", "reachability", "held", "no_route_found", "critical")),
+    ("– – no route found, high", ("steps", "reachability", "held", "no_route_found", "high")),
+    ("– held: a fact is missing", ("steps", "reachability", "missing_fact")),
+    ("– – a fact is missing, critical", ("steps", "reachability", "held", "missing_fact", "critical")),
+    ("– – a fact is missing, high", ("steps", "reachability", "held", "missing_fact", "high")),
     ("Went on to vetting", ("passed",)),
     ("– rated below the setting, kept for its weakness type",
      ("marks", "rated below the setting, kept for its weakness type")),
 )
+#: Reachability states that the setting of a run may rule out. Its numbers don't name those.
+_GATE_BY_SETTING = {"not_reachable", "no_route_found", "missing_fact"}
 CLUB_TITLE = "Independent Review Club"
 _CLUB_LIFECYCLE_ORDER = (
     "unstarted",
@@ -623,12 +631,14 @@ def _issue_gate(inputs: TelemetryInputs) -> tuple[Block, ...]:
     sources = [_mapping(lanes, "lead"), _mapping(lanes, "hunt"), _mapping(section, "sast"), _mapping(lanes, "club"),
                _mapping(section, "total")]
 
-    def cell(numbers: Any, keys: tuple[str, ...]) -> Cell:
+    def number(numbers: Any, keys: tuple[str, ...]) -> Any:
         for key in keys:
             numbers = numbers.get(key) if isinstance(numbers, Mapping) else None
-        return Cell(fmt.count(numbers))
+        return numbers
 
-    rows = tuple((Cell(title), *(cell(numbers, keys) for numbers in sources)) for title, keys in _GATE_ROWS)
+    rows = tuple(
+        (Cell(title), *(Cell(fmt.count(number(numbers, keys))) for numbers in sources)) for title, keys in _GATE_ROWS
+        if _GATE_BY_SETTING.isdisjoint(keys) or any(number(numbers, keys) is not None for numbers in sources))
     leads = _mapping(section, "lead_scoring")
     details = [_field("Severities that are vetted", ", ".join(section.get("severities") or ())),
                Field("Scanner leads rated before the review", fmt.count(leads.get("in"))),
@@ -640,6 +650,8 @@ def _issue_gate(inputs: TelemetryInputs) -> tuple[Block, ...]:
     for label, numbers in (("SAST", sources[2]), ("Review club", sources[3])):
         reached = _mapping(_mapping(numbers, "steps"), "reachability")
         details.append(_field(f"Why unknown, {label}", _breakdown(reached.get("unknown_because"))))
+        if "missing_fact" in reached:
+            details.append(_field(f"Missing facts, {label}", _breakdown(reached.get("missing_facts"))))
     limits = tuple(Para(f"{text[:1].upper()}{text[1:]}.") for text in section.get("reachability_limits") or ())
     return (Box(BoxKind.GAP if limits else BoxKind.RESULT, ISSUE_GATE_TITLE, items=(
         *limits,

@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from appsec_review.config import VettingSettings
 from appsec_review.jobs.bound_artifacts import artifact_ref
 from appsec_review.jobs.job_final_report_publication.render import plain
 from appsec_review.jobs.review_scope_view import SHOWN, certified_scope, review_scope
@@ -21,10 +23,13 @@ from appsec_review.review.issue_stream import Rating
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage import atomic_json
 from tests.issue_stream_support import (
-    KEPT, NOT_REACHABLE, USUALLY_CRITICAL, AcceptedReview, claim_id, claim_ids, complete, every_case, gate_record, lead_id, lead_record,
+    KEPT, MISSING_FACT, NO_ROUTE_FOUND, NOT_REACHABLE, USUALLY_CRITICAL, AcceptedReview, claim_id, claim_ids, complete,
+    every_case, gate_record, lead_id, lead_record,
 )
 
 RECORDS = "jobs/job_inference_security_review/default/attempt_0001/out/issue_gate/records.jsonl"
+#: The core's answer "not reachable" counts as proof.
+PROOF = VettingSettings(not_reachable_is_proof=True)
 CVSS_LOW = Rating("low", "low", basis="cvss", reason="CVSS 3.1 base score 2.1")
 
 
@@ -49,11 +54,12 @@ def test_every_way_through_is_counted_per_source_and_each_issue_once_in_total(tm
     counts = {row["title"].removeprefix("– "): tuple(row["counts"].values()) for row in issues["totals"]}
     # leads, hunt, SAST together, club, all; "found_twice" is an issue of the leads and of the club.
     assert counts == {
-        "Potential issues": (9, 0, 9, 3, 11),
+        "Potential issues": (10, 0, 10, 3, 12),
         "severity taken from a CVSS score, not from a model": (1, 0, 1, 0, 1),
         "Not vetted: severity below the setting": (2, 0, 2, 0, 2),
-        "Not reachable": (1, 0, 1, 0, 1),
         "No input path found (model-judged)": (1, 0, 1, 0, 1),
+        "Held: no route found, not ruled out": (1, 0, 1, 0, 1), "no route found, critical or high": (1, 0, 1, 0, 1),
+        "Held: a fact is missing": (1, 0, 1, 0, 1), "a fact is missing, critical or high": (1, 0, 1, 0, 1),
         "Went on to vetting": (5, 0, 5, 3, 7),
         "severity not rated": (1, 0, 1, 0, 1),
         "reachable by model judgement": (1, 0, 1, 0, 1),
@@ -62,10 +68,12 @@ def test_every_way_through_is_counted_per_source_and_each_issue_once_in_total(tm
         "Severity after vetting below the setting": (1, 0, 1, 1, 2),
         "Handed to the later stages": (4, 0, 4, 2, 5)}
     assert issues["summary"] == (
-        "11 potential issues: 7 went on to vetting, 2 not vetted, 1 not reachable, 1 no input path found (model-judged)")
+        "12 potential issues: 7 went on to vetting, 2 not vetted, 1 no input path found (model-judged), "
+        "1 no route found, not ruled out, 1 a fact is missing")
     assert {group["group"]: [row["issue_id"] for row in group["rows"]] for group in issues["groups"]} == {
         "below_severity": sorted([claim_id("rated_low"), lead_id("only_a_lead")]),
-        "not_reachable": [claim_id("no_path")], "set_aside_by_model": [claim_id("no_path_by_model")],
+        "set_aside_by_model": [claim_id("no_path_by_model")],
+        "no_route_found": [claim_id("no_route")], "missing_fact": [claim_id("fact_missing")],
         "severity not rated": [claim_id("never_rated")],
         "reachable by model judgement": [claim_id("model_judged")],
         "final_severity_below": claim_ids(["medium_after_vetting"]) + claim_ids(["club_medium_after_vetting"])}
@@ -117,13 +125,34 @@ def test_a_long_list_shows_the_most_severe_issues_and_says_where_the_others_are(
     assert f"({SHOWN + 8})" in text and f"8 more in {RECORDS}" in text
 
 
-def test_every_report_shows_label_score_its_basis_the_lines_and_the_place(tmp_path: Path) -> None:
+def test_a_held_issue_is_listed_with_its_reason_and_never_called_unreachable(tmp_path: Path) -> None:
     review = AcceptedReview(tmp_path / "2026-11-02-0001")
+    critical = Rating("high", "critical", "cheap-model", "writes past the end")
+    review.gate(gate_record("no_route", rating=critical, reachability=NO_ROUTE_FOUND),
+                gate_record("fact_missing", lane="club", reachability=MISSING_FACT))
+    report = attached(review.publish())
+    issues = report["review_scope"]["issues"]
+    text = "\n".join(issue_markdown(report, str))
+    assert "### Held: no route found, not ruled out (1)" in text and "### Held: a fact is missing (1)" in text
+    row = next(line for line in text.splitlines() if claim_id("no_route") in line)
+    assert "high to critical; rated by a model" in row
+    row = next(line for line in text.splitlines() if claim_id("fact_missing") in line)
+    assert "class of the object" in row
+    assert ("No route found, not ruled out: 1, of them 1 critical and 0 high. A fact is missing: 1, of them 0 critical and "
+            "1 high.") in text
+    said = (text + json.dumps(issues) + summary_line(report) + str(issue_box(report)) + str(short_box(report))).lower()
+    for word in ("not reachable", "not_reachable", "unreachable", "excluded", "dismissed", "refuted", "false positive"):
+        assert word not in said
+    assert re.search(r"\bsafe\b", said) is None
+
+
+def test_every_report_shows_label_score_its_basis_the_lines_and_the_place(tmp_path: Path) -> None:
+    review = AcceptedReview(tmp_path / "2026-11-02-0001", PROOF)
     review.gate(
         lead_record("cvss", rating=CVSS_LOW),
         gate_record("a|b", lane="club", rating=Rating("low", "low", "cheap-model", "only a log line",
                                                       tuple(f"src/a.c:{line}" for line in range(1, 8)))),
-        gate_record("dead", lane="hunt", reachability=NOT_REACHABLE))
+        gate_record("dead", lane="hunt", reachability=NOT_REACHABLE, vetting=PROOF))
     report = attached(review.publish())
     lines = issue_markdown(report, plain, number="7. ")
     text = "\n".join(lines).replace("\\_", "_")
@@ -197,7 +226,7 @@ def test_the_report_suite_names_the_totals_or_says_that_it_could_not_read_them(t
     review = every_case(tmp_path / "2026-11-02-0001").publish()
     controls(review, ("applicable", "cannot_verify", "not_dispatched"))
     totals, owasp = _scope_notes(review)
-    assert totals.startswith("10 potential issues: 7 went on to vetting") and owasp.startswith("No OWASP control was")
+    assert totals.startswith("11 potential issues: 7 went on to vetting") and owasp.startswith("No OWASP control was")
     records = review / RECORDS
     records.chmod(0o644)
     records.write_text("{broken\n")

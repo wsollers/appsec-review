@@ -159,7 +159,7 @@ def decide(tmp_path, model, *items, folder=None, sources=None, name="outside", *
     """The rows and the summary of both steps, over the source in ``folder``."""
     folder = folder or source_folder(tmp_path)
     core = tmp_path / f"{name}-core.jsonl"
-    given = {"profile": PROFILE, "schemas": SCHEMAS, "sources": sources or FolderSources(folder)}
+    given = {"profile": PROFILE, "schemas": SCHEMAS, "sources": sources or FolderSources(folder), "not_reachable_is_proof": True}
     judge_reachability([store(tmp_path)], items, core, infer=None, estimate_only=True, settings=ReachJudgmentSettings(),
                        guidance=load_reach_judgment_guidance(ROOT), **given)
     summary = judge_outside_code(core, items, tmp_path / f"{name}.jsonl", infer=model, guidance=load_outside_code_guidance(ROOT),

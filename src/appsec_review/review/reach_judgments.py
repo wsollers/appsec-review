@@ -10,6 +10,10 @@ are still unknown after that get one question about their function (``item``). O
 about which the export really knows too little, one that is in no build, one whose weakness does harm without any input
 (``without_input``), and one whose line isn't confirmed as a line of the function in the store (``line_owners``).
 
+Unless ``not_reachable_is_proof`` is set, two kinds of items neither go on nor are ruled out. One to which nothing leads is
+``no_route_found``. One whose functions all lack a named fact (``reachability.unknowns``) is ``missing_fact``, its reasons
+are the facts, and no question is asked for it. Both have the decision ``held``.
+
 A yes keeps an item in scope with the basis ``model_judged``. A no counts only when the evidence was shown whole, a second
 request that doesn't mention the first answer says no as well, and both cite lines that were shown. Everything else, also
 an outage, a spent budget or an invalid answer, leaves the item ``unknown`` and in scope. See
@@ -38,7 +42,7 @@ from types import SimpleNamespace
 from typing import Any, NamedTuple, Protocol
 
 from appsec_review.reachability.cuts import Cuts, Found
-from appsec_review.reachability.query import (BASES, NOT_HERE, RESULTS, View, answer_items, locate, not_here, open_programs,
+from appsec_review.reachability.query import (BASES, NOT_HERE, View, answer_items, locate, not_here, open_programs,
                                               view_of)
 from appsec_review.reachability.store import GAPS, OWN, Meter, Program, Progress, publish, short_name
 from appsec_review.reachability.sweep import (CERTAIN, CLOSED, HANDED_BACK, HOLDS, NOTHING, OUTSIDE, POINTED, POSSIBLE,
@@ -52,6 +56,7 @@ from appsec_review.review.lead_triage import (ROLE, UNTRUSTED_NOTICE, TriageGuid
                                               estimated_tokens, load_triage_guidance, run_queue)
 from appsec_review.review.line_owners import FILE_NOT_PARSED, Function, ParsedFile
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
+from appsec_review.review.reach_missing_facts import GOES_ON, MissingFacts
 from appsec_review.review.without_input import reason_without_input
 from appsec_review.runtime.capacity import Slots, model_slots
 from appsec_review.storage.shared import SharedArtifacts
@@ -67,7 +72,10 @@ TASK = "judge_reachability_step"
 YES, NO, CANNOT_TELL = ANSWERS = ("yes", "no", "cannot_tell")
 HAND_BACK, CALL, GAP, ITEM = "hand_back", "call", "gap", "item"
 ONLY_WHOLE = (GAP, ITEM)                    # only a no helps here, so they aren't asked if a no couldn't count
-STATES = ("reachable", "model_judged", "unknown", "set_aside_by_model", "not_reachable")
+NO_ROUTE_FOUND, MISSING_FACT = "no_route_found", "missing_fact"
+STATES = ("reachable", "model_judged", "unknown", "set_aside_by_model", "not_reachable", NO_ROUTE_FOUND, MISSING_FACT)
+DECISIONS = {"set_aside_by_model": "set_aside", "not_reachable": "set_aside", NO_ROUTE_FOUND: "held", MISSING_FACT: "held"}
+NO_ROUTE_MEANING = "No route from untrusted input was found in the analysed builds. This doesn't rule one out."
 UNPROVED = "ruled_out_without_proof"         # a fault: the answers that count as noes aren't all known, so the item goes on
 ASKED_REASON_CHARS = 240
 
@@ -352,6 +360,23 @@ def proved(row: dict[str, Any]) -> dict[str, Any]:
             "decision": "goes_on", "state": "unknown", "reasons": [UNPROVED]}
 
 
+def states_of(not_reachable_is_proof: bool) -> tuple[str, ...]:
+    """The states that an item can have."""
+    never = (NO_ROUTE_FOUND, MISSING_FACT) if not_reachable_is_proof else ("not_reachable",)
+    return tuple(state for state in STATES if state not in never)
+
+
+def _worded(answer: Mapping[str, Any]) -> dict[str, Any]:
+    """The core's answer in words that don't say more than is certain while its ``not_reachable`` is no proof."""
+    def named(result: str) -> str:
+        return NO_ROUTE_FOUND if result == "not_reachable" else result
+
+    builds = [{**build, "result": named(build["result"]),
+               "matched": {named(result): count for result, count in build["matched"].items()}} for build in answer["builds"]]
+    meaning = NO_ROUTE_MEANING if answer["result"] == "not_reachable" else answer["meaning"]
+    return {**answer, "result": named(answer["result"]), "meaning": meaning, "builds": builds}
+
+
 def judge_for(
         judge: type[_Judge], *, settings: ReachJudgmentSettings, profile: Any, infer: Callable[..., Any], guidance: TriageGuidance,
         schemas: Any, sources: FunctionSources, shared: SharedArtifacts | None, budget: JobBudget | None, slots: Slots,
@@ -375,8 +400,9 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
                        retry_on_provider_error: bool = False, backoff_seconds: Sequence[int] = (),
                        response_remediation_attempts: int | None = None, cache: Path | str | None = None,
                        progress: Progress | None = None, log: Callable[[str], None] | None = None,
-                       estimate_only: bool = False, graphs: VerifiedGraphs | None = None) -> dict[str, Any]:
-    """Decide for each item whether it goes on or is set aside, and write one line per item to ``output``.
+                       estimate_only: bool = False, graphs: VerifiedGraphs | None = None,
+                       not_reachable_is_proof: bool = False, facts: MissingFacts | None = None) -> dict[str, Any]:
+    """Decide for each item whether it goes on, is held or is set aside, and write one line per item to ``output``.
 
     ``stores`` and ``items`` are those of ``reachability.query``. An item can also have ``weaknesses``, its CWE names. The
     estimate, the questions and the returned summary are written beside ``output``. When the model can't be reached, the
@@ -386,7 +412,8 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
     ``estimate_only`` writes the core's answers, the estimate and the first questions, also when the step is switched off,
     and stops. It makes no call, so ``infer`` can be ``None``. Give it an ``output`` of its own.
 
-    With the same ``graphs``, several calls verify each store and build its graph only once.
+    With the same ``graphs``, several calls verify each store and build its graph only once. With the same ``facts``, they
+    look for the missing facts of a store only once.
     """
     if estimate_only:
         infer, budget = _no_call, None
@@ -408,9 +435,15 @@ def judge_reachability(stores: Sequence[Path | str], items: Iterable[Mapping[str
             loaded = [kept.graph(program, Meter(progress)) for program in open_programs(stores, stack)]
             answers = stack.enter_context(_Answers(output.parent))
             step = _Step(check, sources, items, loaded, output, log or _LOG.info, answers)
-            views = [view_of(graph.program, sweep(graph.program, cache, progress, graph=graph)) for graph in loaded]
+            views = []
+            facts = None if not_reachable_is_proof else facts or MissingFacts()
+            for graph in loaded:
+                found = sweep(graph.program, cache, progress, graph=graph)
+                views.append(view_of(graph.program, found))
+                if facts is not None:
+                    facts.add(graph.program, found)
             asks = settings.enabled or estimate_only
-            step.place(answer_items(views, items), asks)
+            step.place(answer_items(views, items), asks, facts)
             if estimate_only or asks and "unknown" in step.results:
                 views.clear()
                 step.judge(Meter(progress), estimate_only)
@@ -439,6 +472,8 @@ class _Step:
         self.nowhere: list[bool] = []                       # per item: no build has its code
         self.missing: list[set[str]] = []   # per item: why no function was found there, if that hides something
         self.own: list[set[str]] = []       # per item: why a no about its function says nothing about the item
+        self.proof = False                                  # whether the core's ``not_reachable`` rules an item out
+        self.facts: list[tuple[str, ...]] = [() for _ in items]     # per item: the missing facts that hold it
         self.gap_room = 0                                   # how many more questions about gaps may be asked
         self.raised: list[set[Subject]] = [set() for _ in items]
         self.gap_steps: set[Subject] = set()                # not asked about: only items that a gap keeps in wait for them
@@ -452,8 +487,10 @@ class _Step:
         self.rounds = 0
         self.base = 0                                       # tokens of a request without questions
 
-    def place(self, answers: Iterable[Mapping[str, Any]], asks: bool) -> None:
-        """Take the core's answers, and check what a no may be about: the core's own, and a model's if one is asked."""
+    def place(self, answers: Iterable[Mapping[str, Any]], asks: bool, facts: MissingFacts | None = None) -> None:
+        """Take the core's answers, and check what a no may be about: the core's own, and a model's if one is asked.
+        ``facts``: those missing in each program, unless the core's answers are proof."""
+        self.proof = facts is None
         for item, answer in zip(self.items, answers, strict=True):
             found = [locate(program, item) for program in self.programs]
             self.results.append(answer["result"])
@@ -463,7 +500,18 @@ class _Step:
                 *(set(answer["reasons"]) - NOT_HERE if all(not_here(build["reasons"]) for build in answer["builds"]) else ()),
                 *(reason for functions, reasons in found if not functions and not not_here(reasons) for reason in reasons)})
         checked = ("unknown", "not_reachable") if asks else ("not_reachable",)
-        self.own = [self._own_reasons(number) if result in checked else set() for number, result in enumerate(self.results)]
+        named = [self._named_facts(number, facts) if facts is not None else () for number in range(len(self.results))]
+        self.own = [self._own_reasons(number) if result in checked or named[number] else set()
+                    for number, result in enumerate(self.results)]
+        self.facts = [names if not own else () for names, own in zip(named, self.own, strict=True)]
+
+    def _named_facts(self, number: int, facts: MissingFacts) -> tuple[str, ...]:
+        """The missing facts of an unknown item. None if a path without one leads to a function of it, or if a build
+        should have its code and doesn't."""
+        if self.results[number] != "unknown" or self.missing[number]:
+            return ()
+        said = {facts.of(self.programs[at], function) for at, function in self.places[number]} - {None}
+        return () if GOES_ON in said else tuple(sorted(filter(None, said)))
 
     # -- the rounds -------------------------------------------------------------------------------------
     def judge(self, meter: Meter, estimate_only: bool = False) -> None:
@@ -488,7 +536,7 @@ class _Step:
             fresh = self._questions(wanted)
         rest: dict[Subject, tuple[int, set[int]]] = {}
         for number in range(len(self.items)):
-            if not self._reached(number) and not self._gaps(number):
+            if not self._reached(number) and not self._gaps(number) and not self.facts[number]:
                 for subject in self._rest(number):
                     self.raised[number].add(subject)
                     rest.setdefault(subject, (0, set()))[1].add(number)
@@ -520,7 +568,7 @@ class _Step:
         wanted: dict[Subject, tuple[int, set[int]]] = {}
         steps: dict[tuple[int, int], tuple[Subject, int] | None] = {}
         for number, places in enumerate(self.places):
-            if self._reached(number):
+            if self._reached(number) or self.facts[number]:
                 continue
             kept_in = self._gaps(number)                    # whatever the answer, this item goes on
             for place in places:
@@ -580,7 +628,7 @@ class _Step:
         """The functions, with their items, that nothing but gaps keeps in."""
         found: dict[tuple[int, int], set[int]] = {}
         for number, places in enumerate(self.places):
-            if self._reached(number) or self._gaps(number):
+            if self._reached(number) or self._gaps(number) or self.facts[number]:
                 continue
             for at, function in places:
                 view = self.builds[at].view
@@ -997,8 +1045,13 @@ class _Step:
         asked = [question for question in questions if question.status is None]
         tokens = [question.tokens for question in asked]
         calls = self._calls(tokens)
-        states = Counter(self.results)
-        waiting = [number for number, result in enumerate(self.results) if result == "unknown" and not self._reached(number)]
+        held = sum(map(bool, self.facts))
+        states = Counter({**Counter(self.results), MISSING_FACT: held})
+        states["unknown"] -= held
+        if not self.proof:
+            states[NO_ROUTE_FOUND] = states.pop("not_reachable", 0)
+        waiting = [number for number, result in enumerate(self.results)
+                   if result == "unknown" and not self._reached(number) and not self.facts[number]]
         judgeable = [number for number in waiting if not self._gaps(number)]
         nowhere = sum(self.nowhere)
         own = sum(bool(self.own[number]) and not self.nowhere[number] and not self._incomplete(number) for number in waiting)
@@ -1008,7 +1061,9 @@ class _Step:
         self.gap_room = min(len(behind), len(set(self._gap_groups(behind).values())))
         at_most = len({subject for number in judgeable for subject in self._rest(number)})
         self.estimate = {
-            "schema": ESTIMATE, "items": len(self.items), "states": {state: states[state] for state in RESULTS},
+            "schema": ESTIMATE, "items": len(self.items),
+            "states": {state: states[state] for state in states_of(self.proof)
+                       if state not in ("model_judged", "set_aside_by_model")},     # what only an answer gives
             "items_not_reached": sum(not self._reached(number) for number in range(len(self.items))),
             "items_in_no_build": nowhere, "items_kept_in_by_gaps": gaps, "items_kept_in_by_type_or_line": own,
             "kept_in_by_reason": self._kept_in(), "steps_only_for_items_with_gaps": len(self.gap_steps),
@@ -1022,25 +1077,28 @@ class _Step:
         _publish(self._beside("estimate.json"), [self.estimate], indent=2)
         self.log(f"reachability questions: {len(self.items)} items, {states['unknown']} unknown, {nowhere} of them in no "
                  f"build and {gaps + own} kept in whatever a model says, which wait for {len(self.gap_steps)} more steps "
-                 f"that aren't asked about; level 1 has {len(asked)} questions in about {calls} calls, at most {2 * calls} with "
-                 f"second looks; later levels depend on the answers; then at most {self.gap_room} questions about missing "
-                 f"callers and {at_most} about single items")
+                 f"that aren't asked about; {held} are held for a missing fact; level 1 has {len(asked)} questions in about "
+                 f"{calls} calls, at most {2 * calls} with second looks; later levels depend on the answers; then at most "
+                 f"{self.gap_room} questions about missing callers and {at_most} about single items")
 
     def _kept_in(self) -> dict[str, int]:
         """Why items go on without a question about them. An item can have several reasons."""
         if not self.builds:
             return dict(sorted(Counter(chain.from_iterable(self.own)).items()))
-        return dict(sorted(Counter(reason for number in range(len(self.places)) if not self._reached(number)
+        return dict(sorted(Counter(reason for number in range(len(self.places))
+                                   if not self._reached(number) and not self.facts[number]
                                    for reason in self._incomplete(number) | self.own[number]).items()))
 
     def write(self, views: Sequence[View], started: float) -> dict[str, Any]:
         states: Counter[str] = Counter()
         nowhere: Counter[str] = Counter()
+        facts: Counter[str] = Counter()
 
         def decisions() -> Iterable[dict[str, Any]]:
             for number, answer in enumerate(answer_items(views, self.items)):
                 decision = self._proved(self._decision(number, answer))
                 states[decision["state"]] += 1
+                facts.update(decision["reasons"] if decision["state"] == MISSING_FACT else ())
                 if decision["in_no_build"]:
                     nowhere.update(answer["reasons"])
                     nowhere["items"] += 1
@@ -1049,7 +1107,7 @@ class _Step:
         questions = sorted(self.questions.values(), key=lambda question: (question.kind, question.level or 0, question.id))
         _publish(self._beside("judgments.jsonl"), map(self._record, questions))
         self._write_rows(decisions())
-        summary = self._summary(states, nowhere, started)
+        summary = {**self._summary(states, nowhere, started), "missing_facts": dict(sorted(facts.items()))}
         _publish(self._beside("summary.json"), [summary], indent=2)
         return summary
 
@@ -1069,8 +1127,12 @@ class _Step:
         subjects, known = set(self.raised[number]), True
         if basis == "model_judged":
             state = basis
+        elif self.facts[number]:
+            state, reasons = MISSING_FACT, list(self.facts[number])
         elif state == "not_reachable" and self.own[number]:
             state, reasons = "unknown", sorted(self.own[number])
+        elif state == "not_reachable" and not self.proof:
+            state = NO_ROUTE_FOUND
         elif state == "unknown" and self.builds:
             # Another item may have asked the question, so what decided isn't always among the questions of this one.
             effects = {subject: self.by_subject[subject].effect if subject in self.by_subject else None
@@ -1092,12 +1154,13 @@ class _Step:
                     subjects |= {(at, HAND_BACK, (a,)), (at, CALL, (a, b)), (at, CALL, (b, a))}
         questions = {question.id: question for subject in subjects if (question := self.by_subject.get(subject)) is not None}
         return {"schema": DECISION, "item": answer["item"],
-                "decision": "set_aside" if state in ("set_aside_by_model", "not_reachable") else "goes_on",
+                "decision": DECISIONS.get(state, "goes_on"),
                 "state": state, "basis": basis, "reasons": reasons, "in_no_build": answer["in_no_build"],
                 "judgments": sorted(name for name, question in questions.items() if question.effect),
                 "open": [{"question": name, "status": question.status} for name, question in sorted(questions.items())
                          if question.status],
-                **(self._proof(questions.values()) if state == "set_aside_by_model" and known else {}), "answer": answer}
+                **(self._proof(questions.values()) if state == "set_aside_by_model" and known else {}),
+                "answer": answer if self.proof else _worded(answer)}
 
     def _noes(self, at: int, function: int) -> set[Subject] | None:
         """The questions whose noes keep input away from the function, or None if one of them isn't known."""
@@ -1168,7 +1231,7 @@ class _Step:
         calls = self.check.calls
         return {
             "schema": SUMMARY, "enabled": self.settings.enabled, "items": len(self.items), "estimate": self.estimate,
-            "states": {state: states[state] for state in STATES}, "items_in_no_build": nowhere.pop("items", 0),
+            "states": {state: states[state] for state in states_of(self.proof)}, "items_in_no_build": nowhere.pop("items", 0),
             "in_no_build_by_reason": dict(sorted(nowhere.items())),
             "kept_in_by_reason": {**self._kept_in(), **self.unproved},
             "questions": {kind: dict(sorted(levels.items())) for kind, levels in kinds.items()}, "rounds": self.rounds,

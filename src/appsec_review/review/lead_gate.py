@@ -13,20 +13,22 @@ from .issue_gate import IssueGate, ScoredIssue
 from .issue_scores import SCORED
 from .issue_stream import LEAD_SCOPE, NOT_RATED, Outcome, Rating
 from .lead_families import (
-    FIRST_CHECK_NO_INPUT_PATH, FIRST_CHECK_NOT_REACHABLE, FIRST_CHECK_RATED_BELOW, FIRST_CHECK_RESIDUALS, Lead,
+    FIRST_CHECK_MISSING_FACT, FIRST_CHECK_NO_INPUT_PATH, FIRST_CHECK_NO_ROUTE_FOUND, FIRST_CHECK_NOT_REACHABLE,
+    FIRST_CHECK_RATED_BELOW, FIRST_CHECK_RESIDUALS, Lead,
 )
 from .lead_first_check import FirstCheckAccountingError, check_accounting
 
 #: The first-check state of a lead that the gate sets aside.
 STATES = {Outcome.BELOW_SEVERITY: FIRST_CHECK_RATED_BELOW, Outcome.NOT_REACHABLE: FIRST_CHECK_NOT_REACHABLE,
-          Outcome.NO_INPUT_PATH: FIRST_CHECK_NO_INPUT_PATH}
+          Outcome.NO_INPUT_PATH: FIRST_CHECK_NO_INPUT_PATH, Outcome.NO_ROUTE_FOUND: FIRST_CHECK_NO_ROUTE_FOUND,
+          Outcome.MISSING_FACT: FIRST_CHECK_MISSING_FACT}
 
 
 def gate_leads(gate: IssueGate, leads: Iterable[Lead], document: dict[str, Any], *,
                facts: Callable[[Lead], Mapping[str, Any]]) -> Counter[str]:
-    """Record what the gate says of the checked leads and change the state of those that no untrusted input reaches.
+    """Record what the gate says of the checked leads and change the state of those that the reachability step stops.
 
-    ``document`` is the first check's record, changed in place. Returns how many leads the reachability step set aside,
+    ``document`` is the first check's record, changed in place. Returns how many leads the reachability step stopped,
     by state. Such a row keeps its earlier state as ``first_check_state``.
     """
     by_id = {lead.observation_id: lead for lead in leads}

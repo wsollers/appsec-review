@@ -19,7 +19,10 @@ from appsec_review.storage import atomic_json, file_sha256
 REVIEW = "job_inference_security_review"
 HIGH_AND_ABOVE = VettingSettings()
 REACHABLE = Reachability("reachable", "call_path")
+#: Only where the setting takes the core's answer as proof. Without it: held, like an issue whose paths miss a fact.
 NOT_REACHABLE = Reachability("not_reachable")
+NO_ROUTE_FOUND = Reachability("no_route_found")
+MISSING_FACT = Reachability("missing_fact", reasons=("class_of_the_object",))
 UNKNOWN = Reachability("unknown", reasons=("unresolved_calls",))
 MODEL_JUDGED = Reachability("model_judged", "model_judged", judgments=("question-1",))
 #: A model rated it low although its weakness type is usually critical: kept for that, or set aside all the same.
@@ -184,7 +187,7 @@ class AcceptedReview:
 
 #: The issues of :func:`every_case` that later stages work on, and the vetted ones that they don't.
 GOES_ON = ("rated_high", "never_rated", "model_judged", "found_twice", "club_only")
-STAYS = ("rated_low", "no_path", "no_path_by_model", "medium_after_vetting", "club_medium_after_vetting")
+STAYS = ("rated_low", "no_route", "fact_missing", "no_path_by_model", "medium_after_vetting", "club_medium_after_vetting")
 
 
 def every_case(run_root: Path, state: str = "supported") -> AcceptedReview:
@@ -194,10 +197,11 @@ def every_case(run_root: Path, state: str = "supported") -> AcceptedReview:
         gate_record("rated_high"), gate_record("never_rated", rating=Rating(None, None)),
         gate_record("model_judged", reachability=MODEL_JUDGED), gate_record("found_twice"),
         gate_record("found_twice", lane="club"), gate_record("club_only", lane="club"),
-        gate_record("rated_low", rating=Rating("low", "low")), gate_record("no_path", reachability=NOT_REACHABLE),
+        gate_record("rated_low", rating=Rating("low", "low")), gate_record("no_route", reachability=NO_ROUTE_FOUND),
+        gate_record("fact_missing", reachability=MISSING_FACT),
         gate_record("no_path_by_model", reachability=NO_PATH_BY_MODEL), gate_record("medium_after_vetting"),
         gate_record("club_medium_after_vetting", lane="club"))
-    for name in ("rated_high", "model_judged", "found_twice", "rated_low", "no_path", "no_path_by_model"):
+    for name in ("rated_high", "model_judged", "found_twice", "rated_low", "no_route", "fact_missing", "no_path_by_model"):
         review.sast(name, state)
     review.sast("never_rated", state, None)
     review.sast("medium_after_vetting", state, "medium")

@@ -692,7 +692,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             schemas=SchemaSet(repo(unit) / SCHEMA_DIRECTORY), shared=SharedArtifacts.for_job(unit.job), slots=slots,
             cache=Path(unit.job.attempt_root) / "issue-gate" / "sweeps", open_sources=_open_function_sources(unit, scope),
             pin=lambda guidance: pin_bundle(unit.job.run_root, guidance.bundle, files={"prompt.md": guidance.text}),
-            calls_settle=not stores.gaps)
+            calls_settle=not stores.gaps, not_reachable_is_proof=vetting.not_reachable_is_proof)
         parsed = bool(scope.select(lambda shard: shard.get("producer", {}).get("job") == SYNTAX_JOB))
         return IssueGate(unit.job.attempt_root, vetting=vetting, stores=stores, judge=step, parsed=parsed,
                          record=unit.job.events.write, close=step.close)

@@ -116,7 +116,8 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--cache", type=Path, help="folder that keeps finished passes")
     options = parser.parse_args(arguments)
     try:
-        settings = load_config(options.config, profile=options.profile).job("job_inference_security_review").typed_settings
+        config = load_config(options.config, profile=options.profile)
+        settings = config.job("job_inference_security_review").typed_settings
         if not isinstance(settings, InferenceSecurityReviewSettings):
             raise ValueError("inference review settings are unavailable")
         root = options.config.resolve().parent
@@ -124,7 +125,8 @@ def main(arguments: list[str] | None = None) -> int:
             items = [json.loads(line) for line in stream if line.strip()]
         asking = {
             "settings": settings.reach_judgments, "profile": settings.models[settings.reach_judgments.model_profile],
-            "infer": None, "estimate_only": True, "schemas": SchemaSet(root / SCHEMA_DIRECTORY),
+            "infer": None, "estimate_only": True, "not_reachable_is_proof": config.vetting.not_reachable_is_proof,
+            "schemas": SchemaSet(root / SCHEMA_DIRECTORY),
             "sources": FolderSources(options.source_root, options.syntax), "log": lambda line: print(line, file=sys.stderr)}
         summaries = [judge_reachability(options.store, items, options.output, cache=options.cache,
                                         guidance=load_reach_judgment_guidance(root), **asking)]

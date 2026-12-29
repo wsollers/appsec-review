@@ -618,7 +618,7 @@ def test_the_program_store_decides_which_rated_leads_get_a_package(_index_templa
     assert lead["status"] == "admitted" and packaged and limits == []
 
     lead, packaged, limits = admitted(main, unused, attempt="attempt-unused")
-    assert (lead["status"], lead["residual_coverage"]) == ("not_admitted", "first_check_not_reachable") and not packaged
+    assert (lead["status"], lead["residual_coverage"]) == ("not_admitted", "first_check_no_route_found") and not packaged
     assert limits == []
 
 
@@ -660,7 +660,7 @@ def test_the_issue_gate_decides_which_claims_a_lane_vets(_packages_template, tmp
     lane, roles = review("attempt-dead")
     document = _read(run_root, lane["artifact"])
     assert [(row["decision"], row["reason"]) for rows in document["triage"].values() for row in rows] == [
-        ("set_aside", "not_reachable")]
+        ("set_aside", "no_route_found")]
     assert document["proposals"] == {} and Role.INDEPENDENT_VERIFIER.value not in roles
 
     with pytest.raises(IntegrityError, match="max_rounds"):

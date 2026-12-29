@@ -674,7 +674,7 @@
             },
             "first_check": {
               "type": "object",
-              "description": "Counts of the first check of the in-scope leads; absent when it did not run. admitted_without_check + admitted_rated + admitted_unrated + rated_below_vetting + looks_real + true_but_harmless + true_but_harmless_not_admitted + does_not_look_real + does_not_look_real_admitted + undecided + no_source + undecided_not_admitted + unchecked = in_scope_leads. A count that is not required is absent in results of earlier versions; the score_* counts are the leads by their rating before vetting.",
+              "description": "Counts of the first check of the in-scope leads; absent when it did not run. admitted_without_check + admitted_rated + admitted_unrated + rated_below_vetting + not_reachable + set_aside_by_model + no_route_found + missing_fact + looks_real + true_but_harmless + true_but_harmless_not_admitted + does_not_look_real + does_not_look_real_admitted + undecided + no_source + undecided_not_admitted + unchecked = in_scope_leads. A count that is not required is absent in results of earlier versions; the score_* counts are the leads by their rating before vetting.",
               "required": [
                 "in_scope_leads",
                 "admitted_without_check",

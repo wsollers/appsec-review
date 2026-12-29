@@ -10,7 +10,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 
 `appsec_review.reachability` answers one question for every finding: can code that handles untrusted input reach
 the function that holds it? SAST leads and hunt findings that are scored high or critical are meant to be asked this
-question before anything else reads them. `reachable` ones go on. `not_reachable` ones are set aside, listed and
+question before anything else reads them. `reachable` ones go on. `not_reachable` ones aren't vetted, but listed and
 counted. An `unknown` one is neither: a model reads its best path and the source, and only a clear answer with cited
 evidence sets it aside. The core also answers whether one function can reach another, which attack chains use as the
 link between two findings.
@@ -915,7 +915,11 @@ asked (`source_unreadable`) and its items stay in scope.
 | `model_judged` | `goes_on` | reached with at least one cited yes |
 | `unknown` | `goes_on` | not settled; `reasons` and `open` say why |
 | `set_aside_by_model` | `set_aside` | confirmed noes closed every way in, or the item's own question got one. Never for an item that an incomplete export keeps in, or that no answer is about. An item that no build has, or that is outside every function, can only get it from its question in "Issues outside functions". |
-| `not_reachable` | `set_aside` | the core's own answer, for a line that a second parser puts in the same function |
+| `no_route_found` | `held` | the core's `not_reachable`, for a line that a second parser puts in the same function, while `[vetting] not_reachable_is_proof` is `false` |
+| `missing_fact` | `held` | with the same setting: the core's `unknown` whose every path lacks a named fact; `reasons` has the names |
+| `not_reachable` | `set_aside` | the same as `no_route_found`, with `not_reachable_is_proof = true` |
+
+A held item isn't vetted and gets no question ([held issues](filtered-issue-stream.md#held-issues)).
 
 Beside the output are `<name>.estimate.json` (written before the first call), `<name>.judgments.jsonl` (each question with
 both answers and their citations) and `<name>.summary.json`. The settings are in

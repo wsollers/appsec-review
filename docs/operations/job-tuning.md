@@ -230,12 +230,19 @@ An issue gets there in two steps:
 1. **Severity.** An issue whose range reaches a listed severity goes on (`low` to `high` with the default). So
    does an issue without a valid score. It is never treated as low. A SAST claim that only a model rated lower
    also goes on if its weakness type is usually critical. All others stay in the report as "not vetted".
-2. **Reachability.** An issue that untrusted input can reach goes on. So does one for which this can't be decided.
-   All others stay in the report as "not reachable" (the code shows no way in) or "no input path found
-   (model-judged)" (a model ruled out every way in).
+2. **Reachability.** An issue that untrusted input can reach goes on. So does one for which this can't be decided,
+   unless the analysis can name the fact that it lacks. All others stay in the report as "no route found, not ruled
+   out", "a fact is missing" or "no input path found (model-judged)" (a model ruled out every way in).
 
-`[vetting] reachable_only = false` switches the second step off: then severity alone decides. A run whose frozen
-configuration doesn't have the setting is read as `false`. While either step filters anything,
+| Setting under `[vetting]` | Default | Meaning |
+| --- | --- | --- |
+| `severities` | `["critical", "high"]` | the severities that are vetted |
+| `reachable_only` | `true` | `false` switches the second step off: then severity alone decides |
+| `not_reachable_is_proof` | `false` | whether the reachability analysis is trusted when it finds no route. With `false`, an issue without a route, or with a missing fact, is [held](../architecture/filtered-issue-stream.md#held-issues). With `true`, no route means "not reachable", and a model is asked about what a missing fact leaves open |
+
+A run that was frozen before one of the last two settings existed keeps the behaviour it started with: without
+`reachable_only` in its configuration the value is `false`, without `not_reachable_is_proof` it is `true`. While either
+step filters anything,
 `jobs.job_inference_security_review.settings.rounds.max_rounds` must be 1.
 
 The issues left out are in the reports with their score, location and reason, and they count in the totals.

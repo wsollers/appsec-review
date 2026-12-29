@@ -511,6 +511,22 @@ def test_further_sites_share_the_answer_when_the_first_check_sets_every_represen
     assert {alerts[entry["lead_id"]] for entry in sites} == {"incomplete:first_check_does_not_look_real"}
 
 
+@pytest.mark.parametrize("state", ["no_route_found", "missing_fact"])
+def test_what_reaches_a_representative_says_nothing_about_the_further_sites(repeated_run, state) -> None:
+    scope, collection, _ = repeated_run
+    [pattern] = collection.repeated_patterns
+    states = {lead.observation_id: "admitted_without_check" for lead in reviewable_leads(collection)}
+    checked = collect_leads(scope, first_check={**states, **dict.fromkeys(pattern.representatives, state)})
+
+    assembly = assemble_packages(scope, collection=checked)
+
+    entries = {entry["lead_id"]: entry for entry in assembly.manifest["admission"]}
+    assert {entries[lead_id]["residual_coverage"] for lead_id in pattern.representatives} == {f"first_check_{state}"}
+    assert {(entries[lead_id]["status"], entries[lead_id]["residual_coverage"]) for lead_id in pattern.members} == {
+        ("not_admitted", "repeated_pattern")}
+    assert {entries[lead_id]["canonical_lead_id"] for lead_id in pattern.members} <= set(pattern.representatives)
+
+
 def test_further_sites_only_fill_the_room_left_on_a_hunt_menu(repeated_run) -> None:
     scope, collection, _ = repeated_run
     [pattern] = collection.repeated_patterns

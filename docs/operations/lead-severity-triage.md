@@ -152,7 +152,8 @@ place is safe, and it stays on the hunt menus.
 
 The other sites of a repeated pattern are not asked about. When the check sets all representatives of a group aside,
 the sites share their `residual_coverage`, name a representative in `canonical_lead_id`, and the package manifest
-records a gap with their number.
+records a gap with their number. What the reachability step finds out about a representative says nothing about the other
+sites. They then have `residual_coverage: repeated_pattern`.
 
 The model sees the scanner's rule, message, CWE reference and position, and the enclosing function or a window around
 the line. It does not see any severity that a tool reported or that the triage assessed, nor a CVSS score. A lead without source text, and every dependency advisory, comes with its
@@ -165,8 +166,10 @@ leaves it open, a range:
 | --- | --- | --- |
 | `looks_real` | the evidence supports the report, and an effect on security or stability is plausible | admitted to lane A with the reason `first_check_looks_real`; reported and assessed severity stay as they are |
 | `rated_below_vetting` | the rating does not reach the vetting setting, whether admission takes the lead or not | `not_admitted`, `residual_coverage: first_check_rated_below_vetting`; no lead package |
-| `not_reachable` | the lead would get a package, but no untrusted input reaches its place in the program | `not_admitted`, `residual_coverage: first_check_not_reachable`; the row keeps its earlier state as `first_check_state` |
-| `set_aside_by_model` | the same, and a model answered part of the question | `not_admitted`, `residual_coverage: first_check_no_input_path` |
+| `no_route_found` | the lead would get a package, but the reachability analysis found no route to its place in the program. This doesn't rule one out | `not_admitted`, `residual_coverage: first_check_no_route_found`; the row keeps its earlier state as `first_check_state` |
+| `missing_fact` | the lead would get a package, but every path to its place lacks a fact that the analysis can name | `not_admitted`, `residual_coverage: first_check_missing_fact`; the row's `reachability.reasons` has the names of the facts |
+| `set_aside_by_model` | the lead would get a package, but a model closed every way in | `not_admitted`, `residual_coverage: first_check_no_input_path` |
+| `not_reachable` | only with `[vetting] not_reachable_is_proof = true`: takes the place of `no_route_found` | `not_admitted`, `residual_coverage: first_check_not_reachable` |
 | `true_but_harmless` | the report is right, but the model sees nothing that follows from it; the rating reaches the setting or there is none | admitted with the reason `first_check_true_but_harmless` |
 | `true_but_harmless_not_admitted` | the report is right, nothing follows from it, and the rating is below the setting; or `admit_true_but_harmless = false` while all levels are vetted | `not_admitted`, `residual_coverage: first_check_true_but_harmless` |
 | `does_not_look_real` | the evidence shown speaks against it; for a serious report two conversations say so | `not_admitted`, `residual_coverage: first_check_does_not_look_real` |
@@ -178,6 +181,11 @@ leaves it open, a range:
 | `admitted_rated` | admission takes the lead, and the rating reaches the setting or the lead has another reason than its severity | stays admitted |
 | `admitted_unrated` | admission takes the lead, and there is no usable rating | stays admitted |
 | `admitted_without_check` | admission takes the lead, all levels are vetted, and `check_admitted` does not name it | not sent |
+
+**Held leads.** `no_route_found` and `missing_fact` are not verdicts. The lead keeps its score, is listed in the
+reports, and waits: it gets no package, and no model is asked about the missing fact.
+[`[vetting] not_reachable_is_proof`](job-tuning.md#which-issues-are-vetted) switches this.
+[Held issues](../architecture/filtered-issue-stream.md#held-issues) says which leads are held and which go on.
 
 **The rating decides about packages, not about truth.** A lead set aside keeps its row with score, location, reason
 and cited lines. It is not called false, and the hunt still covers its code. These rules hold for a rating that would

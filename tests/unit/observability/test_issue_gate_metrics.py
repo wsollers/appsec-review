@@ -5,12 +5,15 @@ import json
 from pathlib import Path
 from typing import Any
 
+from appsec_review.config import VettingSettings
 from appsec_review.observability.issue_gate import issue_gate_metrics
 from appsec_review.reporting.model import Box, BoxKind, Fields, Table
 from appsec_review.reporting.telemetry import TelemetryInputs
 from appsec_review.reporting.telemetry.overview import overview_sections
 from appsec_review.review.issue_stream import Rating, record_reachability_limits
-from tests.issue_stream_support import KEPT, USUALLY_CRITICAL, AcceptedReview, every_case, gate_record, lead_record
+from tests.issue_stream_support import (
+    KEPT, NOT_REACHABLE, USUALLY_CRITICAL, AcceptedReview, every_case, gate_record, lead_record,
+)
 
 
 def boxes(section: Any) -> list[Box]:
@@ -28,18 +31,35 @@ def test_each_step_is_counted_for_the_leads_the_hunt_and_the_club(tmp_path: Path
     table = next(item for item in box.items if isinstance(item, Table))
     # leads, hunt, SAST together, club, each issue once
     assert {row[0].text.removeprefix("– "): tuple(int(cell.text) for cell in row[1:]) for row in table.rows} == {
-        "Issues scored": (9, 0, 9, 3, 11),
+        "Issues scored": (10, 0, 10, 3, 12),
         "severity not rated, went on": (1, 0, 1, 0, 1),
         "severity from a CVSS score": (1, 0, 1, 0, 1),
         "not vetted: severity below the setting": (2, 0, 2, 0, 2),
-        "Checked for reachability": (7, 0, 7, 3, 9),
+        "Checked for reachability": (8, 0, 8, 3, 10),
         "reachable": (4, 0, 4, 3, 6),
         "reachable by model judgement": (1, 0, 1, 0, 1),
         "reachability unknown, went on": (0, 0, 0, 0, 0),
-        "not reachable": (1, 0, 1, 0, 1),
         "no input path found (model-judged)": (1, 0, 1, 0, 1),
+        "held: no route found, not ruled out": (1, 0, 1, 0, 1),
+        "– no route found, critical": (0, 0, 0, 0, 0),
+        "– no route found, high": (1, 0, 1, 0, 1),
+        "held: a fact is missing": (1, 0, 1, 0, 1),
+        "– a fact is missing, critical": (0, 0, 0, 0, 0),
+        "– a fact is missing, high": (1, 0, 1, 0, 1),
         "Went on to vetting": (5, 0, 5, 3, 7),
         "rated below the setting, kept for its weakness type": (0, 0, 0, 0, 0)}
+
+
+def test_a_review_that_takes_the_cores_answer_as_proof_has_no_held_issues(tmp_path: Path) -> None:
+    proof = VettingSettings(not_reachable_is_proof=True)
+    review = AcceptedReview(tmp_path / "2026-11-02-0001", proof)
+    review.gate(gate_record("dead", reachability=NOT_REACHABLE, vetting=proof))
+    metrics = json.loads(json.dumps(issue_gate_metrics(review.publish())))
+    (box,) = boxes(metrics)
+    table = next(item for item in box.items if isinstance(item, Table))
+    titles = [row[0].text for row in table.rows]
+    assert metrics["not_reachable_is_proof"] is True
+    assert "– not reachable" in titles and not any("held" in title or "missing" in title for title in titles)
 
 
 def test_a_review_whose_reachability_filters_nothing_says_so_first(tmp_path: Path) -> None:

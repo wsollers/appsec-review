@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import itertools
 import json
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from multiprocessing import get_context
 from pathlib import Path
@@ -13,15 +14,15 @@ import pytest
 from appsec_review.config import VettingSettings, parse_vetting
 from appsec_review.review.issue_stream import (
     KEPT_FOR_TYPE, LEAD_SCOPE, REACHABILITY_STATES, REACHABILITY_UNKNOWN, REACHABLE_BY_MODEL, SEVERITY_NOT_RATED,
-    IssueGateWriter, IssueRecord, Rating, Reachability, filtered_by_id, filtered_issues, frozen_vetting, gate_decisions,
+    IssueGateWriter, IssueRecord, Outcome, Rating, Reachability, filtered_by_id, filtered_issues, frozen_vetting, gate_decisions,
     gate_records, merge_records, set_aside_issues, start_records, stream_totals, vetted_issues,
 )
 from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore, in_scope
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from tests.issue_stream_support import (
-    HIGH_AND_ABOVE, KEPT, MODEL_JUDGED, NO_PATH_BY_MODEL, NOT_REACHABLE, REACHABLE, UNKNOWN, USUALLY_CRITICAL,
-    AcceptedReview, claim_id, gate_record, lead_id, lead_record, rows,
+    HIGH_AND_ABOVE, KEPT, MISSING_FACT, MODEL_JUDGED, NO_PATH_BY_MODEL, NO_ROUTE_FOUND, NOT_REACHABLE, REACHABLE, UNKNOWN,
+    USUALLY_CRITICAL, AcceptedReview, claim_id, gate_record, lead_id, lead_record, rows,
 )
 
 LOW, MEDIUM_TO_HIGH, UNRATED = Rating("low", "medium"), Rating("medium", "high"), Rating("serious", None)
@@ -97,9 +98,11 @@ STEP = {"path": "net/parse.cpp", "line": 40, "name": "parse", "edge": "direct_ca
 
 
 def _decision(state: str, *builds: dict, **changes) -> dict:
-    result = {"model_judged": "unknown", "set_aside_by_model": "unknown"}.get(state, state)
+    result = {"no_route_found": "not_reachable", "reachable": "reachable", "not_reachable": "not_reachable"}.get(
+        state, "unknown")
     return {"schema": "appsec-review/reachability-decision/1", "item": "a", "state": state,
-            "decision": "set_aside" if state in ("not_reachable", "set_aside_by_model") else "goes_on",
+            "decision": {"not_reachable": "set_aside", "set_aside_by_model": "set_aside", "no_route_found": "held",
+                         "missing_fact": "held"}.get(state, "goes_on"),
             "basis": None, "reasons": [], "judgments": [], "open": [],
             "answer": _core_answer(result, *(builds or [_core_build("server", result)])), **changes}
 
@@ -110,6 +113,8 @@ def _decision(state: str, *builds: dict, **changes) -> dict:
     ("unknown", "passed", (REACHABILITY_UNKNOWN,)),
     ("set_aside_by_model", "set_aside_by_model", ()),
     ("not_reachable", "not_reachable", ()),
+    ("no_route_found", "no_route_found", ()),
+    ("missing_fact", "missing_fact", ()),
 ])
 def test_every_state_of_a_decision_row(state, outcome, marks) -> None:
     open_question = {"question": "question-2", "status": "disagreement"}
@@ -127,6 +132,7 @@ def test_every_state_of_a_decision_row(state, outcome, marks) -> None:
     ({**_decision("not_reachable"), "state": "surely_not"}, "decision_unreadable"),
     (_decision("not_reachable", decision="goes_on"), "decision_unreadable"),
     (_decision("reachable", decision="set_aside"), "decision_unreadable"),
+    (_decision("no_route_found", decision="set_aside"), "decision_unreadable"),
     (_decision("not_reachable", answer=None), "decision_unreadable"),
 ])
 def test_a_row_that_is_missing_or_cannot_be_read_stops_nothing(row, reason) -> None:
@@ -186,24 +192,70 @@ def test_every_total_adds_up_and_names_its_reasons(tmp_path) -> None:
         tmp_path, gate_record("a"), gate_record("b", rating=LOW), gate_record("c", reachability=NOT_REACHABLE),
         gate_record("d", lane="hunt", reachability=NO_PATH_BY_MODEL),
         gate_record("e", lane="hunt", rating=UNRATED, reachability=UNKNOWN),
-        gate_record("f", lane="club", rating=LOW), gate_record("g", lane="club", reachability=MODEL_JUDGED))
-    assert [row["issue_id"] for row in found] == sorted(claim_id(name) for name in "abcdefg")
+        gate_record("f", lane="club", rating=LOW), gate_record("g", lane="club", reachability=MODEL_JUDGED),
+        gate_record("h", reachability=NO_ROUTE_FOUND), gate_record("i", lane="club", reachability=MISSING_FACT))
+    assert [row["issue_id"] for row in found] == sorted(claim_id(name) for name in "abcdefghi")
     for counts in (*summary["lanes"].values(), summary["sast"], summary["total"]):
-        assert counts["in"] == sum(counts[key] for key in
-                                   ("passed", "below_severity", "not_reachable", "set_aside_by_model"))
+        assert counts["in"] == sum(counts[outcome.value] for outcome in Outcome)
         steps = counts["steps"]
         assert steps["severity"]["passed"] == steps["reachability"]["in"]
         assert steps["reachability"]["in"] == sum(steps["reachability"][state] for state in REACHABILITY_STATES)
     total = summary["total"]
-    assert (total["in"], total["passed"], total["below_severity"]) == (7, 3, 2)
+    assert (total["in"], total["passed"], total["below_severity"]) == (9, 3, 2)
     reached = total["steps"]["reachability"]
-    assert [reached[state] for state in REACHABILITY_STATES] == [1, 1, 1, 1, 1]
+    assert [reached[state] for state in REACHABILITY_STATES] == [1] * 7
     assert reached["basis"] == {"call_path": 1, "model_judged": 2}
     assert reached["unknown_because"] == {"unresolved_calls": 1}
     assert total["marks"] == {
         SEVERITY_NOT_RATED: 1, KEPT_FOR_TYPE: 0, REACHABLE_BY_MODEL: 1, REACHABILITY_UNKNOWN: 1}
     assert total["steps"]["severity"]["usually_critical"] == {}
-    assert summary["sast"]["in"] == 5
+    assert summary["sast"]["in"] == 6
+
+
+def test_held_issues_are_counted_by_reason_severity_and_step(tmp_path) -> None:
+    critical = Rating("medium", "critical")
+    summary, found = _merge(
+        tmp_path, gate_record("a", rating=critical, reachability=NO_ROUTE_FOUND), gate_record("b", reachability=NO_ROUTE_FOUND),
+        gate_record("c", rating=UNRATED, reachability=NO_ROUTE_FOUND), gate_record("d", lane="hunt", reachability=MISSING_FACT),
+        gate_record("e", lane="club", rating=critical, reachability=MISSING_FACT),
+        # Held in one package and passed in another: it goes on.
+        gate_record("f", reachability=NO_ROUTE_FOUND), gate_record("f", lane="hunt", package_id="package-2"))
+    assert Counter(row["outcome"] for row in found) == {"no_route_found": 3, "missing_fact": 2, "passed": 1}
+
+    def held(name: str) -> dict:
+        return {reason: {level: count for level, count in levels.items() if count}
+                for reason, levels in _counts(summary, name)["steps"]["reachability"]["held"].items()}
+
+    without_a_route = {"critical": 1, "high": 1, "not_rated": 1}
+    assert held("lead") == {"no_route_found": without_a_route, "missing_fact": {}}
+    assert held("sast") == {"no_route_found": without_a_route, "missing_fact": {"high": 1}}
+    assert held("club") == {"no_route_found": {}, "missing_fact": {"critical": 1}}
+    assert held("total") == {"no_route_found": without_a_route, "missing_fact": {"critical": 1, "high": 1}}
+    assert summary["total"]["steps"]["reachability"]["missing_facts"] == {"class_of_the_object": 2}
+
+
+def _counts(summary: dict, name: str) -> dict:
+    return summary[name] if name in summary else summary["lanes"][name]
+
+
+@pytest.mark.parametrize("proof", [False, True])
+def test_a_review_names_only_the_outcomes_that_its_setting_allows(tmp_path, proof) -> None:
+    vetting = VettingSettings(not_reachable_is_proof=proof)
+    given = [NOT_REACHABLE] if proof else [NO_ROUTE_FOUND, MISSING_FACT]
+    IssueGateWriter(tmp_path, "lead").add(gate_record("passed", vetting=vetting))
+    for number, reached in enumerate(given):
+        IssueGateWriter(tmp_path, "lead").add(gate_record(f"stopped-{number}", reachability=reached, vetting=vetting))
+    merge_records(tmp_path, tmp_path / "out", vetting=vetting)
+    files = [(tmp_path / "out" / name).read_text() for name in ("summary.json", "records.jsonl")]
+    # The setting's own name is no statement about an issue.
+    text = "".join(files).replace("not_reachable_is_proof", "")
+    assert [word in text for word in ("not reachable", "not_reachable")] == [proof, proof]
+    assert [word in text for word in ("not ruled out", "no_route_found", "missing_fact", "fact is missing")] == [not proof] * 4
+
+
+def test_the_label_of_a_held_issue_names_the_missing_facts() -> None:
+    assert [gate_record("a", reachability=reached).label for reached in (NO_ROUTE_FOUND, MISSING_FACT)] == [
+        "no route found, not ruled out", "a fact is missing: class of the object"]
 
 
 def test_usually_critical_types_are_counted_whether_they_were_kept_or_set_aside(tmp_path) -> None:
@@ -366,7 +418,7 @@ def _review(tmp_path: Path) -> AcceptedReview:
     review = AcceptedReview(tmp_path / "run")
     review.gate(gate_record("passed", leads=(lead_id("later-a-claim"),)), gate_record("medium-now"), gate_record("range"), gate_record("unproved"),
                 gate_record("unrated", rating=UNRATED), gate_record("never-vetted"),
-                gate_record("set-aside", reachability=NOT_REACHABLE), gate_record("low", rating=LOW),
+                gate_record("set-aside", reachability=NO_ROUTE_FOUND), gate_record("low", rating=LOW),
                 gate_record("club", lane="club"), gate_record("club-medium", lane="club"),
                 lead_record("lead-only"), lead_record("later-a-claim"))
     review.sast("passed")
@@ -402,7 +454,7 @@ def test_later_stages_get_only_what_passed_and_still_reaches_the_setting(tmp_pat
 def test_reports_get_the_rest(tmp_path) -> None:
     root = _review(tmp_path).run_root
     assert {record.issue_id: record.label for record in set_aside_issues(root)} == {
-        claim_id("set-aside"): "not reachable", claim_id("low"): "not vetted", lead_id("lead-only"): "not vetted"}
+        claim_id("set-aside"): "no route found, not ruled out", claim_id("low"): "not vetted", lead_id("lead-only"): "not vetted"}
     assert {issue.issue_id for issue in vetted_issues(root, vetting=HIGH_AND_ABOVE) if not issue.goes_on} == {
         claim_id(name) for name in ("medium-now", "set-aside", "club-medium")}
     totals = stream_totals(root, vetting=HIGH_AND_ABOVE)
@@ -422,7 +474,7 @@ def test_an_older_review_stays_readable_with_its_own_setting(tmp_path) -> None:
     review.club("club")
     root = review.publish()
     assert frozen_vetting(root) == parse_vetting(
-        {"severities": ["critical", "high", "medium", "low", "info"], "reachable_only": False})
+        {"severities": ["critical", "high", "medium", "low", "info"], "reachable_only": False, "not_reachable_is_proof": True})
     assert [(issue.gate, issue.source) for issue in filtered_issues(root)] == [
         ("not_in_this_run", "sast"), ("not_in_this_run", "sast"), ("not_in_this_run", "club")]
     assert {issue.issue_id for issue in filtered_issues(root, vetting=HIGH_AND_ABOVE)} == {

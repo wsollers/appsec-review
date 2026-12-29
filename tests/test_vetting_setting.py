@@ -60,6 +60,18 @@ def test_reachability_can_be_switched_off_and_on_in_a_continued_run() -> None:
         parse_vetting({"reachable_only": "yes"})
 
 
+def test_whether_not_reachable_is_proof_is_one_switch_that_is_off() -> None:
+    config = load_config(ROOT / "appsec-review.toml")
+    assert not config.vetting.not_reachable_is_proof and not parse_vetting(None).not_reachable_is_proof
+    before = json.loads(config.resolved_json)
+    after = deepcopy(before)
+    after["vetting"]["not_reachable_is_proof"] = True
+    [change] = operational_changes(before, after)
+    assert (change["path"], change["category"]) == (["vetting", "not_reachable_is_proof"], "coverage")
+    with pytest.raises(ValueError, match="vetting.not_reachable_is_proof"):
+        parse_vetting({"not_reachable_is_proof": "yes"})
+
+
 @pytest.mark.parametrize(("severities", "reachable_only", "filters"), [
     (["critical", "high", "medium", "low", "info"], False, False), (["critical", "high", "medium", "low", "info"], True, True),
     (["critical"], False, True)])
@@ -78,13 +90,22 @@ def test_the_setting_is_no_part_of_a_finished_jobs_identity() -> None:
 def test_a_run_frozen_before_the_table_existed_vetted_everything() -> None:
     now = json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
     frozen = {key: value for key, value in now.items() if key != "vetting"}
-    severities, reachable = sorted(operational_changes(frozen, now), key=lambda change: change["path"], reverse=True)
+    severities, reachable, proof = sorted(
+        operational_changes(frozen, now), key=lambda change: change["path"], reverse=True)
     assert severities["before"] == ["critical", "high", "medium", "low", "info"]
     assert (reachable["before"], reachable["after"]) == (False, True)
+    assert (proof["before"], proof["after"]) == (True, False)
 
 
 def test_a_run_frozen_before_reachability_was_part_of_the_table_was_not_filtered_by_it() -> None:
     now = json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
     frozen = {**now, "vetting": {"severities": now["vetting"]["severities"]}}
+    assert {change["path"][1]: (change["before"], change["after"]) for change in operational_changes(frozen, now)} == {
+        "reachable_only": (False, True), "not_reachable_is_proof": (True, False)}
+
+
+def test_a_run_frozen_before_not_reachable_needed_a_setting_took_it_as_proof() -> None:
+    now = json.loads(load_config(ROOT / "appsec-review.toml").resolved_json)
+    frozen = {**now, "vetting": {key: value for key, value in now["vetting"].items() if key != "not_reachable_is_proof"}}
     [change] = operational_changes(frozen, now)
-    assert (change["path"], change["before"], change["after"]) == (["vetting", "reachable_only"], False, True)
+    assert (change["path"], change["before"], change["after"]) == (["vetting", "not_reachable_is_proof"], True, False)

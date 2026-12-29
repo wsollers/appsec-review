@@ -108,14 +108,14 @@ class Model:
 
 
 def judge(stores, model, *items, folder=None, sources=None, **options):
-    """``items`` are functions, or whole items."""
+    """``items`` are functions, or whole items. Without another setting, the core's ``not_reachable`` counts as proof."""
     stores = stores if isinstance(stores, list) else [stores]
     output = (folder or stores[0].parent) / "decisions.jsonl"
     settings = options.pop("settings", ReachJudgmentSettings(enabled=True))
     summary = judge_reachability(
         stores, (item if isinstance(item, dict) else {"item": item, "function": item} for item in items), output, settings=settings, profile=PROFILE,
         infer=model, guidance=GUIDANCE, schemas=SCHEMAS, sources=sources or Sources(),
-        **{"slots": lambda _live, _waiting: 1, **options})
+        **{"slots": lambda _live, _waiting: 1, "not_reachable_is_proof": True, **options})
     return {line["item"]: line for line in map(json.loads, output.read_text().splitlines())}, summary
 
 
@@ -439,6 +439,54 @@ def test_one_place_where_a_caller_may_be_missing_settles_every_item_behind_it(tm
     assert "40| place 40" in str(model.requests[0].task_input["sources"])
 
 
+DEAD = [*CALLS, ("dead", "deader", "direct_call")]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_an_item_that_no_route_leads_to_is_held_and_never_called_unreachable(tmp_path, enabled):
+    settings = ReachJudgmentSettings(enabled=enabled)
+    for proof, state in ((True, ("set_aside", "not_reachable", None)), (False, ("held", "no_route_found", None))):
+        folder = tmp_path / str(proof)
+        folder.mkdir()
+        store = build(folder / "a.sqlite", DEAD)
+        decisions, summary = judge(store, Model(lambda *_: "no"), "deader", "parse0", settings=settings, not_reachable_is_proof=proof)
+        assert states(decisions) == {"deader": state, "parse0": ASIDE if enabled else KEPT}
+        assert summary["states"][state[1]] == 1
+        judge(store, None, "deader", estimate_only=True, not_reachable_is_proof=proof)
+        written = "".join(path.read_text() for path in folder.glob("*.json*")) + json.dumps(summary)
+        assert ("not_reachable" in written, "no_route_found" in written) == (proof, not proof)
+        assert ("doesn't rule one out" in decisions["deader"]["answer"]["meaning"]) is not proof
+
+
+def test_an_item_that_lacks_a_named_fact_is_held_with_the_fact_and_no_question_is_asked(tmp_path):
+    gaps = [Gap("callers_not_recorded", function="hidden", path="macro.cpp", line=40,
+                detail="the database also has a declaration of hidden")]
+    store = build(tmp_path / "a.sqlite", [*HIDDEN, ("main", "parse0", "direct_call")], gaps=gaps)
+    # No input is needed to exploit the second one, so what leads to it doesn't matter. "parse0" has a complete path.
+    items = [*LATE, {"item": "cert", "function": "late0", "weaknesses": ["CWE-295"]}, "parse0", "absent"]
+    model = Model(lambda *_: "no", line=40)
+    decisions, summary = judge(store, model, *items, not_reachable_is_proof=False)
+    assert states(decisions) == {**dict.fromkeys(LATE, ("held", "missing_fact", None)), "cert": KEPT, "parse0": KEPT, "absent": KEPT}
+    assert decisions["late0"]["reasons"] == ["declaration_not_joined"] and decisions["late0"]["judgments"] == []
+    assert summary["missing_facts"] == {"declaration_not_joined": 3} and summary["states"]["missing_fact"] == 3
+    assert {name for _, name in model.asked} == {"reader", "parse0"}       # nothing about the held ones
+
+    model = Model(lambda *_: "no", line=40)
+    decisions, summary = judge(store, model, *items)
+    assert {item: decisions[item]["state"] for item in LATE} == dict.fromkeys(LATE, "set_aside_by_model")
+    assert ("gap", "hidden") in model.asked and summary["missing_facts"] == {}
+
+
+def test_an_item_with_a_way_that_lacks_no_fact_in_one_of_two_builds_goes_on(tmp_path):
+    gaps = [Gap("callers_not_recorded", function="hidden", detail="the database also has a declaration of hidden")]
+    lacking = build(tmp_path / "a.sqlite", HIDDEN, gaps=gaps, name="client")
+    started = build(tmp_path / "b.sqlite", [("main", "late0", "direct_call"), ("reader", "late1", "direct_call")])
+    items = [{"item": name, "path": f"{name}.cpp", "line": 3} for name in LATE]
+    decisions, _ = judge([lacking, started], Model(lambda *_: "cannot_tell"), *items, not_reachable_is_proof=False)
+    assert states(decisions) == {
+        "late0": KEPT, "late1": ("goes_on", "reachable", "call_path"), "late2": ("held", "missing_fact", None)}
+
+
 @pytest.mark.parametrize("answers", [("yes",), ("cannot_tell",), ("no", "yes"), ("no", "cannot_tell")])
 def test_only_two_noes_close_a_gap_and_the_item_is_asked_about_otherwise(tmp_path, answers):
     store = build(tmp_path / "a.sqlite", HIDDEN, gaps=[Gap("callers_not_recorded", "hidden", "macro.cpp", line=5)])
@@ -536,7 +584,7 @@ def test_a_line_outside_a_function_stays_in_and_is_not_asked_about(tmp_path):
     output = tmp_path / "out.jsonl"
     summary = judge_reachability([build(tmp_path / "a.sqlite")], [{"item": "macro", "path": "serve.cpp", "line": 70}], output,
                                  settings=ReachJudgmentSettings(enabled=True), profile=PROFILE, infer=model, guidance=GUIDANCE,
-                                 schemas=SCHEMAS, sources=Sources(), slots=lambda *_: 1)
+                                 schemas=SCHEMAS, sources=Sources(), slots=lambda *_: 1, not_reachable_is_proof=True)
     decision = json.loads(output.read_text())
     assert states({"macro": decision})["macro"] == KEPT and not decision["in_no_build"] and model.asked == []
     assert summary["items_in_no_build"] == 0 and summary["estimate"]["kept_in_by_reason"] == {"line_not_in_a_function": 1}
@@ -569,7 +617,8 @@ def test_items_in_no_build_are_counted_apart_and_never_called_safe(tmp_path):
     def run(stores):
         model = Model(lambda *_: "no")
         summary = judge_reachability(stores, items, tmp_path / "out.jsonl", settings=ReachJudgmentSettings(enabled=True), profile=PROFILE,
-                                     infer=model, guidance=GUIDANCE, schemas=SCHEMAS, sources=Sources(), slots=lambda *_: 1)
+                                     infer=model, guidance=GUIDANCE, schemas=SCHEMAS, sources=Sources(), slots=lambda *_: 1,
+                                     not_reachable_is_proof=True)
         return {line["item"]: line for line in map(json.loads, (tmp_path / "out.jsonl").read_text().splitlines())}, summary, model
 
     decisions, summary, model = run([store])
