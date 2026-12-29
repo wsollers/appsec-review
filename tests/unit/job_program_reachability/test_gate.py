@@ -116,6 +116,26 @@ def test_a_store_without_all_results_holds_nothing_back(tmp_path: Path, monkeypa
     assert any(query in limit for limit in limits), limits
 
 
+@pytest.mark.parametrize("tables", [("inputs.inputs",), ("roots.roots", "inputs.inputs")], ids=["no input", "no start"])
+def test_a_program_without_known_input_says_what_to_declare_and_what_was_not_found(tmp_path: Path, monkeypatch, tables) -> None:
+    run = Run(tmp_path, monkeypatch, declared="src/gone.cpp:Gone::on_message")
+    empty(run, *tables)
+    run.go()
+    (gap,) = vet(run)[2]
+    help_ = "Declare the functions that receive its input, with function and path under [[declared_entry_points.entries]]"
+    assert help_ in gap and "data/local-exclusions.toml" in gap and "A restart alone doesn't change this" in gap
+    assert gap.endswith("Declared, but not found in this build: Gone::on_message in src/gone.cpp")
+    assert any("the declared entry point Gone::on_message in src/gone.cpp matches no function: no function of this build" in text
+               for text in run.gaps())
+
+    # What the text asks for helps.
+    run = Run(tmp_path / "declared", monkeypatch, metadata=run.metadata, declared="src/parse.cpp:plugin_init")
+    empty(run, *tables)
+    run.go()
+    found, _limits, gaps = vet(run)
+    assert gaps == () and found["nobody-calls-it"] == "passed"
+
+
 @pytest.mark.parametrize("query", ["input_parameters", "input_returned", "pointer_calls"])
 def test_a_large_program_in_which_a_query_finds_nothing_holds_nothing_back(tmp_path: Path, monkeypatch, query: str) -> None:
     run = Run(tmp_path, monkeypatch)

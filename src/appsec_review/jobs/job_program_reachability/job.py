@@ -26,6 +26,7 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.jobs.job_evidence_collection.job import load_target_catalog
 from appsec_review.jobs.job_lean_finding_verification.candidates import run_relative_ref
+from appsec_review.reachability.declared import described
 from appsec_review.reachability.identity import BinaryEvidence, binary_evidence, builder_identity, producer
 from appsec_review.reachability.pack import FOLDER as PACK_FOLDER, Pack, read_pack
 from appsec_review.reachability.published import (
@@ -234,7 +235,7 @@ def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, 
         store, built = _build_store(unit, settings, database, identity, outcomes, declared, evidence, work)
         manifest = publish_stores([store], database_identity=identity, metadata_root=job.metadata_root, producer={
             **made_from, "missing": built["missing"], "rows": built["rows"],
-            "warnings": [*built["warnings"], *(str(row) for row in built["declared_problems"])]})
+            "warnings": [*built["warnings"], *map(described, built["declared_problems"])]})
         cache.remove_superseded(pack)
         for name in built["missing"]:
             if outcomes[name].folder:
