@@ -573,6 +573,7 @@ def test_remediation_substitution_is_one_unanswered_candidate(sdk, monkeypatch, 
     from appsec_review.storage import atomic_json, file_sha256
     from appsec_review.storage.shared import verify_reference
     from tests import remediation_support as support
+    from tests.issue_stream_support import publish_vetted
 
     root = tmp_path / "run"
     root.mkdir()
@@ -595,6 +596,7 @@ def test_remediation_substitution_is_one_unanswered_candidate(sdk, monkeypatch, 
                          "projection": store("projection.json", {"relations": relations})}}
     for module in (planning, validation):
         monkeypatch.setattr(module, "load_review", lambda *_: review)
+    publish_vetted(root, candidates)
     name = "native/src/parse.c"
     workspace = root / "data" / "workspace"
     source = workspace / name
