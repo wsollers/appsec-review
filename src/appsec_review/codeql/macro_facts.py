@@ -59,6 +59,8 @@ VALUES = {
     ("switched_off", "compiled"): {"never", "sometimes"},
 }
 NAME = re.compile(r"[A-Za-z_]\w*", re.ASCII)
+OPENS = re.compile(rb"\s*#\s*(?:if|ifdef|ifndef|elif|elifdef|elifndef|else)\b")
+CLOSES = re.compile(rb"\s*#\s*(?:elif|elifdef|elifndef|else|endif)\b")
 # How many paths the summary lists.
 LISTED = 20
 # What an entry can have besides ``switched_off`` if a line isn't compiled: nothing here can hide a unit that has the line.
@@ -210,6 +212,13 @@ class Source:
         content = self.lines[line - 1][column - 1:] if line <= len(self.lines) else b""
         return re.match(rf"{macro}(?!\w)", content.decode("utf-8", "surrogateescape")) is not None
 
+    def opens_branch(self, line: int) -> bool:
+        """The line is an ``#if``, ``#elif`` or ``#else``. If not, the front end counts the lines of this file in another way."""
+        return 0 < line <= len(self.lines) and OPENS.match(self.lines[line - 1]) is not None
+
+    def closes_branch(self, line: int) -> bool:
+        return 0 < line <= len(self.lines) and CLOSES.match(self.lines[line - 1]) is not None
+
     def in_word(self, asked: Asked) -> bool:
         """The asked text isn't a whole name: the suffix of ``1.0F``."""
         text = self.line(asked.line)
@@ -305,6 +314,11 @@ class Build:
                 self.calls[row["expansion"], "virtual"].add(row["target"])
         self.lines = {table: {(row["path"], int(row["line"]), row["name"]) for row in tables[table]}
                       for table in ("lookups", "plain_uses")}
+        # The lines with a record that only a unit that compiled them can give, for any name.
+        self.compiled_lines: dict[str, set[int]] = defaultdict(set)
+        for table in ("definitions", "expansions", "lookups", "plain_uses"):
+            for row in tables[table]:
+                self.compiled_lines[row["path"]].add(int(row["line"]))
         self.arguments: dict[tuple[str, int, str], list[Row]] = defaultdict(list)
         for row in tables["unexpanded_arguments"]:
             self.arguments[row["path"], int(row["line"]), row["name"]].append(row)
@@ -373,6 +387,10 @@ class Build:
                 self.compared[each] == "missing" for each in others - self.known_files),
         }
         return [name for name, holds in limits.items() if holds]
+
+    def compiled_within(self, path: str, first: int, last: int) -> bool:
+        """Something is recorded in these lines, so that at least one unit has them."""
+        return any(first <= line <= last for line in self.compiled_lines.get(path, ()))
 
     def column_unit(self, path: str, source: Source) -> str | None:
         """What the front end counts in this file, as its records show: ``characters``, or ``bytes`` if it can't decode the file."""
@@ -463,16 +481,27 @@ def entry(asked: Asked, build: Build) -> dict[str, Any]:
     """What one database says about the place. ``reasons`` names each known limit; it is empty if there is none."""
     found = _facts(asked, build)
     because = _not_settled(asked.path, found, build)
-    directive = None
-    if "switched_off" in because and not found["expansions"] and WITH_NOT_COMPILED.issuperset(because):
-        directive = {"directive": build.switched_off[build.files[asked.path.lower()][0]["path"], asked.line, "never"]}
-    return found | {"settled": not because, "not_settled_because": because, "not_compiled": directive}
+    left_out_by = None
+    source = build.source(asked.path)
+    if source and "switched_off" in because and not found["expansions"] and WITH_NOT_COMPILED.issuperset(because):
+        path = build.files[asked.path.lower()][0]["path"]
+        directive = build.switched_off[path, asked.line, "never"]
+        lines = [(each["first"], each["last"]) for each in build.branches.get(path, []) if each["directive"] == directive]
+        doubts = {
+            "directive_not_found": not source.opens_branch(directive),
+            "switched_off_contradicted": any(build.compiled_within(path, *each) for each in [(asked.line, asked.line), *lines]),
+        }
+        because = because + [name for name, holds in doubts.items() if holds]
+        left_out_by = None if any(doubts.values()) else {"directive": directive}
+    return found | {"settled": not because, "not_settled_because": because, "not_compiled": left_out_by}
 
 
 def branches_row(path: str, build: Build) -> dict[str, Any]:
     """The lines of a file that this build leaves out by ``#if``, and all that is recorded of its branches. ``not_compiled`` is null
-    if it isn't known for the file."""
+    if it isn't known for the file, and ``contradicted`` has the lines with another record that shows a unit that has them."""
     found, file = _file(path, build)
+    source = build.source(path)
+    branches = build.branches.get(file["path"], []) if file else []
     limits = {
         found["state"]: file is None and found["state"] != "incomplete",
         "header": file is not None and file["compiled"] == "0",
@@ -480,16 +509,20 @@ def branches_row(path: str, build: Build) -> dict[str, Any]:
         "errors_in_unit": bool(file and found["errors"]["in_units"]),
         "source_not_compared": found["source_sha256"] is not None and found["source_matches"] is None,
         "source_differs": found["source_matches"] is False,
+        "directive_not_found": source is not None and not all(
+            source.opens_branch(each["directive"]) and source.closes_branch(each["last"] + 1) for each in branches),
     }
     reasons = [name for name, holds in limits.items() if holds] + found["reasons"] + (build.other_source(path, []) if file else [])
-    branches = build.branches.get(file["path"], []) if file else []
+    skipped: dict[bool, list[dict[str, int]]] = {False: [], True: []}
+    for each in branches:
+        if file and each["taken"] == "no":
+            lines = {key: each[key] for key in ("first", "last", "directive")}
+            skipped[build.compiled_within(file["path"], each["first"], each["last"])].append(lines)
     known = {"included_source_not_reviewed"}.issuperset(reasons)
     return {
         "schema": BRANCHES_SCHEMA, "path": path, "build": build.name, "source_sha256": found["source_sha256"],
         "source_matches": found["source_matches"], "compiled": int(file["compiled"]) if file else None, "reasons": reasons,
-        "not_compiled": [{key: each[key] for key in ("first", "last", "directive")} for each in branches if each["taken"] == "no"]
-        if known else None,
-        "branches": branches,
+        "not_compiled": skipped[False] if known else None, "contradicted": skipped[True], "branches": branches,
     }
 
 
@@ -633,10 +666,13 @@ def main(arguments: list[str] | None = None) -> int:
     for build in builds.values():
         build.check(asked, files)
     counts: Counter[str] = Counter()
+    contradicted = {name: {"places": 0, "ranges": 0} for name in builds}
     with options.output.open("w", encoding="utf-8", newline="\n") as stream:
         for place in asked:
             found = row(place, builds)
             counts.update(_summary(each) for each in found["builds"])
+            for each in found["builds"]:
+                contradicted[each["build"]]["places"] += "switched_off_contradicted" in each["not_settled_because"]
             stream.write(json.dumps(found, ensure_ascii=False) + "\n")
     summary: dict[str, Any] = {"places": dict(sorted(counts.items()))}
     if files:
@@ -646,6 +682,9 @@ def main(arguments: list[str] | None = None) -> int:
         known = Counter(f"{each['build']}: {'unknown' if each['not_compiled'] is None else 'known'} ({', '.join(each['reasons'])})"
                         for each in rows)
         summary["files"] = dict(sorted(known.items()))
+        for each in rows:
+            contradicted[each["build"]]["ranges"] += len(each["contradicted"])
+    summary["not compiled, but another record is there"] = contradicted
     compared = {name: _comparison(build) for name, build in builds.items() if build.compared}
     print(json.dumps(summary | {"archived files in the reviewed source": compared}, indent=1))
     return 0

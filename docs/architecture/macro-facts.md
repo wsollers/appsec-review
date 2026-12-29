@@ -109,7 +109,14 @@ branch around the line, or an outer one, and no compilation of the file in this 
 - if no compilation of the build is known to have read the file, or an error or an unfinished compilation can hide one that took the branch;
 - for a header, since a compilation can have read it without a trace;
 - if the reviewed source differs from the compiled one, in this file or in another one that can change the condition;
-- if the database has a use, a definition or a test of the name in the line.
+- if the database has a use, a definition or a test of any name in the line, or in the lines of that branch if they are recorded
+  (`switched_off_contradicted`, counted in the summary of `join`);
+- if the archived line of the `directive` isn't an `#if`, `#elif` or `#else` of any form (`directive_not_found`). The front end then counts
+  the lines of this file in another way, as with a lone CR.
+
+Errors that are only counted in `errors.elsewhere` don't matter here. They are in compilations that aren't known to have read this file, and
+only a compilation that reads a file can take a branch of it. For a file that is compiled itself those are known, except as told in
+[Headers](#headers). An error in one of its own compilations does count, as does any compilation of the build that didn't finish.
 
 The other reasons that such an entry can have are `no_invocation`, `units_unknown`, `units_differ`, `macro_not_defined`,
 `included_source_not_reviewed`, and `switched_off_in_some_units` for another branch around the line. The claim is: this build leaves this
@@ -125,6 +132,7 @@ For questions about code without an asked macro, such as a whole function, `--fi
 | `source_sha256`, `source_matches` | As above |
 | `compiled` | How many compilations of the build have the file as their text: 0 for a header, null if it isn't in the database |
 | `not_compiled` | The lines that no compilation of this build took: `first`, `last` and the line of the `directive`. Null if that isn't known for the file |
+| `contradicted` | Such lines that aren't in `not_compiled`, as the database has a use, a definition or a test of a name in them. The summary of `join` counts them; there should be none |
 | `reasons` | Why it isn't known, with the names below. Only `included_source_not_reviewed` can come with a list, with the weaker claim above |
 | `branches` | What is recorded for each `#if`, `#elif` and `#else`, also if the file has reasons: `directive`, `first`, `last`, and `taken`, which is `yes`, `no`, `both` or `unknown` |
 
@@ -132,7 +140,8 @@ For questions about code without an asked macro, such as a whole function, `--fi
 range around it covers it. `both` can be two compilations, or two times that one unit reads a header, as with an include guard.
 
 The rule for `not_compiled` is that of the places above. An empty list means that nothing is recorded as left out, and a line outside of
-all ranges isn't proven to be compiled. Don't use a `no` of `branches` if `not_compiled` is null.
+all ranges isn't proven to be compiled. Only `not_compiled` tells what is left out, not a `no` of `branches`. Each recorded directive, and
+the one that ends its lines, must be in the archived source; otherwise the whole file has `directive_not_found`.
 
 ## Reasons
 
@@ -152,6 +161,8 @@ For a place with or without a use:
 | Reason | Meaning |
 | --- | --- |
 | `switched_off` | `#if` skips the line in all units |
+| `switched_off_contradicted` | `#if` skips the line in all units, but another record is from the same lines. Only in `not_settled_because` |
+| `directive_not_found` | The archived source has no such directive in the recorded line. Only in `not_settled_because`, or in `reasons` of a file |
 | `switched_off_in_some_units` | `#if` skips the line in at least one unit, so the expansions don't hold for all of them |
 | `function_or_variable` | The name is a function, a variable, a type or a parameter of a template in this line, in at least one unit |
 

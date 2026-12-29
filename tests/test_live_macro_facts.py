@@ -552,6 +552,7 @@ def test_live_branches_of_a_file(found: dict[str, dict[str, Any]], file: str, re
     # What is inside of a branch that no compilation takes, as `#ifdef MODE`, has no record.
     recorded = [(lines[branch["directive"] - 1], branch["taken"]) for branch in one["branches"] if branch["taken"] != "unknown"]
     assert (one["reasons"], recorded) == (reasons, list(taken.items()))
+    assert one["contradicted"] == []
     left_out = [branch["directive"] for branch in one["branches"] if branch["taken"] == "no"]
     assert (one["not_compiled"] and [each["directive"] for each in one["not_compiled"]]) == (None if reasons else left_out)
     for branch in one["branches"]:
