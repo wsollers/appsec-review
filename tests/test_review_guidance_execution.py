@@ -1,6 +1,7 @@
 """Offline execution contracts for routing, bounded rounds, admission and residual coverage."""
 from dataclasses import fields, replace
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -37,26 +38,33 @@ def test_later_round_failure_keeps_completed_cells_and_accounts_for_current_reds
     original_run = teams._run
     failed = set()
     completed = set()
+    stopped = set()
+    one_completed = threading.Event()
 
     def run_with_one_failure(ctx, cell, validate, **kwargs):
         if cell.spec.round == 1 and cell.spec.task == "lead_red_stack":
+            assert one_completed.wait(30)
             failed.add(cell.cell_id)
             raise OSError("fixture receipt write failure")
         original_run(ctx, cell, validate, **kwargs)
         if cell.spec.round == 1:
-            completed.add(cell.cell_id)
+            (stopped if cell.record.status is CellStatus.NOT_LAUNCHED else completed).add(cell.cell_id)
+            one_completed.set()
 
     monkeypatch.setattr(teams, "_run", run_with_one_failure)
     ctx = prepared.context(prepared.infer, rounds=replace(prepared.settings.rounds, max_rounds=2))
     result = run_team(ctx, prepared.work("lead", "ci_high"), launch=True)
     records = {record.cell_id: record for record in result.cells}
     assert failed and completed
-    assert failed <= records.keys() and completed <= records.keys()
+    assert failed <= records.keys() and completed <= records.keys() and stopped <= records.keys()
     assert all(records[cell].status is CellStatus.FAILED for cell in failed)
     assert all(records[cell].status is CellStatus.SUCCEEDED for cell in completed)
     assert len(records) == len(result.cells)
     assert any(item["round"] == 0 for item in result.capabilities)
-    assert {item["cell_id"] for item in result.capabilities if item["round"] == 1} == failed | completed
+    assert {item["cell_id"] for item in result.capabilities if item["round"] == 1} == failed | completed | stopped
+    gaps = {gap.gap_id: gap.reason for gap in result.gaps}
+    assert all("lane aborted after contract failure" in gaps[identity]
+               for cell in stopped for identity in records[cell].gap_ids)
 
 
 @pytest.mark.parametrize(("languages", "component", "facts", "interfaces", "expected"), [
@@ -114,10 +122,10 @@ def test_medium_low_exploration_is_opt_in_and_bounded(tmp_path):
     baseline = assemble_packages(scope)
     enabled = assemble_packages(scope, PackageSettings(exploration_enabled=True, exploration_reserve=2))
     initial = {item.package_id for item in baseline.packages}
-    explored = [item for item in enabled.packages if item.kind == "finding_lead"
-                and item.document()["lead_menu"][0]["admission_reasons"] == ["exploration_reserve"]]
+    explored = [lead for item in enabled.packages if item.kind == "finding_lead"
+                for lead in item.document()["lead_menu"] if lead["admission_reasons"] == ["exploration_reserve"]]
     assert len(explored) == 2
-    assert {item.document()["lead_menu"][0]["reported_severity"] for item in explored} == {"medium", "low"}
+    assert {lead["reported_severity"] for lead in explored} == {"medium", "low"}
     assert initial
     excluded = [item for item in enabled.manifest["admission"] if item["status"] == "not_admitted"]
     assert any(item["residual_coverage"] == "exploration_reserve_cutoff" for item in excluded)

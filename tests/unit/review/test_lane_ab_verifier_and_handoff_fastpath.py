@@ -133,6 +133,9 @@ def test_accepted_handoff_skips_100mb_shards_caches_and_invalidates_on_tamper_or
         completed_at="2026-12-15T00:00:01Z",
         duration_ms=100,
     )
+    # A file changed within the last clock ticks is compared by content; these were sealed a minute ago.
+    for path in (handoff_file, attempt_1 / "status.json"):
+        os.utime(path, (time.time() - 60, time.time() - 60))
     seal_tracker(attempt_1)
     flip_current_symlink(inst_dir, attempt_id)
 

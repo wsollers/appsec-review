@@ -198,7 +198,14 @@ def test_cell_concurrency_retains_both_results_and_later_reuse(tmp_path: Path):
 
 def test_runtime_executors_cannot_drop_publication_scope():
     root = Path(__file__).resolve().parents[1] / "src" / "appsec_review"
-    allowed = {"storage/shared.py", "orchestration/dagster/native_operator.py", "jobs/job_debug_symbol_indexing/job.py"}
+    allowed = {
+        "storage/shared.py", "orchestration/dagster/native_operator.py", "jobs/job_debug_symbol_indexing/job.py",
+        "runtime/graph.py",  # starts whole jobs, each in a copy of the caller's context
+        "owasp_workbench/engine.py",  # a type annotation; the pools it holds are publication pools
+        "start_refusal.py",  # the base class of the publication pool
+        "library_reachability/fix_commit_refresh.py",  # a maintainer's refresh tool, outside a run
+        "storage/validation_snapshot.py",  # only probes and hashes files, publishes nothing
+    }
     violations = []
     for path in sorted(root.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
