@@ -375,7 +375,7 @@ def verify_and_remediate_handoff_collections(
     remediations: list[str] = []
 
     if isinstance(out.get("gap_ids"), list):
-        dedup_gaps = list(dict.fromkeys(str(g) for g in out["gap_ids"] if isinstance(g, str) and g))[:100_000]
+        dedup_gaps = list(dict.fromkeys(str(g) for g in out["gap_ids"] if isinstance(g, str) and g))
         if dedup_gaps != out["gap_ids"]:
             remediations.append(f"gap_ids: deduplicated {len(out['gap_ids'])} -> {len(dedup_gaps)}")
             out["gap_ids"] = dedup_gaps
@@ -405,6 +405,6 @@ def verify_and_remediate_handoff_collections(
                     dedup_pairs.append([norm_pair[0], norm_pair[1]])
         if dedup_pairs != out["possible_duplicates"]:
             remediations.append("possible_duplicates: deduplicated/normalized claim pairs")
-            out["possible_duplicates"] = dedup_pairs[:10_000]
+            out["possible_duplicates"] = dedup_pairs
 
     return out, remediations

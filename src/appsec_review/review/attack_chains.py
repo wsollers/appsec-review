@@ -7,10 +7,12 @@ policy ``attack-chain-continuity/2``). Source prose, seed edges and model stance
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, dataclass, replace
+from itertools import islice
 import json
 import re
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Container, Iterable, Iterator, Mapping, Sequence
 
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.independence import ActorRecord, model_distinct
@@ -184,12 +186,50 @@ class Edge:
 
 
 @dataclass(frozen=True, slots=True)
+class DimensionOutcome:
+    dimension: Dimension
+    outcome: Outcome
+
+
+@dataclass(frozen=True, slots=True)
+class EdgeSummary:
+    """An edge as the ledger keeps it: what :func:`decide` needs, and the hash of the whole edge.
+
+    The evidence behind the outcomes is in the artifact the same ledger event or the chain's decision is bound
+    to. A ledger that repeated it in every event would hold each edge three times.
+    """
+    from_claim_id: str
+    to_claim_id: str
+    output_entity: str
+    input_entity: str
+    outcomes: tuple[Outcome, ...]        # one for each dimension, in their canonical order
+    sha256: str
+
+    def __post_init__(self) -> None:
+        LogicalIdentity.parse(self.output_entity)
+        LogicalIdentity.parse(self.input_entity)
+        if (not isinstance(self.outcomes, tuple) or len(self.outcomes) != len(Dimension)
+                or any(not isinstance(item, Outcome) for item in self.outcomes)):
+            raise ValueError("each chain edge must have the outcome of all five continuity obligations")
+        if not _SHA.fullmatch(self.sha256):
+            raise ValueError("a summarized chain edge names the hash of the whole edge")
+
+    @property
+    def obligations(self) -> tuple[DimensionOutcome, ...]:
+        return tuple(map(DimensionOutcome, Dimension, self.outcomes))
+
+    def semantic(self) -> dict[str, Any]:
+        return {"from_claim_id": self.from_claim_id, "to_claim_id": self.to_claim_id,
+                "output_entity": self.output_entity, "input_entity": self.input_entity}
+
+
+@dataclass(frozen=True, slots=True)
 class Proposal:
     chain_id: str
     objective: str
     environment: str
     components: tuple[Component, ...]
-    edges: tuple[Edge, ...]
+    edges: tuple[Edge | EdgeSummary, ...]
     prerequisites: tuple[str, ...]
     composer: ActorRecord
 
@@ -216,7 +256,8 @@ class Proposal:
         return any(item.requires_extra_verifier for item in self.components)
 
 
-def chain_identity(components: Sequence[Component], edges: Sequence[Edge], objective: str, environment: str) -> str:
+def chain_identity(components: Sequence[Component], edges: Sequence[Edge | EdgeSummary], objective: str,
+                   environment: str) -> str:
     """The same chain keeps its identity in every attempt, so a model is asked about it in the same words.
 
     An adjudication identity covers cell receipts and is new in each attempt; the proposal record binds it.
@@ -231,7 +272,7 @@ def request_component(component: Component) -> dict[str, Any]:
     return {key: value for key, value in document(component).items() if key != "adjudication_id"}
 
 
-def _adjudicated_identity(components: Sequence[Component], edges: Sequence[Edge], objective: str,
+def _adjudicated_identity(components: Sequence[Component], edges: Sequence[Edge | EdgeSummary], objective: str,
                           environment: str) -> str:
     """The identity in the records of earlier releases, which stay readable."""
     return _id("chain", {
@@ -249,7 +290,7 @@ class Challenge:
     request_sha256: str
     receipt: Artifact | None
     # One re-resolved evidence set per edge; no composer/refuter rationale is stored here.
-    edges: tuple[Edge, ...]
+    edges: tuple[Edge | EdgeSummary, ...]
     independent: bool
     gaps: tuple[str, ...]
 
@@ -294,31 +335,86 @@ def challenge_identity(chain_id: str, kind: str, actor: ActorRecord) -> str:
     return _id("chain_challenge", {"chain_id": chain_id, "kind": kind, "actor": document(actor)})
 
 
-def order_pairs(ids: Sequence[str], predicates: Mapping[str, str],
-                hints: Sequence[Sequence[str]]) -> list[tuple[str, str]]:
-    """Ordered component pairs for the composer: seed-hint pairs, then plausibly chaining predicate pairs,
-    then the remaining lexicographic pairs. Every ordered pair of distinct ids appears exactly once."""
-    known = set(ids)
-    ordered: list[tuple[str, str]] = []
-    seen: set[tuple[str, str]] = set()
+def summarized(record: Any) -> Any:
+    """A proposal or a challenge with its edges as :class:`EdgeSummary`, the form the ledger keeps."""
+    return replace(record, edges=tuple(
+        edge if isinstance(edge, EdgeSummary) else EdgeSummary(
+            **edge.semantic(), outcomes=tuple(item.outcome for item in edge.obligations),
+            sha256=sha256_hex(document(edge))) for edge in record.edges))
 
-    def add(pair: tuple[str, str]) -> None:
-        if pair[0] != pair[1] and pair[0] in known and pair[1] in known and pair not in seen:
-            seen.add(pair)
-            ordered.append(pair)
 
-    for hint in hints:
-        for pair in zip(hint, hint[1:]):
-            add(pair)
-    for left in ids:
-        successors = CHAINING_PREDICATES.get(predicates.get(left, ""), frozenset())
-        for right in ids:
-            if successors is None or predicates.get(right, "") in successors:
-                add((left, right))
-    for left in ids:
-        for right in ids:
-            add((left, right))
-    return ordered
+def is_summarized(record: Any) -> bool:
+    return any(isinstance(edge, EdgeSummary) for edge in record.edges)
+
+
+def same_record(kept: Any, whole: Any) -> bool:
+    """Whether the ledger's record is this whole proposal or challenge; older ledgers keep the whole one."""
+    return kept == (summarized(whole) if is_summarized(kept) else whole)
+
+
+Pair = tuple[str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class Link:
+    """Why two findings are paired: the kind of link (``finding_links.KINDS``) and the evidence for it in one line."""
+
+    kind: str
+    evidence: str
+
+
+class LinkedPairs:
+    """The ordered pairs of findings worth composing: evidence links the two and at least one is confirmed.
+
+    The pairs a seed hint names come first, linked by that hint if by nothing else, then the others; both parts
+    have the highest risk first. ``risk`` holds ``(unconfirmed, severity place)`` per finding, lower for a higher
+    risk: pairs of two confirmed findings come before pairs of one, those with the higher severities first, equal
+    ones by their ids. A finding without a ``risk`` is in no pair.
+    """
+
+    NAMED = Link("produces_needs", "a review lane proposed this step of a chain")
+
+    def __init__(self, links: Mapping[Pair, Sequence[Link]], hints: Iterable[Sequence[str]],
+                 risk: Mapping[str, tuple[int, int]]) -> None:
+        def usable(pair: Pair) -> bool:
+            return (pair[0] != pair[1] and pair[0] in risk and pair[1] in risk
+                    and not (risk[pair[0]][0] and risk[pair[1]][0]))
+
+        def key(pair: Pair) -> tuple[Any, ...]:
+            left, right = risk[pair[0]], risk[pair[1]]
+            return left[0] + right[0], left[1] + right[1], min(pair), max(pair), pair
+
+        named = sorted({pair for hint in hints for pair in zip(hint, hint[1:]) if usable(pair)}, key=key)
+        #: The pairs seed hints name, with their places at the head of the order.
+        self.named: dict[Pair, int] = {pair: place for place, pair in enumerate(named)}
+        others = sorted((pair for pair in links if pair not in self.named and usable(pair)), key=key)
+        self._places: dict[Pair, int] = {pair: place for place, pair in enumerate([*named, *others])}
+        self._links = links
+
+    def __iter__(self) -> Iterator[Pair]:
+        return iter(self._places)
+
+    def __len__(self) -> int:
+        return len(self._places)
+
+    def __contains__(self, pair: object) -> bool:
+        return pair in self._places
+
+    def links(self, pair: Pair) -> tuple[Link, ...]:
+        return tuple(self._links.get(pair) or (self.NAMED,))
+
+    def head(self, count: int) -> Container[Pair]:
+        """The first ``count`` pairs, to ask whether a pair is among them."""
+        return self if count >= len(self) else _Head(self._places, count)
+
+
+@dataclass(frozen=True, slots=True)
+class _Head:
+    places: Mapping[Pair, int]
+    count: int
+
+    def __contains__(self, pair: object) -> bool:
+        return self.places.get(pair, self.count) < self.count  # type: ignore[call-overload]
 
 
 def derived_evidence(edge: Edge, derivation: Derivation) -> dict[Dimension, ContinuityEvidence]:
@@ -606,8 +702,8 @@ def resolve_edge(core: Any, edge: Edge, environment: str, *, producers: Sequence
         sorted(set(gaps)))
 
 
-def edge_from_json(value: Mapping[str, Any]) -> Edge:
-    result = Edge(value["from_claim_id"], value["to_claim_id"], value["output_entity"], value["input_entity"],
+def edge_from_json(value: Mapping[str, Any]) -> Edge | EdgeSummary:
+    result = EdgeSummary(**{**value, "outcomes": tuple(map(Outcome, value["outcomes"]))}) if "outcomes" in value else Edge(value["from_claim_id"], value["to_claim_id"], value["output_entity"], value["input_entity"],
                   tuple(Obligation(Dimension(item["dimension"]), tuple(ContinuityEvidence(
                       **{"derivation": None, **ref, "outcome": Outcome(ref["outcome"])}) for ref in item["evidence"]))
                         for item in value["obligations"]))

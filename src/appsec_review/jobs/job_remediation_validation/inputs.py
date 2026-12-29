@@ -40,7 +40,7 @@ def load_planning(run_root: Path, review: Mapping[str, Any], schemas: SchemaSet
     if errors:
         raise IntegrityError(f"accepted remediation planning summary schema mismatch: {'; '.join(errors[:3])}")
     effective_review = merge_promoted_club_review(run_root, review)
-    expected = [binding(item) for item in confirmed_findings(effective_review)]
+    expected = [binding(item) for item in confirmed_findings(run_root, effective_review)]
     expected_item_gaps = sorted({gap for row in summary["items"] for gap in row["gap_ids"]})
     is_degraded_upstream = effective_review.get("degraded_after_retry_fault") is True
     gaps_valid = (

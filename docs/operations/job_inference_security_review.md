@@ -18,6 +18,11 @@ claim predicates by themselves. Deterministic evidence/adjudication rules distin
 from confirmed findings; publication, scoring, judge agreement and compile-only PoC eligibility
 are separate decisions.
 
+Every issue is scored before it is vetted. Issues below `[vetting] severities`, and issues for which the
+reachability step finds no way from untrusted input, are set aside: they aren't refuted, verified or judged, and the
+reports list them. The [filtered issue stream](../architecture/filtered-issue-stream.md) describes the rule
+and who reads it.
+
 For a no-claim hunt, use the protected [single-hunter activity query](finding-metrics.md#following-one-hunter)
 on the accepted run. It resolves the assigned task and the evidence returned, dispatched and cited
 without running another review. Neither this projection nor its receipt links change a cell's grant.
@@ -64,25 +69,25 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `adjudicate` | `adjudicate.apply_policy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1498) |
-| `attack_chains` | `attack_chains.compose_candidates` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1562) |
-| `attack_chains` | `attack_chains.refute_edges` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1584) |
-| `attack_chains` | `attack_chains.verify_weakest_links` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1584) |
-| `club_verification` | `club_verification.verify_propositions` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1958) |
-| `completeness` | `completeness.audit` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1629) |
-| `hunt_review` | `hunt_review.teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1346) |
-| `lead_review` | `lead_review.teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1346) |
-| `merge` | `merge.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1459) |
-| `packages` | `packages.assemble_hunt_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1049) |
-| `packages` | `packages.assemble_lead_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1049) |
-| `packages` | `packages.plan_hunt_campaign` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L789) |
-| `publication` | `publication.compare_approved_questions` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1700) |
-| `publication` | `publication.publish_claim_ledger` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1664) |
-| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1739) |
-| `scope` | `scope.accept_manifest` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L628) |
-| `scope` | `scope.assemble_scope` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L682) |
-| `scoring` | `scoring.score_claims` | 1 | `inference_score` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1525) |
-| `triage` | `triage.lead_severity` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L695) |
+| `adjudicate` | `adjudicate.apply_policy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1683) |
+| `attack_chains` | `attack_chains.compose_candidates` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1747) |
+| `attack_chains` | `attack_chains.refute_edges` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1777) |
+| `attack_chains` | `attack_chains.verify_weakest_links` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1777) |
+| `club_verification` | `club_verification.verify_propositions` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L2201) |
+| `completeness` | `completeness.audit` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1827) |
+| `hunt_review` | `hunt_review.teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1528) |
+| `lead_review` | `lead_review.teams` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1528) |
+| `merge` | `merge.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1644) |
+| `packages` | `packages.assemble_hunt_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1195) |
+| `packages` | `packages.assemble_lead_packages` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1195) |
+| `packages` | `packages.plan_hunt_campaign` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L922) |
+| `publication` | `publication.compare_approved_questions` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1904) |
+| `publication` | `publication.publish_claim_ledger` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1865) |
+| `publication` | `publication.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1943) |
+| `scope` | `scope.accept_manifest` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L745) |
+| `scope` | `scope.assemble_scope` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L803) |
+| `scoring` | `scoring.score_claims` | 1 | `inference_score` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L1710) |
+| `triage` | `triage.lead_severity` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_inference_security_review/job.py#L816) |
 
 ### Accepted input declarations
 
@@ -202,6 +207,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `bounded_club_report` | `publication` | `appsec-review/bounded-club-report/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `claim_ledger` | `publication` | `appsec-review/ledger-event/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `independent_club_verification` | `publication` | `appsec-review/independent-club-verification/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
+| `issue_gate` | `publication` | `appsec-review/issue-gate/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lead_triage` | `triage` | `application/json` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `review_audit_continuations` | `publication` | `application/x-ndjson` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `review_audit_metadata` | `publication` | `appsec-review/review-audit-publication/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
@@ -223,11 +229,11 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 {
   "budgets": {
     "budget_team_packages": 200,
-    "max_input_tokens": 480000000,
-    "max_model_turns": 12000,
-    "max_output_tokens": 48000000,
+    "max_input_tokens": "all",
+    "max_model_turns": "all",
+    "max_output_tokens": "all",
     "max_requests_per_turn": 32,
-    "max_retrieval_queries": 40000,
+    "max_retrieval_queries": "all",
     "max_window_lines": 240,
     "min_requests_per_turn": 1,
     "stage_stall_seconds": "stage_stall",
@@ -1219,46 +1225,50 @@ flowchart LR
   output_schema5["appsec-review/independent-club-verification/1"]
   job --> output5
   output5 -. schema .-> output_schema5
-  output6["lead_triage"]
-  output_schema6["application/json"]
+  output6["issue_gate"]
+  output_schema6["appsec-review/issue-gate/1"]
   job --> output6
   output6 -. schema .-> output_schema6
-  output7["review_audit_continuations"]
-  output_schema7["application/x-ndjson"]
+  output7["lead_triage"]
+  output_schema7["application/json"]
   job --> output7
   output7 -. schema .-> output_schema7
-  output8["review_audit_metadata"]
-  output_schema8["appsec-review/review-audit-publication/1"]
+  output8["review_audit_continuations"]
+  output_schema8["application/x-ndjson"]
   job --> output8
   output8 -. schema .-> output_schema8
-  output9["review_cells"]
-  output_schema9["appsec-review/cell-attempt-receipt/1"]
+  output9["review_audit_metadata"]
+  output_schema9["appsec-review/review-audit-publication/1"]
   job --> output9
   output9 -. schema .-> output_schema9
-  output10["review_decision_audit"]
-  output_schema10["appsec-review/review-audit-manifest/1"]
+  output10["review_cells"]
+  output_schema10["appsec-review/cell-attempt-receipt/1"]
   job --> output10
   output10 -. schema .-> output_schema10
-  output11["review_decision_bases"]
-  output_schema11["appsec-review/decision-basis/1"]
+  output11["review_decision_audit"]
+  output_schema11["appsec-review/review-audit-manifest/1"]
   job --> output11
   output11 -. schema .-> output_schema11
-  output12["review_decisions"]
-  output_schema12["appsec-review/review-decision/1"]
+  output12["review_decision_bases"]
+  output_schema12["appsec-review/decision-basis/1"]
   job --> output12
   output12 -. schema .-> output_schema12
-  output13["review_packages"]
-  output_schema13["appsec-review/review-package/7"]
+  output13["review_decisions"]
+  output_schema13["appsec-review/review-decision/1"]
   job --> output13
   output13 -. schema .-> output_schema13
-  output14["review_verification_coverage"]
-  output_schema14["appsec-review/verification-coverage/1"]
+  output14["review_packages"]
+  output_schema14["appsec-review/review-package/7"]
   job --> output14
   output14 -. schema .-> output_schema14
-  output15["scores_and_findings"]
-  output_schema15["appsec-review/finding-package/2"]
+  output15["review_verification_coverage"]
+  output_schema15["appsec-review/verification-coverage/1"]
   job --> output15
   output15 -. schema .-> output_schema15
+  output16["scores_and_findings"]
+  output_schema16["appsec-review/finding-package/2"]
+  job --> output16
+  output16 -. schema .-> output_schema16
 ```
 
 <!-- generated:end -->
@@ -1290,9 +1300,12 @@ See the [job handler](../../src/appsec_review/jobs/job_inference_security_review
    configured off, publish the disabled triage record without invoking a model.
 2. Otherwise collect in-scope unknown-severity leads, resolve bounded accepted source lines and run the
    audited severity triager with pinned CWE context and guidance.
-3. With `first_check` on, ask about every in-scope lead that admission would leave out
-   ([first check](lead-severity-triage.md#first-check-of-the-leads-left-out)): one that looks real is admitted, one that needs more
-   context gets a second look and is admitted when it stays undecided, one without an answer is recorded as unchecked. Excluded test and style leads are not sent.
+3. With `first_check` on, ask about every in-scope lead whether it looks real and how bad it is if it does
+   ([first check](lead-severity-triage.md#first-check-of-every-lead)). A rating below `[vetting] severities`
+   sets the lead aside: it gets no lead package and keeps its row with the score. Of the leads that admission
+   would leave out, one that looks real is admitted; one that needs more context gets a second look and is
+   admitted when it stays undecided; one without an answer is recorded as unchecked and admitted. Excluded test
+   and style leads are not sent.
 4. Reuse only valid triage receipts. Unresolved leads stay unknown with a named coverage gap;
    triage affects routing, not claim confirmation.
 
@@ -1302,8 +1315,8 @@ Before lane assembly, `packages.plan_hunt_campaign` builds a bounded attack-surf
 accepted scope, leads, functions and entry points. A tool-free planner assigns missions and
 priorities within the configured area/agent budget. Invalid, empty or unavailable plans fall
 back to deterministic rank with `hunt_plan_unavailable:<code>`. The accepted plan orders hunt
-selection in both lane manifests; `hunt_max_units` still caps packages, and unassigned/not-reached
-areas remain coverage gaps. A mission is routing context, never evidence or a retrieval grant.
+selection in both lane manifests; units outside every reached area are hunted after it, and only an
+integer `hunt_max_units` leaves units out, as waiting with a coverage gap. A mission is routing context, never evidence or a retrieval grant.
 
 1. In `packages.assemble_lead_packages` and `packages.assemble_hunt_packages`, assemble the
    same accepted scope into separate lane manifests and select each lane's packages. Operation
@@ -1447,7 +1460,10 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
    evaluated through `independent_club_bridge.py` using `open_club_retrieval_core` for SAST-blind
    depth-1 club follow-ups).
 2. In `publication.publish_handoff`, re-audit exact accounting and require the published ledger
-   bytes to reproduce from its shards. Validate findings/scores/coverage/chain references.
+   bytes to reproduce from its shards. Validate findings/scores/coverage/chain references. Merge the rows of the
+   severity and reachability filter into `out/issue_gate/` (`records.jsonl`, `summary.json`). In the lead
+   accounting, a lead that was set aside has a disposition of its own (`set_aside:<reason>`): it is neither
+   reviewed nor lost.
 3. Publish finding packages only for supported/confirmed claims; label supported packages
    `not_independently_confirmed`. Partition confirmed packages into remediation intake and
    supported packages into verification backlog.
@@ -1493,7 +1509,7 @@ flowchart LR
   chains --> complete["completeness.audit"]
   complete --> ledger["publication.publish_claim_ledger"]
   bridge --> publish
-  ledger --> publish["publication.publish_handoff -> out/{claim_ledger,scores_and_findings,attack_chains,independent_club_verification}/"]
+  ledger --> publish["publication.publish_handoff -> out/{claim_ledger,issue_gate,scores_and_findings,attack_chains,independent_club_verification}/"]
   publish --> audit["Model-free decision audit -> out/decision_audit/"]
   audit --> current["chmod a-w + atomic current -> attempt_<NNNN>"]
   current --> readers["Opted-in gate / dossier; bounded operator CLI"]
@@ -1601,7 +1617,8 @@ See [jobs and runtime](../architecture/jobs-and-runtime.md),
 
 [lead_triager](../generated/guidance.md#roles-lead_triager) uses
 [generalist](../generated/guidance.md#personas-generalist) for unknown-severity routing;
-[lead_first_checker](../generated/guidance.md#roles-lead_first_checker) takes the first look at the leads admission leaves out.
+[lead_first_checker](../generated/guidance.md#roles-lead_first_checker) checks and rates every lead before packages are built, and
+[pre_vetting_scorer](../generated/guidance.md#roles-pre_vetting_scorer) rates every candidate issue before it is vetted.
 [red_team_analyst](../generated/guidance.md#roles-red_team_analyst) uses the package's routed
 persona/stack for lead lenses; [hypothesis_hunter](../generated/guidance.md#roles-hypothesis_hunter)
 uses deterministic strategy/persona panel pairs for hunts. Selection follows accepted CWE/tags,
@@ -1633,7 +1650,7 @@ lack of populated data. Compare `candidate_tool_count`, `admitted_tool_count`, a
 
 For a query call, distinguish a core timeout from an empty successful result. `gaps_truncated`
 means the gap list was bounded; `oversized_item` and `narrowing_hint_emitted` describe the
-result-size limit. Nonzero `capture_bytes_omitted` and `qualifiers_omitted` total the reported
+result-size limit, and `shortened_row_bytes` is the whole size of a row that was shown shortened. Nonzero `capture_bytes_omitted` and `qualifiers_omitted` total the reported
 omissions on returned syntax rows. Durations and cache warmth do not identify evidence.
 Verifier attempts distinguish resolved evidence citations from gap citations (`X*`) and
 record whether a declared conclusion was downgraded to `insufficient_evidence`. Gap citations

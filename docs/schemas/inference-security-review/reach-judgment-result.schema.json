@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/inference-security-review/reach-judgment-result.schema.json",
+  "title": "Reachability judgment result",
+  "description": "The closed reply of one reach_judge batch turn (appsec-review/reach-judgment-result/1). One item per question of the request, named by lead_id. An item that is missing, repeated or invalid is no answer: the question is asked again. A yes or no whose citations don't point to a shown line counts as cannot_tell.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/reach-judgment-result/1"
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "lead_id",
+          "answer",
+          "evidence",
+          "reason"
+        ],
+        "properties": {
+          "lead_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "answer": {
+            "enum": [
+              "yes",
+              "no",
+              "cannot_tell"
+            ],
+            "description": "yes: the shown code does it. no: the shown code rules it out. cannot_tell: it depends on something that isn't shown."
+          },
+          "evidence": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "source",
+                "line"
+              ],
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "pattern": "^S[1-9][0-9]{0,3}$"
+                },
+                "line": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "description": "The shown lines the answer rests on. A yes or no needs at least one."
+          },
+          "through": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200,
+            "description": "For a yes about a function that hands input on: the return value, the parameter or the member that carries it."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          }
+        }
+      }
+    }
+  }
+}

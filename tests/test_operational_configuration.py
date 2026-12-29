@@ -377,14 +377,20 @@ def test_a_run_frozen_without_the_first_check_continues_with_it_and_can_switch_i
     assert {(item["job_id"], item["category"]) for item in changes} == {("job_inference_security_review", "coverage")}
     assert any("first_check" in item["path"] and "enabled" in item["path"] for item in changes)
 
-    # A run frozen before these existed behaves like their defaults; only another value is a change.
-    for name, value in (("admit_true_but_harmless", False), ("admit_not_real", True),
-                        ("outage_fallback_model", "claude-haiku-5.5"), ("check_admitted", "all")):
+    # A run frozen before these existed behaves like their first defaults; only another value is a change.
+    first_check = after["jobs"]["job_inference_security_review"]["settings"]["first_check"]
+    assert first_check["check_admitted"] == "assessed"      # not what a run without it did, so it's a coverage change
+    without = deepcopy(after)
+    del without["jobs"]["job_inference_security_review"]["settings"]["first_check"]["check_admitted"]
+    assert [(item["path"][-1], item["category"]) for item in operational_changes(without, after)] == [
+        ("check_admitted", "coverage")]
+    for name, first, value in (("admit_true_but_harmless", True, False), ("admit_not_real", False, True),
+                               ("outage_fallback_model", "", "claude-haiku-5.5"), ("check_admitted", "none", "all"),
+                               ("max_unusable_share", 1.0, 0.2)):
+        first_check[name] = first
         earlier, changed = deepcopy(after), deepcopy(after)
         del earlier["jobs"]["job_inference_security_review"]["settings"]["first_check"][name]
-        # The shipped check_admitted is not what a run without it did, so such a run takes it as a coverage change.
-        assert [(item["path"][-1], item["category"]) for item in operational_changes(earlier, after)] == (
-            [(name, "coverage")] if name == "check_admitted" else [])
+        assert operational_changes(earlier, after) == []
         changed["jobs"]["job_inference_security_review"]["settings"]["first_check"][name] = value
         for frozen in (earlier, after, before):
             assert ("coverage", name) in {
@@ -400,6 +406,57 @@ def test_a_run_frozen_without_the_first_check_continues_with_it_and_can_switch_i
     model = switched["jobs"]["job_inference_security_review"]["settings"]["models"]["first_check"]
     model["model"] = "gemini-4-hydrogen"
     assert [item["category"] for item in operational_changes(after, switched)] == ["coverage"]
+
+
+def test_a_run_frozen_without_the_score_before_vetting_continues_and_can_change_it():
+    from pathlib import Path
+
+    after = json.loads(load_config(Path(__file__).resolve().parents[1] / "appsec-review.toml").resolved_json)
+    before = deepcopy(after)
+    assert before["jobs"]["job_inference_security_review"]["settings"].pop("pre_vetting")
+    assert operational_changes(before, after) == []
+
+    for name, value in (("batch_size", 10), ("model_profile", "planner")):
+        changed = deepcopy(after)
+        changed["jobs"]["job_inference_security_review"]["settings"]["pre_vetting"][name] = value
+        for frozen in (before, after):
+            assert ("coverage", name) in {
+                (item["category"], item["path"][-1]) for item in operational_changes(frozen, changed)}
+
+
+def test_a_run_frozen_with_the_first_routing_rule_continues_with_the_second():
+    from pathlib import Path
+
+    after = json.loads(load_config(Path(__file__).resolve().parents[1] / "appsec-review.toml").resolved_json)
+    before = deepcopy(after)
+    before["jobs"]["job_inference_security_review"]["settings"]["routing"]["persona_rule"] = "persona-routing/1"
+    [change] = operational_changes(before, after)
+    assert (change["job_id"], change["category"], change["before"], change["after"]) == (
+        "job_inference_security_review", "coverage", "persona-routing/1", "persona-routing/2")
+    before["jobs"]["job_inference_security_review"]["settings"]["routing"]["persona_rule"] = "anything"
+    with pytest.raises(MaterialConfigurationChange):
+        operational_changes(before, after)
+
+
+def test_a_run_frozen_with_a_fixed_number_of_leads_per_hunt_package_continues_without_it():
+    from pathlib import Path
+
+    from appsec_review.config.inference_review import (
+        parse_frozen_inference_review_settings, parse_inference_review_settings)
+
+    after = json.loads(load_config(Path(__file__).resolve().parents[1] / "appsec-review.toml").resolved_json)
+    before = deepcopy(after)
+    settings = before["jobs"]["job_inference_security_review"]["settings"]
+    settings["packages"].update(hunt_menu_partition_size=25, hunt_max_menu_partitions=0)
+    assert {(item["path"][-1], item["before"], item["after"]) for item in operational_changes(before, after)} == {
+        ("hunt_menu_partition_size", 25, None), ("hunt_max_menu_partitions", 0, None)}
+    current = after["jobs"]["job_inference_security_review"]["settings"]
+    assert parse_frozen_inference_review_settings(settings) == parse_inference_review_settings(current)
+    with pytest.raises(ValueError, match="known settings"):
+        parse_inference_review_settings(settings)
+    settings["packages"]["hunt_menu_partition_size"] = 0
+    with pytest.raises(ValueError, match="hunt_menu_partition_size"):
+        parse_frozen_inference_review_settings(settings)
 
 
 def test_all_other_new_job_tunables_load_and_validate_ranges():

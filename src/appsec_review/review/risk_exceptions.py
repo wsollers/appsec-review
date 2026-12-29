@@ -733,7 +733,7 @@ class ExceptionView:
             return False
         named = row.get("finding") if isinstance(row.get("finding"), Mapping) else {}
         return any(owner.get(key) in self.hidden for owner in (row, named)
-                   for key in ("finding_package_id", "claim_id") if isinstance(owner.get(key), str))
+                   for key in ("finding_package_id", "claim_id", "issue_id") if isinstance(owner.get(key), str))
 
 
 def _statement(summary: Mapping[str, int]) -> str | None:

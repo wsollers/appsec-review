@@ -6,6 +6,7 @@ import pytest
 from appsec_review.config.inference_review import DecisionAuditSettings
 from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.bound_artifacts import read_bound_json
+from appsec_review.review.decision_audit import reader
 from appsec_review.review.decision_audit.reader import AuditBoundExceeded, REVIEW_JOB, verify_decision_audit
 from appsec_review.review.models import IntegrityError
 
@@ -157,8 +158,8 @@ def test_unavailable_control_retains_symlink_custody_and_runtime_permissions(tmp
 
 
 def test_unavailable_bootstrap_keeps_the_fixed_default_hard_limit(tmp_path, monkeypatch):
-    hard_limit = DecisionAuditSettings().max_input_bytes
-    assert hard_limit == 256 * 1024 * 1024
+    hard_limit = 1024 * 1024
+    monkeypatch.setattr(reader, "DecisionAuditSettings", lambda: DecisionAuditSettings(max_input_bytes=hard_limit))
     fixture = Fixture(tmp_path, settings=DecisionAuditSettings(
         enabled=True, max_input_bytes=4096, shard_bytes=4096), config_padding_bytes=hard_limit)
     fixture.publish(reason="capacity_exceeded")

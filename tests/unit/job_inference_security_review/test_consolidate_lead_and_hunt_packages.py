@@ -427,33 +427,26 @@ def test_default_semantic_sha256_preserved_and_consolidation_settings_validate()
     view = semantic_settings_view(default_settings)
     assert "max_leads_per_package" not in view["settings"]["packages"]
     assert "max_operations_per_hunt_package" not in view["settings"]["packages"]
-    assert "hunt_max_menu_partitions" not in view["settings"]["packages"]
 
     pkg_settings = PackageSettings.from_review_settings(default_settings)
     assert pkg_settings.max_leads_per_package == 16
     assert pkg_settings.max_operations_per_hunt_package == 10
-    assert pkg_settings.effective_hunt_max_menu_partitions == 1
     assert "max_leads_per_package" not in pkg_settings.record()
     assert "max_operations_per_hunt_package" not in pkg_settings.record()
-    assert "hunt_max_menu_partitions" not in pkg_settings.record()
 
     tuned_raw = copy.deepcopy(raw)
     tuned_raw["packages"]["max_leads_per_package"] = 12
     tuned_raw["packages"]["max_operations_per_hunt_package"] = 8
-    tuned_raw["packages"]["hunt_max_menu_partitions"] = 2
     tuned = parse_inference_review_settings(tuned_raw)
     assert semantic_settings_sha256(tuned) != EXPECTED_DEFAULT_SEMANTIC_SHA256
     tuned_pkg = PackageSettings.from_review_settings(tuned)
     assert tuned_pkg.record()["max_leads_per_package"] == 12
     assert tuned_pkg.record()["max_operations_per_hunt_package"] == 8
-    assert tuned_pkg.record()["hunt_max_menu_partitions"] == 2
 
     with pytest.raises(ValueError, match="max_leads_per_package"):
         PackageSettings(max_leads_per_package=0)
     with pytest.raises(ValueError, match="max_operations_per_hunt_package"):
         PackageSettings(max_operations_per_hunt_package=0)
-    with pytest.raises(ValueError, match="hunt_max_menu_partitions"):
-        PackageSettings(hunt_max_menu_partitions=-1)
 
 
 def test_manifest_and_code_function_leads_consolidate_with_100pct_lossless_sast_accounting(
@@ -546,7 +539,7 @@ def test_manifest_and_code_function_leads_consolidate_with_100pct_lossless_sast_
         assert rec["package_id"] is not None
 
 
-def test_hunt_sibling_operations_coalesce_and_r0000_lead_menu_avoids_28_clones(
+def test_hunt_sibling_operations_coalesce_and_700_leads_make_one_package_that_lists_them_all(
     consolidated_fixture: tuple[FixtureRun, dict[str, Any]],
     tmp_path: Path,
 ) -> None:
@@ -560,7 +553,7 @@ def test_hunt_sibling_operations_coalesce_and_r0000_lead_menu_avoids_28_clones(
     economy_ops = [op for op in raw_ops if op.path == "native/src/economy.cpp"]
     assert len(economy_ops) == 10
 
-    # Add 700 medium SAST observations on native/src/parse.c so r0000 would have spawned 28 hunt clones (700 / 25 = 28).
+    # 700 SAST observations at the same source: more than one package has room for.
     template = next(lead for lead in base_collection.leads if lead.observation_id == fixture.ids["sast_critical"])
     synthetic_r0000 = [
         replace(
@@ -585,12 +578,11 @@ def test_hunt_sibling_operations_coalesce_and_r0000_lead_menu_avoids_28_clones(
         leads=tuple(sorted((*base_collection.leads, *synthetic_r0000), key=lambda item: item.observation_id)),
     )
 
-    # Unconsolidated baseline: 10 economy operation packages + 28 r0000 clones = 38 Hunt packages!
+    # Unconsolidated baseline: 10 economy operation packages.
     uncons_settings = PackageSettings(
         hunt_max_units=256,
         lead_cluster_lines=0,
         max_operations_per_hunt_package=1,
-        hunt_max_menu_partitions=0,
     )
     baseline = assemble_packages(scope, uncons_settings, collection=collection)
     base_econ_hunts = [
@@ -598,11 +590,7 @@ def test_hunt_sibling_operations_coalesce_and_r0000_lead_menu_avoids_28_clones(
         for p in baseline.packages
         if p.kind == "hunt" and (p.document()["scope"].get("operation") or {}).get("path") == "native/src/economy.cpp"
     ]
-    base_r0000_hunts = [
-        p for p in baseline.packages if p.kind == "hunt" and p.unit_key == "unit:component:0002:-:native-main:r0000"
-    ]
     assert len(base_econ_hunts) == 10
-    assert len(base_r0000_hunts) == 28
 
     # Consolidated production settings:
     prod_settings = replace(
@@ -644,11 +632,10 @@ def test_hunt_sibling_operations_coalesce_and_r0000_lead_menu_avoids_28_clones(
         }
         assert set(p.document()["scope"]["operation"]["anchor_ids"]) <= nb_refs
 
-    # r0000 no longer spawns 28 redundant clones: bounded to 1 Hunt package with explicit truncation accounting!
     assert len(r0000_hunts) == 1
     r0000_doc = r0000_hunts[0].document()
-    assert len(r0000_hunts[0].lead_ids) == 25
-    assert r0000_doc["truncation"]["omitted_leads"] == 700 - 25
+    r0000_shown = set(r0000_hunts[0].lead_ids)
+    assert len(r0000_shown) > 25 and r0000_doc["truncation"]["omitted_leads"] == 700 - len(r0000_shown)
     assert r0000_doc["truncation"]["next_partition"] is None
     assert any(
         g["producer"] == "lane_b_hunt" and g["state"] == "truncated"
@@ -673,6 +660,9 @@ def test_hunt_sibling_operations_coalesce_and_r0000_lead_menu_avoids_28_clones(
         assert disk_resolved == pkg.resolved()
         view = build_view(disk_resolved, core, ViewLimits())
         assert view.document["protocol"] == "review-protocol/2"
+    paged = {row["ref"] for row in view.files["omitted_rows.jsonl"] if row["section"] == "leads"}
+    in_view = set(view.lead_refs)
+    assert in_view <= r0000_shown and in_view.isdisjoint(paged) and len(in_view) + len(paged) == 700
 
     # Also verify explicit max_operations_per_hunt_package=5 yields exactly 2 cohesive packages (5 + 5 = 10 anchors).
     split_5 = assemble_packages(
@@ -699,8 +689,8 @@ def test_empirical_run_shape_achieves_massive_lossless_package_reduction_and_det
     - 19 dependency_advisory leads on CMakeLists.txt / Cargo.lock
     - 8 multi-CWE code leads across 2 functions in native/src/request.cpp
     - 10 sibling single-function operation-* units in native/src/economy.cpp
-    - 700 SAST observations on r0000 (28 slices pre-fix)
-    Proves >=6x overall package reduction with 0 dropped leads, 0 dropped operation entities, and byte-identical determinism.
+    - 700 SAST observations on r0000
+    Proves a 4x overall package reduction with 0 dropped leads, 0 dropped operation entities, and byte-identical determinism.
     """
     import random
 
@@ -783,7 +773,6 @@ def test_empirical_run_shape_achieves_massive_lossless_package_reduction_and_det
             hunt_max_units=256,
             lead_cluster_lines=0,
             max_operations_per_hunt_package=1,
-            hunt_max_menu_partitions=0,
         ),
         collection=collection,
     )
@@ -799,12 +788,10 @@ def test_empirical_run_shape_achieves_massive_lossless_package_reduction_and_det
     prod_hunt_cnt = sum(1 for p in prod.packages if p.kind == "hunt")
 
     assert uncons_lead_cnt == 58
-    assert uncons_hunt_cnt == 43
+    assert uncons_hunt_cnt == 14          # one package per unit, however many leads point at it
     assert prod_lead_cnt <= 13
     assert prod_hunt_cnt <= 6
-    assert len(uncons.packages) == 101 and len(prod.packages) == 18
-    assert len(uncons.packages) / len(prod.packages) >= 5.5
-    assert uncons_hunt_cnt / prod_hunt_cnt >= 8.0
+    assert len(uncons.packages) == 72 and len(prod.packages) == 18
     assert (uncons_lead_cnt - 6) / (prod_lead_cnt - 6) >= 7.0
 
     # Zero dropped admitted leads across Lane A!

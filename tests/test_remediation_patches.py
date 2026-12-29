@@ -14,6 +14,7 @@ from appsec_review.jobs.job_remediation_planning.patches import (
 )
 from appsec_review.review.models import IntegrityError
 from tests import remediation_support as support
+from tests.issue_stream_support import publish_vetted
 
 
 @pytest.mark.parametrize("name", ["../x.c", "/tmp/x.c", "C:\\x.c", "x\\y.c", "a/../x.c", "a//b.c",
@@ -97,16 +98,17 @@ def test_parent_symlink_policy_is_exercised_even_on_hosts_without_symlink_privil
         patched_bytes(parsed, tmp_path, {"linked/source.c": digest}, support.bounds())
 
 
-def test_supported_poc_documentation_never_promotes_a_finding_to_remediation_intake():
+def test_supported_poc_documentation_never_promotes_a_finding_to_remediation_intake(tmp_path):
     from appsec_review.jobs.job_remediation_planning.inputs import confirmed_findings
     confirmed = {"finding_package_id": "finding-confirmed", "claim_id": "claim-confirmed", "state": "confirmed"}
     supported = {"finding_package_id": "finding-supported", "claim_id": "claim-supported", "state": "supported",
                  "poc": {"status": "compile_verified", "runtime_verified": False}}
     review = {"partition": {"confirmed": ["finding-confirmed"], "supported": ["finding-supported"]},
               "packages": [supported, confirmed]}
-    assert confirmed_findings(review) == [confirmed]
+    publish_vetted(tmp_path, review["packages"])
+    assert confirmed_findings(tmp_path, review) == [confirmed]
     with pytest.raises(IntegrityError, match="confirmed partition"):
-        confirmed_findings({**review, "partition": {"confirmed": ["finding-supported"], "supported": []}})
+        confirmed_findings(tmp_path, {**review, "partition": {"confirmed": ["finding-supported"], "supported": []}})
 
 
 @pytest.mark.parametrize("name", ["CMakeLists.txt", "cmake/options.cmake", "build.rs", "setup.py",

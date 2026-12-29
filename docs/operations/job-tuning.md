@@ -101,7 +101,7 @@ share. A profile changes one in its own `[timeouts]` table; no job or role has t
 | `detailed_model_seconds` | One model call that hunts, verifies or plans | 1800 | As above. It must stay below `stage_stall_seconds` |
 | `lookup_seconds` | One query of the code index | 60 | Raise it when `retrieval query` events of a very large target end with `timeout` |
 | `quick_tool_seconds` | One compiler, kernel or debug-symbol command | 300 | Raise it when a check on a slow host ends with a timeout gap |
-| `long_tool_seconds` | One report rendering or the OpenVEX export | 1800 | Raise it when a very large report isn't finished in time |
+| `long_tool_seconds` | One report rendering, or the OpenVEX export going without checking a single file or step | 1800 | Raise it when a very large report isn't finished in time |
 | `network_seconds` | One request to another host that isn't a model call | 60 | None of the jobs below makes such a request today. The limit is for the jobs that are converted later |
 | `stage_stall_seconds` | How long a review stage may run without finishing anything | 7200 | Raise it when one piece of work can take longer than two hours. It never ends a stage that keeps finishing work |
 
@@ -216,6 +216,77 @@ Keep `stage_stall_seconds` longer than all attempts of one model call together (
 A changed `[timeouts]` value is an operational change: a continued run accepts it and keeps its finished
 jobs. A frozen run configuration without the table is read with the defaults above. Waiting for a free place
 at the provider isn't part of a model call's limit.
+
+## Which issues are vetted
+
+`[vetting] severities` in `appsec-review.toml` decides which potential issues are vetted. The default is
+`["critical", "high"]`. A profile changes it in its own `[vetting]` table.
+
+Hunters and lead analysts see all code whatever the value is, and every issue they find is scored and
+reported. Refutation, verification, judgment, attack chains, the judgment from source, proofs of concept,
+remediation and Lean only take issues from the [filtered issue stream](../architecture/filtered-issue-stream.md).
+An issue gets there in two steps:
+
+1. **Severity.** An issue whose range reaches a listed severity goes on (`low` to `high` with the default). A SAST claim
+   that only a model rated lower also goes on if its weakness type is usually critical. An issue that has no valid score
+   after all tries is never treated as low: it is held as "not scored", and the report shows what a tool said of it. Only
+   one that is known to be exploited goes on without a score. All others stay in the report as "not vetted".
+2. **Reachability.** An issue that untrusted input can reach goes on. So does one for which this can't be decided,
+   unless the analysis can name the fact that it lacks, no analysed build has the C or C++ file, or tree-sitter has no usable
+   output for it. A missing fact doesn't stop an issue whose weakness type does harm without any input, such as a certificate that
+   isn't checked, weak encryption or missing authentication. All others stay in the report as "no route found, not ruled out",
+   with the missing fact if there is one, as "route not checked", or as "no input path found (model-judged)" (a model ruled out every way in).
+
+| Setting under `[vetting]` | Default | Meaning |
+| --- | --- | --- |
+| `severities` | `["critical", "high"]` | the severities that are vetted |
+| `reachable_only` | `true` | `false` switches the second step off: then severity alone decides |
+| `not_reachable_is_proof` | `false` | whether the reachability analysis is trusted when it finds no route. With `false`, an issue without a route, or with a missing fact, is [held](../architecture/filtered-issue-stream.md#held-issues); only for a missing fact, weakness types that do harm without any input are an exception. With `true`, no route means "not reachable", and a model is asked about what a missing fact leaves open |
+| `allow_missing_reachability` | `false` | what happens when reachability can't be decided because the run has no C++ database for the target's C and C++ files, a C++ database has no usable program store, or the run has no tree-sitter output. With `false`, the review [stops before its first model call](../architecture/filtered-issue-stream.md#when-reachability-cant-be-decided). With `true`, it vets every C++ issue that is severe enough |
+| `allow_files_not_built` | `false` | what happens to issues in C and C++ files, sources and headers, that no analysed build has. With `false`, they are [held](../architecture/filtered-issue-stream.md#held-issues) with that reason, and no model is asked about them. With `true`, each gets one question and goes on unless a model rules every way in out. Files in other languages aren't affected |
+
+A finished review is read as it was made: later jobs and reports take a setting that its configuration lacks as
+`reachable_only = false` and as `true` for each of the other three switches, and without the table every severity was vetted. A review that runs again uses the defaults above. If its configuration has no `[vetting]` table
+at all, it [stops before its first model call](../architecture/filtered-issue-stream.md#a-configuration-without-the-table).
+While either step filters anything,
+`jobs.job_inference_security_review.settings.rounds.max_rounds` must be 1.
+
+The issues left out are in the reports with their score, location and reason, and they count in the totals.
+Being left out says nothing about whether they are real.
+
+Vetting can lower the severity of a finding. If it no longer reaches a listed severity, the finding stays in the
+report, but proofs of concept, remediation, Lean and the other later stages don't work on it.
+
+The list goes from `critical` downwards without a gap: `critical`, `high`, `medium`, `low`, `info`. All five
+vet everything. Add `medium` for a small target or before a release; the cost grows with the number of
+vetted issues. A continued run accepts a changed value and keeps its finished jobs. The new value takes effect
+when the review job runs again: the jobs after it use the value that the review ran with.
+
+The score comes from a cheap model before the vetting starts:
+
+| Setting under `jobs.job_inference_security_review.settings` | Default | Meaning |
+| --- | --- | --- |
+| `first_check.enabled` | `true` | scores the leads of the tools. Must be `true` while `[vetting]` filters anything, otherwise the configuration doesn't load |
+| `pre_vetting.model_profile` | `first_check` | which entry of `settings.models` scores the candidate issues |
+| `pre_vetting.batch_size` | 20 | how many issues of one package go into one question; more are split, none is dropped |
+| `models.first_check.*` | Haiku; `gemini-4-hydrogen` in `copilot-dev` | provider, model, reasoning and limits, shared with the first check of the leads |
+| `first_check.outage_fallback_model` | empty; `claude-haiku-5.5` in `copilot-dev` | the model that takes over when the first one can't be reached; it also gives the second opinion |
+| `first_check.max_unusable_share` | `0.1` | the largest share of the asked leads, and of the claims rated so far, that may stay without a usable answer; above it the job stops, see [when the job stops](lead-severity-triage.md#when-too-many-answers-cant-be-used) |
+| `first_check.admit_true_but_harmless` | `false` | only matters when all five levels are vetted, see [the first check](lead-severity-triage.md#configuration-and-recovery) |
+
+A continued run accepts changes to all of them. How the score works, and when it isn't used, is described in
+[Score before vetting](../architecture/inference-security-review.md#score-before-vetting).
+
+A known library vulnerability needs no model call: `src/appsec_review/review/library_scores.py` takes the
+score from its published CVSS base score. The first check of the leads uses it, see
+[First check of every lead](lead-severity-triage.md#first-check-of-every-lead).
+
+- From 9.0 it is `critical`, from 7.0 `high`, from 4.0 `medium`, below that `low`, and 0 is `info`. If sources
+  disagree, the score is a range. If an advisory names several CVEs, the worst counts.
+- A vulnerability in the KEV list (known to be exploited) is at least `high`.
+- It has no valid score without a usable CVSS score, when the advisory was withdrawn, or when the record leaves out CVEs
+  that could be worse. It is then held as "not scored", unless it is in the KEV list.
+- The score doesn't say whether this copy of the library has the flaw or whether an attacker can reach it.
 
 ## Global controls
 

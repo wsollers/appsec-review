@@ -403,6 +403,14 @@ def _load_downstream_verification(
             by_prop[pid] = normalized
         if isinstance(cid, str) and cid:
             by_claim[cid] = normalized
+    set_aside = ver_doc.get("not_vetted")
+    for item in set_aside if isinstance(set_aside, list) else ():
+        if not isinstance(item, Mapping):
+            continue
+        row = {**_sanitize(item), "not_vetted": True, "verifier_ran": False, "reason": item.get("label")}
+        for key, index in (("proposition_id", by_prop), ("claim_id", by_claim)):
+            if isinstance(row.get(key), str) and row[key]:
+                index.setdefault(row[key], row)
 
     return {
         "available": True,
@@ -639,6 +647,7 @@ def _enrich_propositions(
     enriched: list[dict[str, Any]] = []
     ran_count = 0
     matched_count = 0
+    not_vetted_count = 0
     adj_counts: Counter[str] = Counter()
 
     for raw_prop in propositions:
@@ -650,15 +659,18 @@ def _enrich_propositions(
         if isinstance(outcome, Mapping):
             matched_count += 1
             ver_ran = bool(outcome.get("verifier_ran"))
+            not_vetted = bool(outcome.get("not_vetted"))
             if ver_ran:
                 ran_count += 1
+            if not_vetted:
+                not_vetted_count += 1
             adj_state = outcome.get("adjudication_state")
             if isinstance(adj_state, str) and adj_state:
                 adj_counts[adj_state] += 1
             ds_entry = {
                 "matched": True,
                 "verifier_ran": ver_ran,
-                "status": "verifier_ran" if ver_ran else "verifier_not_run",
+                "status": "verifier_ran" if ver_ran else "not_vetted" if not_vetted else "verifier_not_run",
                 "verifier_outcome": outcome.get("verifier_outcome"),
                 "adjudication_state": adj_state,
                 "reason": None if ver_ran else (outcome.get("reason") or "verifier_not_executed"),
@@ -691,7 +703,8 @@ def _enrich_propositions(
         "club_propositions_emitted": len(enriched),
         "propositions_matched_downstream": matched_count if ds_available else None,
         "propositions_verifier_ran": ran_count if ds_available else 0,
-        "propositions_verifier_not_run": len(enriched) - ran_count,
+        "propositions_not_vetted": not_vetted_count,
+        "propositions_verifier_not_run": len(enriched) - ran_count - not_vetted_count,
         "by_adjudication_state": dict(sorted(adj_counts.items())),
     }
     return enriched, summary

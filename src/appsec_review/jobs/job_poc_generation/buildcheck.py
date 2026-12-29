@@ -298,8 +298,7 @@ def prepare(builds: AcceptedBuilds, unit: BuildUnit, parent: Path, *, name: str,
     root = Path(parent) / name
     if root.exists():
         shutil.rmtree(root)
-    builds.materialize(unit, root, byte_limit=settings.build.workspace_bytes_limit,
-                       file_limit=settings.build.workspace_file_limit)
+    builds.materialize(unit, root, file_limit=settings.build.workspace_file_limit)
     directory = settings.build.scratch_directory
     suffix = ".c" if unit.command.language == "c" else ".cpp"
     synth_name = "synthesized_decls.h" if synthesized_header else None

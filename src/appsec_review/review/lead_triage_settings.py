@@ -171,18 +171,24 @@ CHECK_ADMITTED = ("none", "assessed", "all")
 
 @dataclass(frozen=True, slots=True)
 class FirstCheckSettings:
-    """``settings.first_check``. Absent from a configuration means the first check is off.
+    """``settings.first_check``. Absent from a configuration means the first check is off, which the configuration
+    refuses while ``[vetting]`` filters anything.
 
-    There is deliberately no lead limit: the batches run until every lead to check has an answer or a named cause
-    why it has none. The line bounds limit one lead's evidence, and a shortened excerpt is recorded.
+    There is deliberately no lead limit: the batches run until every lead has an answer or a named cause why it has
+    none. The line bounds limit one lead's evidence, and a shortened excerpt is recorded.
+
+    Where ``job.vetting`` leaves severities out, a lead's rating decides whether it gets the full review: at a vetted
+    level it does, and without a usable rating it is held. The three switches concern the answer to whether the report
+    holds. What they admit still needs that rating:
 
     ``admit_true_but_harmless`` sends the leads whose report holds without a visible effect to the full review. Off, they
-    stay out with that reason on record.
+    stay out with that reason on record. It decides only where every severity is vetted.
 
     ``admit_undecided`` concerns only the leads whose own code was shown whole and that the model still could not
     decide. Undecided leads without source text, or with only a part of it, are admitted in any case.
 
-    ``admit_not_real`` sends the leads whose evidence speaks against the report to the full review as well.
+    ``admit_not_real`` sends the leads whose evidence speaks against the report to the full review as well, by the same
+    rule for their rating.
 
     ``outage_fallback_model`` answers the remaining leads when the profile's model cannot be reached any more, with the
     profile's other values. Empty means none: the job stops then.
@@ -190,6 +196,10 @@ class FirstCheckSettings:
     ``check_admitted`` names the leads that admission takes and that are checked first all the same: ``none``,
     ``assessed`` (those taken only for their assessed severity, whose scanner reported a known, lower one) or ``all``
     (every one but the KEV-listed). Their answer decides as it does for a left-out lead.
+
+    ``max_unusable_share`` is the largest share of the asked leads that may stay without a usable answer (refused,
+    invalid, missing, timed out) after all tries. Above it the job stops, because those leads would be held without a
+    rating and nobody would have looked at them. 1 never stops.
     """
 
     enabled: bool = False
@@ -199,10 +209,11 @@ class FirstCheckSettings:
     max_excerpt_lines: int = 80    # window around the cited line when no function of that size is known
     max_context_lines: int = 400   # second look: lines of the function, and again for callees, callers and types
     admit_undecided: bool = True
-    admit_true_but_harmless: bool = True
+    admit_true_but_harmless: bool = False
     admit_not_real: bool = False
     outage_fallback_model: str = ""
     check_admitted: str = "none"
+    max_unusable_share: float = 1.0
 
     def __post_init__(self) -> None:
         for name in ("enabled", "admit_undecided", "admit_true_but_harmless", "admit_not_real"):
@@ -221,6 +232,8 @@ class FirstCheckSettings:
             raise ValueError("first_check.model_profile is invalid")
         if not isinstance(self.outage_fallback_model, str) or not _OPTIONAL_MODEL.fullmatch(self.outage_fallback_model):
             raise ValueError("first_check.outage_fallback_model must be a model name, or empty for none")
+        if type(self.max_unusable_share) not in (int, float) or not 0 <= self.max_unusable_share <= 1:
+            raise ValueError("first_check.max_unusable_share must be a share between 0 and 1")
 
     @classmethod
     def from_mapping(cls, value: object, field: str) -> "FirstCheckSettings":
@@ -239,5 +252,36 @@ class FirstCheckSettings:
             raise ValueError(f"{field}: {exc}") from exc
 
 
-__all__ = ["ASSESSABLE", "CHECK_ADMITTED", "FirstCheckSettings", "MAX_REASON", "RULE_BASES", "RULE_TABLE_VERSION",
-           "TriageRule", "TriageSettings", "scanner_key", "table_sha256"]
+@dataclass(frozen=True, slots=True)
+class PreVettingSettings:
+    """``settings.pre_vetting``: the quick questions about a candidate before it is vetted (``review.pre_vetting``).
+
+    ``first_check.outage_fallback_model`` also stands in for this profile's model when it cannot be reached.
+    """
+
+    model_profile: str = "first_check"
+    batch_size: int = 20           # issues of one package in one request
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.model_profile, str) or not _PROFILE.fullmatch(self.model_profile):
+            raise ValueError("pre_vetting.model_profile is invalid")
+        if type(self.batch_size) is not int or not 1 <= self.batch_size <= 100:
+            raise ValueError("pre_vetting.batch_size must be an integer between 1 and 100")
+
+    @classmethod
+    def from_mapping(cls, value: object, field: str) -> "PreVettingSettings":
+        if value is None:
+            return cls()
+        if not isinstance(value, Mapping):
+            raise ValueError(f"{field} must be a table")
+        unknown = sorted(str(key) for key in set(value) - {item.name for item in fields(cls)})
+        if unknown:
+            raise ValueError(f"{field} has unknown settings: {', '.join(unknown)}")
+        try:
+            return cls(**value)
+        except ValueError as exc:
+            raise ValueError(f"{field}: {exc}") from exc
+
+
+__all__ = ["ASSESSABLE", "CHECK_ADMITTED", "FirstCheckSettings", "MAX_REASON", "PreVettingSettings", "RULE_BASES",
+           "RULE_TABLE_VERSION", "TriageRule", "TriageSettings", "scanner_key", "table_sha256"]

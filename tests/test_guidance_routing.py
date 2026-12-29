@@ -36,30 +36,53 @@ def taxonomy():
     return vocabulary, crosswalk
 
 
-# --------------------------------------------------------------------------------------------- persona-routing/1
+# --------------------------------------------------------------------------------------------- persona-routing/2
 
 def test_persona_routing_prefers_lead_cwe_and_records_basis() -> None:
-    route = route_persona(PERSONAS, lead_cwe="CWE-0787", location_tags=["func:net:http-route"])
-    assert route == {"rule": "persona-routing/1", "persona": "memory_safety_native", "basis": "lead_cwe",
+    route = route_persona(PERSONAS, leads=[{"rule_cwe": ["CWE-0787"]}], location_tags=["func:net:http-route"])
+    assert route == {"rule": "persona-routing/2", "persona": "memory_safety_native", "basis": "lead_cwe",
                      "matched_tags": ["cwe:787"], "routing_gap": False}
 
 
 def test_persona_routing_falls_back_to_location_then_component_then_generalist() -> None:
-    location = route_persona(PERSONAS, lead_cwe="CWE-20",
+    location = route_persona(PERSONAS, leads=[{"rule_cwe": ["CWE-20"]}],
                              location_tags=["func:net:http-client", "func:net:tls-client", "func:exec:shell",
                                             "lang:cpp"],
                              component_tags=["func:exec:ffi"])
     assert (location["persona"], location["basis"]) == ("network_api_surface", "location_tags")
     assert location["matched_tags"] == ["func:net:http-client", "func:net:tls-client"]
 
-    component = route_persona(PERSONAS, lead_cwe=None, location_tags=["lang:cpp"],
+    component = route_persona(PERSONAS, leads=[{"rule_cwe": []}], location_tags=["lang:cpp"],
                               component_tags={"func:authn:jwt": 1, "func:exec:ffi": 3, "func:net:dns": 2})
     assert (component["persona"], component["basis"]) == ("memory_safety_native", "component_tags")
 
-    fallback = route_persona(PERSONAS, lead_cwe="not-a-cwe", location_tags=["lang:cpp"],
+    fallback = route_persona(PERSONAS, leads=[{"rule_cwe": ["not-a-cwe"]}], location_tags=["lang:cpp"],
                              component_tags=["platform:aws"])
     assert fallback["persona"] == "generalist" and fallback["basis"] == "generalist"
     assert fallback["routing_gap"] is True and fallback["gap_class"] == "routing_gap"
+
+
+@pytest.mark.parametrize("lead, near, persona, basis, matched", [
+    ({"rule_cwe": ["CWE-20", "CWE-787"]}, {}, "memory_safety_native", "lead_cwe", ["cwe:787"]),
+    ({"rule_cwe": [], "rule_tags": ["cwe:787"]}, {}, "memory_safety_native", "lead_rule", ["cwe:787"]),
+    ({"rule_cwe": ["CWE-398"], "rule_tags": ["cwe:787"]}, {}, "memory_safety_native", "lead_rule", ["cwe:787"]),
+    ({"rule_cwe": ["CWE-89"], "rule_tags": ["cwe:787"]}, {}, "injection_interpreters", "lead_cwe", ["cwe:89"]),
+    ({"rule_cwe": []}, {"line_tags": ["func:exec:ffi"]}, "memory_safety_native", "line_tags", ["func:exec:ffi"]),
+])
+def test_what_the_lead_says_decides_before_the_tags_around_it(lead, near, persona, basis, matched) -> None:
+    around = {"location_tags": ["func:net:cors", "func:net:dns", "func:net:http-client"],
+              "component_tags": ["func:authn:jwt"]}
+    route = route_persona(PERSONAS, leads=[lead], **around, **near)
+    assert (route["persona"], route["basis"], route["matched_tags"]) == (persona, basis, matched)
+    silent = route_persona(PERSONAS, leads=[{"rule_cwe": ["CWE-398"]}], **around)
+    assert (silent["persona"], silent["basis"]) == ("network_api_surface", "location_tags")
+
+
+def test_the_leads_of_a_package_vote_and_the_most_severe_one_breaks_a_tie() -> None:
+    sql, overflow, silent = {"rule_cwe": ["CWE-89"]}, {"rule_cwe": [], "rule_tags": ["cwe:787"]}, {"rule_cwe": []}
+    assert route_persona(PERSONAS, leads=[sql, overflow, silent, overflow])["persona"] == "memory_safety_native"
+    assert route_persona(PERSONAS, leads=[silent, sql, overflow])["persona"] == "injection_interpreters"
+    assert route_persona(PERSONAS, leads=[overflow, sql, silent, silent])["persona"] == "memory_safety_native"
 
 
 def test_persona_routing_specificity_and_tie_break_are_deterministic() -> None:
@@ -70,7 +93,7 @@ def test_persona_routing_specificity_and_tie_break_are_deterministic() -> None:
     assert tie["persona"] == "authentication_session"  # equal weight: persona id order
     assert route_persona(PERSONAS, location_tags=["func:ai:llm-call"])["persona"] == "generalist"
     with pytest.raises(GuidanceError, match="generalist"):
-        route_persona({"memory_safety_native": ("cwe:787",)}, lead_cwe="CWE-787")
+        route_persona({"memory_safety_native": ("cwe:787",)}, leads=[{"rule_cwe": ["CWE-787"]}])
 
 
 # --------------------------------------------------------------------------------------------- stack-routing/1

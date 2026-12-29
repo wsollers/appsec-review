@@ -41,7 +41,7 @@ example around ``#if`` branches, would otherwise let one function swallow the on
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
 from pathlib import PurePosixPath
@@ -349,6 +349,27 @@ def _has_body(kind: str) -> bool:
     return kind in ("body", "expression")
 
 
+def function_extents(lines: Sequence[str], path: str, starts: Iterable[tuple[int, str | None]] | None = None
+                     ) -> list[tuple[int, int, str | None]]:
+    """``(first, last, name)`` of every function of the file, however long, in line order.
+
+    ``starts`` are the known definition lines with their names; without them the language's header rules find them.
+    """
+    language = language_of(path)
+    if language is None:
+        return []
+    if starts is None:
+        headers = ((number, *_header_name(language, text)) for number, text in enumerate(lines, 1))
+        starts = [(number, name) for number, matched, name in headers if matched]
+    found = []
+    for start, name in sorted(set(starts), key=lambda item: (item[0], item[1] or "")):
+        if 1 <= start <= len(lines):
+            first, last, _truncated, kind = _extent(lines, start, language, len(lines))
+            if _has_body(kind):
+                found.append((first, last, name))
+    return found
+
+
 def _contains(lines: Sequence[str], start: int, line: int, language: _Language, max_lines: int
               ) -> tuple[int, int, bool] | None:
     first, last, truncated, kind = _extent(lines, start, language, max_lines)
@@ -635,4 +656,5 @@ def basis_rank(basis: str) -> int:
 
 __all__ = ["BINDINGS", "BOUND_LITERALS", "CALLABLES", "Extent", "GAP_FUNCTION_FALLBACK", "GRAMMARS", "Header",
            "LANGUAGES", "MAX_FUNCTION_LINES", "Resolution", "SPAN_BASES", "SPAN_GRAPH_SYMBOL", "SPAN_TEXT",
-           "SPAN_TREE_SITTER", "UNKNOWN_WINDOW", "basis_rank", "language_of", "macro_extent", "resolve", "text_extent"]
+           "SPAN_TREE_SITTER", "UNKNOWN_WINDOW", "basis_rank", "function_extents",
+           "language_of", "macro_extent", "resolve", "text_extent"]

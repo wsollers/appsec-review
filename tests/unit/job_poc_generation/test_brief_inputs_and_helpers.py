@@ -1,11 +1,15 @@
 """Code-level unit tests for brief, inputs, package, ast_reduce, buildcheck, buildctx, and writer edges."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
 import shutil
+import threading
+import time
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -26,6 +30,7 @@ from appsec_review.jobs.job_poc_generation.statuses import (
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage import atomic_json, canonical_json
 from tests.fixtures.poc_generation import relay
+from tests.issue_stream_support import GOES_ON, STAYS, claim_ids, every_case
 from tests.poc_support import (
     FIXTURES,
     ROOT,
@@ -159,6 +164,16 @@ def test_brief_expectation_rows_and_build_brief_trimming_and_gaps(tmp_path: Path
             headers=None,
             settings=tight_cfg,
         )
+
+
+def test_one_poc_for_each_issue_of_the_filtered_stream(tmp_path: Path) -> None:
+    root = every_case(tmp_path / "run").publish()
+    wanted = claim_ids((*GOES_ON, *STAYS))
+    first, again = ([replace(parse_candidates([_candidate_dict(number)])[0], claim_id=claim_id)
+                     for number, claim_id in enumerate(wanted, start)] for start in (1, 100))
+    chosen = inputs.candidates_that_go_on(root, (*first, *again))
+    assert [item.claim_id for item in chosen] == claim_ids(GOES_ON)
+    assert all(item in first for item in chosen)
 
 
 def test_inputs_identity_verify_package_sink_and_retrieval_core(tmp_path: Path) -> None:
@@ -432,16 +447,14 @@ def test_buildcheck_and_buildctx_error_and_edge_branches(tmp_path: Path) -> None
     first_rel = sorted(tampered_manifest)[0]
     tampered_manifest[first_rel] = "0" * 64
     with pytest.raises(IntegrityError, match="changed after acceptance"):
-        acc.materialize(relay_unit(workspace, tampered_manifest), tmp_path / "tampered", byte_limit=10**8)
+        acc.materialize(relay_unit(workspace, tampered_manifest), tmp_path / "tampered")
     with pytest.raises(IntegrityError, match="outside the workspace"):
-        acc.materialize(relay_unit(workspace, {"../escape": "0" * 64}), tmp_path / "esc", byte_limit=10**8)
+        acc.materialize(relay_unit(workspace, {"../escape": "0" * 64}), tmp_path / "esc")
     with pytest.raises(IntegrityError, match="missing"):
-        acc.materialize(relay_unit(workspace, {"no_such_file.cpp": "0" * 64}), tmp_path / "miss", byte_limit=10**8)
-    with pytest.raises(ValueError, match="exceeds"):
-        acc.materialize(unit, tmp_path / "byte_lim", byte_limit=1)
+        acc.materialize(relay_unit(workspace, {"no_such_file.cpp": "0" * 64}), tmp_path / "miss")
     small_acc = buildctx.AcceptedBuilds(workspace.parent, loader=lambda _r: {"receipts": []}, file_limit=1)
     with pytest.raises(ValueError, match="bound is 1"):
-        small_acc.materialize(unit, tmp_path / "file_lim", byte_limit=10**8)
+        small_acc.materialize(unit, tmp_path / "file_lim")
 
     # prepare: existing scratch inside workspace refused; existing destination cleaned
     ans = WriterAnswer.from_result(relay.answer()["result"])
@@ -481,6 +494,27 @@ def test_buildcheck_and_buildctx_error_and_edge_branches(tmp_path: Path) -> None
     empty_rt = FakeExecutor(runtime="")
     out_rt = buildcheck.check_build(empty_rt, acc, unit, scratch, cfg, claim_id="claim-" + "0" * 64)
     assert out_rt.status == ARTIFACT_GENERATED
+
+
+def test_workers_that_ask_for_the_accepted_build_at_once_load_it_once(tmp_path: Path) -> None:
+    together, loads = threading.Barrier(4), []
+
+    def load(_root: Path) -> dict[str, Any]:
+        loads.append(threading.get_ident())
+        time.sleep(0.2)
+        return {"receipts": [], "language_build_handoff_sha256": "a" * 64}
+
+    builds_ = buildctx.AcceptedBuilds(tmp_path, loader=load)
+
+    def ask(_worker: int) -> Any:
+        together.wait(5)
+        return builds_.accepted
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        answers = list(pool.map(ask, range(4)))
+
+    assert len(loads) == 1
+    assert all(answer is answers[0] for answer in answers)
 
 
 def test_writer_answer_request_preserves_window_lines_and_declaration_rows_without_byte_truncation(tmp_path: Path) -> None:

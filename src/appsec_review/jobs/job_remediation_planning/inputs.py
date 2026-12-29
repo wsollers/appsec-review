@@ -1,7 +1,7 @@
-"""Confirmed-only accepted intake and bounded index-to-run-workspace source resolution."""
+"""Accepted intake from the filtered issue stream and bounded index-to-run-workspace source resolution."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 import hashlib
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
@@ -21,10 +21,12 @@ from appsec_review.jobs.job_remediation_planning.prioritization import (
 )
 from appsec_review.retrieval.core import RetrievalGap, retrieval_caller
 from appsec_review.retrieval.workers import open_worker_core
+from appsec_review.review.issue_stream import GATE_NOT_IN_THIS_RUN, filtered_by_id
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.secret_redaction import redact_source_line
 from .patches import safe_file
 
+_PLANNED_STATES = frozenset({"confirmed", "supported"})
 _COMPILED_SOURCE_SUFFIXES = frozenset({
     ".c", ".cc", ".cpp", ".cxx", ".c++",
     ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp",
@@ -34,6 +36,33 @@ _PEELF_DISSECTION_PRODUCER = "tool-exe-viewer:peelf_dissection/1"
 _MAX_COMPILED_BINARY_FACTS = 8
 _MAX_LOCAL_BUFFERS = 8
 _MAX_DOMINATING_GUARDS = 6
+
+
+def _severity_fields(run_root: Path, pkg: Mapping[str, Any], raw_club: Any) -> dict[str, Any]:
+    """Severity fields the accepted projection leaves out: from the club's finding, then the package on disk."""
+    fields: dict[str, Any] = {}
+    if isinstance(raw_club, Mapping):
+        for key in ("severity", "technical_severity", "standalone_severity", "severity_floor", "composed_severity"):
+            if key not in pkg and isinstance(raw_club.get(key), str) and raw_club[key].strip():
+                fields[key] = raw_club[key]
+        if "lead_severities" not in pkg and isinstance(raw_club.get("lead_severities"), list):
+            fields["lead_severities"] = list(raw_club["lead_severities"])
+    if (
+        pkg.get("state") == "supported"
+        and ("lead_severities" not in pkg or "composed_severity" not in pkg)
+        and isinstance(pkg.get("path"), str)
+        and isinstance(pkg.get("sha256"), str)
+        and (run_root / pkg["path"]).is_file()
+    ):
+        try:
+            document = read_bound_json(run_root, {"path": pkg["path"], "sha256": pkg["sha256"]})
+        except ValueError:
+            document = None
+        if isinstance(document, Mapping):
+            for key, kind in (("lead_severities", list), ("composed_severity", str)):
+                if key not in pkg and key not in fields and isinstance(document.get(key), kind):
+                    fields[key] = document[key]
+    return fields
 
 
 def merge_promoted_club_review(
@@ -59,40 +88,8 @@ def merge_promoted_club_review(
         resolved_run = Path(run_root).resolve()
         for pkg in augmented["packages"]:
             fid = str(pkg.get("finding_package_id") or "")
-            extra_fields: dict[str, Any] = {}
             raw_club = promoted.findings.get(fid) if promoted.findings else None
-            if isinstance(raw_club, Mapping):
-                for k in ("severity", "technical_severity", "standalone_severity", "severity_floor", "composed_severity"):
-                    if k not in pkg and isinstance(raw_club.get(k), str) and raw_club[k].strip():
-                        extra_fields[k] = raw_club[k]
-                if "lead_severities" not in pkg and isinstance(raw_club.get("lead_severities"), list):
-                    extra_fields["lead_severities"] = list(raw_club["lead_severities"])
-            if (
-                pkg.get("state") == "supported"
-                and ("lead_severities" not in pkg or "composed_severity" not in pkg)
-                and isinstance(pkg.get("path"), str)
-                and isinstance(pkg.get("sha256"), str)
-            ):
-                pkg_disk = resolved_run / str(pkg["path"])
-                if pkg_disk.is_file():
-                    try:
-                        raw_pkg_doc = read_bound_json(
-                            resolved_run,
-                            {"path": str(pkg["path"]), "sha256": str(pkg["sha256"])},
-                        )
-                    except ValueError:
-                        raw_pkg_doc = None
-                    if isinstance(raw_pkg_doc, Mapping):
-                        if "lead_severities" not in pkg and "lead_severities" not in extra_fields and isinstance(
-                            raw_pkg_doc.get("lead_severities"), list
-                        ):
-                            extra_fields["lead_severities"] = list(raw_pkg_doc["lead_severities"])
-                        if (
-                            "composed_severity" not in pkg
-                            and "composed_severity" not in extra_fields
-                            and isinstance(raw_pkg_doc.get("composed_severity"), str)
-                        ):
-                            extra_fields["composed_severity"] = raw_pkg_doc["composed_severity"]
+            extra_fields = _severity_fields(resolved_run, pkg, raw_club)
             if extra_fields:
                 updated_pkgs.append({**pkg, **extra_fields})
                 mutated = True
@@ -286,29 +283,52 @@ def _admitted_supported_severity(finding: Mapping[str, Any]) -> str | None:
     return None
 
 
-def confirmed_findings(review: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+def findings_that_go_on(run_root: Path, packages: Iterable[Mapping[str, Any]], *,
+                        promoted: Any = None) -> list[Mapping[str, Any]]:
+    """The confirmed and supported findings of the filtered issue stream, one per claim, confirmed ones first."""
+    packages = sorted((item for item in packages if item["state"] in _PLANNED_STATES),
+                      key=lambda item: (item["state"] != "confirmed", item["finding_package_id"]))
+    if not packages:
+        return []
+    root = Path(run_root).resolve()
+    work = filtered_by_id(root, states=_PLANNED_STATES)
+    club = getattr(promoted, "findings", None) or {}
+    kept: dict[str, Mapping[str, Any]] = {}
+    for item in packages:
+        issue = work.get(item["claim_id"])
+        if issue is None or item["claim_id"] in kept:
+            continue
+        if issue.gate == GATE_NOT_IN_THIS_RUN and item["state"] == "supported":
+            # A review finished before the gate existed planned its supported findings by this severity rule.
+            fields = _severity_fields(root, item, club.get(item["finding_package_id"]))
+            if _admitted_supported_severity({**item, **fields}) is None:
+                continue
+        kept[item["claim_id"]] = item
+    return list(kept.values())
+
+
+def _supported_sort_key(finding: Mapping[str, Any]) -> tuple[Any, ...]:
+    severity = _admitted_supported_severity(finding)
+    key = finding_risk_sort_key(finding)
+    return (2, *key) if severity is None else (0 if severity == "critical" else 1, *key[1:])
+
+
+def confirmed_findings(run_root: Path, review: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The planning work list: confirmed before supported, each ordered by risk."""
     partition = review["partition"]
     confirmed = set(partition["confirmed"])
     confirmed_items = [item for item in review["packages"] if item["finding_package_id"] in confirmed]
     if len(confirmed_items) != len(confirmed) or any(item["state"] != "confirmed" for item in confirmed_items):
         raise IntegrityError("remediation intake is not exactly the verified confirmed partition")
-    raw_supported = partition.get("supported") or ()
-    supported = set(raw_supported)
+    supported = set(partition.get("supported") or ())
     if confirmed & supported:
         raise IntegrityError("remediation intake partitions overlap between confirmed and supported")
     supported_items = [item for item in review["packages"] if item["finding_package_id"] in supported]
-    if supported and (
-        len(supported_items) != len(supported)
-        or any(item["state"] != "supported" for item in supported_items)
-    ):
+    if len(supported_items) != len(supported) or any(item["state"] != "supported" for item in supported_items):
         raise IntegrityError("remediation intake is not consistent with the verified supported partition")
-    admitted_supported: list[tuple[int, Mapping[str, Any]]] = []
-    for item in supported_items:
-        sev = _admitted_supported_severity(item)
-        if sev in {"critical", "high"}:
-            admitted_supported.append((0 if sev == "critical" else 1, item))
-    admitted_supported.sort(key=lambda pair: (pair[0], *finding_risk_sort_key(pair[1])[1:]))
-    return [*rank_findings_risk_first(confirmed_items), *(pair[1] for pair in admitted_supported)]
+    work = findings_that_go_on(run_root, [*confirmed_items, *supported_items])
+    return [*rank_findings_risk_first([item for item in work if item["state"] == "confirmed"]),
+            *sorted((item for item in work if item["state"] == "supported"), key=_supported_sort_key)]
 
 
 def binding(finding: Mapping[str, Any]) -> dict[str, str]:

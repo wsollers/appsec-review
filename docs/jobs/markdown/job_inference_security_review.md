@@ -37,6 +37,11 @@ claim predicates by themselves. Deterministic evidence/adjudication rules distin
 from confirmed findings; publication, scoring, judge agreement and compile-only PoC eligibility
 are separate decisions.
 
+Every issue is scored before it is vetted. Issues below `[vetting] severities`, and issues for which the
+reachability step finds no way from untrusted input, are set aside: they aren't refuted, verified or judged, and the
+reports list them. The [filtered issue stream](../../architecture/filtered-issue-stream.md) describes the rule
+and who reads it.
+
 For a no-claim hunt, use the protected [single-hunter activity query](../../operations/finding-metrics.md#following-one-hunter)
 on the accepted run. It resolves the assigned task and the evidence returned, dispatched and cited
 without running another review. Neither this projection nor its receipt links change a cell's grant.
@@ -354,7 +359,7 @@ flowchart LR
 2. Otherwise collect in-scope unknown-severity leads, resolve bounded accepted source lines and run the
    audited severity triager with pinned CWE context and guidance.
 3. With `first_check` on, ask about every in-scope lead that admission would leave out
-   ([first check](../../operations/lead-severity-triage.md#first-check-of-the-leads-left-out)): one that looks real is admitted, one that needs more
+   ([first check](../../operations/lead-severity-triage.md#first-check-of-every-lead)): one that looks real is admitted, one that needs more
    context gets a second look and is admitted when it stays undecided, one without an answer is recorded as unchecked. Excluded test and style leads are not sent.
 4. Reuse only valid triage receipts. Unresolved leads stay unknown with a named coverage gap;
    triage affects routing, not claim confirmation.
@@ -537,7 +542,10 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
    evaluated through `independent_club_bridge.py` using `open_club_retrieval_core` for SAST-blind
    depth-1 club follow-ups).
 2. In `publication.publish_handoff`, re-audit exact accounting and require the published ledger
-   bytes to reproduce from its shards. Validate findings/scores/coverage/chain references.
+   bytes to reproduce from its shards. Validate findings/scores/coverage/chain references. Merge the rows of the
+   severity and reachability filter into `out/issue_gate/` (`records.jsonl`, `summary.json`). In the lead
+   accounting, a lead that was set aside has a disposition of its own (`set_aside:<reason>`): it is neither
+   reviewed nor lost.
 3. Publish finding packages only for supported/confirmed claims; label supported packages
    `not_independently_confirmed`. Partition confirmed packages into remediation intake and
    supported packages into verification backlog.
@@ -727,7 +735,7 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 | `rounds.max_attack_chains` | `50` |
 | `rounds.max_rounds` | `1` |
 | `rounds.stable_rounds_required` | `1` |
-| `routing.persona_rule` | `persona-routing/1` |
+| `routing.persona_rule` | `persona-routing/2` |
 | `routing.stack_rule` | `stack-routing/1` |
 | `scoring` | `{6 keys}` |
 
@@ -735,7 +743,8 @@ fulfilled/unfulfilled accounting. Delivery of a citation is not satisfaction of 
 
 [lead_triager](../../generated/guidance.md#roles-lead_triager) uses
 [generalist](../../generated/guidance.md#personas-generalist) for unknown-severity routing;
-[lead_first_checker](../../generated/guidance.md#roles-lead_first_checker) takes the first look at the leads admission leaves out.
+[lead_first_checker](../../generated/guidance.md#roles-lead_first_checker) checks and rates every lead before packages are built, and
+[pre_vetting_scorer](../../generated/guidance.md#roles-pre_vetting_scorer) rates every candidate issue before it is vetted.
 [red_team_analyst](../../generated/guidance.md#roles-red_team_analyst) uses the package's routed
 persona/stack for lead lenses; [hypothesis_hunter](../../generated/guidance.md#roles-hypothesis_hunter)
 uses deterministic strategy/persona panel pairs for hunts. Selection follows accepted CWE/tags,
@@ -767,7 +776,7 @@ lack of populated data. Compare `candidate_tool_count`, `admitted_tool_count`, a
 
 For a query call, distinguish a core timeout from an empty successful result. `gaps_truncated`
 means the gap list was bounded; `oversized_item` and `narrowing_hint_emitted` describe the
-result-size limit. Nonzero `capture_bytes_omitted` and `qualifiers_omitted` total the reported
+result-size limit, and `shortened_row_bytes` is the whole size of a row that was shown shortened. Nonzero `capture_bytes_omitted` and `qualifiers_omitted` total the reported
 omissions on returned syntax rows. Durations and cache warmth do not identify evidence.
 Verifier attempts distinguish resolved evidence citations from gap citations (`X*`) and
 record whether a declared conclusion was downgraded to `insufficient_evidence`. Gap citations

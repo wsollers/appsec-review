@@ -10,6 +10,7 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import re
+from typing import Any
 
 import jsonschema
 import pytest
@@ -510,20 +511,41 @@ def test_further_sites_share_the_answer_when_the_first_check_sets_every_represen
     assert {alerts[entry["lead_id"]] for entry in sites} == {"incomplete:first_check_does_not_look_real"}
 
 
-def test_further_sites_only_fill_the_room_left_on_a_hunt_menu(repeated_run) -> None:
-    scope, collection, ids = repeated_run
+@pytest.mark.parametrize("state", ["not_scored", "no_route_found", "missing_fact", "file_not_built", "file_not_parsed"])
+def test_what_reaches_a_representative_says_nothing_about_the_further_sites(repeated_run, state) -> None:
+    scope, collection, _ = repeated_run
     [pattern] = collection.repeated_patterns
-    settings = PackageSettings(hunt_menu_partition_size=5)
-    alone = replace(collection, repeated_patterns=())
-    grouped_menu, plain_menu = ([package for package in assemble_packages(scope, settings, collection=found).packages
-                                 if package.kind == "hunt"] for found in (collection, alone))
+    states = {lead.observation_id: "admitted_without_check" for lead in reviewable_leads(collection)}
+    checked = collect_leads(scope, first_check={**states, **dict.fromkeys(pattern.representatives, state)})
 
-    assert len(grouped_menu) < len(plain_menu)
-    listed = {lead_id for package in grouped_menu for lead_id in package.lead_ids}
-    omitted = sum(package.document()["truncation"]["omitted_leads"] for package in grouped_menu)
-    everything = {lead_id for package in plain_menu for lead_id in package.lead_ids}
-    assert everything - listed <= set(pattern.members)
-    assert omitted == len(everything - listed) > 0
+    assembly = assemble_packages(scope, collection=checked)
+
+    entries = {entry["lead_id"]: entry for entry in assembly.manifest["admission"]}
+    assert {entries[lead_id]["residual_coverage"] for lead_id in pattern.representatives} == {f"first_check_{state}"}
+    assert {(entries[lead_id]["status"], entries[lead_id]["residual_coverage"]) for lead_id in pattern.members} == {
+        ("not_admitted", "repeated_pattern")}
+    assert {entries[lead_id]["canonical_lead_id"] for lead_id in pattern.members} <= set(pattern.representatives)
+
+
+def test_further_sites_only_fill_the_room_left_on_a_hunt_menu(repeated_run) -> None:
+    scope, collection, _ = repeated_run
+    [pattern] = collection.repeated_patterns
+
+    def hunt(max_package_bytes: int) -> tuple[Any, set[str]]:
+        settings = PackageSettings(max_package_bytes=max_package_bytes)
+        for package in assemble_packages(scope, settings, collection=collection).packages:
+            if package.kind == "hunt":
+                listed = {lead["observation_id"] for lead in package.unit_context.document.get("scanner_leads", ())}
+                if set(pattern.members) <= listed:
+                    return package, listed
+        raise AssertionError("no hunt package belongs to the pattern's unit")
+
+    whole, listed = hunt(256 * 1024)
+    assert set(whole.lead_ids) == listed
+    small, listed = hunt(len(whole.body) - 4_000)
+    omitted = set(whole.lead_ids) - set(small.lead_ids)
+    assert omitted and omitted < set(pattern.members) and omitted <= listed
+    assert small.document()["truncation"]["omitted_leads"] == len(omitted)
 
 
 def test_repeated_pattern_groups_need_a_clear_size_and_ignore_input_order(repeated_run) -> None:

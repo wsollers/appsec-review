@@ -481,10 +481,26 @@ def test_independent_club_verification_renders_cleanly_when_present_and_omits_wh
         "insufficient_evidence": 1,
         "novel": 2,
         "overlapping": 1,
+        "not_vetted": 0,
     }
     fs_md_with = render_findings_summary_markdown(fs_with)
     assert "**SAST-Blind Independent Club**" in fs_md_with
     assert "Novel `2` vs Overlapping `1`" in fs_md_with
+
+    # Propositions that no verifier saw are counted apart, never as verified or rejected ones:
+    for payload, evaluated in (
+        ({**club_payload, "counts": {"propositions_total": 7, "not_vetted": 2}}, 5),
+        ({**club_payload, "propositions": [], "counts": {"propositions_total": 2, "not_vetted": 2}}, 0),
+    ):
+        report = _base_report([f1], club_verification=payload)
+        markdown = render_executive_candidate_markdown(build_executive_candidate_document("c", report))
+        html = render_executive_html(report)
+        assert f"{evaluated} proposition(s)" in markdown and "2 more not vetted" in markdown
+        assert f"{evaluated} proposition(s) evaluated" in html and "2 more not vetted" in html
+        summary = build_findings_summary(run_id=report["run_id"], final_report=report)
+        club = summary["independent_club_verification"]
+        assert (club["evaluated"], club["not_vetted"]) == (evaluated, 2)
+        assert "Not vetted `2`" in render_findings_summary_markdown(summary)
 
     # Clean omission when independent_club_verification is absent or none_available:
     report_without_club = _base_report([f1])

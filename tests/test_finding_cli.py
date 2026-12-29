@@ -278,7 +278,7 @@ def lead_documents(rows, locations):
                      "lead_packages": packages},
         "lane": {"lead_accounting": {f"pkg-{lead_id}": {lead_id: outcome} for lead_id, outcome, _state in rows},
                  "proposals": {claim_id: (claim["package_id"],) for claim_id, claim in claims.items()}},
-        "projection": {"claims": claims, "cell_packages": {}, "document": {}}}
+        "projection": {"claims": claims, "cell_packages": {}, "document": {}}, "set_aside": frozenset()}
     return lead_adapter.LeadDocuments(triage_documents, locations, ())
 
 

@@ -17,8 +17,7 @@ PLAN = "job_remediation_planning"
 VALIDATE = "job_remediation_validation"
 BOUNDS = {"max_candidates": 16, "max_packages": 1000, "max_source_files": 8, "max_source_bytes": 32000,
           "max_patch_files": 4, "max_patch_bytes": 16000, "max_file_bytes": 64000, "max_edits": 16,
-          "max_list_items": 32, "max_text_chars": 2000, "max_workspace_files": 1000,
-          "max_workspace_bytes": 1024 * 1024}
+          "max_list_items": 32, "max_text_chars": 2000, "max_workspace_files": 1000}
 MODEL = {"provider": "claude-cli", "model": "claude-haiku-5-5", "reasoning": "high", "max_input_tokens": 32000,
          "max_output_tokens": 8000, "max_turns": 4, "max_queries": 2, "timeout_seconds": 600}
 REGRESSION = {"fixtures": ["synthetic input at the accepted buffer boundary"],

@@ -12,7 +12,7 @@ import json
 import math
 from pathlib import Path
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 SCHEMA_DIRECTORY = Path("docs") / "schemas" / "inference-security-review"
 _ANNOTATIONS = frozenset({"$schema", "$id", "$defs", "title", "description", "format"})
@@ -43,13 +43,144 @@ class SchemaSet:
     def errors(self, name: str, value: Any, *, limit: int = 20) -> list[str]:
         document = self.documents[f"{name}.schema.json"]
         found: list[str] = []
-        self._check(value, document, document, "$", found, limit)
+        if not self._accepting(document, document)(value):
+            self._check(value, document, document, "$", found, limit)
         return found
 
     def validate(self, name: str, value: Any) -> None:
         errors = self.errors(name, value)
         if errors:
             raise ValueError(f"{name} does not satisfy its schema: {'; '.join(errors[:5])}")
+
+    def checked_rows(self, name: str, value: Mapping[str, Any], member: str) -> Iterator[Any]:
+        """Validate a document whose array ``member`` stays on disk, and pass on each row it has checked."""
+        document = self.documents[f"{name}.schema.json"]
+        self.validate(name, {**value, member: []})
+        rows = document["properties"][member]
+        if len(value[member]) > rows.get("maxItems", len(value[member])):
+            raise ValueError(f"{name} does not satisfy its schema: $.{member}: more than {rows['maxItems']} items")
+        accepted = self._accepting(rows["items"], document)
+        for place, row in enumerate(value[member]):
+            if not accepted(row):
+                found: list[str] = []
+                self._check(row, rows["items"], document, f"$.{member}[{place}]", found, 20)
+                raise ValueError(f"{name} does not satisfy its schema: {'; '.join(found[:5])}")
+            yield row
+
+    def _accepting(self, schema: Mapping[str, Any], document: Mapping[str, Any]) -> Callable[[Any], bool]:
+        """Whether ``_check`` finds nothing, answered from the schema prepared once per set.
+
+        Most values are valid, and a decision audit or a chain check validates several hundred thousand of
+        them. ``_check`` still words every rejection, so this only decides whether it has to run.
+        """
+        prepared: dict[tuple[int, int], Callable[[Any], bool]] = self.__dict__.setdefault("_prepared", {})
+        key = (id(schema), id(document))
+        if key not in prepared:
+            prepared[key] = self._prepare(schema, document)
+        return prepared[key]
+
+    def _prepare(self, schema: Mapping[str, Any], document: Mapping[str, Any]) -> Callable[[Any], bool]:
+        unknown = set(schema) - _SUPPORTED
+        checks: list[Callable[[Any], bool]] = []
+        if "$ref" in schema:
+            targets: list[Callable[[Any], bool]] = []
+
+            def referenced(value: Any) -> bool:
+                if not targets:                     # a definition may refer to itself: resolve on first use
+                    targets.append(self._accepting(*self._resolve(schema["$ref"], document)))
+                return targets[0](value)
+            checks.append(referenced)
+        if "type" in schema:
+            kinds = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
+            simple = tuple(_TYPES[kind] for kind in kinds if kind in _TYPES)
+            if len(simple) == len(kinds):
+                checks.append(lambda value: isinstance(value, simple))
+            else:
+                checks.append(lambda value: any(_is_type(value, kind) for kind in kinds))
+        if "const" in schema:
+            constant = schema["const"]
+            checks.append(lambda value: _equal(value, constant))
+        if "enum" in schema:
+            closed = schema["enum"]
+            checks.append(lambda value: any(_equal(value, item) for item in closed))
+        if {"minLength", "maxLength", "pattern"} & set(schema):
+            low, high = schema.get("minLength", 0), schema.get("maxLength", math.inf)
+            search = re.compile(schema["pattern"]).search if "pattern" in schema else None
+            checks.append(lambda value: not isinstance(value, str) or (
+                low <= len(value) <= high and (search is None or search(value) is not None)))
+        if {"minimum", "maximum"} & set(schema):
+            least, most = schema.get("minimum", -math.inf), schema.get("maximum", math.inf)
+            checks.append(lambda value: not _is_type(value, "number") or least <= value <= most)
+        if {"minItems", "maxItems", "uniqueItems", "items"} & set(schema):
+            fewest, longest = schema.get("minItems", 0), schema.get("maxItems", math.inf)
+            unique = bool(schema.get("uniqueItems"))
+            each = self._prepare(schema["items"], document) if "items" in schema else None
+
+            def listed(value: Any) -> bool:
+                if not isinstance(value, list):
+                    return True
+                if not fewest <= len(value) <= longest:
+                    return False
+                if unique and len(value) > 1 and (
+                        len({json.dumps(item, sort_keys=True) for item in value}) != len(value)):
+                    return False
+                return each is None or all(map(each, value))
+            checks.append(listed)
+        if {"required", "properties", "additionalProperties"} & set(schema):
+            required = tuple(schema.get("required", ()))
+            named = {key: self._prepare(item, document) for key, item in schema.get("properties", {}).items()}
+            extra = schema.get("additionalProperties")
+            closed_object = extra is False
+            other = self._prepare(extra, document) if isinstance(extra, Mapping) else None
+
+            def membered(value: Any) -> bool:
+                if not isinstance(value, dict):
+                    return True
+                for key in required:
+                    if key not in value:
+                        return False
+                for key, item in value.items():
+                    check = named.get(key)
+                    if check is not None:
+                        if not check(item):
+                            return False
+                    elif closed_object or (other is not None and not other(item)):
+                        return False
+                return True
+            checks.append(membered)
+        if "allOf" in schema:
+            checks.extend(self._prepare(branch, document) for branch in schema["allOf"])
+        if "oneOf" in schema:
+            branches = [self._prepare(branch, document) for branch in schema["oneOf"]]
+            checks.append(lambda value: sum(1 for branch in branches if branch(value)) == 1)
+        if "not" in schema:
+            forbidden = self._prepare(schema["not"], document)
+            checks.append(lambda value: not forbidden(value))
+        if "if" in schema:
+            condition = self._prepare(schema["if"], document)
+            chosen = {held: self._prepare(schema[branch], document) if branch in schema else None
+                      for held, branch in ((True, "then"), (False, "else"))}
+
+            def conditional(value: Any) -> bool:
+                branch = chosen[condition(value)]
+                return branch is None or branch(value)
+            checks.append(conditional)
+
+        def refuse(value: Any) -> bool:
+            raise ValueError(f"schema keyword is not supported by the closed validator: {sorted(unknown)}")
+
+        if unknown:
+            return refuse
+        if len(checks) == 1:
+            return checks[0]
+        steps = tuple(checks)
+
+        def accepted(value: Any) -> bool:
+            for step in steps:
+                if not step(value):
+                    return False
+            return True
+        return accepted
 
     def _resolve(self, reference: str, document: Mapping[str, Any]) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
         target, _, pointer = reference.partition("#")

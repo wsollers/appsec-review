@@ -318,8 +318,9 @@ The lead-lane assembly task also publishes `excluded-leads.json` beside `lead-pa
 (`review/excluded_leads.py`, `inference-review-excluded-leads/1`): every lead the manifest did not admit to
 lane A, with its scanner, rule, location, reported, assessed (with the assessment's source) and effective
 severity, the admission basis, the reason (a scope exclusion such as `vendored` or `stylistic`,
-`first_check_does_not_look_real`, or where the settings keep them out `first_check_true_but_harmless` and
-`first_check_undecided`; without a first check
+`first_check_rated_below_vetting`, `first_check_not_scored`, `first_check_no_route_found`, `first_check_missing_fact`, `first_check_file_not_built`, `first_check_file_not_parsed`, `first_check_no_input_path`, `first_check_not_reachable`,
+`first_check_does_not_look_real`, `first_check_true_but_harmless`, or where the
+settings keep them out `first_check_undecided`; without a first check
 `outside_admission_policy`, `unassessed_unknown`, or the exploration cutoff), and whether a lane B hunt menu
 still lists it, so an operator can tell "reported medium, assessed high, admitted" from "reported medium,
 assessed medium, excluded". Messages are omitted so a secret lead's literal never leaves the redacted
@@ -344,9 +345,10 @@ claim whose pattern the remaining sites repeat.
   contradicting relations, proof obligations (`obligation-rules/2`, including `access_control`,
   `concurrency`, `resource_consumption`, and `disclosure` families alongside taint, guard, secret,
   configuration, and dependency rules), coverage, and allowed retrieval scope.
-- A **hunt package** consolidates sibling operations (`max_operations_per_hunt_package = 10`,
-  optional `hunt_max_menu_partitions`) across unclamped multi-wave `hunt_plan` areas by
-  component/trust boundary and includes bounded lead summaries as a menu rather than a search limit.
+- A **hunt package** consolidates sibling operations (`max_operations_per_hunt_package = 10`)
+  across unclamped multi-wave `hunt_plan` areas by component/trust boundary, one package per share of
+  the unit's source, and includes the leads at that source as a menu rather than a search limit; leads
+  beyond the byte limit are listed in `omitted_rows.jsonl`.
   It contains identities, not a source dump.
 - A **document hunt package** grants one accepted route or trust-boundary context fact and bounded
   source-record identities, with no scanner lead. It nominates a question, not a finding.
@@ -424,6 +426,61 @@ For ship-blocking findings, `ship-block-policy/1` additionally requires the veri
 different model profile than the red cells (decision 2). That requirement never changes the claim
 state: a confirmed finding verified on the red cells' model is published as
 `ship_blocking_pending_distinct_verification` (see [R6](#r6-independence)).
+
+### Score before vetting
+
+`review/pre_vetting.py` rates every candidate issue before refuter, verifier and judge look at it, so that
+[`[vetting] severities`](../operations/job-tuning.md#which-issues-are-vetted) can decide which issues they get. The
+worker is told to assume that the issue is real and to say how bad it is then; it does not judge whether it is real. Its
+levels have the meaning of the technical severity in `review/scoring/`.
+
+`issues_from_package` builds the neutral `ScoringIssue` records from a review package: weakness, statement, the finder's
+reasoning, locations and numbered source excerpts. `score_issues` takes the issues of one scope (a package or a club
+scope), asks in batches of `pre_vetting.batch_size` and returns a `PreVettingScore` for each issue id. The requests hold
+nothing that differs between attempts. Each valid answer is stored in the run (namespace `pre-vetting-score`) under the
+issue's own text and source, the model and the guidance, so a later attempt asks only about new and changed issues, also
+when their batches are put together differently. A severity that a tool reported is not shown to the worker.
+
+An answer is one severity, or a range when the evidence shown leaves it open. An issue whose range reaches a vetted level
+is vetted. A range whose upper end lies below its lower end is an invalid answer. `review/issue_scores.py` holds the rules for a rating that would keep an issue out:
+
+- It names lines of the source that was shown (`path:line`). Otherwise the worker is asked once more, and then the issue
+  counts as unscored.
+- When a tool reported the issue as critical or high, or its CWE usually has that impact, the other model is asked in a
+  second conversation that doesn't mention the first one. The higher rating counts. Without a second answer the issue is
+  unscored. In the first check of the leads, "does not look real" needs a second answer under the same condition, and
+  a high severity that CERT gives the lead's rule asks for one too.
+- A claim of the hunt or of a lead package whose weakness type usually has a critical impact is never set aside by model
+  ratings alone. It goes on with its real rating, `goes_on` is set, and the reason says so. This is only about the
+  severity: what is known about reachability still applies to it. Raw scanner leads and club propositions don't have
+  this rule; for them the second opinion decides, and the counts say what the rule would have kept.
+- An issue known to be exploited (KEV) is never rated below high.
+- A score with the basis `cvss`, the published score of a known library vulnerability, stands without cited lines and
+  without a second answer.
+
+`issue_scores.in_scope` is the one test for whether a rating sets an issue aside. It doesn't if it reaches a vetted level, or
+if the issue's weakness type keeps it. The setting alone (`[vetting]`) doesn't know the second case. Whether the issue goes
+on is up to `issue_stream.decide`.
+
+An unscored issue is never treated as low: it is [held as not scored](filtered-issue-stream.md#severity), unless it is known
+to be exploited. Missing or invalid items are asked again in smaller
+batches and then left unscored. A rate limit is waited out. After a refusal the other model is asked once. When the
+configured model can't be reached, `first_check.outage_fallback_model` answers the rest; when neither can be reached the
+job stops with `LeadCheckOutageError`, because an outage says nothing about an issue. It stops with
+`UnusableAnswersError` when more than `first_check.max_unusable_share` of the tools' leads, or of the claims rated so far in
+the attempt, have no usable answer
+([why](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used)). Two issues with one id are each
+rated, the higher rating counts for the id, and the run log names it (`PRE_VETTING_DUPLICATE_ISSUE`).
+
+The run log has `PRE_VETTING_ESTIMATED` before the first call of a scope (issues, questions, calls) and
+`PRE_VETTING_SCORED` afterwards: issues per source and severity, unscored ones with their causes
+(`unscored_<cause>`, also in the score's `cause`), ranges, second opinions asked for, missing or higher than the
+first, claims that go on because of a usually critical type (`kept_critical_type`), and issues set aside although their
+type is usually critical (`set_aside_critical_type`, and `set_aside_critical_type_<CWE>` per type). Calls and cost appear
+under the task `pre_vetting_score`.
+
+The scanner leads get the same kind of rating before review packages exist, in the
+[first check of every lead](../operations/lead-severity-triage.md#first-check-of-every-lead).
 
 ### Evidence-qualified adjudication
 
@@ -583,13 +640,22 @@ max_tokens: 1500
 
 #### Persona assignment
 
-A deterministic assignment rule (`persona-routing/1`) picks one primary persona per finding-lead
-package and per claim. It tries these bases in order and records the one that decided:
+A deterministic assignment rule (`persona-routing/2`) picks one primary persona per finding-lead
+package. It tries these bases in order and records the one that decided:
 
-1. the lead's normalized CWE, when it is in the CWE mapping;
-2. the `func:*`, `infra:*`, and `data:*` tags assigned at the lead or claim location;
-3. the component's tag cloud;
-4. `generalist`, with a `routing_gap`.
+1. what the leads themselves say. Each lead has one vote: for the persona that covers a CWE its scanner
+   reported (`lead_cwe`), else for the one that covers what its rule stands for (`lead_rule`,
+   `review/lead_rules.py`). The persona with most votes wins; a tie goes to the more severe lead;
+2. the `func:*`, `infra:*`, `data:*` and facet tags on a lead's own line (`line_tags`);
+3. those elsewhere in the leads' files (`location_tags`);
+4. the tags of the component as a whole (`component_tags`);
+5. `generalist`, with a `routing_gap`.
+
+A CWE that no persona covers, such as CWE-398 (poor code quality), says nothing. What a rule stands for comes
+from hash-pinned catalogues (`data/reference/scoring/rule-cwe.json`, CodeChecker's SEI CERT and CWE labels, the
+CERT rule the scanner named) and is used for this choice only: it never becomes a CWE of the lead. The package
+records the names of all its tags by how near they are (`routing_tags`), so a package that shows only part of
+its context is routed by all of them.
 
 A partition test enforces that every `cwe`, `func`, `infra`, and `data` tag in the taxonomy maps to
 exactly one primary persona. There are no orphans and no double claims. Hunt packages have no
@@ -681,9 +747,15 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   admission list and `excluded-leads.json` carry both severities beside every lead. An unknown lead without
   an assessment is not admitted: the manifest records it with `residual_coverage: unassessed_unknown` and a
   `lead_admission` skipped gap, and it reaches lane B through its unit. Adding `unknown` to the policy admits
-  unassessed leads too. Every lead these rules leave out, and every lead that only its assessed severity admits
-  (`first_check.check_admitted`), gets a
-  [first check](../operations/lead-severity-triage.md#first-check-of-the-leads-left-out); one that looks real is
+  unassessed leads too. Every lead in scope then gets a
+  [first check](../operations/lead-severity-triage.md#first-check-of-every-lead), which rates it. A rating below
+  the vetting setting sets the lead aside (`first_check_rated_below_vetting`), also when these rules admit it for its
+  severity. A lead without a valid rating is held as `first_check_not_scored`, also when these rules admit it, unless it is KEV-listed. The leads that would still get a package then pass the
+  [reachability step](filtered-issue-stream.md) (`review/lead_gate.py`): one to which no route was found is held as
+  `first_check_no_route_found`, one whose routes all lack a named fact as `first_check_missing_fact`, one
+  whose C or C++ file no analysed build has as `first_check_file_not_built`, one whose file tree-sitter has no usable output for as `first_check_file_not_parsed`, and one for which a
+  model closed every way in is set aside as `first_check_no_input_path`.
+  Of the leads left out by the admission rules, one that looks real is
   admitted with the reason `first_check_looks_real`, one that is right without a visible effect with
   `first_check_true_but_harmless`, one without a judgement with `first_check_undecided`, `first_check_no_source` or
   `first_check_unchecked`; the others carry the result as `residual_coverage`, or are admitted with
@@ -732,8 +804,9 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   its menu entry, evidence row and lead accounting, and appears in exactly one package. Other families
   and unlocated leads get a package each. The membership audit of the
   [review package contract](review-package-contract.md) applies to every admitted family.
-- **No triage.** Lane A has no triage gate: every claim from an admitted lead receives the full
-  blue and verifier treatment, up to `lead_max_claims_per_package`.
+- **No triage.** Lane A has no triage gate: every claim from an admitted lead that passes the
+  [issue gate](#issue-gate-of-both-lanes) receives the full blue and verifier treatment, up to
+  `lead_max_claims_per_package`.
 
 ### Lane B: open discovery
 
@@ -780,14 +853,24 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
   weight before its key, after `/4` added the `facets` signal (`facet_exposure`, `facet_trust`;
   [collation pass](collation-pass.md)).
 
-  With `settings.hunting` disabled, the top `hunt_max_units` units, by rank then `package_id`, receive hunt
-  packages and every other unit is a `coverage_gap` with reason `below_hunt_cutoff`. With it enabled (the
-  default), the hunting campaign plan (`review/hunt_plan.py`, `packages.plan_hunt_campaign`; review protocol
-  v3 section 4, T-5030) selects and orders the hunted units by its areas, `hunt_max_units` caps the packages
-  after the plan, each hunt package carries its area's mission as `campaign_area`, and an unhunted unit's
-  gap names the plan's reason (`not_reached:<area>`, `unassigned`, `not_in_plan`,
-  `beyond_hunt_max_units:<area>`); a plan that is empty or fails validation twice falls back to the rank with
-  the gap `hunt_plan_unavailable:<code>`.
+  `lanes.hunt_max_units` is `"all"` in the shipped configuration: every review unit is hunted, highest risk first.
+  With `settings.hunting` disabled the order is the rank, then `package_id`. With it enabled (the default), the
+  hunting campaign plan (`review/hunt_plan.py`, `packages.plan_hunt_campaign`; review protocol v3 section 4,
+  T-5030) orders the units by its areas, each planned hunt package carries its area's mission as
+  `campaign_area`, and the units the plan does not reach follow in rank order. One planner request covers one
+  brief; a surface larger than `hunting.brief_bounds` gets further briefs, each with its own request. A plan that is
+  empty or fails validation twice falls back to the rank with the gap `hunt_plan_unavailable:<code>`; when that
+  happens to one of several briefs the gap is `hunt_plan_incomplete`. An integer `hunt_max_units` is a deliberate
+  cut: each unit beyond it is a gap `beyond_hunt_max_units:<area>` (`below_hunt_cutoff` without a plan) and counts
+  as waiting in the lane's accounting.
+
+  The program source of a hunted unit is split at function boundaries (`review/source_windows.py`) into as many
+  packages as `packages.max_view_source_lines` and half of `packages.max_view_bytes` require, so each non-blank line
+  of the unit is shown in one of its packages. Each package names its share ("source share 2 of 3 of this unit").
+  A unit about one operation is assigned the functions around the operation's sites. A unit about files, a campaign
+  area for example, is assigned all of its files, including functions that a package about an operation shows too:
+  the two packages ask different questions about them.
+  What a lead's view does not show of the lead's own function is in the package's `function_source.jsonl`.
 - **Panel.** Each hunt package's configured red cells use distinct (strategy, persona) pairs. They are
   chosen by `hunt-panel/1` from the unit's tag cloud and from the data sources available.
 - **Strategies.** Strategies are task prompts, not roles; the red role is always
@@ -834,6 +917,24 @@ back to `persona_sweep` with the next-ranked persona.
 - **Coverage.** Lane B reports coverage as a unit × strategy × persona matrix whose cells are
   `reviewed`, `gap`, or `not_launched`. Lane B can never conclude that a unit is free of defects,
   only which lenses reviewed it.
+
+### Issue gate of both lanes
+
+While `[vetting]` filters issues (`severities` leaves a level out, or `reachable_only` is on), a claim is neither
+refuted nor verified before it passed the gate (`review/claim_gate.py`). When all discovery cells of a package are
+in, its claims are rated together, those rated high enough are checked for reachability, and only the ones that go
+on are admitted. The others get no further cell. The package's triage row and the decision audit list them as
+`set_aside` with the outcome (`below_severity`, `no_route_found`, `missing_fact`, `file_not_built`, `file_not_parsed`, `set_aside_by_model`), and they are in the
+[filtered issue stream](filtered-issue-stream.md). The gate holds no team, slot or lock, so other packages keep running.
+When reachability can't be decided for the run, the gate
+[stops the job](filtered-issue-stream.md#when-reachability-cant-be-decided) before the first claim is vetted.
+
+- Claims about a library name no place in the project's code. Their reachability is unknown, so they go on.
+- If no model can rate or answer, the job stops. It never sends the unrated claims into vetting.
+- If the gate of one package fails for another reason, that package is recorded as failed and its claims as
+  `rejected` with the reason `team_failed`.
+- The gate needs the streaming review: `rounds.max_rounds` must be 1 while `[vetting]` filters. The job refuses to
+  start otherwise.
 
 ### Review teams
 
@@ -890,21 +991,21 @@ Budgets are expressed per lane in team-packages, with cell-level caps beneath th
 
 - A positive integer `budget_team_packages` is the job total. `lead_budget_share` (default 0.5)
   splits it between the lanes, and unused share flows to the other lane as described above.
-  `budget_team_packages = "all"` removes that package-count budget but not the finite active-claim
-  ceiling. If package allocations exceed `max_active_claims`, fair-share/work-conserving allocation
-  is applied under the claim cap before launching teams; every allocated package receives at
-  least one claim slot and omitted packages record explicit budget gaps instead of running with
-  zero slots. `prod`, `copilot-prod` and `copilot-dev` select `"all"` and 1,000 active claims; the
-  base recipe has 200 packages and 10,000 active claims. Unused claim allocations are not
-  recycled; per-package caps remain 3 lead / 5 hunt. The run-wide budget counts every launched package.
+  `budget_team_packages = "all"` removes that budget: every package of both lanes is reviewed. `prod` and the
+  `copilot-*` profiles select `"all"`; the base recipe keeps 200, and packages beyond it end with a budget gap.
+- `max_active_claims` never refuses a claim. It is the number of claims a lane may hold open while it judges
+  them; with that many open, no new package starts until some are judged.
+  `lead_max_claims_per_package` and `hunt_max_claims_per_package` are batch sizes: the best supported claims of a
+  package are judged first and its further claims follow behind the first batches of the other packages.
 - Each cell is bounded by its model profile's turn, token, query, and timeout caps from
   [R2](#r2-worker-transport-and-bounded-retrieval-loop).
-- `max_model_turns` and the token totals govern atomic launch admission, including in-flight
-  reservations and conservative unknown-usage liabilities. They are not hard billed-cost
-  guarantees: provider overruns are retained as actual spend. Reaching a ceiling stops new team
-  launches; queued packages end `not_launched` with a `budget_gap`. Cumulative budgets survive
-  runtime attempts. New budgets measure active cell execution; historical wall-clock budgets
-  keep their original semantics. See [shared bounded execution](bounded-worker-execution.md).
+- `max_model_turns`, `max_input_tokens`, `max_output_tokens` and `max_retrieval_queries` are `"all"` in the base
+  recipe and `copilot-dev`: they follow the queued work and never end the stage. As integers they govern atomic launch
+  admission, including in-flight reservations and conservative unknown-usage liabilities. They are not hard
+  billed-cost guarantees: provider overruns are retained as actual spend. Reaching a ceiling stops new team launches;
+  queued packages end `not_launched` with a `budget_gap`. Cumulative budgets survive runtime attempts. New budgets
+  measure active cell execution; historical wall-clock budgets keep their original semantics. See [shared bounded
+  execution](bounded-worker-execution.md).
 
 ### Parallel lanes, rounds, and determinism
 
@@ -1315,8 +1416,8 @@ workers = 8
 [jobs.job_inference_security_review.settings.rounds]
 max_rounds = 3
 stable_rounds_required = 1
-max_active_claims = 500
-max_attack_chains = 50
+max_active_claims = 500          # claims a lane holds open at a time, not a cap
+max_attack_chains = "all"
 
 [jobs.job_inference_security_review.settings.teams]
 review_teams = 3                 # dev; prod profile sets 7; capacity only, not fingerprinted
@@ -1330,7 +1431,7 @@ lead_admission_basis = "either"  # reported | assessed | either: which severity 
 lead_admission_kev = true        # KEV-listed advisory leads enter lane A whatever their severity
 lead_budget_share = 0.5          # unused share flows to the other lane
 lead_max_claims_per_package = 3
-hunt_max_units = 50
+hunt_max_units = "all"
 hunt_max_claims_per_package = 5
 hunt_panel_rule = "hunt-panel/1"
 incomplete_gap_ratio = 0.25      # above this, the handoff is marked review_incomplete
@@ -1349,8 +1450,7 @@ max_gaps = 32
 max_text_chars = 2000
 
 [jobs.job_inference_security_review.settings.packages]
-hunt_menu_partition_size = 25    # package assembly bounds; admission and cutoff come from lanes
-unit_max_files = 200
+unit_max_files = 200             # package assembly bounds; admission and cutoff come from lanes
 max_context_entries = 64
 max_package_bytes = 65536
 max_page_size = 20
@@ -1378,10 +1478,10 @@ native_severities = ["style", "performance", "portability", "information"]
 
 [jobs.job_inference_security_review.settings.budgets]
 budget_team_packages = 200       # dev: split by lead_budget_share; prod profiles use "all"
-max_model_turns = 12000
-max_input_tokens = 60000000
-max_output_tokens = 6000000
-max_retrieval_queries = 40000
+max_model_turns = "all"          # or an integer: an explicit ceiling, what it leaves is recorded as waiting
+max_input_tokens = "all"
+max_output_tokens = "all"
+max_retrieval_queries = "all"
 stage_stall_seconds = "stage_stall"   # ends when nothing has finished for this long (7200 s)
 timeout_seconds = 0              # a cap on the total time; 0 = none
 
@@ -1408,7 +1508,7 @@ model_profile = "default"
 require_distinct_from_roles = ["hypothesis_hunter", "red_team_analyst", "blue_team_refuter"]
 
 [jobs.job_inference_security_review.settings.routing]
-persona_rule = "persona-routing/1"
+persona_rule = "persona-routing/2"
 stack_rule = "stack-routing/1"
 
 [jobs.job_inference_security_review.settings.scoring]
@@ -1669,8 +1769,8 @@ For every ordered edge `A -> B`, application validation requires:
    configuration coexist in the observed environment.
 
 An absent continuity predicate is never filled by narrative. It either creates an evidence request
-or keeps the chain qualified/insufficient. Candidate chains are bounded by configured active-claim,
-link, edge, and maximum-chain counts and deduplicated by canonical identity.
+or keeps the chain qualified/insufficient. Candidate chains are bounded by the configured number
+of links, and by explicit pair or chain counts where a configuration sets them, and deduplicated by canonical identity.
 
 Each candidate fans out to an independent refutation cell. The refuter receives the normalized
 chain, component claim packages, original evidence, and continuity obligations, but not the
@@ -1855,6 +1955,11 @@ The following documents are concise shape examples; hashes are shortened only fo
 }
 ```
 
+`attack_chains` names every active chain of the claim, and `composed_severity` is the highest severity one of them
+gives it. Which boundaries a chain crosses is in the chain's own file and in its item of the attack-chain manifest
+(`chain_boundary_crossings`); a package doesn't repeat it, because one finding can be part of tens of thousands of
+chains.
+
 ## Fingerprints and invalidation
 
 | Artifact | Fingerprint inputs | Change invalidates | Does not invalidate |
@@ -1888,7 +1993,7 @@ Errors are split so operators can distinguish an incomplete review from a compro
 | `poc_policy_gap` | no authorization/image/isolation, unsafe side effect, real credential/service required | denied/unsafe/unavailable status |
 | `poc_execution_gap` | harness failure, ambiguous signal, resource limit, cleanup failure | verification failed or integrity failure if cleanup cannot be established |
 | `chain_gap` | missing continuity dimension, cap exceeded, composer/refuter failure, temporal/config ambiguity | qualified/insufficient/refuted chain; never confirmed |
-| `budget_gap` | token/query/cost/time/round/active-claim cap | degraded terminal accounting with unreviewed ids |
+| `budget_gap` | token/query/cost/time/round cap | degraded terminal accounting with unreviewed ids |
 | `publication_error` | non-exact accounting, unverified shard, concurrent publisher, handoff mismatch | fail publication; accepted pointer unchanged |
 
 Free-text error details are bounded and redacted. Machine decisions use only the taxonomy and typed
@@ -1907,7 +2012,7 @@ comparison and publication, evidence, finding paths, guards and the club; `revie
 `references`, `scope`, `ship_block`, `teams`, `units` and the `scoring/` package
 (`application_matrix_v3`, `cwe_impact`, `evidence_source`, `factors`, `interface`, `risk_model`);
 `review/attack_chains.py` and job-local `chains.py` now implement continuity policy and pre-seal
-composition/challenges, with `review/native_continuity.py` deriving identity and privilege
+composition/challenges, `review/finding_links.py` finds the evidence that links two findings, with `review/native_continuity.py` deriving identity and privilege
 continuity from the accepted native build's compile and link databases (`same_native_executable`); `jobs/accepted_review.py` is the shared reader and downstream
 `job_remediation_*` / `job_dossier_publication` packages now exist. `review/rounds.py`,
 `review/poc/` and the CVSS/SSVC providers do not exist. Guidance composition lives in
@@ -2155,7 +2260,7 @@ planning. Workers therefore cannot call MCP, and slice 1 does not expose MCP to 
   and a second identical denial ends the cell `invalid` with one `authority_error` gap naming the request and code.
   `expand` (application-only, granted to every cell, not an MCP tool) returns the labelled rows that bear on a label or
   one page of a package file. `find`, `query_observations` and `query_codeql` accept `locator: {path, line}`, resolved
-  inside the package scope (`entity_out_of_scope` otherwise); a flat `path` stays forbidden. `query_code_graph` repairs
+  inside the package scope (`entity_out_of_scope` otherwise), and `{path}` alone for the whole file; a flat `path` stays forbidden. `query_code_graph` repairs
   a mode and subject kind mismatch only when one identity is the unambiguous stand-in, and says so in its response.
 
 ### R3 Evidence relations and "direct" evidence
@@ -2416,6 +2521,7 @@ resolve to the same model.
   Each event carries `sequence`, `prev_event_sha256`, and `event_id`.
   `publication.publish_claim_ledger` merges the shards in canonical order (claim id, then event
   kind, then relation id), verifies every chain, and writes the ledger head and projection. The
+  events stay on disk and are read one at a time, so the ledger's length doesn't decide the memory. The
   projection is a pure function of the events. Resume reuses unit receipts through the existing
   runtime checkpoint mechanism.
 - **Schemas to write first.** Write these under `docs/schemas/inference-security-review/`, before
@@ -2815,45 +2921,46 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `[global] turn_limits.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.attack_chains.max_candidates_per_composition` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.attack_chains.max_evidence_per_obligation` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.attack_chains.max_expansions` | `100` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.attack_chains.max_expansions` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.attack_chains.max_links` | `6` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.attack_chains.max_result_bytes` | `65536` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.budgets.budget_team_packages` | `200` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.budgets.max_input_tokens` | `480000000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.budgets.max_model_turns` | `12000` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.budgets.max_output_tokens` | `48000000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.budgets.max_input_tokens` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
+| `settings.budgets.max_model_turns` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
+| `settings.budgets.max_output_tokens` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.budgets.max_requests_per_turn` | `32` | coverage | 1..100; >=min_requests_per_turn |
-| `settings.budgets.max_retrieval_queries` | `40000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.budgets.max_retrieval_queries` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.budgets.max_window_lines` | `240` | coverage | 10..2000; cross-field checks apply |
 | `settings.budgets.min_requests_per_turn` | `1` | coverage | 1..100; <=max_requests_per_turn |
 | `settings.budgets.stage_stall_seconds` | `"stage_stall"` (7200) | coverage | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or a number of seconds; 0 = off |
 | `settings.budgets.timeout_seconds` | `0` | coverage | 0..86400 seconds; 0 = no cap on the total time |
-| `settings.decision_audit.max_input_bytes` | `268435456` | coverage | 4096..536870912; cross-field checks apply |
+| `settings.decision_audit.max_input_bytes` | `68719476736` | coverage | 4096..1099511627776; cross-field checks apply |
 | `settings.decision_audit.max_page_size` | `200` | coverage | 1..100; cross-field checks apply |
-| `settings.decision_audit.max_records` | `100000` | coverage | 1..1000000; cross-field checks apply |
+| `settings.decision_audit.max_records` | `100000000` | coverage | 1..1000000000; cross-field checks apply |
 | `settings.decision_audit.page_size` | `50` | coverage | 1..200; cross-field checks apply |
 | `settings.decision_audit.shard_bytes` | `8388608` | coverage | 4096..8388608; cross-field checks apply |
 | `settings.decision_audit.shard_records` | `5000` | coverage | 1..5000; cross-field checks apply |
 | `settings.first_check.admit_not_real` | `false` | coverage | true/false |
-| `settings.first_check.admit_true_but_harmless` | `true` | coverage | true/false |
+| `settings.first_check.admit_true_but_harmless` | `false` | coverage | true/false |
 | `settings.first_check.admit_undecided` | `true` | coverage | true/false |
 | `settings.first_check.batch_size` | `10` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.check_admitted` | `assessed` | coverage | `none`, `assessed` or `all`; absent in an older run means `none` |
-| `settings.first_check.enabled` | `true` | coverage | true/false |
+| `settings.first_check.enabled` | `true` | coverage | true/false; must be true while `[vetting]` filters anything |
 | `settings.first_check.max_context_lines` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.max_excerpt_lines` | `80` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.max_function_lines` | `160` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.first_check.max_unusable_share` | `0.1` | coverage | share between 0 and 1; absent in an older run means `1`, no limit |
 | `settings.first_check.model_profile` | `first_check` | coverage | name of a `settings.models` profile |
 | `settings.first_check.outage_fallback_model` | empty | coverage | model id, or empty for none |
 | `settings.hunting.agents` | `4` | execution | positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.brief_bounds.max_files` | `120` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.brief_bounds.max_functions` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.brief_bounds.max_leads` | `60` | coverage | positive integer; exact parser/cross-field bounds† |
-| `settings.hunting.max_areas` | `128` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.hunting.max_areas` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.hunting.max_mission_chars` | `2000` | coverage | 64..16000; cross-field checks apply |
 | `settings.hunting.max_text_chars` | `2400` | coverage | 64..16000; cross-field checks apply |
 | `settings.lanes.hunt_max_claims_per_package` | `5` | coverage | 1..100; cross-field checks apply |
-| `settings.lanes.hunt_max_units` | `256` | coverage | 0..100000; cross-field checks apply |
+| `settings.lanes.hunt_max_units` | `"all"` | coverage | `"all"` or 0..100000; cross-field checks apply |
 | `settings.lanes.lead_max_claims_per_package` | `3` | coverage | 1..100; cross-field checks apply |
 | `settings.models.default.max_input_tokens` | `128000` | coverage | 1..2000000; cross-field checks apply |
 | `settings.models.default.max_output_tokens` | `32000` | coverage | 1..1000000; cross-field checks apply |
@@ -2885,12 +2992,12 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.models.verifier.max_turns` | `4` | coverage | 1..1000; cross-field checks apply |
 | `settings.models.verifier.timeout_seconds` | `"detailed_model"` (1800) | coverage | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or 1..86400 seconds |
 | `settings.packages.caller_depth` | `2` | coverage | 1..4; cross-field checks apply |
-| `settings.packages.max_behavior_artifact_bytes` | `33554432` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.packages.max_behavior_artifact_bytes` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.packages.max_callers` | `16` | coverage | 1..1000; cross-field checks apply |
 | `settings.packages.max_context_entries` | `64` | coverage | 1..10000; cross-field checks apply |
 | `settings.packages.max_depth` | `4` | coverage | 1..8; cross-field checks apply |
 | `settings.packages.max_memory_context_entries` | `24` | coverage | 1..1000; cross-field checks apply |
-| `settings.packages.max_operation_records` | `2000` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.packages.max_operation_records` | `"all"` | coverage | `"all"` or a positive integer; exact parser/cross-field bounds† |
 | `settings.packages.max_package_bytes` | `65536` | coverage | 1..16777216; cross-field checks apply |
 | `settings.packages.max_page_size` | `20` | coverage | 1..100; cross-field checks apply |
 | `settings.packages.max_pages` | `5` | coverage | 1..100; cross-field checks apply |
@@ -2900,6 +3007,8 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.packages.max_view_source_lines` | `160` | coverage | 10..2000; cross-field checks apply |
 | `settings.packages.max_view_type_declarations` | `6` | coverage | 0..32; cross-field checks apply |
 | `settings.packages.unit_max_files` | `2000` | coverage | 1..100000; cross-field checks apply |
+| `settings.pre_vetting.batch_size` | `20` | coverage | positive integer; exact parser/cross-field bounds� |
+| `settings.pre_vetting.model_profile` | `first_check` | coverage | name of a `settings.models` profile |
 | `settings.red_output.max_chain_seeds` | `4` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.red_output.max_chain_steps` | `8` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.red_output.max_evidence_refs` | `64` | coverage | positive integer; exact parser/cross-field bounds† |
@@ -2921,7 +3030,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.roles.adjudication_judge.workers` | `4` | execution | 1..64; cross-field checks apply |
 | `settings.roles.independent_verifier.workers` | `4` | execution | 1..64; cross-field checks apply |
 | `settings.rounds.max_active_claims` | `10000` | coverage | 1..100000; cross-field checks apply |
-| `settings.rounds.max_attack_chains` | `50` | coverage | 0..10000; cross-field checks apply |
+| `settings.rounds.max_attack_chains` | `"all"` | coverage | `"all"` or a non-negative integer (0 disables the stage); cross-field checks apply |
 | `settings.rounds.max_rounds` | `1` | coverage | 1..16; cross-field checks apply |
 | `settings.triage.batch_size` | `20` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.triage.max_excerpt_lines` | `24` | coverage | positive integer; exact parser/cross-field bounds† |
@@ -2964,7 +3073,6 @@ Execution changes affect only new attempts. Coverage changes preserve accepted r
 | `settings.ranking.advisory_epss` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.ranking.facet_exposure` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.ranking.facet_trust` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
-| `settings.packages.hunt_menu_partition_size` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.packages.lead_cluster_lines` | Changes scoring, lane allocation/termination, stable package identity or required reasoning semantics; not a simple exploration ceiling. |
 | `settings.models.default.provider` | Model/provider/reasoning or minimum thinking contract changes the reasoning method, not its execution ceiling. |
 | `settings.models.default.model` | Model/provider/reasoning or minimum thinking contract changes the reasoning method, not its execution ceiling. |

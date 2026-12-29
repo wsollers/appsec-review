@@ -518,6 +518,10 @@ def test_unit_branches_for_plan_write_validate_compile_and_publish_errors(tmp_pa
     assert by_status[COMPILE_FAILED] == 1
     assert by_status[ARTIFACT_GENERATED] == 2
     assert pub["counts"]["omitted"] == 1
+    work = poc_job.read_bound_json(ctx.run_root, pub["artifact"])["work_accounting"]
+    assert (work["total"], work["done"], work["complete"]) == (14, 12, False)
+    assert [(row["id"], row["state"]) for row in work["unfinished"]] == [
+        (claim_8, "failed"), (cands[13]["claim_id"], "waiting")]
 
     # No-pending fast path in write + MissingBuild gap in load + stale review handoff in publish
     empty_ctx = _job_context(tmp_path / "empty")

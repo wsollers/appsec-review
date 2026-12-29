@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 import hashlib
 import itertools
@@ -14,6 +15,7 @@ import re
 from pathlib import Path
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -77,6 +79,8 @@ from appsec_review.review.scope import accept_manifest
 from appsec_review.storage import file_sha256
 from tests.config_support import toml_document
 from tests.fixtures.inference_review.builder import SNAPSHOT, build_accepted_index_set
+from tests.unit.review.test_claim_gate import EVERY_SEVERITY, PathJudge
+from tests.unit.review.test_issue_gate import gate
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TURN_SCHEMA = "appsec-review/worker-turn/1"
@@ -305,7 +309,8 @@ def test_classify_sca_advisory_tier_distinguishes_all_tiers() -> None:
     assert sym_reach["tier"] == SCA_TIER_SYMBOL_REACHABLE
 
 
-def test_end_to_end_sca_lens_routing_and_two_tier_adjudication(tmp_path: Path) -> None:
+def _review_library_leads(tmp_path: Path, issue_gate: Any = None) -> SimpleNamespace:
+    """Runs the lead lane on a linked, a called, a fixed and a foreign library advisory."""
     fixture = build_accepted_index_set(tmp_path / "sca-e2e", publish_v1_packages=False)
     pointer = json.loads((fixture.run_root / "data/indices/accepted.json").read_text(encoding="utf-8"))
     manifest = json.loads((fixture.run_root / pointer["manifest_path"]).read_text(encoding="utf-8"))
@@ -427,10 +432,12 @@ def test_end_to_end_sca_lens_routing_and_two_tier_adjudication(tmp_path: Path) -
     core = RetrievalCore(fixture.run_root.parent, fixture.run_id, manifest_path=manifest_path, manifest_sha256=m_sha)
 
     conv_seq = itertools.count(1)
+    roles: Counter[str] = Counter()
 
     def infer_fn(req: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
         assert timeout_seconds > 0
         cid_conv = f"conv-{next(conv_seq)}"
+        roles[req.role] += 1
         if req.role == Role.RED_TEAM_ANALYST.value:
             pkg_in = req.task_input.get("package", {})
             leads_in = pkg_in.get("leads") or pkg_in.get("lead_menu") or ()
@@ -492,7 +499,7 @@ def test_end_to_end_sca_lens_routing_and_two_tier_adjudication(tmp_path: Path) -
         accepted_cwe_ids=frozenset({"CWE-1395", "CWE-787", "CWE-400"}),
         rule_predicates={}, source_languages=src_langs,
         build_unit_languages={"native-main": ("c",)}, index_names=tuple(sorted({s["name"] for s in core.manifest["indexes"]})),
-        available_sources=(),
+        available_sources=(), issue_gate=issue_gate,
     )
 
     works: list[PackageWork] = []
@@ -519,16 +526,45 @@ def test_end_to_end_sca_lens_routing_and_two_tier_adjudication(tmp_path: Path) -
         ctx, Lane.LEAD, works, other_lane_count=0, ledger_path=lead_ledger,
         stream="lead_review.teams", signal_dir=att_root / "lanes",
     )
-
-    all_lead_outcomes = {
+    outcomes = {
         lid: info["outcome"]
         for pkg_acc in lane_doc["lead_accounting"].values()
         for lid, info in pkg_acc.items()
     }
-    assert all_lead_outcomes[obs_linked.value] == "proposal"
-    assert all_lead_outcomes[obs_reach.value] == "proposal"
-    assert all_lead_outcomes[obs_fixed.value] == "no_proposal"
-    assert all_lead_outcomes[obs_eco.value] == "no_proposal"
+    return SimpleNamespace(
+        fixture=fixture, att_root=att_root, works=works, pkg_docs=pkg_docs, ledger=lead_ledger, lane_doc=lane_doc,
+        outcomes=outcomes, roles=roles, linked=obs_linked.value, reach=obs_reach.value, fixed=obs_fixed.value, eco=obs_eco.value,
+    )
+
+
+@pytest.mark.parametrize("answer, decision", [
+    ("unknown", ("admitted", None)),
+    ("not_reachable", ("set_aside", "not_reachable")),
+    (OSError("disk full"), ("rejected", "team_failed")),
+])
+def test_library_claims_of_both_tiers_pass_the_issue_gate(tmp_path: Path, answer: Any, decision: tuple) -> None:
+    """They name no place in the code. Whatever the gate does, their leads count as leads that made a claim."""
+    failed = isinstance(answer, OSError)
+    judge = PathJudge({} if failed else {None: answer}, *([answer, answer] if failed else []))
+    review = _review_library_leads(tmp_path, gate(tmp_path / "gate", judge, vetting=EVERY_SEVERITY))
+
+    assert judge.where == [(None, None)] * 2
+    assert [(row["decision"], row["reason"]) for rows in review.lane_doc["triage"].values() for row in rows] == [decision] * 2
+    assert review.outcomes == {
+        review.linked: "proposal", review.reach: "proposal", review.fixed: "no_proposal", review.eco: "no_proposal"}
+    vetted = decision[0] == "admitted"
+    assert len(review.lane_doc["proposals"]) == (2 if vetted else 0)
+    assert (review.roles[Role.INDEPENDENT_VERIFIER.value] > 0) is vetted
+
+
+def test_end_to_end_sca_lens_routing_and_two_tier_adjudication(tmp_path: Path) -> None:
+    review = _review_library_leads(tmp_path)
+    fixture, att_root, works, pkg_docs = review.fixture, review.att_root, review.works, review.pkg_docs
+    lead_ledger, lane_doc, all_lead_outcomes = review.ledger, review.lane_doc, review.outcomes
+    assert all_lead_outcomes[review.linked] == "proposal"
+    assert all_lead_outcomes[review.reach] == "proposal"
+    assert all_lead_outcomes[review.fixed] == "no_proposal"
+    assert all_lead_outcomes[review.eco] == "no_proposal"
 
     proj = project(merge_shards([lead_ledger]).events)
     merged = {

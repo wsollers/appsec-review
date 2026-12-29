@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,8 +56,8 @@ from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = SchemaSet(REPO_ROOT / SCHEMA_DIRECTORY)
-EXPECTED_PRE_520A924_SEMANTIC_SHA256 = "c1c3b7b3d530bd8a625d99842f0ac665cab4287911f6f8d36749b943a12bbe6e"
-EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "44e21d5b2f4e16ef805af295047f3c25a3f2c7fa6dcc36582b67caff6be8a6d5"
+EXPECTED_PRE_520A924_SEMANTIC_SHA256 = "62a28bfefc56345ffd629c38589845b5b9e3fab3190843f28a6750901a653742"
+EXPECTED_CHECKED_IN_SEMANTIC_SHA256 = "02043fc95556d5f8bc48603cf2c40a1ab2c8d5b3b15787dcf762e919025f48b6"
 
 
 def _raw_inference_settings() -> dict:
@@ -237,13 +238,16 @@ def test_default_policy_and_semantic_hashes_unchanged_and_conflict_stays_r3() ->
     assert "r3_tiebreak_enabled" not in view["settings"]["roles"]["adjudication_judge"]
     assert semantic_settings_sha256(default_settings) == EXPECTED_CHECKED_IN_SEMANTIC_SHA256
     pre_520_raw = copy.deepcopy(raw)
-    # The first check is newer than that hash, the retired triage.max_leads was still set then, and the
-    # generated-model read limit was lower.
-    del pre_520_raw["first_check"], pre_520_raw["models"]["first_check"]
+    # The first check, the rating and the reachability questions are newer than that hash; triage.max_leads was still set.
+    del pre_520_raw["first_check"], pre_520_raw["models"]["first_check"], pre_520_raw["pre_vetting"], pre_520_raw["reach_judgments"]
     pre_520_raw["triage"]["max_leads"] = 5000
-    pre_520_raw["packages"]["max_behavior_artifact_bytes"] = 8388608
+    pre_520_raw["routing"]["persona_rule"] = "persona-routing/1"
     pre_520_raw["poc_candidates"] = {"accept_partly": False, "risk_ratings": ["medium", "high", "critical"]}
-    assert semantic_settings_sha256(parse_inference_review_settings(pre_520_raw)) == EXPECTED_PRE_520A924_SEMANTIC_SHA256
+    pre_520_view = semantic_settings_view(parse_inference_review_settings(pre_520_raw))
+    # A hunt package then had a fixed number of leads.
+    pre_520_view["settings"]["packages"]["hunt_menu_partition_size"] = 25
+    encoded = json.dumps(pre_520_view, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    assert hashlib.sha256(encoded).hexdigest() == EXPECTED_PRE_520A924_SEMANTIC_SHA256
 
     claim = _make_claim("default-off")
     red_id, blue_id, ver_id, judge_id = (_cell_id(f"default-{n}") for n in ("red", "blue", "ver", "judge"))

@@ -243,6 +243,8 @@ def test_the_public_wrappers_leave_the_section_bytes_unchanged(tmp_path):
     }
     for name, (scenario, digest) in scenarios.items():
         section = triage_reduction.triage_reduction_metrics(build_run(tmp_path / name, scenario))
+        # Newer than the pin: nothing is set aside in a run without the issue gate.
+        assert section["unresolved_by_reason"].pop("set_aside_by_issue_gate") == 0
         legacy_body = {key: value for key, value in section.items() if key not in ("sources", "sast_alert_summary")}
         assert hashlib.sha256(canonical_json(legacy_body)).hexdigest() == digest, name
         assert isinstance(section.get("sast_alert_summary"), dict), name

@@ -397,6 +397,13 @@ holds the dispatch of a call site, so the search for them stops at half of the t
 gap, and the next lookup continues it. Reaching any bound returns `truncated: true` and a gap naming the bound. The response never claims "no callers": an empty closure is accompanied by
 the scope's coverage row.
 
+A review cell gets the proven rows only, because the `unresolved_indirect` call sites are the same for every function
+of a program and would be sent again with every question. The answer names them instead: `totals.unknown_target` is
+their number, `not_listed` says that any of them might call the function, and the same request with
+`unknown_target_cursor` as its `cursor` lists them, over as many pages as they need. When no call of the function is
+recorded, `not_listed` also says what the graph can miss. Code that calls `RetrievalCore.query_code_graph` with a
+`limit` gets one list with all rows, as before.
+
 ### 4.3 `sink_site` and `entry_point` (source/sink/sanitizer catalog)
 
 - **Producer.** `SinkSites.ql` and `SourceSites.ql` over the catalog (section 3.2); sanitizers are
@@ -586,7 +593,7 @@ for `callers`/`callees` and is capped at `min(4, settings.max_call_depth)`; othe
 
 | Mode | Accepted subject kinds | Returns | Order |
 |---|---|---|---|
-| `callers` | `symbol` | `call_site` rows whose callee is the subject, then their callers' callers, to `depth`; each row carries `depth`. Unresolved indirect call sites that may call the frontier follow as candidates: `dispatch = unresolved_indirect`, `closure_role = unresolved_indirect_candidate` | proven rows by `(depth, exact match first, identity)`, then candidates by `(depth, identity)` |
+| `callers` | `symbol` | `call_site` rows whose callee is the subject, then their callers' callers, to `depth`; each row carries `depth`. Unresolved indirect call sites that may call the frontier follow as candidates: `dispatch = unresolved_indirect`, `closure_role = unresolved_indirect_candidate` | proven rows by `(depth, exact match first, identity)`, then candidates by `(depth, identity)`; a review cell gets the candidates only on request (section 4.2) |
 | `callees` | `symbol` | `call_site` rows contained by the subject function, transitively to `depth` | `(depth, exact match first, identity)` |
 | `sinks` | `symbol` (function), `source_file`, `component`, `review_unit` | `sink_site` rows in that scope, optionally filtered by `sink_class` | `identity` |
 | `entry_points` | `symbol`, `source_file`, `component`, `review_unit` | `entry_point` rows, optionally filtered by `source_class` | `identity` |

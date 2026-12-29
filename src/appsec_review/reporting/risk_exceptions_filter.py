@@ -117,6 +117,7 @@ def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Ma
     from appsec_review.jobs.job_final_report_publication.sarif import chain_manifest_items, gate_sarif
     from appsec_review.jobs.job_final_report_publication.settings import FinalReportSettings
     from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+    from appsec_review.jobs.review_scope_view import certified_scope
     from appsec_review.observability.funnel import run_model_costs
     from appsec_review.reporting import executive_candidates as candidates
     from appsec_review.reporting.executive_report import render_executive_html, with_attached_records
@@ -145,24 +146,25 @@ def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Ma
     club = pruned(view, club)
     source_only = pruned(view, reports._source_only_context(unit, gate))
     libraries = reports._library_context(unit, gate)
+    scoped = with_attached_records(report, review_scope=pruned(view, certified_scope(run_root, gate)))
     files = {
         reports.REPORT_JSON: canonical_json(report),
         SARIF_DOCUMENT_NAME: sarif.sarif_bytes,
         SARIF_RESULT_NAME: canonical_json(sarif.result),
         reports.REPORT_MARKDOWN: render_markdown(
-            report, evidence_ids=settings.markdown_evidence_ids, gap_ids=settings.markdown_gap_ids,
+            scoped, evidence_ids=settings.markdown_evidence_ids, gap_ids=settings.markdown_gap_ids,
             dossier_formats={row.dossier_id: row.additional_formats for row in dossiers},
             lean_context=pruned_lean(view, reports._gate_bound_lean_context(run_root, gate)),
             source_only=source_only, libraries=libraries).encode("utf-8"),
         reports.REPORT_HTML: render_executive_html(
-            report, dossiers, poc_metadata=poc, remediation_metadata=remediation, claim_metadata=claims,
+            scoped, dossiers, poc_metadata=poc, remediation_metadata=remediation, claim_metadata=claims,
             independent_club_verification=club, source_only_judgment=source_only,
             library_vulnerabilities=libraries).encode("utf-8"),
     }
     candidate_tex = {}
     for name in candidates.CANDIDATE_IDS:
         document = candidates.build_executive_candidate_document(
-            name, report, dossiers=dossiers, source_date_epoch=reports.SOURCE_DATE_EPOCH, claim_metadata=claims,
+            name, scoped, dossiers=dossiers, source_date_epoch=reports.SOURCE_DATE_EPOCH, claim_metadata=claims,
             independent_club_verification=club)
         files[f"executive-report-candidate-{name}.md"] = (
             candidates.render_executive_candidate_markdown(document).encode("utf-8"))
@@ -178,8 +180,8 @@ def _final_report(run_root: Path, repository_root: Path, accepted: Any, gate: Ma
     def render_pdfs(output: Path, executor_factory: Any) -> dict[str, Mapping[str, Any]]:
         common = {"report_ref": artifact_ref(output, output / reports.REPORT_JSON), "settings": settings,
                   "repository_root": repository_root, "executor_factory": executor_factory}
-        document = (report if club is None or "independent_club_verification" in report
-                    else ChainMap({"independent_club_verification": club}, report))
+        document = (scoped if club is None or "independent_club_verification" in report
+                    else ChainMap({"independent_club_verification": club}, scoped))
         attached = with_attached_records(document, source_only_judgment=source_only, library_vulnerabilities=libraries)
         made = {pdf.PDF_NAME: _pdf(lambda: pdf.render_executive_pdf(
             output, output / "pdf", attached, dossiers, **common))}
@@ -232,17 +234,19 @@ def _detailed_report(run_root: Path, repository_root: Path, view: ExceptionView,
         dossiers = collect_report_dossiers(view.gate, bound, include_backlog=settings.include_backlog,
                                            run_root=run_root)
 
+    shown = detailed._shown(run_root, view.gate, report, view)
+
     def render_pdfs(output: Path, executor_factory: Any) -> dict[str, Mapping[str, Any]]:
         return {detailed.PDF_NAME: _pdf(lambda: detailed._render_detailed_pdf(
-            output, output / "pdf" / "detailed", report,
+            output, output / "pdf" / "detailed", shown,
             report_ref=artifact_ref(output, output / detailed.REPORT_JSON),
             certified_dossier_count=len(view.gate["attachments"].get("dossiers", ())), read_dossier_count=len(bound),
             settings=settings, repository_root=repository_root, executor_factory=executor_factory))}
 
     return report, {
         detailed.REPORT_JSON: canonical_json(report),
-        detailed.REPORT_MARKDOWN: render_detailed_markdown(report).encode("utf-8"),
-        detailed.REPORT_HTML: render_detailed_html(report, dossiers_by_pkg=dossiers).encode("utf-8"),
+        detailed.REPORT_MARKDOWN: render_detailed_markdown(shown).encode("utf-8"),
+        detailed.REPORT_HTML: render_detailed_html(shown, dossiers_by_pkg=dossiers).encode("utf-8"),
     }, render_pdfs
 
 

@@ -268,6 +268,17 @@ def test_scope_excluded_population_must_match_between_collection_and_admission(t
         f.project()
 
 
+def test_publication_refuses_leads_that_pin_one_shard_file_to_different_hashes(tmp_path):
+    f = fixture(tmp_path)
+    first, *others = f.inputs.collection.leads
+    [shard] = f.scope.shards
+    f.scope = replace(f.scope, shards=(shard, {**shard, "shard_id": "other", "sha256": "e" * 64}))
+    f.inputs = replace(f.inputs, collection=replace(f.inputs.collection, leads=(
+        first, *others, replace(first, observation_id="lead-4", shard_id="other", shard_sha256="e" * 64))))
+    with pytest.raises(IntegrityError, match="conflicting audit input hashes"):
+        f.publish()
+
+
 def test_publication_reads_the_accepted_shard_of_a_scope_excluded_lead(tmp_path):
     f = _with_scope_excluded_lead(fixture(tmp_path))
     manifest = f.publish()

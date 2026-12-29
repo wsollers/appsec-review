@@ -148,7 +148,8 @@ flowchart LR
    `SCORES_AND_FINDINGS` from `job_inference_security_review`, and optional `BUILD_WORKSPACES`
    `kind="dir"` clumps from `job_language_build`) via `ctx.inputs(...)`,
    `ctx.read_json_inputs(...)`, and `ctx.dir_inputs(...)` under `jobs/<upstream>/*/current/out/<artifact>/`,
-   verifying exact confirmed-finding partition and planning-to-review identity.
+   verifying planning-to-review identity and that planning worked on exactly the findings in the
+   [filtered issue stream](../../architecture/filtered-issue-stream.md).
 2. Record bounded candidate/proposal counts and write an immutable `inputs.json` snapshot.
    Missing required upstream `Artifact`s or incompatible schemas fail the attempt.
 

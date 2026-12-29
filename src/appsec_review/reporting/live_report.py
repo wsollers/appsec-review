@@ -23,11 +23,13 @@ from appsec_review.indexing.store import accepted_handoff
 from appsec_review.jobs.completion_contracts import DOSSIER_SCHEMA
 from appsec_review.observability.monitor import poll_run
 from appsec_review.observability.monitor_inputs import read_json
+from appsec_review.review.models import IntegrityError
 from appsec_review.runtime.artifacts import completed_instances
 from appsec_review.storage import file_sha256
 
 from .dossiers import dossier_document
 from .html import _badge, _block, css as dossier_base_css
+from .review_scope import ATTACHED, TITLE as SCOPE_TITLE, issue_box, owasp_box
 from .sources import RunReader
 from .telemetry import format as fmt
 from .telemetry.inputs import EVENTS_PATH, STATUS_TONE, event_timestamp
@@ -40,7 +42,7 @@ DEFAULT_TOP_N = 10
 DEFAULT_REFRESH_SECONDS = 300
 MAX_TOP_N = 200
 MAX_REFRESH_SECONDS = 86_400
-MAX_ARTIFACT_BYTES = 128 * 1024 * 1024
+MAX_ARTIFACT_BYTES = 2 * 1024 * 1024 * 1024
 
 SEVERITY_RANK = {
     "critical": 5,
@@ -172,6 +174,7 @@ class LiveReportData:
     top_n: int
     findings: tuple[LiveFinding, ...]
     omitted_findings_sha256: str | None = None
+    review_scope: Mapping[str, Any] | None = None
 
 
 def resolve_run_dir(run: str | Path, runs_root: str | Path | None = None) -> Path:
@@ -1138,6 +1141,19 @@ def _discover_findings(
     return "none", note, []
 
 
+def _review_scope(run_dir: Path, gaps: list[str]) -> Mapping[str, Any] | None:
+    """The view that the publication gate certifies later; None until the review is published."""
+    from appsec_review.jobs.review_scope_view import review_scope  # imports this package
+
+    if not completed_instances(run_dir, "job_inference_security_review"):
+        return None
+    try:
+        return review_scope(run_dir)
+    except (IntegrityError, OSError, ValueError, KeyError) as exc:
+        gaps.append(clean(f"{SCOPE_TITLE}: not readable ({type(exc).__name__})"))
+        return None
+
+
 def collect_live_report_data(
     run_dir: Path,
     *,
@@ -1192,6 +1208,7 @@ def collect_live_report_data(
     for sig in report.get("signals") or ():
         gap_items.append(clean(sig))
 
+    scope = _review_scope(run_dir, gap_items)
     return LiveReportData(
         run_id=str(report.get("run_id") or run_dir.name),
         run_dir=run_dir,
@@ -1224,6 +1241,7 @@ def collect_live_report_data(
         top_n=top_n,
         findings=tuple(ranked[:top_n]),
         omitted_findings_sha256=omitted_sha,
+        review_scope=scope,
     )
 
 
@@ -1777,6 +1795,12 @@ def render_live_report_html(
             )
         findings_body = f'<p class="note">{esc(data.findings_stage_note)}</p>{dossiers_html}{omitted_note}'
 
+    scope_html = ""
+    if data.review_scope:
+        attached = {ATTACHED: data.review_scope}
+        boxes = "".join(_block(box) for box in (*issue_box(attached), *owasp_box(attached)))
+        scope_html = f'<div class="section-head"><h2>What was not examined</h2></div><section id="scope-section">{boxes}</section>'
+
     subtitle_active = ""
     if data.active_jobs:
         names = ", ".join(clean(j.get("job")) for j in data.active_jobs if j.get("job"))
@@ -1805,6 +1829,7 @@ def render_live_report_html(
         _render_status_section(data),
         f'<div class="section-head"><h2>Top {data.top_n} findings</h2>{findings_header_right}</div>',
         f'<section id="findings-section">{findings_body}</section>',
+        scope_html,
         "</main></div></body></html>",
     ]) + "\n"
     return _scrub(rendered_html)

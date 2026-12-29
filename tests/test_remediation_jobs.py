@@ -295,7 +295,7 @@ def test_native_fixture_basis_resolves_in_actual_packaged_view(tmp_path):
 def test_real_review_produces_exact_confirmed_only_proposals_and_regression_specs(chain):
     published, document = summary(chain.root, support.PLAN)
     review = load_review(chain.root, support.ROOT, support.bounds())
-    assert [row["finding"] for row in document["items"]] == [binding(row) for row in confirmed_findings(review)]
+    assert [row["finding"] for row in document["items"]] == [binding(row) for row in confirmed_findings(chain.root, review)]
     assert published["item_count"] == len(document["items"])
     assert review["partition"]["supported"]
     assert not {row["finding"]["finding_package_id"] for row in document["items"]} & set(review["partition"]["supported"])

@@ -20,6 +20,7 @@ from appsec_review.review import admission
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.models import SECURITY_PREDICATE_CWE_ROLLUP, Claim, Predicate, SecurityPredicate
 from appsec_review.review.numeric_reasoning import normalize_cwe
+from appsec_review.review.without_input import SECRET_TYPES
 
 # /2: the required predicates depend on the claim family and ``security_impact`` is derived.
 RULES_VERSION = "obligation-rules/2"
@@ -131,7 +132,7 @@ REQUIRED_BY_FAMILY: dict[ObligationFamily, tuple[Predicate, ...]] = {
 # at best), and scoring derives the impact class from the claim's CWE.
 DERIVED_PREDICATES: frozenset[Predicate] = frozenset({_P.SECURITY_IMPACT})
 # CWE ids that make a claim a secrets or supply-chain claim whatever security predicate the worker chose.
-SECRET_CWES: frozenset[str] = frozenset({"CWE-798", "CWE-259", "CWE-321", "CWE-256", "CWE-312", "CWE-522"})
+SECRET_CWES: frozenset[str] = SECRET_TYPES
 SUPPLY_CHAIN_CWES: frozenset[str] = frozenset({"CWE-494", "CWE-829", "CWE-1104", "CWE-1357", "CWE-1395"})
 _SECURITY_PREDICATE_FAMILY: dict[SecurityPredicate, ObligationFamily] = {
     SecurityPredicate.AUTHN_BYPASS: ObligationFamily.ACCESS_CONTROL,

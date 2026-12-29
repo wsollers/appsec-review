@@ -245,17 +245,18 @@ def test_real_multiturn_corpus_resolves_with_grounded_scripted_answers(tmp_path,
 
 
 def test_real_cursor_paging_retains_source_identity_and_remaining_budget(tmp_path):
-    corpus, result = execute(tmp_path, CASES[0], "paging", page_size=1, max_turns=4, max_queries=4)
+    corpus, result = execute(tmp_path, CASES[0], "paging", page_size=1, max_turns=4, max_queries=3)
     assert result.row["correct"] and result.outcome.counts["turns"] == 4
     applications = [request.transcript[-1] for request in result.requests[1:]]
     first, second = (application["responses"][0] for application in applications[:2])
     assert first["next_cursor"] and second["next_cursor"] is None
+    assert [first["list_complete"], second["list_complete"]] == [False, True]
     assert first["results"][0]["identity"] != second["results"][0]["identity"]
     assert {first["results"][0]["identity"], second["results"][0]["identity"]} == set(corpus.labels.values())
-    assert [item["remaining_queries"] for item in applications] == [3, 2, 0]
-    assert [item["remaining_turns"] for item in applications] == [3, 2, 1]
+    assert [item["remaining_queries"] for item in applications] == [2, 2, 0]
+    assert [item["remaining_turns"] for item in applications] == [3, 3, 2]
     assert [item["final_required"] for item in applications] == [False, False, True]
-    assert result.outcome.counts["queries"] == 4
+    assert result.outcome.counts["queries"] == 3
 
 
 def test_denial_recovery_never_executes_unlisted_tool_and_costs_a_query(tmp_path):
@@ -352,7 +353,8 @@ def test_response_byte_truncation_is_not_an_empty_clean_result(tmp_path):
             return ModelResult({"action": "retrieve", "requests": [
                 {"tool": "find", "parameters": {"kind": "source_span"}}]})
         response = request.transcript[-1]["responses"][0]
-        assert response["truncated"] and response["results"] == [] and response["next_cursor"] is None
+        assert response["truncated"] and response["results"] == [] and not response["list_complete"]
+        assert response["oversized_item"] and response["next_cursor"]
         return ModelResult({"action": "final", "result": SCRIPTS["answers"]["abstain"]})
 
     result = run_competence_case(

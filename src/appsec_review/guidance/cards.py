@@ -51,10 +51,13 @@ _LIMITS = ("max_queries", "max_turns", "page_size", "max_depth", "max_result_byt
            "max_patch_bytes", "max_mission_chars", "max_proposals")
 _REMAINING = ("remaining_queries", "remaining_turns", "final_required",
               "min_requests_this_turn", "max_requests_this_turn")
+_OPEN_LISTS = ("open_lists", "continuations_only")
 CITATIONS = {
     "review": "Use cell-local labels such as S1/K1, or already admitted asr:<kind>:<sha256> identities. "
               "Never invent a label, path citation, or another cell's reference.",
     "allowed_evidence_ref": "evidence_refs contains exact strings from allowed_evidence_refs.",
+    "candidate_issue": "Answer for exactly the issue_id values of the request; name code only by the source labels and "
+                       "line numbers it shows.",
     "comparison_span": "Cite only exact evidence_id, span index, line and quote from the supplied excerpts.",
     "brief_id": "Reference files, functions and entry points only by the F, N and E ids of the supplied brief; "
                 "an id the brief does not list is refused. A plan orders hunting and establishes nothing.",
@@ -161,6 +164,7 @@ def review_tool_catalog(tools: Sequence[str], *, lookup_page_size: int | None = 
     from appsec_review.mcp.schema import TOOLS, _SARIF_PATH_NOTE
     from appsec_review.review.capability import (
         EXPAND_SCHEMA, EXPAND_TOOL, FORBIDDEN_PARAMETERS, LOCATOR_TOOLS, SCANNER_BLIND_FORBIDDEN_TOOLS,
+        SITE_LOCATOR_TOOLS,
     )
     if scanner_blind is not None and type(scanner_blind) is not bool:
         raise GuidanceError("invalid scanner_blind flag")
@@ -226,9 +230,14 @@ def review_tool_catalog(tools: Sequence[str], *, lookup_page_size: int | None = 
                         }},
                     }}
             if name in LOCATOR_TOOLS:
-                schema = {**schema, "properties": {**schema["properties"], "locator": locator}}
+                site = name in SITE_LOCATOR_TOOLS
+                schema = {**schema, "properties": {**schema["properties"], "locator": locator if site else {
+                    **locator, "required": ["path"]}}}
                 description += (" Instead of a path, give locator {path, line} naming a file and line shown in the "
-                                "package; the application resolves it to identities in the package scope.")
+                                "package" + ("" if site else ", or {path} for the whole file")
+                                + "; the application resolves it to identities in the package scope.")
+            # The application fills every page with as many rows as fit, so a page size is not the worker's to choose.
+            schema = {**schema, "properties": {k: v for k, v in schema["properties"].items() if k != "limit"}}
             catalog.append({"name": name, "description": description, "parameters": schema})
         else:
             raise GuidanceError("card names an unlisted review operation")
@@ -242,9 +251,8 @@ def review_tool_catalog(tools: Sequence[str], *, lookup_page_size: int | None = 
             if "indexes" in fields:
                 fields["indexes"] = {**fields["indexes"], "items": {**fields["indexes"]["items"],
                                      "enum": list(capability["indexes"])}}
-            for key, maximum in (("limit", lookup_page_size), ("depth", capability["max_depth"])):
-                if key in fields:
-                    fields[key] = {**fields[key], "maximum": min(fields[key]["maximum"], maximum)}
+            if "depth" in fields:
+                fields["depth"] = {**fields["depth"], "maximum": min(fields["depth"]["maximum"], capability["max_depth"])}
             if op["name"] == "query_debug_symbols" and "graph" not in capability["indexes"]:
                 fields["mode"] = {**fields["mode"], "enum": [m for m in fields["mode"]["enum"] if m != "graph_links"]}
             op["parameters"] = {**schema, "properties": fields}
@@ -617,7 +625,8 @@ def request_card(request: Any) -> dict[str, Any]:
                 raise GuidanceError("bounded comparator requires one final-only source comparison")
             citation = "comparison_span"
             rows = [dataset("approved_source_excerpts", available=bool(task["evidence"]), authority="direct")]
-        elif request.role in REVIEW_DISPATCHED and request.role not in {"lead_triager", "hunt_planner"}:
+        elif request.role in REVIEW_DISPATCHED and request.role not in {
+                "lead_triager", "hunt_planner", "pre_vetting_scorer"}:
             from appsec_review.review.capability import IN_PROCESS_TOOLS
             granted = set(capability.get("tools", ()))
             page = admission.get("lookup_page_size") if "reviewer_directory" in admission else None
@@ -640,14 +649,15 @@ def request_card(request: Any) -> dict[str, Any]:
                     raise GuidanceError("missing reviewer lookup page bound")
                 rows = _reviewer_rows(admission["datasets"], granted, capability["indexes"])
                 directory = {
-                    "schema": REVIEWER_DIRECTORY, "max_lookup_limit": page,
+                    "schema": REVIEWER_DIRECTORY,
                     "scope": ("Accepted read view" if capability.get("read_view_sha256") else "Package entity scope"),
                     "use": "The labelled package may be sufficient. Choose the question, lookup or final answer. "
                            "Each index/ row covers one admitted index; named families are overlapping projections. "
                            "Operations are granted routes, not guaranteed matches. Counts are for admitted shards "
                            "before entity and query filters. A binding hash or producer is not proof of a fact.",
-                    "paging": f"For a paged lookup set limit explicitly to 1..{page} within the tool signature. "
-                              "Continue only with its returned next_cursor, same tool, filters and limit. "
+                    "paging": "A page of a lookup holds as many rows as fit. Continue only with its returned "
+                              "next_cursor, same tool and filters; that costs no query. "
+                              "list_complete true means nothing is left. "
                               "If truncated without a cursor, narrow the request or record the gap.",
                     "citation": "Cite the actual package or returned row's cell-local label in cites for the predicate. "
                                 "A complete empty lookup means no match for that filter and scope. Partial, unknown, "
@@ -656,7 +666,8 @@ def request_card(request: Any) -> dict[str, Any]:
                 }
                 if "find" in granted:
                     directory["find"] = ("Use an exact identity, name, measured kind from index/<index>.find_kinds, "
-                                         "or locator {path,line} from the package. indexes, limit and cursor are "
+                                         "or locator {path,line} from the package ({path} alone is the whole "
+                                         "file). indexes and cursor are "
                                          "not filters. Use the resulting identity to address the row.")
                 if "read_excerpt" in granted:
                     directory["body"] = ("For a relevant definition with a resolving source location, send "
@@ -695,6 +706,10 @@ def request_card(request: Any) -> dict[str, Any]:
             citation = "lead_fact"
             scope_ids("lead_ids", [row.get("lead_id") for row in task.get("findings", ())])
             rows = [dataset("lead_excerpts", available=bool(task.get("findings")), authority="provisional")]
+        elif request.role == "pre_vetting_scorer":
+            citation = "candidate_issue"
+            scope_ids("issue_ids", [row.get("issue_id") for row in task.get("issues", ())])
+            rows = [dataset("package_excerpts", available=bool(task.get("sources")), authority="provisional")]
         elif request.role == "applicability_router":
             rows = [dataset("accepted_component_evidence", available=bool(task.get("evidence")))]
         elif request.role in WORKBENCH_DISPATCHED:
@@ -869,7 +884,9 @@ def request_card(request: Any) -> dict[str, Any]:
         remaining.update(_counts(task.get("remaining_budget", {}), _REMAINING))
         for turn in request.transcript:
             if turn.get("from") == "application" or turn.get("speaker") == "application":
-                remaining.update(_counts(turn, _REMAINING))
+                for name in _OPEN_LISTS:
+                    remaining.pop(name, None)
+                remaining.update(_counts(turn, (*_REMAINING, *_OPEN_LISTS)))
         supplied = task.get("protocol")
         if isinstance(supplied, Mapping) and type(supplied.get("queries_remaining")) is int:
             remaining["remaining_queries"] = supplied["queries_remaining"]
@@ -892,11 +909,12 @@ def request_card(request: Any) -> dict[str, Any]:
         card["operations"] = sorted(granted)
         if directory is not None:
             card["reviewer_directory"] = directory
-            if remaining.get("remaining_queries") == 0:
+            open_lists = remaining.get("open_lists", 0)
+            if remaining.get("remaining_queries") == 0 and not open_lists:
                 remaining["final_required"] = True
             if {"remaining_queries", "final_required"} <= remaining.keys() and {
                     "min_requests_per_turn", "max_requests_per_turn"} <= limits.keys():
-                maximum = 0 if remaining["final_required"] else min(remaining["remaining_queries"],
+                maximum = 0 if remaining["final_required"] else min(remaining["remaining_queries"] + open_lists,
                                                                    limits["max_requests_per_turn"])
                 remaining.setdefault("max_requests_this_turn", maximum)
                 remaining.setdefault("min_requests_this_turn", min(limits["min_requests_per_turn"], maximum))

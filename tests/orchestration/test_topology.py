@@ -11,6 +11,7 @@ import pytest
 
 from appsec_review.cli import main
 from appsec_review.config import load_config
+from appsec_review.config.vetting import VettingSettings
 from appsec_review.orchestration.topology import (
     describe_wave1,
     upstream_closure,
@@ -232,6 +233,7 @@ REPORT_JOB = "job_final_report_publication"
 POC_JOB = "job_poc_generation"
 CODE_GRAPH_JOB = "job_code_graph_index"
 SVF_JOB = "job_svf_alias_analysis"
+REVIEW_JOB = "job_inference_security_review"
 RUN_ID = "2026-01-01-0001"
 
 
@@ -343,3 +345,24 @@ def test_plan_repair_repeats_every_job_that_reads_the_restarted_one(upstream_run
     plan = json.loads(capsys.readouterr().out)
     assert {GATE_JOB, REPORT_JOB} <= set(plan["invalidated_jobs"])
     assert plan["preserved_upstreams"] == {CODE_GRAPH_JOB: ["default"]}
+
+
+@pytest.mark.parametrize("command", ["plan-resume", "plan-repair"])
+def test_a_plan_shows_the_vetting_that_will_apply_when_the_review_runs(upstream_run, small_target, capsys, command) -> None:
+    config, dispatch = upstream_run
+    config = replace(config, vetting=VettingSettings(severities=("critical",)))
+    dispatch([command, "--run-id", RUN_ID, "--target", small_target], set(), config)
+    plan = json.loads(capsys.readouterr().out)
+    if command == "plan-resume":
+        rows = [row for row in plan if "vetting" in row]
+        assert [row["job_id"] for row in rows] == [REVIEW_JOB]
+        plan = rows[0]
+    assert plan["vetting"]["severities"] == ["critical"]
+    assert plan["vetting"]["reachability_limits"][0].startswith(
+        "if the target has C or C++ code, the review stops before its first model call: ")
+
+
+def test_a_plan_that_keeps_the_review_says_nothing_about_vetting(upstream_run, small_target, capsys) -> None:
+    config, dispatch = upstream_run
+    dispatch(["plan-repair", "--run-id", RUN_ID, "--target", small_target], {REVIEW_JOB}, config)
+    assert "vetting" not in json.loads(capsys.readouterr().out)

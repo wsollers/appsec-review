@@ -24,6 +24,7 @@ from appsec_review.jobs.job_remediation_planning.patches import unsafe_build_cha
 from appsec_review.review.models import ClaimState
 from appsec_review.review.ship_block import ShipBlockInputs, decide
 from tests import remediation_support as support
+from tests.issue_stream_support import publish_vetted
 from tests.unit.job_remediation_planning.test_coverage_edges import _ctx, _seed_planning
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -58,9 +59,10 @@ def _accepted_finding(finding_id: str, severity: str | None, *, seed: dict | Non
                            package, scores)
 
 
-def _confirmed_review(findings: list[dict]) -> dict:
-    return {"partition": {"confirmed": [item["finding_package_id"] for item in findings]},
-            "packages": findings}
+def _confirmed(run_root: Path, findings: list[dict]) -> list:
+    publish_vetted(run_root, findings)
+    return confirmed_findings(run_root, {
+        "partition": {"confirmed": [item["finding_package_id"] for item in findings]}, "packages": findings})
 
 
 @pytest.mark.parametrize("reverse", [False, True], ids=["low-first", "critical-first"])
@@ -89,7 +91,7 @@ def test_accepted_critical_gets_only_proposal_slot(tmp_path: Path, monkeypatch: 
     _priority_schema_validator().validate(ranking)
 
 
-def test_accepted_chain_membership_is_priority_context_not_composed_severity_or_reachability() -> None:
+def test_accepted_chain_membership_is_priority_context_not_composed_severity_or_reachability(tmp_path: Path) -> None:
     findings = [
         _accepted_finding("finding-a", "low"),
         _accepted_finding("finding-b", "medium"),
@@ -98,7 +100,7 @@ def test_accepted_chain_membership_is_priority_context_not_composed_severity_or_
         _accepted_finding("finding-y", "high"),
         _accepted_finding("finding-z", "critical"),
     ]
-    ranked = confirmed_findings(_confirmed_review(findings))
+    ranked = _confirmed(tmp_path, findings)
     assert [item["finding_package_id"] for item in ranked] == [
         "finding-z", "finding-y", "finding-c", "finding-d", "finding-b", "finding-a"]
     ranking = build_priority_ranking_record(ranked, max_candidates=4)
@@ -109,7 +111,7 @@ def test_accepted_chain_membership_is_priority_context_not_composed_severity_or_
     _priority_schema_validator().validate(ranking)
 
 
-def test_accepted_ties_do_not_combine_independent_score_dimensions() -> None:
+def test_accepted_ties_do_not_combine_independent_score_dimensions(tmp_path: Path) -> None:
     score = project_score({"sha256": "b" * 64}, {
         "score_id": "score-matrix",
         "provider": {"id": "application_risk_matrix", "interface": "appsec-review/scoring-provider/1",
@@ -125,7 +127,7 @@ def test_accepted_ties_do_not_combine_independent_score_dimensions() -> None:
                 _accepted_finding("finding-a", "medium"), _accepted_finding("finding-m", "medium")]
     before = deepcopy(findings)
     for ordered in (findings, list(reversed(findings)), findings[1:] + findings[:1]):
-        ranked = confirmed_findings(_confirmed_review(ordered))
+        ranked = _confirmed(tmp_path, ordered)
         assert [item["finding_package_id"] for item in ranked] == ["finding-a", "finding-m", "finding-z"]
         record = build_priority_ranking_record(ranked, max_candidates=1)
         assert [item["selected"] for item in record["items"]] == [True, False, False]
@@ -135,11 +137,11 @@ def test_accepted_ties_do_not_combine_independent_score_dimensions() -> None:
 
 
 @pytest.mark.parametrize("rating", [None, "", "unrated", "unrecognized"])
-def test_accepted_unrated_severity_keeps_bounds_without_inventing_a_rating(rating: str | None) -> None:
+def test_accepted_unrated_severity_keeps_bounds_without_inventing_a_rating(tmp_path: Path, rating: str | None) -> None:
     finding = _accepted_finding("finding-a", None)
     finding["ship_block"]["technical_severity"] = rating
     known = _accepted_finding("finding-z", "low")
-    ranked = confirmed_findings(_confirmed_review([finding, known]))
+    ranked = _confirmed(tmp_path, [finding, known])
     assert ranked == [known, finding]
     record = build_priority_ranking_record(ranked, max_candidates=1)
     item = record["items"][1]
@@ -359,11 +361,12 @@ def _club_finding_projection(
     return {k: raw_proj[k] for k in FINDING_PROJECTION_KEYS}
 
 
-@pytest.mark.parametrize("max_candidates", [1, 2], ids=["cap-1", "cap-2"])
+@pytest.mark.parametrize("max_candidates,planned", [(1, 1), (2, 2), ("all", 6)], ids=["cap-1", "cap-2", "all"])
 def test_end_to_end_standard_and_promoted_club_projections_order_critical_to_unrated(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    max_candidates: int,
+    max_candidates: int | str,
+    planned: int,
 ) -> None:
     """RMP-01 end-to-end: real project_finding + promoted Club findings prove critical > high > chain > medium > low > unrated."""
     from appsec_review.jobs.job_inference_security_review import independent_club_bridge
@@ -485,6 +488,7 @@ def test_end_to_end_standard_and_promoted_club_projections_order_critical_to_unr
     )
     monkeypatch.setattr(independent_club_bridge, "load_promoted_club_findings", lambda _root: promoted_bundle)
 
+    publish_vetted(env.root, [*standard_packages, club_unrated, club_high, club_supported])
     env.review_doc["packages"] = list(standard_packages)
     env.review_doc["partition"] = {
         "confirmed": [p["finding_package_id"] for p in standard_packages],
@@ -538,16 +542,16 @@ def test_end_to_end_standard_and_promoted_club_projections_order_critical_to_unr
         False, False, True, False, False, False,
     ]
     assert [item["selected"] for item in ranking["items"]] == [
-        idx < max_candidates for idx in range(len(expected_order))
+        idx < planned for idx in range(len(expected_order))
     ]
 
     summary = read_bound_json(env.root, result["outputs"]["acceptance.publish_handoff"]["artifact"])
     assert [row["finding"]["finding_package_id"] for row in summary["items"]] == expected_order
     assert [row["status"] for row in summary["items"]] == [
-        "proposal_generated" if idx < max_candidates else "capped"
+        "proposal_generated" if idx < planned else "capped"
         for idx in range(len(expected_order))
     ]
-    assert len(writer.requests) == max_candidates
+    assert len(writer.requests) == planned
 
 
 def test_plural_scores_remediation_priority_and_state_ordering() -> None:

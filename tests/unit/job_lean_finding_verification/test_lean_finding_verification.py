@@ -63,6 +63,7 @@ from appsec_review.runtime.artifacts import (
 )
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
 from appsec_review.storage import atomic_json, file_sha256
+from tests.issue_stream_support import GOES_ON, claim_ids, every_case
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -972,6 +973,8 @@ def test_independent_club_promoted_and_claim_ledger_fallback_selection(tmp_path:
         run_root,
         "job_inference_security_review",
         files={
+            "independent_club_verification/report.json": {
+                "propositions": [{"claim_id": "claim-club-promoted", "state": "confirmed"}]},
             "independent_club_verification/promoted/findings/" + f"{club_fp_id}.json": club_fp_doc,
             "independent_club_verification/promoted/promoted-downstream.json": {
                 "schema": "appsec-review/independent-club-promoted-downstream/1",
@@ -1038,6 +1041,50 @@ def test_independent_club_promoted_and_claim_ledger_fallback_selection(tmp_path:
     assert by_claim["claim-club-promoted"]["verdict"] == "refuted_by_proof"
     assert by_claim["claim-ledger-fallback"]["finding_package_id"] is None
     assert by_claim["claim-ledger-fallback"]["verdict"] == "unmodeled_scope"
+
+
+def test_only_issues_of_the_filtered_stream_are_candidates(tmp_path: Path) -> None:
+    runner = make_job_runner(tmp_path)
+    run_id, run_root = runner.runs.create(datetime(2026, 12, 21, tzinfo=timezone.utc))
+    seed_upstream_attempt(run_root, "job_lean_formalization", files={
+        "lean_formalization_summary/summary.json": formalization_summary_fixture(run_id),
+        "lean_formalization_coverage/coverage.json": formalization_coverage_fixture(run_id),
+    }, dirs={"lean_build_cache": lake_cache_fixture()})
+    every_case(run_root).publish()
+    runner.run(build_job(infer=None, runner_factory=FakeLeanRunner, repository_root=ROOT), run_id=run_id)
+    summary = resolve_artifact_inputs(run_root, LEAN_FINDING_VERIFICATION_SUMMARY)[0].read_json()
+    assert sorted(row["claim_id"] for row in summary["items"]) == claim_ids(GOES_ON)
+
+
+@pytest.mark.parametrize("max_candidates,checked", [("all", 70), (3, 3)], ids=["all", "integer"])
+def test_every_finding_is_checked_and_an_integer_limit_names_the_waiting_ones(
+    tmp_path: Path, max_candidates: int | str, checked: int
+) -> None:
+    runner = make_job_runner(tmp_path, {"max_candidates": max_candidates})
+    run_id, run_root = runner.runs.create(datetime(2026, 12, 21, tzinfo=timezone.utc))
+    claims = [f"claim-{index:03d}" for index in range(70)]
+    seed_upstream_attempt(
+        run_root,
+        "job_lean_formalization",
+        files={
+            "lean_formalization_summary/summary.json": formalization_summary_fixture(run_id),
+            "lean_formalization_coverage/coverage.json": formalization_coverage_fixture(run_id),
+        },
+        dirs={"lean_build_cache": lake_cache_fixture()},
+    )
+    seed_upstream_attempt(run_root, "job_inference_security_review", files={"claim_ledger/projection.json": {
+        "schema": "appsec-review/claim-projection/1", "relations": {},
+        "claims": [{"claim_id": claim, "state": "supported", "weakness_cwe": "CWE-20", "statement": claim,
+                    "security_predicate": "other", "affected_entities": []} for claim in claims]}})
+    outcome = runner.run(build_job(infer=None, runner_factory=FakeLeanRunner, repository_root=ROOT), run_id=run_id)
+    summary = resolve_artifact_inputs(run_root, LEAN_FINDING_VERIFICATION_SUMMARY)[0].read_json()
+    assert [row["claim_id"] for row in summary["items"]] == claims[:checked]
+    work = summary["work_accounting"]
+    assert (work["total"], work["done"], work["failed"], work["waiting"]) == (70, checked, 0, 70 - checked)
+    assert [row["id"] for row in work["unfinished"]] == claims[checked:]
+    if checked < 70:
+        assert outcome["status"]["terminal_status"] == ProducerStatus.COMPLETED_WITH_GAPS.value
+        assert any(gap.startswith("lean_candidates_unfinished: 0 failed and 67 waiting of 70") for gap in summary["gaps"])
 
 
 _OPUS, _NEON, _HELIUM = "claude-opus-5.6", "gemini-4-neon", "gemini-helium"

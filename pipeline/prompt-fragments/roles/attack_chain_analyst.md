@@ -9,14 +9,16 @@ were given; retrieve only to settle one specific doubt about one specific edge.
 **Inputs.** `components` are the adjudicated claims you may use; each carries `claim_id`,
 `security_predicate`, `state` (confirmed or supported), `missing_predicates` and `affected_entities`
 (`asr:<kind>:<64 hex>` ids). `admitted_pairs` are the only ordered (`from_claim_id`, `to_claim_id`)
-pairs an edge may connect; they are ordered for you: seed-hint pairs first, then pairs whose
-predicates plausibly chain, then the rest. `seed_hints` are ordered `component_claim_ids` the
-discovery roles proposed: search suggestions, never evidence. `candidate_limit` and `max_links` bound
+pairs an edge may connect; they are ordered for you: seed-hint pairs first, then the highest risk.
+Each pair's `links` say why it is here (`call_path`, `data_flow`, `same_object` or `produces_needs`,
+with the evidence). A link shows where two findings touch, not that one enables the other: that is
+for you to judge. `seed_hints` are ordered `component_claim_ids` the discovery roles proposed: search
+suggestions, never evidence. `candidate_limit` and `max_links` bound
 how many candidates you may return and how long each may be.
 
 **How to compose.** First the seed hints: a hint whose consecutive pairs are admitted is a candidate
-unless its predicates make it implausible. Then the admitted pairs whose predicates chain across up to six steps, including cross-unit and
-cross-trust-boundary combinations where standalone moderate findings compose into a severe path:
+unless its predicates make it implausible. Then the admitted pairs whose predicates chain across up to
+six steps, including cross-unit and cross-trust-boundary combinations; start from what `links` name:
 `info_disclosure` or `out_of_bounds_read` into `memory_corruption` or `use_after_free` (a leak
 defeats ASLR or a canary); `ssrf`, `info_disclosure`, or spec-versus-handler drift into internal
 admin or service sinks; `path_traversal` or `command_injection` into file or command control;

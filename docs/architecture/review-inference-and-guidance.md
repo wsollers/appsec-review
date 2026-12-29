@@ -81,7 +81,7 @@ fallback unit. Deep hunt unit assembly restricts candidate units to `first_party
 units with exposure/trust facet weights (`review-unit-rank/5`), writes unit-wide context,
 `unit-facets/2` and `hunt-facet-obligations/1` once per hunted unit under
 `unit-context/<sha256>.json` (`package-unit-context/2`), and references that shared document by
-SHA-256 from each hunt partition (`appsec-review/review-package/7`, `package-view/7`;
+SHA-256 from each hunt partition (`appsec-review/review-package/7`, `package-view/8`;
 [bounded slices](dataflow-bounded-slices.md)). Lead scoping excludes observations on
 non-`first_party` files or configured `lead_filters.stylistic` rules (`outside_review_scope` with
 explicit `exclusion` provenance, `source_dispositions` and `counts.dispositions` in the package
@@ -195,7 +195,7 @@ tasks. `0` disables those refuters. Hunt teams use the configured prefix of sele
 strategy/persona pairs over consolidated sibling-operation packages (`max_operations_per_hunt_package = 10`,
 unclamped multi-wave `hunt_plan` areas), while Lead packages consolidate up to `max_leads_per_package = 16`
 after parallel `lead_triage` (`binary-hardening-rules/1` + YAML/HCL/Dockerfile/JSON
-manifest excerpts) and the first check of every lead that admission would leave out
+manifest excerpts) and the first check of every lead in scope
 (`lead_first_check`; see [Lead severity triage](../operations/lead-severity-triage.md)). Selected judges see anonymized red/blue positions. Their verdicts and cited
 relations are retained, but judges do not set claim state.
 
@@ -243,7 +243,8 @@ plus Clang AST on C/C++) and enriches `PocBrief` with `compiled_functions` from 
 Project-command syntax/object/symbol replay is enabled by default (`build.compile_check = true` in
 the checked-in recipe); when disabled, validated but uncompiled candidates remain `artifact_generated`.
 It never links or executes generated functions. Remediation planning
-is confirmed-only and uses `WireCodec` canonicalization and `compiled_binary_facts` to publish inert
+takes the confirmed and supported findings in the [filtered issue stream](filtered-issue-stream.md) and uses
+`WireCodec` canonicalization and `compiled_binary_facts` to publish inert
 exact patches plus safe regression specifications;
 validation uses isolated scratch copies, independent semantic assessment and a commissioned
 before/after syntax adapter. Neither `compile_verified` nor `build_checked` means runtime proof

@@ -119,6 +119,9 @@ accepted-handoff pointer and re-verifies, from bytes, everything it binds. Any d
   status/accounting, nonexecution assurance and every nested artifact hash. Disabled unadmitted
   producer pointers are not discovered as input.
 
+This unit also writes `review-scope.json` (output `review_scope`) and certifies it: the issues that weren't
+examined further, and how many OWASP controls have a result. It is only shown and changes no decision of the gate.
+
 `job_final_publication_gate/attachments.py` verifies PoC candidate/omission partitions and provenance/
 compile receipts; exactly confirmed remediation intake and validation-to-plan/patch binding; exact
 dossier membership/caps/files/render receipts; and chain candidate/frontier/component accounting.
@@ -451,6 +454,11 @@ inputs). The container rendering, receipt and dossier binding live in
 
 It contains, in plain language:
 
+- what this review didn't examine, from the certified `review_scope`. That is the totals for SAST and the club, and
+  for each reason a list of the 10 most severe issues per lane with score, place, weakness type and reason. It has
+  no statement of a claim and no other text of a model. The list says how many more are in `records.jsonl` ([details](../architecture/filtered-issue-stream.md#what-the-reports-show)). The OWASP
+  controls are there too: if none was assessed, the report says so in bold. Markdown has the same content.
+  `final-report.json` doesn't, because its format is fixed;
 - a compact summary of finding packages (confirmed and publishable, backlog, withheld) with IDs
   pointing to finding details. Separate claim counts show insufficient evidence and explicit
   negative decisions in the reviewed scope. These are selected outcomes, not package totals.

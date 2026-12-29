@@ -13,6 +13,7 @@ import pytest
 
 from appsec_review.observability import events
 from appsec_review.observability.events import PipelineLog, sync_all
+from appsec_review.storage import LockUnavailable
 
 
 @pytest.fixture
@@ -70,3 +71,36 @@ def test_a_removed_log_does_not_fail_the_exit_sync(tmp_path: Path) -> None:
     log.path.unlink()
     sync_all()
     assert not events._TOUCHED
+
+
+@pytest.mark.parametrize("file_held_s, fails", [(1.0, False), (31.0, True)], ids=["briefly", "too-long"])
+def test_a_queue_of_own_threads_does_not_use_up_the_wait_for_the_file(tmp_path, monkeypatch, file_held_s, fails) -> None:
+    now = [0.0]
+    monkeypatch.setattr(events.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(events.time, "sleep", lambda _seconds: now.__setitem__(0, now[0] + 0.5))
+    path = PipelineLog(tmp_path).path
+    real_append, real_try = events._shared_append, events._LogLock._try
+
+    class QueuedAppend:
+        def run(self, batch, write_group):
+            now[0] += 60.0                  # other threads of this process were first
+            return real_append(path).run(batch, write_group)
+
+        def __getattr__(self, name):
+            return getattr(real_append(path), name)
+
+    def held_file(lock):
+        if now[0] < 60.0 + file_held_s:
+            raise BlockingIOError("another process holds it")
+        real_try(lock)
+
+    monkeypatch.setattr(events, "_shared_append", lambda _path: QueuedAppend())
+    monkeypatch.setattr(events._LogLock, "_try", held_file)
+    log = PipelineLog(tmp_path)
+    if fails:
+        with pytest.raises(LockUnavailable):
+            emit(log, "CELL")
+        assert real_append(path).leader is None
+    else:
+        emit(log, "CELL")
+        assert len(log.read()[0]) == 1

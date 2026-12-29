@@ -40,6 +40,7 @@ from appsec_review.jobs.job_final_publication_gate.verify import (
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.jobs import library_reachability_view
+from appsec_review.jobs.review_scope_view import certified_scope
 from appsec_review.jobs.source_only_view import certified_summary
 from appsec_review.lean.consumer import LeanVerificationView, load_lean_verification_context
 from appsec_review.observability.funnel import (
@@ -845,14 +846,16 @@ def build_job(*, repository_root: Path | None = None,
         source_only = pruned(exceptions, _source_only_context(unit, gate))
         libraries = _library_context(unit, gate)
         formats = {row.dossier_id: row.additional_formats for row in dossiers}
-        text = render_markdown(report, evidence_ids=settings.markdown_evidence_ids, gap_ids=settings.markdown_gap_ids,
+        scope = pruned(exceptions, certified_scope(root, gate))
+        scoped = with_attached_records(report, review_scope=scope)
+        text = render_markdown(scoped, evidence_ids=settings.markdown_evidence_ids, gap_ids=settings.markdown_gap_ids,
                                dossier_formats=formats, lean_context=lean_ctx, source_only=source_only, libraries=libraries)
-        if text != render_markdown(report, evidence_ids=settings.markdown_evidence_ids,
+        if text != render_markdown(scoped, evidence_ids=settings.markdown_evidence_ids,
                                    gap_ids=settings.markdown_gap_ids, dossier_formats=formats,
                                    lean_context=lean_ctx, source_only=source_only, libraries=libraries):
             raise IntegrityError("report rendering is not deterministic")
         html_text = render_executive_html(
-            report,
+            scoped,
             dossiers,
             poc_metadata=poc_meta,
             remediation_metadata=rem_meta,
@@ -862,7 +865,7 @@ def build_job(*, repository_root: Path | None = None,
             library_vulnerabilities=libraries,
         )
         if html_text != render_executive_html(
-            report,
+            scoped,
             dossiers,
             poc_metadata=poc_meta,
             remediation_metadata=rem_meta,
@@ -880,7 +883,7 @@ def build_job(*, repository_root: Path | None = None,
         for cid in CANDIDATE_IDS:
             doc_one = build_executive_candidate_document(
                 cid,
-                report,
+                scoped,
                 dossiers=dossiers,
                 source_date_epoch=SOURCE_DATE_EPOCH,
                 claim_metadata=claim_meta,
@@ -888,7 +891,7 @@ def build_job(*, repository_root: Path | None = None,
             )
             doc_two = build_executive_candidate_document(
                 cid,
-                report,
+                scoped,
                 dossiers=dossiers,
                 source_date_epoch=SOURCE_DATE_EPOCH,
                 claim_metadata=claim_meta,
@@ -968,10 +971,12 @@ def build_job(*, repository_root: Path | None = None,
         _, rem_meta_pdf = _bind_workbench_metadata(run_root, report, gate["bindings"])
         claim_meta_pdf, club_doc_pdf = bind_gate_render_context(run_root, gate, report, rem_meta_pdf)
         club_doc_pdf = pruned(exceptions, club_doc_pdf)
+        scope = pruned(exceptions, certified_scope(run_root, gate))
+        scoped = with_attached_records(report, review_scope=scope)
         report_for_tex: Mapping[str, Any] = (
-            ChainMap({"independent_club_verification": club_doc_pdf}, report)
+            ChainMap({"independent_club_verification": club_doc_pdf}, scoped)
             if club_doc_pdf is not None and "independent_club_verification" not in report
-            else report
+            else scoped
         )
         report_for_tex = with_attached_records(
             report_for_tex, source_only_judgment=pruned(exceptions, _source_only_context(unit, gate)),
@@ -982,7 +987,7 @@ def build_job(*, repository_root: Path | None = None,
         for cid in CANDIDATE_IDS:
             cdoc_one = build_executive_candidate_document(
                 cid,
-                report,
+                scoped,
                 dossiers=dossiers,
                 source_date_epoch=SOURCE_DATE_EPOCH,
                 claim_metadata=claim_meta_pdf,
@@ -990,7 +995,7 @@ def build_job(*, repository_root: Path | None = None,
             )
             cdoc_two = build_executive_candidate_document(
                 cid,
-                report,
+                scoped,
                 dossiers=dossiers,
                 source_date_epoch=SOURCE_DATE_EPOCH,
                 claim_metadata=claim_meta_pdf,
@@ -1113,15 +1118,17 @@ def build_job(*, repository_root: Path | None = None,
         source_only = pruned(exceptions, _source_only_context(unit, gate))
         libraries = _library_context(unit, gate)
         lean_ctx = pruned_lean(exceptions, _gate_bound_lean_context(run_root, gate))
+        scope = pruned(exceptions, certified_scope(run_root, gate))
+        scoped = with_attached_records(report, review_scope=scope)
         report_for_tex_pub: Mapping[str, Any] = (
-            ChainMap({"independent_club_verification": club_doc}, report)
+            ChainMap({"independent_club_verification": club_doc}, scoped)
             if club_doc is not None and "independent_club_verification" not in report
-            else report
+            else scoped
         )
         report_for_tex_pub = with_attached_records(report_for_tex_pub, source_only_judgment=source_only,
                                                    library_vulnerabilities=libraries)
         formats = {row.dossier_id: row.additional_formats for row in dossiers}
-        expected = render_markdown(report, evidence_ids=settings.markdown_evidence_ids,
+        expected = render_markdown(scoped, evidence_ids=settings.markdown_evidence_ids,
                                    gap_ids=settings.markdown_gap_ids, dossier_formats=formats,
                                    lean_context=lean_ctx, source_only=source_only, libraries=libraries).encode("utf-8")
         if read_bound(run_root, rendered["artifact"]) != expected:
@@ -1129,7 +1136,7 @@ def build_job(*, repository_root: Path | None = None,
         if report["provenance"]["gate_handoff"] != loaded["gate_handoff"]:
             raise IntegrityError("final report is not bound to the accepted gate handoff")
         expected_html = render_executive_html(
-            report,
+            scoped,
             dossiers,
             poc_metadata=poc_meta,
             remediation_metadata=rem_meta,
@@ -1167,7 +1174,7 @@ def build_job(*, repository_root: Path | None = None,
                 raise IntegrityError(f"missing executive candidate {cid} artifacts")
             cand_doc = build_executive_candidate_document(
                 cid,
-                report,
+                scoped,
                 dossiers=dossiers,
                 source_date_epoch=SOURCE_DATE_EPOCH,
                 claim_metadata=claim_meta,

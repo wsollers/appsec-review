@@ -18,7 +18,9 @@ This page covers operator settings for `job_inference_security_review` (Dagster 
 `attack_chains.refute_edges`, `attack_chains.verify_weakest_links` run after scoring and before
 completeness/ledger/publication sealing. Typed `chain_proposed`, `chain_challenged`, `chain_decided`
 events remain in the single `ledger-event/1` stream; a protected `attack-chain-manifest/1` binds
-proposals, challenges and terminal artifacts. Publication now emits `inference-review-handoff/3`.
+proposals, challenges and terminal artifacts. The ledger names the proposal and chain artifacts by hash and keeps, per
+edge, its two claims, the outcome of each dimension and the hash of the whole edge; the evidence itself is in those
+artifacts. A ledger that holds the whole edges still loads. Publication now emits `inference-review-handoff/3`.
 Checkpoint `18eae9f` aligns the shared `/3` reader and ledger-bound chain membership/publication
 verification. `dd1f8018` adds exact chain actor/terminal-cell/original-receipt checks and
 `stages.base_review_projection`: enhancement cells/gaps remain in the full ledger but are excluded
@@ -31,10 +33,24 @@ decision. The [dossier data inventory](../architecture/dossier-data-inventory.md
 the available review/graph/document/build evidence from missing runtime/deployment
 gaps.
 
-Default `settings.attack_chains` bounds are 6 links, 100 expansions, 8 candidates/composition,
-8 evidence rows/obligation and 65536 response bytes;
-`settings.rounds.max_attack_chains` is 50. Queries and turns of a chain cell come from its role's
-model profile. Frontiers/caps and unsuccessful challenges retain gaps.
+Default `settings.attack_chains` bounds are 6 links, 8 candidates/composition, 8 evidence rows/obligation and
+65536 response bytes. `settings.attack_chains.max_expansions` and `settings.rounds.max_attack_chains` are `"all"`:
+every pair of findings that evidence links is composed, about 25 pairs per request (50 at most), highest risk first,
+until none is left, and every composed chain is challenged. [Which findings are paired](#which-findings-are-paired)
+says what counts as a link.
+A request ends where a pair's hash says so, not after a fixed number: when one finding changes, a restarted attempt
+still sends most requests unchanged and reuses their recorded answers. When a full reply leaves pairs out, they are
+asked again. An integer is a deliberate ceiling; the pairs beyond it are counted as
+waiting in the manifest's `work_accounting`, with a gap. Unsuccessful challenges retain gaps.
+`scripts/attack-chain-load.py` measures time and memory of this stage and of what reads its chains, for a given number
+of findings and without a model.
+
+`completeness.audit` checks every chain in full: schemas, proposal, both challenges, the actors' receipts and the
+decision. It then lists each file it read with its hash in `out/claim_ledger/attack-chain-files.jsonl` and records the
+hashes of that list, the manifest, the claim projection, the schemas and the checking source files as
+`attack_chain_check` in `ledger-head-receipt.json`. Later units and jobs hash all listed files; a changed or missing one
+is an integrity failure and is never checked again. They repeat the full check only when the record is missing or the
+schemas or the checking source files differ. The final publication gate always repeats it.
 Explicit `max_links = 4` remains four; it is never silently widened. Adjudication and chain
 composition remain stages of this job, with shared helpers under `review/finding_severity/`
 and `review/chain_composition/`, not additional standalone jobs. Missing component severity
@@ -78,11 +94,8 @@ the same rows; a challenger cannot cite or drop them. Such a chain reaches `qual
 with the three unresolved dimensions as named limitations once its independent refuter succeeds.
 Without any continuity source (no producer and derivation disabled or no accepted native build),
 the composer cell is not launched and the manifest names the gap. Admitted pairs are ordered
-seed hints first, then pairs whose predicates plausibly chain (`info_disclosure` or
-`out_of_bounds_read` into `memory_corruption` or `use_after_free`; `path_traversal`,
-`command_injection`, `authn_bypass` and `authz_bypass` into anything). Other pairs are not
-admitted, and with derived continuity alone a pair must also share a native executable. No
-admitted pair means no composer cell.
+seed hints first, then by the risk of their two findings. With derived continuity alone a pair must also share a
+native executable. No admitted pair means no composer cell.
 Red/hunter seeds are optional priority hints, not a prerequisite for composition. With at least
 two supported/confirmed components, positive configured chain capacity and an available continuity
 source, the composer can propose from admitted pairs even when no seed was supplied. Seed prose
@@ -101,6 +114,45 @@ refuted or insufficient, so "none available" is explained. See
 `INFERENCE_REVIEW_ATTACK_CHAINS_PUBLISHED` record bounded candidates/frontier/challenges/
 independence/outcomes/gaps/durations. Read [completion metrics](metrics.md) as attempted work,
 not accepted chain evidence; source/seed/model prose never enters these event payloads.
+
+### Which findings are paired
+
+Two findings are given to the composer as a pair when all of this holds:
+
+- both are supported or confirmed, and the final technical severity of each reaches `vetting.severities` (of a range,
+  the upper end counts; a finding without a valid rating is kept);
+- the issue gate let both of them through. The job reads that from the gate's records in this attempt
+  (`issue_stream.gate_decisions`). A finding without a record stays out, with a named gap. If the attempt has no
+  records at all, the job stops;
+- at least one of them is confirmed;
+- accepted evidence links them, or a chain seed of a review lane names the pair.
+
+[`review/finding_links.py`](../../src/appsec_review/review/finding_links.py) finds the links once per finding and builds
+the pairs from them, so the pairs and the memory follow the number of links, not the square of the findings. With a
+whole-program call store only the number of call questions still grows with the confirmed findings times all findings;
+they cost time, no model calls. A finding stands for its own location and the functions that hold it.
+
+| Kind | Two findings are linked when | Not used, because it would join nearly everything |
+| --- | --- | --- |
+| `call_path` | they are in one function, or the function of one calls the other's | a common caller; a longer path through a function with more than 10 callers or callees |
+| `data_flow` | both functions are on one accepted `dataflow_path` | a shared source or sink kind |
+| `same_object` | one uses, on its own line, a field, global or memory object that the function of the other uses too | an object that more than 30 functions use |
+| `produces_needs` | a leak (`info_disclosure`, `out_of_bounds_read`) meets `memory_corruption` or `use_after_free` in the same executable; only the leak with the highest risk is paired | every further leak; "file, command or privilege control leads to anything" |
+
+The code graph of a run holds only part of the calls. Calls of any length come from the published
+[program stores](../architecture/reachability-core.md) of the run's C++ databases, the same ones that the issue gate
+asks. Without a store the lookup knows direct calls only, and every longer path is unknown, never "not linked". If only
+some of the C++ databases have a store, a path that the stores show still links two findings, but no path is also
+unknown. Each database without a store is a gap that names the database and the findings it affects.
+
+A lookup that fails or has no data for a finding (its file isn't in the graph, no executable is known, a field is too
+common) is a gap `attack_chain_link_unknown:<kind>` with the reason and the findings. It never makes a pair, and the other
+kinds are still tried. The composition record's `links` holds the counts: findings left out below the
+severity, pairs by kind, and call paths asked, linked, not linked and unknown. Each pair in a composer request says
+which links it has, so the composer knows why it was asked.
+
+What this leaves out: a chain whose steps meet only in a dispatcher or main loop, only in a very common field, or only
+through files, commands or accounts without a call or data flow between them, unless a review lane proposed it.
 
 ## Following a published result
 
@@ -219,8 +271,8 @@ cross-lane team slot reclamation and pre-fanout claim deduplication while
 dual-gated conflict tie-breaking on `roles.adjudication_judge`
 (`when = "conflict"` and `r3_tiebreak_enabled = true` under `r3-verifier-judge-tiebreak/1`).
 Lead triage (`triage.lead_severity`) runs in parallel, combining `binary-hardening-rules/1`
-and structural YAML/HCL/Dockerfile/JSON manifest excerpts, then gives every lead that admission would leave out a
-[first check](lead-severity-triage.md#first-check-of-the-leads-left-out), feeding deduplicated consolidated Lead
+and structural YAML/HCL/Dockerfile/JSON manifest excerpts, then gives every lead in scope a
+[first check](lead-severity-triage.md#first-check-of-every-lead), feeding deduplicated consolidated Lead
 packages (`max_leads_per_package = 16`) and Hunt packages (`max_operations_per_hunt_package = 10`
 across unclamped multi-wave `hunt_plan` areas, `gpt-6.3-astra` `planner` in `copilot-prod-hybrid`)
 evaluated under `obligation-rules/2` (`access_control`, `concurrency`, `resource_consumption`,
@@ -333,49 +385,50 @@ surface. The first piece is implemented: a frontier model defines and divides th
 application keeps the partition honest. `packages.plan_hunt_campaign` (`review/hunt_plan.py`) runs before
 both package-assembly tasks:
 
-1. **The brief.** The application builds one bounded, deterministic attack-surface brief from accepted data
-   only: components and stack facts, first-party files with review-prioritization points, hotspot points,
-   lead density (admitted, excluded and other leads), collation facets and threat tags, the function
-   inventory from the accepted graph symbols (names and lines, with sink and entry-point counts), the entry
-   points with their source class, and the hunt units the rank produced (`candidate_units`, with
-   `hunted_by_rank`). Everything is listed under short ids (`F` files, `N` functions, `E` entry points, `U`
-   units); no target text beyond paths, names and lines reaches the planner. `hunting.brief_bounds`
-   (`max_functions`, `max_files`, `max_leads`) cap the lists; the brief counts what it omitted. It is written
-   as `hunt-brief.json` beside the plan.
+1. **The briefs.** The application builds bounded, deterministic attack-surface briefs from accepted data only, as
+   many as it takes to list everything, highest risk first: components and stack facts, first-party files with
+   review-prioritization points, hotspot points, lead density (admitted, excluded and other leads), collation facets
+   and threat tags, the function inventory from the accepted graph symbols (names and lines, with sink and entry-point
+   counts), the entry points with their source class, and the hunt units the rank produced (`candidate_units`, with
+   `hunted_by_rank`). Everything is listed under short ids (`F` files, `N` functions, `E` entry points, `U` units); no
+   target text beyond paths, names and lines reaches the planner. `hunting.brief_bounds` (`max_functions`,
+   `max_files`, `max_leads`) is the size of one brief; what does not fit goes into the next one. They are written as
+   `hunt-brief.json`, `hunt-brief-002.json` and so on beside the plan.
 2. **The planner.** The `hunt_planner` role (persona `generalist`, model profile `hunting.planner_profile`,
    `models.planner`: Sonnet in dev, Fable in prod, `max_queries = 0`) answers `hunting-campaign-plan/1` in one
-   tool-free turn plus one repair turn: `areas[]` with `area_id`, `title`, `mission`, `weakness_classes`
+   tool-free turn plus one repair turn per brief: `areas[]` with `area_id`, `title`, `mission`, `weakness_classes`
    (the closed `security_predicate` vocabulary), `priority`, `agents`, `files`, `functions`, `entry_points`
    and `rationale`; `unassigned[]` with a reason each; `gaps[]`.
 3. **Validation.** Every function and entry point of the brief must be in exactly one area or unassigned;
    an id the brief did not list is refused with feedback and, on the repair turn, dropped from the area
    (never the area) and recorded in the plan's `notes`; a double assignment keeps the first area; an omitted
    id joins `unassigned` as `planner_omitted`. Agent counts are clamped to `hunting.agents` in priority
-   order; areas beyond the budget or `hunting.max_areas` stay in the plan as `not_reached`. A plan that
+   order; areas beyond the budget or an integer `hunting.max_areas` stay in the plan as `not_reached`, and their
+   units are hunted after the reached areas. A plan that
    assigns nothing, or fails validation on both turns, or hits a model problem, falls back to the rank with
    the named gap `hunt_plan_unavailable:<code>` (`empty_plan`, `invalid_output`, `timeout`, `budget`,
    `provider_error`). The result is `hunt-plan.json` (`appsec-review/hunt-plan/1`: status `planned`,
    `fallback` or `disabled`, `plan_id`, the resolved areas, unassigned identities, attempts and notes).
-4. **Selection.** Both assembly tasks read the plan. A unit belongs to the reached area holding most of its
-   functions and entry points (ties to the higher priority), else to the first area naming one of its
-   files; hunted units are ordered by area priority then rank, and `lanes.hunt_max_units` caps the packages
-   after the plan. Every hunt package carries its area's mission, weakness classes and the functions and
-   entry points of that unit as `campaign_area` (shown to the hunters in the package view as routing
-   context, never evidence); the unit menu shape is unchanged, so hunters, triage and the scorecard keep
-   working. An unhunted unit's gap names the plan's reason: `not_reached:<area>`, `unassigned`,
-   `not_in_plan` or `beyond_hunt_max_units:<area>`; the coverage matrix and the completeness gaps carry the
-   same reason, and `excluded-leads.json`'s `hunted` flags reflect plan membership. The lane documents
-   (`lead-packages.json`, `hunt-packages.json`) record the plan id, status, areas reached and not reached,
-   agents and unassigned count under `hunt_plan`; `scripts/cell-outcomes.py` lists the planner under the
+4. **Selection.** Both assembly tasks read the plan. A unit belongs to the reached area holding most of its functions
+   and entry points (ties to the higher priority), else to the first area naming one of its files; hunted units are
+   ordered by area priority then rank, and the units outside every reached area follow in rank order, so the plan
+   decides the order and never leaves a unit out. Only an integer `lanes.hunt_max_units` does. Every planned hunt
+   package carries its area's mission, weakness classes and the functions and entry points of that unit as
+   `campaign_area` (shown to the hunters in the package view as routing context, never evidence); the unit menu shape
+   is unchanged, so hunters, triage and the scorecard keep working. A unit beyond an integer `hunt_max_units` is
+   waiting in the lane's accounting, with the gap `beyond_hunt_max_units:<area>`; the coverage matrix and the
+   completeness gaps carry the same reason, and `excluded-leads.json`'s `hunted` flags reflect plan membership. The
+   lane documents (`lead-packages.json`, `hunt-packages.json`) record the plan id, status, areas reached and not
+   reached, agents and unassigned count under `hunt_plan`; `scripts/cell-outcomes.py` lists the planner under the
    `hunt_planner` role.
 
 Settings:
 
 ```toml
 [jobs.job_inference_security_review.settings.hunting]
-enabled = true          # false: the rank selects the top lanes.hunt_max_units units as before
+enabled = true          # false: the rank alone orders the hunt units
 agents = 4              # the agent budget the plan's counts are clamped to
-max_areas = 128         # areas beyond this stay in the plan as not_reached
+max_areas = "all"       # or an integer: areas beyond it are not_reached, their units are hunted last
 planner_profile = "planner"
 [jobs.job_inference_security_review.settings.hunting.brief_bounds]
 max_functions = 400
@@ -465,16 +518,16 @@ deterministic R5 evidence policy and R6 verifier-independence checks to accumula
 `known_claims` contains only supported/confirmed claims; `variant` hunting is enabled from round 1
 only with confirmed, in-scope, re-resolvable seeds. Proposed-only hypotheses and red chain seeds
 never become accepted variant seeds. Every seed records its adjudication, policy hash, and counted
-evidence. Round index, prior identities, seed evidence, pending requests, and the active-claim
+evidence. Round index, prior identities, seed evidence, pending requests, and the package's claim
 allocation enter cell fingerprints. Repeating a claim does not add a second proposal to the ledger.
 
 `stable_rounds_required` counts consecutive rounds without a change to deterministic states,
 predicate outcomes, or semantic evidence; a new actor/receipt ID is not new evidence.
-`max_active_claims` is divided deterministically among the launched package allocations across both
-lanes, so concurrent packages cannot each consume the run-wide cap. Unused claim allocations are
-not transferred between packages. Per-package review caps also span all rounds. A team-package
-reservation covers all its rounds, while every actual model turn/token/retrieval charge continues
-to consume the original shared job budget. Token, turn, query and time limits are not increased.
+`max_active_claims` is the number of claims a lane may hold open while it judges them: with that many open, no new
+package starts until some are judged. It never refuses a claim. The per-package claim numbers are batch sizes: a
+package's best supported claims are judged first, its further claims follow behind the first batches of the other
+packages. A team-package reservation covers all its rounds, while every actual model turn/token/retrieval charge
+continues to consume the original shared job budget. Token, turn, query and time limits are not increased.
 
 The lane artifact records round summaries, stable-round counts, accepted seeds, and the stop reason.
 Round/usage cutoffs, missing seed sources, omitted strategies/specialists, and unresolved evidence
@@ -626,7 +679,7 @@ alternate medium/low, preserving both opportunities even when later claim or pac
 leave fewer than 20 slots. With one slot only, medium wins the tie; with at least two slots and
 both populations, each gets an opportunity. No severity is guaranteed completion after usage
 exhaustion or worker failure. This does not enable exhaustive medium/low coverage.
-Production's `"all"` package budget does not remove the exploration or active-claim limits.
+Production's `"all"` package budget does not remove the exploration limit.
 
 Package manifests record every lead's admission, reasons, and residual coverage, including reserve
 cutoffs and disabled exploration. Lane artifacts record exploratory packages as explored or not
@@ -639,9 +692,8 @@ expected specialist or strategy, and does not mean the package is defect-free.
 Exploration and follow-ups run inside `job_inference_security_review` (Dagster
 `inference_security_review`); there is no separate exploration job, pool, model, or persona.
 The resolved profiles use `max_rounds = 1` (round 0), `stable_rounds_required = 1`,
-and `max_attack_chains = 50`. `max_active_claims` is 10,000 in `dev`, 1,000 in the production and
-Copilot development profiles and 200 in the fast-triage profiles. Lead/hunt per-package claim caps
-remain 3/5 across all rounds; hunt assembly has a 256-unit cutoff. Variant hunting has no additional
+and `max_attack_chains = "all"`. Lead/hunt claims are judged in batches of 3/5 per package, and every review unit is
+hunted (`hunt_max_units = "all"`). Variant hunting has no additional
 enable flag, but the shipped one-round limit does not reach it: if later rounds are configured,
 round 1+ selects it only after that same hunt package produces confirmed R5/R6 seeds.
 Lead follow-ups receive accepted known claims but do not become hunt-lane variant workers.
@@ -658,6 +710,7 @@ The following assignments apply to the initial and subsequent rounds, including 
 | `adjudicate_claim` / `adjudication_judge` | `default` (development), `strong` (all production profiles), high | `generalist` and package stack, with blinded A/B sides | `conflict-resolution` |
 | Upstream `triage.lead_severity` / `lead_triager` | `triage`, medium (high for Carbon) | Lean governing-rule/role/task bundle; no routed persona or stack | None |
 | Upstream `triage.lead_severity` / `lead_triager`, first check | `first_check`, medium; a cheap model in every profile: Haiku, in `copilot-dev` `gemini-4-hydrogen` with Haiku as its outage model | Lean governing-rule/role/task bundle; no routed persona or stack | None |
+| [Score before vetting](../architecture/inference-security-review.md#score-before-vetting) / `lead_triager` | the profile named by `pre_vetting.model_profile`, by default `first_check` | Lean governing-rule/role/task bundle; no routed persona or stack | None |
 
 For dev, `default` and `triage` use `claude-haiku-5-5`, while `verifier` uses `claude-sonnet-5-5`.
 For `prod`, `default`, `triage` and `strong` all use `claude-fable-5-2` through `claude-cli`;
@@ -734,28 +787,30 @@ bound can still reduce achieved throughput. Multiple simultaneous runs have sepa
 semaphores and therefore add to host/provider demand. More teams can consume the unchanged
 usage budget sooner; in-flight calls are still charged if they finish after a ceiling is reached.
 
-In `prod`, `default` and `strong` have 200,000 input tokens, 64,000 output tokens, 60 retrieval
-queries and 16 turns per cell. `triage` is tool-free: 64,000 input, 16,000 output and one turn. The
-Copilot production and development profiles set 800,000 input and 256,000 output tokens for these
-model profiles. One review call may take `detailed_model` (1,800 s), one triage or first-check call
-`quick_model` (900 s). The review-wide ceilings are in the table below. Follow-ups consume those
-existing ceilings, not a fresh budget each round.
+In `prod`, `default` and `strong` have 200,000 input tokens, 64,000 output tokens, 60 retrieval queries and 16 turns
+per cell. `triage` is tool-free: 64,000 input, 16,000 output and one turn. `copilot-prod`, `copilot-carbon-prod`, the
+Astra and Opus 5.5 production profiles and the Copilot development profiles set 800,000 input and 256,000 output tokens
+for these model profiles. One review call may take `detailed_model` (1,800 s), one triage or first-check call
+`quick_model` (900 s), unless a profile sets its own deadline. The shared review totals (model turns, tokens, retrieval
+queries) are `"all"` in the base recipe and `copilot-dev`: they follow the queued work. The other profiles set explicit
+ceilings, listed below; work a ceiling leaves out is recorded as waiting and the job completes with gaps. No profile
+except the two fast-triage profiles limits the total time; the stage ends when nothing has finished for
+`stage_stall_seconds`. Follow-ups consume the same totals, not a fresh budget each round.
 
 ### Resolved coverage limits and cutoffs
 
 | Setting | dev | `prod` | Copilot production profiles, `copilot-dev` and its variants |
 | --- | --- | --- | --- |
-| Concurrent teams per run | 3 | 7 | 7 (`"auto"` in `copilot-dev`) |
+| Concurrent teams per run | 3 | 7 (`"auto"` in `copilot-dev`) | 7 |
 | Medium/low exploration | Off (reserve 1 inactive) | On, reserve 20, alternating medium/low | On, reserve 20, alternating medium/low |
-| Run-wide active-claim allocation | 10,000 | 1,000 | 1,000 |
-| Team-package budget | 200 | `"all"` (still claim/usage bounded) | `"all"` (still claim/usage bounded) |
-| Maximum package launches before usage exhaustion | 200 | 1,000 | 1,000 |
+| Claims a lane holds open at a time | 10,000 | 1,000 | 1,000 |
+| Team-package budget | 200 | `"all"` | `"all"` |
 | Rounds / stable rounds required | 1 / 1 | 1 / 1 | 1 / 1 |
-| Lead / hunt claims per package across rounds | 3 / 5 | 3 / 5 | 3 / 5 |
-| Hunt units / attack-chain cap | 256 / 50 | 256 / 50 | 256 / 50 |
-| Model turns / retrieval queries | 12,000 / 40,000 | 60,000 / 200,000 | 100,000 / 400,000 |
-| Input / output tokens | 480,000,000 / 48,000,000 | 600,000,000 / 60,000,000 | 10,000,000,000 / 1,000,000,000 |
-| Total time | No total limit | No total limit | No total limit |
+| Lead / hunt claims per package judged in one batch | 3 / 5 | 3 / 5 | 3 / 5 |
+| Hunt units / attack-chain pairs / attack chains | `"all"` | `"all"` | `"all"` |
+| Model turns / retrieval queries | `"all"` / `"all"` | `"all"` in `copilot-dev`; 100,000 / 400,000 in the others | 60,000 / 200,000 in `prod`; 100,000 / 400,000 in the others |
+| Input / output tokens | `"all"` / `"all"` | `"all"` in `copilot-dev`; 10,000,000,000 / 1,000,000,000 in the others | 600,000,000 / 60,000,000 in `prod`; 10,000,000,000 / 1,000,000,000 in the others |
+| Limit on the total time | none | none | none |
 
 `budgets.timeout_seconds = 0` means no total time limit. A stage still ends when nothing in it has
 finished for `budgets.stage_stall_seconds` (`stage_stall`, 7,200 s). The two fast-triage profiles
@@ -765,29 +820,15 @@ The reusable Astra/Gemini/Opus 5.5 profiles bind
 all model slots uniformly at high reasoning; same-model ship-blocking candidates remain pending
 distinct verification. See [model comparisons](model-profiles.md#reusable-copilot-development-comparisons).
 
-The approved 1,000-claim production cap doubles the old finite 500 ceiling: it admits the
-previously discussed 485-lead + 114-hunt workload with at least one slot for every package,
-plus 401 additional claim slots, without raising usage ceilings. The 20 exploratory slots
-provide meaningful bounded sampling of both severities rather than one severity monopolizing
-a single slot. These are coverage allowances, not promises of model completion or quality.
+### Accounting
 
-First determine the package-budget allocation. If its total exceeds `max_active_claims`,
-reallocate **package launches** across both declared queues under that claim cap using the
-existing fair-share/work-conserving scheduler (`lead_budget_share = 0.5`). A scarce lane releases
-unused share. Ordinary queues retain rank/ID order; the exploratory prefix uses the alternating
-policy above. Cut-off packages remain in the lane artifact and ledger with an explicit
-`max_active_claims` or `budget_team_packages` budget gap, do not reserve a team-package, and
-do not run discovery with zero claim capacity.
+Each lane, the hunt plan and the attack chain stage work through a queue, highest risk first, and count it with
+`runtime/work_accounting.py`: every item of the queue is `done`, `failed` or `waiting`, the three add up to the total,
+and an item that is missing, counted twice or unknown fails the stage. The lane documents carry the result as
+`accounting`, the attack chain manifest as `work_accounting`. While anything has failed or is waiting (an integer
+ceiling, an exhausted budget, a package that could not be reviewed) the handoff names it in a gap and the job completes
+with gaps, never as succeeded.
 
-Divide the claim slots among the resulting launch allocations by quotient and remainder
-(lead lane first for remainder ties). Every allocated package gets at least one; per-package
-claim caps still apply and unused allocations are not recycled. For example, two queues of
-1,001 packages each permit 500 lead and 500 hunt launches, each with one slot; all remaining
-packages have named cutoffs. `"all"` does not mean unbounded claims or package launches.
-One slot permits a seed claim, not an additional distinct variant claim: later rounds can
-refine existing claims, but additional claims record `max_active_claims` gaps once that
-package's allowance is full. In the 485-lead + 114-hunt example, remainder ordering gives the
-extra 401 slots to lead packages, so hunt packages each retain one slot.
 Cross-package/cross-lane seed sharing and automatic specialist delegation remain unimplemented.
 
 These settings affect **future production runs** using the updated measured source. Frozen
@@ -985,20 +1026,19 @@ ratings.
 
 ## Tuning lane B ranking
 
-T-146 adds exact-site operation units alongside retained whole-file fallback units. Each located
-lead is assigned at most once to an operation or fallback. New manifests retain source identities
-even below the hunt cutoff; reviewing one operation does not count as whole-file coverage.
-`packages.max_operation_records = 2000` bounds discovery. Optional generated DFD/threat-model
-context is read through the admitted input contract, bounded by
-`packages.max_behavior_artifact_bytes = 33554432`, and joined by original graph identity.
-The limit is the total size of `result.json`, `dfd.json`, `threat-model.json` and `evidence.json`.
-Above it no package gets generated-model context: the package manifest and the hunt lane's package
-result then list the gap `behavior_model:run: truncated` with the measured size and the limit.
-Its boundary/flow questions remain routing context, not predicate evidence or new tool authority.
+T-146 adds exact-site operation units alongside retained whole-file fallback units. Each located lead is assigned at
+most once to an operation or fallback. New manifests retain source identities even below the hunt cutoff; reviewing
+one operation does not count as whole-file coverage. `packages.max_operation_records = "all"` takes every record;
+records beyond an integer are counted in a gap. Optional generated DFD/threat-model context is read through the
+admitted input contract, bounded by `packages.max_behavior_artifact_bytes`, and joined by original graph identity. The
+limit is `"all"`, or an integer for the total size of `result.json`, `dfd.json`, `threat-model.json` and
+`evidence.json`. Above an integer no package gets generated-model context: the package manifest and the hunt lane's
+package result then list the gap `behavior_model:run: truncated` with the measured size and the limit. Its
+boundary/flow questions remain routing context, not predicate evidence or new tool authority.
 
 Lane B ranks review units by the sum of their known signal points (see the design section "Lane B:
-open discovery"). The top `lanes.hunt_max_units` units are hunted. Every weight is set in one
-table, and the checked-in values are the shipped defaults:
+open discovery"). All of them are hunted in that order unless `lanes.hunt_max_units` is an integer. Every weight is
+set in one table, and the checked-in values are the shipped defaults:
 
 ```toml
 [jobs.job_inference_security_review.settings.ranking]
@@ -1044,18 +1084,27 @@ When the run has accepted `graph` shards (`job_code_graph_index`):
   unit's sink and entry-point facts. `retrieval.graph_families` lists the accepted families and
   `retrieval.graph_scopes` the CodeQL scope ids they belong to.
 - **Hunt unit context (T-5000).** A hunted unit's material that every partition shares (its bounded
-  `context` entries, including the graph facts above, its source identities and the unit-wide
-  retrieval grant) is written once per unit to `assembly/unit-context/<sha256>.json`
+  `context` entries, including the graph facts above, its neighborhood and campaign rows, its scanner
+  leads, its source identities and the unit-wide retrieval grant) is written once per unit to `assembly/unit-context/<sha256>.json`
   (`package-unit-context/2`) and listed in the package manifest under `unit_contexts`. Each hunt
   package body holds only its own partition and a `unit_context` reference (`path`, `sha256`,
-  `size_bytes`, `counts` of entries, files and entities), so `packages.hunt_menu_partition_size`
-  decides the package count: a unit of N leads yields ceil(N / size) packages, and
-  `packages.max_package_bytes` bounds the partition body alone. The worker's view shows the
-  reference and the counts and reaches the entries with `expand` on `unit_context.jsonl`; the
+  `size_bytes`, `counts` of entries, files and entities), so `packages.max_package_bytes` bounds the
+  partition body alone. The source decides the package count: a unit has one package per share of it
+  (`packages.max_view_source_lines`), and leads that do not fit beside that source are listed in the
+  view's `omitted_rows.jsonl`. A package of one lead that stays
+  above it after every cut is published at its size: it carries a `package_size` gap, the lane step
+  counts it in `packages_above_max_bytes`, and an `INFERENCE_REVIEW_PACKAGE_ABOVE_MAX_BYTES` event
+  names its largest part. A lead package that is cut gets such a
+  document of its own, written before anything is shortened: all context entries (tags with their names), all
+  evidence gaps and every granted identity. The worker's view shows the
+  reference and the counts and reaches the entries with `expand` on `unit_context.jsonl`, which lists
+  the entries of other files in groups that `expand` opens; the
   grant and the citable identities are those of the resolved package, so `find`, `search` and
   citations behave as before. Smoke-cpp run `2026-11-14-0003` is the measured case: one 1,077-lead
   unit at partition size 25 produced 505 near-cap packages of 1 to 3 leads because each body
-  carried about 59 KB of identical unit context; with the reference it produces 44.
+  carried about 59 KB of identical unit context; with the reference it produced 44. DDNet run
+  `2026-12-26-0002` is the case for one package per share: a unit whose campaign rows left room for a
+  single lead made 215 packages with the same 9,446 lines.
 - **Strategies.** A hunt unit with an accepted `sink_site` family launches `sink_up`; one with an
   `entry_point` family launches `entry_down`. Without them the slot falls back to `persona_sweep`
   with a `required_source_unavailable` gap.
@@ -1108,6 +1157,11 @@ The model-facing layer ([`review-protocol-v2.md`](../architecture/review-protoco
   `memo` on a blue result memo hit, otherwise null) and `memo` (`hit`, `miss`, `unavailable`, or null when the cell
   is not memo-eligible). Lane documents count `cells_memo_reused` and `memo_cache_unavailable` beside `cells_run`
   and `cells_reused`.
+- **Findings so far.** `INFERENCE_REVIEW_PACKAGE_SETTLED` is written once per package when its discovery and all its
+  claims have ended: `packages_done`, `packages_total`, the lane's running number of `findings` in state `supported`
+  or `confirmed`, and the package's `new_findings`. Which of them make a pair is known only after the lookup of the
+  links: `INFERENCE_REVIEW_ATTACK_CHAIN_COMPOSITION_COMPLETED` gives the `findings` that entered the chain stage and
+  their `pairs`. The run monitor shows both.
 
 ## The adjudication judge
 

@@ -69,6 +69,7 @@ from appsec_review.retrieval.core import RetrievalCore
 from appsec_review.retrieval.index import IndexBuilder, IndexIdentity, index_fingerprint, write_manifest
 from appsec_review.retrieval.model import EntityKind, EntityRecord, LogicalIdentity, SourceLocation
 from appsec_review.review.budget import JobBudget
+from appsec_review.review.capability import CellCapability, with_entities
 from appsec_review.review.cells import TURN_SCHEMA
 from appsec_review.review.evidence_obligations import (
     BudgetDisposition,
@@ -87,7 +88,7 @@ from appsec_review.review.independent_club import (
     JOB_ID as CLUB_JOB_ID,
     JOB_SCHEMA as CLUB_JOB_SCHEMA,
 )
-from appsec_review.review.ledger import cell_json, claim_json, relation_json
+from appsec_review.review.ledger import cell_json, claim_json, merge_shards, project, relation_json
 from appsec_review.review.models import (
     Admissibility,
     CellRecord,
@@ -602,7 +603,6 @@ def test_worker_pool_exits_before_finalize_and_seal_reuses_terminal_obligations(
         Lane.HUNT,
         [work],
         launches=1,
-        package_allocation_lane=1,
         spool_root=tmp_path / "spool",
     )
     assert len(results) == 1
@@ -826,11 +826,11 @@ def test_isr_lane_retry_exhaustion_salvages_settled_spool_claims_and_runs_downst
                         "schema": "appsec-review/red-compact/1",
                         "claims": [
                             {
-                                "id": "cmdi-1",
+                                "id": local_id,
                                 "leads": [],
-                                "cwe": "CWE-78",
-                                "security_predicate": "command_injection",
-                                "statement": "Salvaged spooled command injection claim",
+                                "cwe": cwe,
+                                "security_predicate": predicate,
+                                "statement": statement,
                                 "affected": [primary_lbl],
                                 "support": {
                                     "affected_construct": [primary_lbl],
@@ -840,6 +840,10 @@ def test_isr_lane_retry_exhaustion_salvages_settled_spool_claims_and_runs_downst
                                     "security_impact": [primary_lbl],
                                 },
                             }
+                            for local_id, cwe, predicate, statement in (
+                                ("cmdi-1", "CWE-78", "command_injection", "Salvaged spooled command injection claim"),
+                                ("path-1", "CWE-22", "path_traversal", "Path traversal claim of the same hunter"),
+                            )
                         ],
                     },
                 },
@@ -965,6 +969,8 @@ def test_isr_lane_retry_exhaustion_salvages_settled_spool_claims_and_runs_downst
         cgroup_memory_max=2048,
     )
 
+    lost: list[dict[str, Any]] = []
+
     def _fake_oom_guard(fn: Any, **_kw: Any) -> GuardedExecutionOutcome:
         for _attempt in range(2):
             try:
@@ -972,6 +978,13 @@ def test_isr_lane_retry_exhaustion_salvages_settled_spool_claims_and_runs_downst
                 return GuardedExecutionOutcome(degraded=False, value=val, attempt_count=1)
             except _SimulatedSigkill:
                 continue
+        # One claim of a package was still waiting for its judge when the worker died.
+        spool = attempt_root / "teams/hunt_review/hunt-handoff-spool/settled_done"
+        settled = {path: json.loads(path.read_text(encoding="utf-8"))["payload"] for path in sorted(spool.glob("*.json"))}
+        lost.append(next(iter(settled.values())))
+        for path, payload in settled.items():
+            if payload["claim_id"] == lost[0]["claim_id"]:
+                path.unlink()
         return GuardedExecutionOutcome(
             degraded=True, value=None, attempt_count=2, first_fault=fault, second_fault=fault
         )
@@ -983,6 +996,15 @@ def test_isr_lane_retry_exhaustion_salvages_settled_spool_claims_and_runs_downst
     assert hunt_out["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert "degraded_after_retry_fault" not in hunt_out
     assert hunt_out["salvaged_claims"] >= 1
+    lane = json.loads((run_root / hunt_out["artifact"]["path"]).read_text(encoding="utf-8"))
+    [unsettled] = lost
+    unsettled_id, package_id = unsettled["claim_id"], unsettled["package_id"]
+    named = [row for row in lane["proposal_audit"]["items"] if unsettled_id in str(row["reason"])]
+    assert named and {(row["claim_id"], row["decision"]) for row in named} == {(None, "set_aside")}
+    assert any(row["package_id"] == package_id and row["claim_id"] for row in lane["proposal_audit"]["items"])
+    assert unsettled_id not in lane["proposals"]
+    granted = [with_entities(row, lane["entity_sets"]) for row in lane["capabilities"] if "schema" in row]
+    assert granted and all(CellCapability.from_json(row).entities for row in granted)
     assert lane_completed_marker_path(attempt_root, Lane.HUNT).is_file()
 
     # Run all remaining fan-in & publication units WITHOUT oom_guard short-circuiting!
@@ -1015,6 +1037,8 @@ def test_isr_lane_retry_exhaustion_salvages_settled_spool_claims_and_runs_downst
     assert verified.document["accounting"]["claims_total"] >= 1
     recorded_gaps = list(iter_instance_gaps(attempt_root))
     assert any("hunt_review.teams" in g.reason for g in recorded_gaps)
+    ledger_gaps = project(merge_shards([run_root / lane["ledger_shard"]["path"]]).events).gaps
+    assert any(gap.subject_id == package_id and unsettled_id in gap.reason for gap in ledger_gaps)
 
 
 # ---------------------------------------------------------------------------

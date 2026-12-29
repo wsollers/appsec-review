@@ -47,6 +47,23 @@ def _operands(comparison: Mapping[str, Any]) -> str:
     return f", operand {_text(comparison.get('bound_display'))}"
 
 
+def is_own_declaration(payload: Mapping[str, Any] | None) -> bool:
+    """Whether a ``call_site`` row is the declaration or definition of its callee and not a call.
+
+    clangd marks every reference to a function as a call, the function's own declaration and definition included, and
+    names the class or namespace around them as the caller. The rows are published as ``secondary_only`` call sites.
+    A field initializer that calls a function of its own class has the same form and counts as a declaration too.
+    """
+    result = payload.get("result") if isinstance(payload, Mapping) else None
+    if not isinstance(result, Mapping) or not isinstance(result.get("callee"), Mapping):
+        return False
+    caller, callee = _display(result.get("caller")), _display(result["callee"])
+    secondary = result.get("secondary")
+    return (result["callee"].get("dispatch") == "secondary_only" and isinstance(secondary, Mapping)
+            and secondary.get("producer") == "clangd" and bool(caller and callee)
+            and callee.rpartition("::")[0] == caller)
+
+
 def summarize_fact(kind: str, payload: Mapping[str, Any] | None, *, line: int | None = None) -> str:
     """The summary of one graph fact of ``kind`` from its accepted ``graph-fact/1`` payload."""
     payload = payload if isinstance(payload, Mapping) else {}

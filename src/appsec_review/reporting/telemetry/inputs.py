@@ -62,6 +62,7 @@ class TelemetryInputs:
     source_date_epoch: int
     jobs: tuple[JobSpan, ...]         # ordered by (start_ms, job_id, attempt_id)
     named_gaps: tuple[str, ...]
+    events_read: int = 0              # every record of the log, with the lookups that ``events`` leaves out
 
 
 def event_timestamp(value: Any) -> datetime | None:
@@ -77,12 +78,16 @@ def _offset(origin: datetime, value: datetime) -> int:
     return max(0, int((value - origin).total_seconds() * 1000))
 
 
-def job_spans(events: tuple[Mapping[str, Any], ...]) -> tuple[JobSpan, ...]:
-    """Job attempts from JOB_STARTED (else the attempt's first event) to its JOB_* terminal."""
-    stamps = [stamp for stamp in (event_timestamp(event.get("timestamp")) for event in events) if stamp]
-    if not stamps:
-        return ()
-    origin = min(stamps)
+def job_spans(events: tuple[Mapping[str, Any], ...], origin: datetime | None = None) -> tuple[JobSpan, ...]:
+    """Job attempts from JOB_STARTED (else the attempt's first event) to its JOB_* terminal.
+
+    ``origin`` is the first moment of the run when ``events`` isn't the whole log.
+    """
+    if origin is None:
+        stamps = [stamp for stamp in (event_timestamp(event.get("timestamp")) for event in events) if stamp]
+        if not stamps:
+            return ()
+        origin = min(stamps)
     attempts: dict[tuple[str, str], dict[str, Any]] = {}
     for event in events:
         raw_job = event.get("job_id")
@@ -137,7 +142,8 @@ def job_spans(events: tuple[Mapping[str, Any], ...]) -> tuple[JobSpan, ...]:
     return tuple(sorted(spans, key=lambda span: (span.start_ms, span.job_id, span.attempt_id)))
 
 
-from appsec_review.observability.events import PipelineLog  # noqa: E402
+from appsec_review.observability.events import LOOKUP_EVENTS, PipelineLog  # noqa: E402
+from appsec_review.storage import file_sha256  # noqa: E402
 from appsec_review.observability.telemetry import (  # noqa: E402
     RUN_METRICS_SCHEMA,
     aggregate_run_metrics,
@@ -166,16 +172,27 @@ def load_inputs(run_dir: Path) -> TelemetryInputs:
     events: tuple[Mapping[str, Any], ...] = ()
     events_sha256 = None
     torn = False
+    events_read = 0
+    first = last = None
+
+    def keep(record: Mapping[str, Any]) -> bool:
+        """Lookups belong to no job attempt; they are counted, not held (3-4 GB for a large review)."""
+        nonlocal events_read, first, last
+        validate_event(record)
+        events_read += 1
+        if stamp := event_timestamp(record.get("timestamp")):
+            first, last = min(first or stamp, stamp), max(last or stamp, stamp)
+        return record.get("event_type") not in LOOKUP_EVENTS or record.get("attempt_id") != "-"
+
     if not (run_dir / EVENTS_PATH).is_file():
         gaps.append("pipeline_event_log_missing")
     else:
         try:
-            payload = (run_dir / EVENTS_PATH).read_bytes()
-            records, torn = PipelineLog(run_dir).read()
-            for record in records:
-                validate_event(record)
-            events, events_sha256 = tuple(records), hashlib.sha256(payload).hexdigest()
+            sha256 = file_sha256(run_dir / EVENTS_PATH)
+            records, torn = PipelineLog(run_dir).read(keep)
+            events, events_sha256 = tuple(records), sha256
         except (OSError, ValueError):
+            events_read, first, last = 0, None, None
             gaps.append("pipeline_event_log_unreadable")
     if torn:
         gaps.append("pipeline_event_log_torn_tail_ignored")
@@ -195,20 +212,19 @@ def load_inputs(run_dir: Path) -> TelemetryInputs:
         gaps.append("metrics_summary_missing")
     except (OSError, ValueError):
         gaps.append("metrics_summary_unreadable")
-    if not summary and events:
+    if not summary and events_read:
         try:
             summary, summary_source = aggregate_run_metrics(run_dir), "recomputed"
         except Exception:  # noqa: BLE001 - any derivation failure is a named gap, not a crash
             gaps.append("metrics_summary_recompute_failed")
 
-    stamps = sorted(stamp for stamp in (event_timestamp(event.get("timestamp")) for event in events) if stamp)
     status, ended = _completion(events)
-    ended_stamp = (event_timestamp(ended) if ended else None) or (stamps[-1] if stamps else None)
+    ended_stamp = (event_timestamp(ended) if ended else None) or last
     return TelemetryInputs(
         run_id=run_dir.name, summary=summary, summary_source=summary_source,
         summary_sha256=summary_sha256, events=events, events_sha256=events_sha256, torn_tail=torn,
-        run_started_at=stamps[0].isoformat() if stamps else None,
+        run_started_at=first.isoformat() if first else None,
         run_ended_at=ended_stamp.isoformat() if ended_stamp else None,
         completion_status=status,
         source_date_epoch=int(ended_stamp.timestamp()) if ended_stamp else 0,
-        jobs=job_spans(events), named_gaps=tuple(gaps))
+        jobs=job_spans(events, first), named_gaps=tuple(gaps), events_read=events_read)

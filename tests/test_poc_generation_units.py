@@ -9,6 +9,7 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -400,7 +401,7 @@ def test_a_changed_workspace_database_or_manifest_is_an_integrity_failure_never_
     unit = builds.locate("src/packet.cpp").unit
     (accepted.workspace / "src" / "packet.cpp").write_text("int changed;\n", encoding="utf-8")
     with pytest.raises(IntegrityError, match="changed after acceptance"):
-        builds.materialize(unit, tmp_path / "copy", byte_limit=10**9)
+        builds.materialize(unit, tmp_path / "copy")
     fresh = poc_support.accepted_run(tmp_path / "second")
     fresh.database.write_text("{}", encoding="utf-8")
     with pytest.raises(IntegrityError, match="compile database changed"):
@@ -411,19 +412,38 @@ def test_a_changed_workspace_database_or_manifest_is_an_integrity_failure_never_
         AcceptedBuilds(third.run_root, loader=lambda _root: third.accepted).locate("src/packet.cpp")
 
 
-def test_the_workspace_copy_is_bounded_and_refuses_paths_outside_it(tmp_path) -> None:
+def test_the_workspace_copy_counts_files_and_refuses_paths_outside_it(tmp_path) -> None:
     accepted = poc_support.accepted_run(tmp_path)
     builds = AcceptedBuilds(accepted.run_root, loader=lambda _root: accepted.accepted, file_limit=3)
     unit = builds.locate("src/packet.cpp").unit
     with pytest.raises(ValueError, match="the bound is 3"):
-        builds.materialize(unit, tmp_path / "a", byte_limit=10**9)
+        builds.materialize(unit, tmp_path / "a")
     builds = AcceptedBuilds(accepted.run_root, loader=lambda _root: accepted.accepted)
-    with pytest.raises(ValueError, match="exceeds"):
-        builds.materialize(unit, tmp_path / "b", byte_limit=10)
     escaped = type(unit)(**{**{field: getattr(unit, field) for field in unit.__slots__},
                             "workspace_manifest": {"../outside": "0" * 64}})
     with pytest.raises(IntegrityError, match="outside the workspace"):
-        builds.materialize(escaped, tmp_path / "c", byte_limit=10**9)
+        builds.materialize(escaped, tmp_path / "c")
+
+
+def _disk_with(monkeypatch, free: int) -> None:
+    monkeypatch.setattr("appsec_review.jobs.job_poc_generation.buildctx.shutil.disk_usage",
+                        lambda _path: SimpleNamespace(total=2 * free, used=free, free=free))
+
+
+def test_a_workspace_copy_needs_only_the_disk_space_of_the_accepted_files(tmp_path, monkeypatch) -> None:
+    accepted = poc_support.accepted_run(tmp_path)
+    builds = AcceptedBuilds(accepted.run_root, loader=lambda _root: accepted.accepted)
+    unit = builds.locate("src/packet.cpp").unit
+    needed = sum((unit.workspace / name).stat().st_size for name in unit.workspace_manifest)
+    (unit.workspace / "left_by_the_build.o").write_bytes(b"x" * 4096)
+
+    _disk_with(monkeypatch, needed)
+    assert builds.materialize(unit, tmp_path / "fits") == len(unit.workspace_manifest)
+    assert not (tmp_path / "fits" / "left_by_the_build.o").exists()
+    _disk_with(monkeypatch, needed - 1)
+    with pytest.raises(ValueError, match=f"has {needed} bytes, {needed - 1} bytes are free"):
+        builds.materialize(unit, tmp_path / "full")
+    assert not any((tmp_path / "full").iterdir())
 
 
 def test_project_headers_are_resolved_on_the_include_path_and_nowhere_else(tmp_path) -> None:

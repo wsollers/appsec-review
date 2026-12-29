@@ -95,7 +95,7 @@ from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from tests.config_support import toml_document
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-EXPECTED_DEFAULT_SEMANTIC_SHA256 = "44e21d5b2f4e16ef805af295047f3c25a3f2c7fa6dcc36582b67caff6be8a6d5"
+EXPECTED_DEFAULT_SEMANTIC_SHA256 = "02043fc95556d5f8bc48603cf2c40a1ab2c8d5b3b15787dcf762e919025f48b6"
 SNAPSHOT = "a" * 64
 FINGERPRINT = "b" * 64
 LEDGER_HEAD = "d" * 64
@@ -582,7 +582,7 @@ def test_end_to_end_novel_club_promotion_through_poc_remediation_validation_and_
     ):
         rem_review = rp_inputs.load_review(run_root, REPO_ROOT, RemediationBounds())
 
-    confirmed = rp_inputs.confirmed_findings(rem_review)
+    confirmed = rp_inputs.confirmed_findings(run_root, rem_review)
     assert {f["finding_package_id"] for f in confirmed} == {lane_finding_id, club_cand.finding_package_id}
     lane_rels = rp_inputs.evidence_relations(run_root, rem_review, lane_finding_proj)
     assert [r["relation_id"] for r in lane_rels] == [lane_evrel_id]

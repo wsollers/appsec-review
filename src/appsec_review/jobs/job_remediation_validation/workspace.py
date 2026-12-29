@@ -7,7 +7,9 @@ import shutil
 from typing import Any, Mapping
 
 from appsec_review.config.remediation import RemediationBounds
-from appsec_review.jobs.job_poc_generation.buildctx import AcceptedBuilds, BuildUnit, workspace_bytes
+from appsec_review.jobs.job_poc_generation.buildctx import (
+    AcceptedBuilds, BuildUnit, CopyDoesNotFit, workspace_bytes, workspace_sizes,
+)
 from appsec_review.jobs.job_remediation_planning.patches import safe_file, relative_path
 from appsec_review.review.models import IntegrityError
 
@@ -66,18 +68,16 @@ def materialize(build: BuildUnit, destination: Path, bounds: RemediationBounds, 
     if destination.exists():
         raise IntegrityError("remediation scratch workspace already exists")
     destination.mkdir(parents=True)
-    total = 0
-    for relative, digest in sorted(build.workspace_manifest.items()):
+    for relative in build.workspace_manifest:
         relative_path(relative)
-        source = safe_file(build.workspace, relative)
-        if source.stat().st_size + total > bounds.max_workspace_bytes:
-            raise WorkspaceLimit("workspace_byte_bound_reached")
-        with source.open("rb") as stream:
-            data = stream.read(bounds.max_workspace_bytes - total + 1)
-        if len(data) + total > bounds.max_workspace_bytes:
-            raise WorkspaceLimit("workspace_byte_bound_reached")
-        total += len(data)
-        if hashlib.sha256(data).hexdigest() != digest:
+    try:
+        sizes = workspace_sizes(build.workspace, build.workspace_manifest, destination)
+    except CopyDoesNotFit as exc:
+        raise WorkspaceLimit(str(exc)) from exc
+    for relative, size in sizes.items():
+        with safe_file(build.workspace, relative).open("rb") as stream:
+            data = stream.read(size + 1)
+        if hashlib.sha256(data).hexdigest() != build.workspace_manifest[relative]:
             raise IntegrityError(f"accepted workspace bytes changed: {relative}")
         target = safe_file(destination, relative, missing=True)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -86,19 +86,16 @@ def materialize(build: BuildUnit, destination: Path, bounds: RemediationBounds, 
 
 def manifest(root: Path, bounds: RemediationBounds) -> dict[str, str]:
     result: dict[str, str] = {}
-    total = 0
     for path in root.rglob("*"):
         if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
             raise IntegrityError("scratch workspace contains an unexpected symlink or junction")
         if not path.is_file():
             continue
-        if len(result) >= bounds.max_workspace_files or total + path.stat().st_size > bounds.max_workspace_bytes:
+        if len(result) >= bounds.max_workspace_files:
             raise WorkspaceLimit("scratch_workspace_bound_reached")
+        size = path.stat().st_size
         with path.open("rb") as stream:
-            data = stream.read(bounds.max_workspace_bytes - total + 1)
-        if len(data) + total > bounds.max_workspace_bytes:
-            raise WorkspaceLimit("scratch_workspace_bound_reached")
-        total += len(data)
+            data = stream.read(size + 1)
         result[path.relative_to(root).as_posix()] = hashlib.sha256(data).hexdigest()
     return result
 
