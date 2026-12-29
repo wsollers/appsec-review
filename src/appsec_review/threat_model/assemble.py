@@ -70,6 +70,7 @@ from appsec_review.threat_model.contract import (
     HoldersIncomplete, Interaction, LaneResult, Limits, NameBasis, Role, RoleKind, SecurityProperty, SystemPiece, TrustLevel, Unknown, UnknownKind,
     canonical, element_id, merge_evidence, strongest, unknown,
 )
+from appsec_review.threat_model.control_places import PlacesByFile, cited_operation, concerning, judged_places
 from appsec_review.threat_model.languages import module_stem, runtime_family
 from appsec_review.threat_model.reference import Reference
 from appsec_review.threat_model.view import truncated_gap
@@ -406,6 +407,11 @@ class Assembly:
     supplied_documents: tuple[str, ...] = ()
     # Every file behind a flow or asset whose bounded evidence list does not show them all.
     evidence_files: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # Every operation (``path:line``) of a flow whose bounded evidence list does not show them all.
+    flow_operations: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # The locations a flow would cite without control results, when those changed its citations: they
+    # decide which operations are shown, never which piece a program belongs to.
+    unweighted_locations: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1486,7 +1492,39 @@ def _boundary_label(kind: BoundaryKind, subject_name: str) -> str:
     return template.format(name=subject_name, kind=kind.value)
 
 
-def _flow(crossing: _Crossing, limits: Limits) -> Flow:
+def _site_evidence(crossing: _Crossing) -> list[EvidenceRef]:
+    return [item for site in crossing.sites for item in site.evidence]
+
+
+def _flow_evidence(crossing: _Crossing, judged: Sequence[PlacesByFile], expected: Sequence[ExpectedControl],
+                   components: frozenset[str], limit: int) -> tuple[EvidenceRef, ...]:
+    """The bounded citations of a flow, with one operation of each judged function that concerns it.
+
+    Failures come first; satisfied controls take at most half of the citations.
+    """
+    cited = _site_evidence(crossing)
+    kept = bounded_evidence(cited, limit)
+    if len({item.ref for item in cited}) <= limit:
+        return kept
+    operations: dict[str, list[tuple[int, EvidenceRef]]] = {}
+    for item in cited:
+        if (found := cited_operation(item)) is not None:
+            operations.setdefault(found[0], []).append((found[1], item))
+    lines = {path: sorted({line for line, _ in items}) for path, items in operations.items()}
+    needed: dict[str, EvidenceRef] = {}
+    for places, most in zip(judged, (limit, limit // 2)):
+        for place in concerning(places.holding(lines), expected, components):
+            if len(needed) >= most:
+                break
+            chosen = min((item for line, item in operations[place.path] if place.start_line <= line <= place.end_line),
+                         key=lambda item: _rank(item.basis, item.ref))
+            needed.setdefault(chosen.ref, chosen)
+    rest = [item for item in kept if item.ref not in needed][:limit - len(needed)]
+    return bounded_evidence((*needed.values(), *rest), limit)
+
+
+def _flow(crossing: _Crossing, limits: Limits, reference: Reference, judged: Sequence[PlacesByFile],
+          components: frozenset[str]) -> Flow:
     identity = element_id("flow", {"process": crossing.process, "peer": crossing.peer,
                                    "interaction": crossing.interaction.value})
     inbound = crossing.direction == INBOUND
@@ -1507,8 +1545,8 @@ def _flow(crossing: _Crossing, limits: Limits) -> Flow:
             crosses_list.append(extra)
     return Flow(identity, crossing.peer if inbound else crossing.process, crossing.process if inbound else crossing.peer,
                 crossing.interaction, strongest(*(site.basis for site in crossing.sites)),
-                bounded_evidence((item for site in crossing.sites for item in site.evidence),
-                                 limits.max_evidence_refs_per_element),
+                _flow_evidence(crossing, judged, reference.controls_for_flow(crossing.interaction, crossing.direction),
+                               components, limits.max_evidence_refs_per_element),
                 tuple(sorted(set(crosses_list))), data, attributes)
 
 
@@ -2517,7 +2555,15 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
             unit_id=unit_id, scope_id=NOT_COMPILED_SCOPE))
     unknowns.extend(_unsettled_senders(other_sender, from_server, processes))
 
-    by_flow = {(flow := _flow(crossing, limits)).id: (flow, crossing) for crossing in crossings.values()}
+    peer_components = {item.element.id: {*item.element.component_ids}
+                       for item in (*named_stores.values(), *named_exts.values())}
+    for crossing in crossings.values():
+        if crossing.peer_kind is ElementKind.DATA_STORE:  # a store has the components of all its programs
+            peer_components.setdefault(crossing.peer, set()).update(proc_by_id[crossing.process].component_ids)
+    judged = judged_places(facts)
+    by_flow = {(flow := _flow(crossing, limits, reference, judged, frozenset((
+        *proc_by_id[crossing.process].component_ids, *peer_components.get(crossing.peer, ()))))).id: (flow, crossing)
+        for crossing in crossings.values()}
     flows = _bounded([flow for flow, _ in by_flow.values()], limits.max_flows, FLOW_BOUND, unit_id, gaps,
                      importance=lambda flow: (not flow.crosses,), label=lambda flow: flow.interaction.value)
     entry_points = _bounded(
@@ -2811,6 +2857,9 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
         limits, unit_id, gaps, unknowns,
     )
 
+    operations = {flow.id: {found for site in by_flow[flow.id][1].sites for item in site.evidence
+                            if (found := cited_operation(item)) is not None} for flow in sorted_flows}
+
     return Assembly(
         all_elements,
         sorted_flows,
@@ -2826,4 +2875,10 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
         supplied_documents=supplied_documents,
         evidence_files={item.id: tuple(sorted(files[item.id])) for item in (*sorted_flows, *assets)
                         if files[item.id] - evidence_files(item.evidence)},
+        flow_operations={flow.id: tuple(f"{path}:{line}" for path, line in sorted(operations[flow.id]))
+                         for flow in sorted_flows if operations[flow.id] - set(map(cited_operation, flow.evidence))},
+        unweighted_locations={flow.id: tuple(item.locator for item in unweighted if item.locator)
+                              for flow in sorted_flows if (unweighted := bounded_evidence(
+                                  _site_evidence(by_flow[flow.id][1]), limits.max_evidence_refs_per_element))
+                              != flow.evidence},
     )

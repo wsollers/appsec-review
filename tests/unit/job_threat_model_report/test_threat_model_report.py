@@ -596,6 +596,30 @@ def test_scoped_assessments_keep_distinct_facts_for_threats_on_same_crossing_in_
     assert r"\hypertarget{tm-TM-0001}" in tex_out and r"\hyperlink{tm-TM-0001}" in tex_out
 
 
+def test_a_verified_failure_is_shown_with_its_own_citation_in_all_views() -> None:
+    inputs = _assessment_inputs()
+    storage = inputs["system_threat_model"]["threats"][1]
+    citation = {"ref": "ev:" + "c" * 16, "locator": "owasp-gap:7"}
+    inputs["system_evidence"]["references"].append(citation)
+    storage["mitigation"] = {"state": "gap_identified", "evidence": [citation]}
+    storage["priority_factors"] = [
+        {"factor": "mitigation", "points": 2, "reason": "verified control failure: V3.1.1 in store at file.c:9"}]
+    storage["control_assessments"][0]["missing_fact"] = (
+        "Fix or refute the verified failure of V3.1.1 in store at file.c:9. Also: Show the file policy.")
+    inputs["pieces"] = [PieceReportView("piece:example", "auth", "Auth", "subsystem", "Auth scope",
+                                        inputs["system_dfd"], inputs["system_threat_model"], inputs["system_evidence"], "")]
+    built = build_threat_model_report(**inputs)
+    _check_report_schema(ROOT, "threat-model-report.schema.json", built.payload)
+    rows = {item["threat_id"]: item for item in built.payload["system"]["issues"]}
+    assert rows[storage["id"]]["verified_failure"] == {
+        "summary": "verified control failure: V3.1.1 in store at file.c:9", "citations": [citation]}
+    assert sum("verified_failure" in item for item in rows.values()) == 1
+    for output, encode in _rendered(built):
+        assert output.count(encode("verified control failure: V3.1.1 in store at file.c:9")) == 1
+        assert output.count(encode("owasp-gap:7")) == 1
+        assert encode("V3.1.1: Verified failure") in output and encode("V3.1.1: Cannot verify") not in output
+
+
 @pytest.mark.parametrize("missing_from", ["mitigation", "evidence_document"])
 def test_unresolved_scoped_citation_is_not_replaced_by_threat_or_flow_evidence(missing_from: str) -> None:
     inputs = _assessment_inputs()

@@ -94,6 +94,7 @@ from appsec_review.threat_model.contract import (
     InputState,
     LaneResult,
     Limits,
+    MitigationState,
     Origin,
     Threat,
     canonical,
@@ -730,6 +731,10 @@ def build_job() -> Job:
         }))
         return _result(artifact, all_gaps, counts={
             "threats": len(linked_threats),
+            "threats_with_verified_failure": sum(
+                item.mitigation.state is MitigationState.GAP_IDENTIFIED for item in linked_threats),
+            "threats_with_partial_control_support": sum(
+                any(row.evidence_refs for row in item.control_assessments) for item in linked_threats),
             "pieces": len(linked_assembly.pieces),
         })
 
