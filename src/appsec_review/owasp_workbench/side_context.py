@@ -23,8 +23,8 @@ _OF_DEFINITIONS = frozenset({"definitions", "further_definitions"})
 _QUESTIONS = "the questions of its `primary_evidence_ids`"
 _RULE = ("`{name}` holds code read from the reviewed source for {questions}. It has no "
          "evidence identity, so it cannot be cited: cite the asked function, and name the path and lines of the context "
-         "in the rationale. That is enough for a prerequisite or criterion it settles, and none of it needs to be "
-         "requested again.")
+         "in the rationale. That is enough for a prerequisite or criterion it settles, but what is marked `possible` "
+         "settles none. Nothing of it needs to be requested again.")
 _KINDS = {
     CALL: " A `caller` calls the asked function and a `callee` is called by it; one marked `possible` is not an "
           "established call. Lines that are not shown are said to be missing and can hold a check.",

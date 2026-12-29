@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 import sqlite3
 import struct
+from typing import Any
 
 from .query import View, view_of
 from .store import KINDS, Meter, Program, StoreError, numbers, short_name
@@ -72,7 +73,7 @@ class Route:
 @dataclass(frozen=True, slots=True)
 class Known:
     calls: tuple[Call, ...]
-    left_out: int  # known calls beyond ``MAX_CALLS`` of a build, or without a place
+    left_out: int  # known calls beyond ``MAX_CALLS`` of a build, or without a place, each once
     route: Route | None
 
 
@@ -100,7 +101,13 @@ class _Build:
                      (file, max(1, first - 1), last)) if name == short and end <= last + 1]
         return sorted(number for start, number in found if start == min(found)[0])
 
-    def calls(self, number: int) -> tuple[list[Call], int]:
+    def _who(self, source: int) -> tuple[Any, ...]:
+        """A caller by name and place, the same in every build and for every instance of a template."""
+        caller = self.view.function(source)
+        return caller["path"].casefold(), caller["start_line"], short_name(caller["name"])
+
+    def calls(self, number: int) -> tuple[list[Call], set[Any], set[Any]]:
+        """The calls of a function, and by caller which ones are among them and which are left out."""
         order, parent = self.view.order, self.view.parent
         callers = sorted(self.sources[self.start[number]:self.start[number + 1]],
                          key=lambda item: (item != parent[number], order[item] not in _FROM_INPUT, item))
@@ -110,34 +117,44 @@ class _Build:
             "SELECT s.function,p.path,s.line,s.target_set FROM set_calls s JOIN files p ON p.id=s.file "
             "WHERE s.target_set=? ORDER BY s.function,p.path,s.line", (item,))]
         in_set = {row[0] for row in by_set}
-        left_out = sum(source not in in_set for source in callers[MAX_CALLS:])
+        shown = set()
+        left_out = {self._who(source) for source in callers[MAX_CALLS:] if source not in in_set}
         for source in callers[:MAX_CALLS]:
             call = self._call(source, number, reached and source == parent[number] != number)
             if call is not None:
                 found.append(call)
+                shown.add(self._who(source))
             elif source not in in_set:
-                left_out += 1
+                left_out.add(self._who(source))
         sizes = {number: len(targets) for number, targets in self.sets}
         for source, path, line, item in by_set:
             if len(found) >= 2 * MAX_CALLS or not path:
-                left_out += 1
+                left_out.add((*self._who(source), path, line))
             else:
                 found.append(self._made(source, BINARY_ONLY, False, path, line or None, sizes[item], False))
-        return found, left_out
+                shown.add((*self._who(source), path, line))
+        return found, shown, left_out
 
-    def beyond(self, number: int, readable: Callable[[Call], bool]) -> list[Call] | None:
+    def gaps(self) -> str:
+        """What the store itself says it lacks, by kind."""
+        kinds = self.program.store.execute("SELECT kind,count(*) FROM gaps GROUP BY kind ORDER BY kind").fetchall()
+        return ", ".join(f"{count} {kind.replace('_', ' ')}" for kind, count in kinds)
+
+    def beyond(self, number: int, readable: Callable[[Call], bool]) -> tuple[list[Call], bool]:
         """The nearest readable functions behind callers without readable source: library code that runs a stored function,
-        or a function that a macro makes. None if there are too many to say which of them is meant.
+        or a function that a macro makes, and if there can be more of them. None is named if there are too many to say
+        which of them is meant.
 
         Only calls are followed, not places that merely take an address."""
         found: dict[int, Call] = {}
         seen, level = {number}, [(number, ())]
+        more = self.start[number + 1] - self.start[number] > MAX_CALLS
         for _ in range(_MAX_HOPS):
             further = []
             for target, after in level:
                 callers = self.sources[self.start[target]:self.start[target + 1]]
                 if after and len(callers) > _MAX_FAN_IN:
-                    return None
+                    return [], True
                 for source in sorted(callers[:MAX_CALLS]):
                     call = None if source in seen else self._call(source, target, False)
                     if call is None or call.how == REFERENCE:
@@ -151,9 +168,9 @@ class _Build:
                     else:
                         further.append((source, (call, *after)))
                 if len(found) > MAX_BEYOND or len(seen) > _MAX_BETWEEN:
-                    return None
+                    return [], True
             level = further
-        return [found[source] for source in sorted(found)]
+        return [found[source] for source in sorted(found)], more or bool(level)
 
     def _call(self, source: int, target: int, on_route: bool) -> Call | None:
         """The best established call of ``target`` in ``source``."""
@@ -221,21 +238,26 @@ class ProgramCallers:
             self._builds = []
             for path in self._paths:
                 try:
-                    self._builds.append(_Build(path))
+                    build = _Build(path)
                 except (OSError, StoreError, sqlite3.DatabaseError) as exc:
                     self.gaps.append(f"the program store {path.name[:12]} can't be used ({type(exc).__name__})")
+                    continue
+                self._builds.append(build)
+                if lacking := build.gaps():
+                    self.gaps.append(f"the program store of build {build.program.build} records {lacking}")
         return self._builds
 
     def look_up(self, path: str, first: int, last: int, name: str) -> Known | None:
         """What the stores know about a function, or None if no store has it."""
         calls: dict[tuple[str, int | None, str], Call] = {}
-        left_out, routes, present = 0, [], False
+        shown, left_out, routes, present = set(), set(), [], False
         for build in self._opened():
             ids = build.find(path, first, last, short_name(name))
             present |= bool(ids)
             for number in ids:
-                found, more = build.calls(number)
-                left_out += more
+                found, listed, more = build.calls(number)
+                shown |= listed
+                left_out |= more
                 for call in found:
                     key = call.path.casefold(), call.line, call.caller
                     calls[key] = _both(calls[key], call) if key in calls else call
@@ -245,7 +267,7 @@ class ProgramCallers:
             return None
         best = min(routes, key=lambda item: (item[0], item[1].build), default=(None, None))[1]
         return Known(tuple(calls[key] for key in sorted(calls, key=lambda key: (key[0], key[1] or 0, key[2]))),
-                     left_out, best if best is not None and len(best.steps) > 1 else None)
+                     len(left_out - shown), best if best is not None and len(best.steps) > 1 else None)
 
     def beyond(self, path: str, first: int, last: int, name: str, readable: Callable[[Call], bool]
                ) -> tuple[tuple[Call, ...], bool]:
@@ -254,9 +276,9 @@ class ProgramCallers:
         many = False
         for build in self._opened():
             for number in build.find(path, first, last, short_name(name)):
-                found = build.beyond(number, readable)
-                many |= found is None
-                for call in found or ():
+                found, more = build.beyond(number, readable)
+                many |= more
+                for call in found:
                     key = call.path.casefold(), call.line, call.caller
                     calls[key] = _both(calls[key], call) if key in calls else call
         return tuple(calls[key] for key in sorted(calls, key=lambda key: (key[0], key[1] or 0, key[2]))), many

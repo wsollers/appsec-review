@@ -27,9 +27,10 @@ hands on its own parameter, or returns the result, decides nothing itself, so it
 
 Calls through a base class or a pointer, and those only the linked program shows, come from the program stores of
 ``job_program_reachability``. Which function such a call runs is only a possibility, also when a single one is known, so
-its link is never an established one. Callers that outside input is known to reach come first. A question whose answer
-depends on its callers also gets one known way from the outside input to the asked function, with the statements that make
-its calls, and the code of the functions further up: whether a permission was checked is often decided there.
+its link is never an established one, and neither is that of a function further up which reaches the asked one through it.
+Callers that outside input is known to reach come first. A question whose answer depends on its callers also gets one
+known way from the outside input to the asked function, with the statements that make its calls, and the code of the
+functions further up: whether a permission was checked is often decided there.
 """
 from __future__ import annotations
 
@@ -84,7 +85,8 @@ _ONE_LINE = "[only this line is readable]"
 side_context.register(SITES, (
     " A `call_sites` entry lists calls of the function `name`, one a line: place, calling function, the statement with what "
     "it passes and does with the result. With `toward`, `name` is itself a caller that hands its own parameter or the "
-    "result on, in the direction of the asked function. A line with `possible` in its brackets is not an established call. "
+    "result on, in the direction of the asked function. A line with `possible` in its brackets is not an established call; "
+    "with `toward` it can also be the call from `name` that is not. "
     "`recorded` counts the calls that are known, those in linked functions included, and `not_listed` those of them that "
     "are neither listed nor in a linked function; there can be others. Of a line that ends in `" + _NO_SOURCE + "` only the "
     "place is known, not what it passes. One that ends in `" + _ONE_LINE + "` is no written function, mostly an entry of a "
@@ -99,7 +101,9 @@ side_context.register(ROUTE, (
     "is not an established step. A check before one of these calls holds for this way only: there can be other ways, and "
     "a question without such an entry says nothing about whether input gets there. What a function does before the "
     "call is not shown here and can hold a check. A `caller` with `toward` is further up this way: it calls the function "
-    "named first, which calls the next, and the last of them calls the asked function."))
+    "named first, which calls the next, and the last of them calls the asked function. It is `possible` if any of these "
+    "calls is."))
+HIDDEN_POSSIBLE = "[{count} function(s) not shown, with a possible step]"
 _IN_PART = "in_part"  # a function sent as plain lines; its file can still be read
 RULE = ("The linked functions call the function a question asks about. They are context for its prerequisites and "
         "never the assessed subject: an answer needs evidence of the asked function itself. A link marked `possible` "
@@ -122,6 +126,13 @@ HOW_CALLED = (" `call`, or a word in the brackets of a listed call, says that a 
               "brackets, says that the call was seen in these builds only; that shows nothing about the others.")
 BEYOND = (" A link or entry of a caller with `toward`, or a listed call with `by way of`, doesn't call the asked function "
           "itself: it calls the function named first, which calls the next, and the last of them calls the asked function.")
+# Said wherever a caller is only possible; ``relied_on`` applies it to the answer.
+POSSIBLE_CALLER = (" A check in a caller marked `possible`, or above a `possible` step, settles nothing: the asked function can "
+                   "run without it. If `satisfied` or `not_applicable` would depend on such a caller, answer `cannot_verify` and "
+                   "name the caller in `assumptions`. Those two answers are not accepted when their rationale names one: "
+                   "mention a caller that the conclusion does not depend on in `limitations` only. For `not_satisfied`, "
+                   "call a way through it possible, not established.")
+_WEAKER_BELOW = "a later call on the way to the asked function is only possible: {reason}"
 _BY_WAY = "the call goes through functions whose source can't be shown, such as library code that runs a stored function; {known}"
 # Why a call from the program stores is only possible.
 _NOT_BY_NAME = {
@@ -133,6 +144,9 @@ _NOT_BY_NAME = {
     program.REFERENCE: "the address of the function is taken or registered here; the call itself is somewhere else",
 }
 _FEW_TARGETS = 4  # as in ``cpg_callers``
+# A listed call or a step of a way that is only possible: ``_marks``, ``HIDDEN_POSSIBLE``.
+POSSIBLE_LINE = re.compile(r"(?: \[|, )possible(?:, (?:by way of|in|there can be) [^\n]*)?\]"
+                           rf"(?: {re.escape(_NO_SOURCE)}| {re.escape(_ONE_LINE)})?$|, with a possible step\]$", re.MULTILINE)
 _MARKED = re.compile(r" \[(?:virtual|pointer|binary only|thread start|reference|possible, by way of|(?:possible, )?in )[^\]\n]*\]$", re.MULTILINE)
 
 NEAR_RULE = ("The linked functions call the function a question asks about (`caller`) or are called by it (`callee`). They "
@@ -343,6 +357,10 @@ class CallContext:
                for item in (*links.values(), *(entry for entry in beside if entry["kind"] in {
                    SITES, ROUTE, side_context.CALL}))):
             rule += HOW_CALLED
+        if any(item["relation"] == "caller" and item["match"] == "possible" for item in (
+                *links.values(), *(entry for entry in beside if entry["kind"] == side_context.CALL))) or any(
+                POSSIBLE_LINE.search(entry["text"]) for entry in beside if entry["kind"] in {SITES, ROUTE}):
+            rule += POSSIBLE_CALLER
         package["call_context"] = _context(rule, list(links.values()), unknown, side_context.once(beside))
         if not added:
             return
@@ -516,7 +534,7 @@ class CallContext:
 
     def _with_stored(self, calls: Iterable[dict[str, Any]], stored: program.Known) -> list[dict[str, Any]]:
         """The calls of the code graph and of the program stores, each place once. The better established word about a call
-        counts, except that a call through a base class stays a possible one."""
+        counts, except that a call through a base class or a pointer stays a possible one."""
         found = [self._from_store(call) for call in stored.calls]
         places: dict[Any, dict[str, Any]] = {}
         for call in found:
@@ -534,7 +552,7 @@ class CallContext:
             other = places.pop(place, None)
             if other is None:
                 merged.append(call)
-            elif other["rank"] < call["rank"] or other["call"] == program.VIRTUAL:
+            elif other["rank"] < call["rank"] or other["call"] in {program.VIRTUAL, program.POINTER}:
                 merged.append({**other, "sha256": call["sha256"]})
             else:
                 merged.append({**call, **{key: other[key] for key in ("call", "builds", "on_route", "from_input")}})
@@ -582,8 +600,10 @@ class CallContext:
                 lines.append(self._statement(call)
                              or f"{step.name}: calls the next one; its source can't be shown" + _marks(call))
         if len(lines) > _MAX_STEPS:
-            lines[_FIRST_STEPS:len(lines) - (_MAX_STEPS - _FIRST_STEPS)] = [
-                f"[{len(lines) - _MAX_STEPS} function(s) not shown]"]
+            hidden = slice(_FIRST_STEPS, len(lines) - (_MAX_STEPS - _FIRST_STEPS))
+            weak = any(call["reason"] if call else not step.certain for step, call in list(zip(steps, made))[hidden])
+            lines[hidden] = [HIDDEN_POSSIBLE.format(count=len(lines) - _MAX_STEPS) if weak else
+                             f"[{len(lines) - _MAX_STEPS} function(s) not shown]"]
         entries = [{"kind": ROUTE, "name": _short(primary["source_subject"]["name"]), "from": stored.route.source,
                     "build": stored.route.build, "text": "\n".join(lines)}]
         shown = {(place["path"], *place["lines"]) for item in linked for place in (
@@ -592,7 +612,7 @@ class CallContext:
         for at in range(len(made) - 2, max(-1, len(made) - 2 - _MAX_ABOVE), -1):
             if None in made[at:]:
                 break
-            entry = self._part("caller", {**made[at], "toward": [step.name for step in steps[at + 1:-1]]})
+            entry = self._part("caller", {**_as_weak_as(made[at], made[at + 1:]), "toward": [step.name for step in steps[at + 1:-1]]})
             if entry is None or (entry["path"], *entry["lines"]) in shown:
                 continue
             used += len(canonical_json(entry))
@@ -616,7 +636,8 @@ class CallContext:
         entries: list[dict[str, Any]] = []
         used = 0
 
-        def listed(function: Mapping[str, Any], most: int, toward: list[str]) -> list[dict[str, Any]]:
+        def listed(function: Mapping[str, Any], most: int, toward: list[str],
+                   after: Iterable[dict[str, Any]] = ()) -> list[dict[str, Any]]:
             nonlocal used
             _, calls, complete = self._recorded(function)
             own = function["reference"]["locator"]
@@ -625,7 +646,7 @@ class CallContext:
             lines: list[str] = []
             unread: list[str] = []
             left = 0
-            for call in sure:
+            for call in (_as_weak_as(item, after) for item in sure):
                 elsewhere = (call["path"], call["line"]) in shown
                 if elsewhere and not toward:
                     continue
@@ -659,14 +680,15 @@ class CallContext:
             return sure
 
         try:
-            passing: dict[Any, dict[str, Any]] = {}
+            passing: dict[Any, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
             for call in listed(primary, MAX_SITES, []):
                 if len(passing) < _MAX_PASSING and "toward" not in call and (body := self._body(call)) is not None \
                         and _hands_on(body, call["line"]):
                     place = body["reference"]["locator"]
-                    passing.setdefault((place["path"], *place["lines"]), body)
-            for body in passing.values():
-                listed(body, _MAX_SITES_PASSING, [name])
+                    passing.setdefault((place["path"], *place["lines"]), (body, []))[1].append(call)
+            for body, handed in passing.values():
+                # One established call is enough to get from there to the asked function.
+                listed(body, _MAX_SITES_PASSING, [name], [min(handed, key=_strength)])
         except sqlite3.OperationalError as exc:
             if "interrupted" not in str(exc):
                 raise
@@ -998,8 +1020,8 @@ class CallContext:
                 rank = 1 if reason else 0
                 if not exact:
                     rank, reason = 2, ambiguity or "the code graph does not establish this call"
-                elif dispatch in _RESOLVED_INDIRECT and (candidates or 0) > 1:
-                    rank, reason = indirect_call(candidates)
+                elif dispatch in _RESOLVED_INDIRECT:
+                    rank, reason = indirect_call(candidates or 0)
                 elif ambiguous:
                     rank, reason = 1, "the code graph knows the place of this call only approximately"
                 known = calls.get(site)
@@ -1099,6 +1121,18 @@ def _enclosing(call: Mapping[str, Any], subjects: Iterable[Any]) -> Any | None:
     return found if found.first <= first <= last <= found.last and last - first < found.last - found.first else None
 
 
+def _strength(call: Mapping[str, Any]) -> tuple[bool, int]:
+    return call["reason"] is not None, call["rank"]
+
+
+def _as_weak_as(call: dict[str, Any], after: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """The call, not better established than any of those after it on the way to the asked function."""
+    weakest = max(after, key=_strength, default=call)
+    if call["reason"] or not weakest["reason"]:
+        return call
+    return {**call, "rank": max(call["rank"], weakest["rank"]), "reason": _WEAKER_BELOW.format(reason=weakest["reason"])}
+
+
 def _same_place(one: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
     """Two callers for one line, such as a function and a lambda in it: the inner one, with the weaker word."""
     inner, weaker = (min(one, other, key=lambda call: call["extent"][1] - call["extent"][0]),
@@ -1118,7 +1152,7 @@ def _marks(call: Mapping[str, Any]) -> str:
     words = [*([said["call"]] if "call" in said else []), *(["possible"] if call["reason"] else []),
              *([f"by way of {', '.join(call['toward'])}"] if call.get("toward") else []),
              *([f"in {' and '.join(said['builds'])}"] if "builds" in said else []),
-             *(["itself called from too many places to name"] if call.get("many_beyond") else [])]
+             *(["there can be more functions behind it than are named"] if call.get("many_beyond") else [])]
     return f" [{', '.join(words)}]" if words else ""
 
 

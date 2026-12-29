@@ -27,8 +27,10 @@ remains a named gap.
 The summary of [`job_program_reachability`](job_program_reachability.md) is optional too. From its stores a question gets
 [callers](../architecture/owasp-control-workbench.md#callers-from-the-program-stores) that the code graph doesn't have,
 such as those through a base class, a function pointer or a table of handlers. Without a store the questions are asked as before
-and the job has a gap that starts with `reachability:`. If that job fails, this one isn't started. When it finishes for the
-first time in a run that already has OWASP results, a restart runs this job again.
+and the job has a gap that starts with `caller context:`. What a store itself lacks, such as unknown targets of a pointer, is a gap
+of the same form with a count per kind and build. If that job fails, this one isn't started, and neither are the
+[jobs after it](job_program_reachability.md#when-a-query-fails); that is intended. When it finishes for the first time in a run that
+already has OWASP results, a restart runs this job again.
 
 ### Blue-team reference lookup
 

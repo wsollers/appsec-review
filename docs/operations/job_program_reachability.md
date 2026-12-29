@@ -256,8 +256,9 @@ If a part fails for good, the others still run. The job gives up early only if n
 if the container itself keeps failing.
 
 `gaps`, `functions`, `calls` and `roots` are required. If one of them has no result after the last try, the job fails, and
-`job_inference_security_review`, `job_owasp_control_assessment` and everything after them don't start. `job_independent_review_club` runs beside this job and
-doesn't wait for it. If another query or a part of one has no result, the store is published with what there is and says what is
+`job_inference_security_review`, `job_owasp_control_assessment` and everything after them don't start. That includes
+`job_independent_review_club`, which waits for the OWASP results, and the finding dossiers and the threat model. This is intended:
+the later jobs need the stores anyway, and results made without them would have to be paid for again. If another query or a part of one has no result, the store is published with what there is and says what is
 missing.
 
 **Such a store holds no finding back.** Any missing query, and any table that is empty although every program has rows in it, can

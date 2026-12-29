@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from appsec_review.reachability import Edge, Function, Root, callers
+from appsec_review.reachability import Edge, Function, Gap, Root, callers
 from appsec_review.reachability.callers import ProgramCallers
 
 from .test_binary_evidence import FILE, ONE, candidates, key, program, row, target_set  # noqa: F401
@@ -116,3 +116,32 @@ def test_a_store_that_cannot_be_used_is_a_gap(tmp_path):
     assert found.gaps[0] == "no program store for the C++ database 1"
     assert found.gaps[1].startswith("the program store bad can't be used") and found.builds == ("server",)
     found.close()
+
+
+def test_a_call_left_out_in_every_build_is_counted_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(callers, "MAX_CALLS", 1)
+    found = ProgramCallers([build(tmp_path / name, EDGES, [INPUT], functions=FUNCTIONS, name=name)
+                            for name in ("one", "two")])
+    try:
+        known = found.look_up("src/a.cpp", 21, 29, "Loader::load")
+    finally:
+        found.close()
+    assert [call.caller for call in known.calls] == ["forward"] and known.left_out == 1
+
+
+@pytest.mark.parametrize("bound", ["MAX_CALLS", "_MAX_HOPS"])
+def test_a_search_behind_library_code_that_stops_early_says_so(tmp_path, monkeypatch, bound):
+    monkeypatch.setattr(callers, bound, 1)
+    others = [Edge("idle", "load", "direct_call", "src/list.inl", 60)] if bound == "MAX_CALLS" else []
+    _, more = behind(*DISPATCHED, *others, functions=[function("idle()", 60, 60, key="idle", path="src/list.inl")],
+                     tmp_path=tmp_path)
+    assert more
+
+
+def test_what_a_store_lacks_is_said_by_kind_and_build(tmp_path):
+    path = build(tmp_path / "s", EDGES, [INPUT], functions=FUNCTIONS, name="one", gaps=[
+        Gap("pointer_targets_missing", "check"), Gap("pointer_targets_missing", "load"), Gap("callers_not_recorded", "load")])
+    found = ProgramCallers([path])
+    found.look_up("src/a.cpp", 21, 29, "Loader::load")
+    found.close()
+    assert found.gaps[-1] == "the program store of build one records 1 callers not recorded, 2 pointer targets missing"

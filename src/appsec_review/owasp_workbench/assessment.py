@@ -67,6 +67,7 @@ from .batching import (
     reading_order,
     trim,
 )
+from . import relied_on
 from .call_context import exact_link
 from .containment import MAX_ERROR_CHARS, PART_FAILED, ReceiptIntegrityError, containable_failure, error_text
 from .control_groups import for_cheaper_model
@@ -2584,6 +2585,16 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
             value["gaps"].append("adverse proposal lacks resolving subject-bound contradiction evidence")
         if outcome != "cannot_verify" and not has_accepted_primary:
             value["gaps"].append("decisive proposal requires primary subject evidence, not prerequisite context alone")
+        if outcome != "cannot_verify" and (context := package.get("call_context")):
+            named = relied_on.only_possible(
+                context, {record.get("evidence_id"): record for record in package["evidence_references"]},
+                obligation["evidence_ids"], str(item["rationale"]), bound=[
+                    str(resolved.get("evidence_id")) for _, resolved, check in resolved_citations
+                    if (check.get("prerequisite_binding") or {}).get("kind") == "caller"])
+            if named and outcome == "not_satisfied":
+                value["limitations"].append(relied_on.limitation(named))
+            elif named:
+                value["gaps"].append(relied_on.gap(named))
         if obligation["evidence_mode"] in {"dynamic_runtime", "manual_observation"}:
             value["gaps"].append("no accepted environment-bound runtime/manual evidence adapter is available")
         value["outcome"] = outcome if not value["gaps"] else "cannot_verify"

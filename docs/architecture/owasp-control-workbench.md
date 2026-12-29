@@ -596,24 +596,36 @@ place once, within the same bounds.
   `binary only`, `thread start` or `reference`. A plain call by name has no such word. `builds` names the builds that have the
   call, unless all have it.
 - **What is established.** Only a call by name, or one that the linked program shows, is `exact`. A call through a base class or
-  a pointer is always `possible`, also with a single known target, because other functions can run there too.
+  a pointer is always `possible`, also with a single known target and also when only the code graph has it, because other
+  functions can run there too. A caller further up is no better established than the weakest call between it and the asked
+  function. This holds for its link, its plain lines and its line in a list of calls.
+- **What a possible caller can settle.** Nothing: the asked function can run without it. `satisfied` and `not_applicable` are not
+  accepted when their rationale names such a caller, by its name or by its file and lines, unless another established call has it.
+  The answer becomes `cannot_verify` with a named gap (`owasp_workbench/relied_on.py`, for both models). `not_satisfied` stands, with
+  the limitation that this way is not established. A name counts wherever it occurs as a word, so a caller called `check` can
+  leave a question open that was decided without it; the other mistake would pass a control. The request asks the models to name
+  a caller that the conclusion depends on in `assumptions`, which has the same effect, and one that it doesn't depend on only in
+  `limitations`. A rationale that rests on "the callers" without naming one can't be recognized.
 - **Behind library code.** Often the direct caller is code whose source can't be shown, such as the library function that runs a
   stored lambda. The reader then goes up to the nearest functions with readable source, for example the dispatcher that picks
   a handler from a table. Such a caller has `toward` with the functions between and is always `possible`. It goes up at most 8 calls, stops where a
-  function has more than 32 callers, and names at most 4. If there are more, it names none and the line says that
-  the function between is called from too many places.
+  function has more than 32 callers, and names at most 4. If there are more, it names none. Then, and when it stops at 200 callers
+  of the asked function or at 8 calls, the line says that there can be more functions behind it than are named.
 - **A way of the input.** `input_route` lists one known way of outside input to the asked function, a line for each function
   with its call of the next. Up to 2 functions further up go along as plain lines within 6,000 bytes, because a check is often
   made there. A way in which no call has a place is left out. A handler that is only reached through a table has no such entry.
 - **Which come first.** Callers on that way, then those that input reaches, then established calls, then the others by number
-  of targets, place and line. `not_listed` counts what is left out.
+  of targets, place and line. `not_listed` counts what is left out, a caller once for all builds and instances of a template.
 
 A missing call shows nothing: the package never says that all callers are there or that there are none. The stores don't
 hold file hashes, so a call is used only if the function at its place in the accepted source is the one that the store names.
 
 The summary of the stores is an optional input. If a database has no store, or the job is off, the job has a gap that starts
-with `reachability:`, and the questions are asked with the callers from the graph alone. If `job_program_reachability` fails, this job isn't
-started. There is no cycle: that job needs only the target catalog, the build and the CodeQL databases.
+with `caller context:`, and the questions are asked with the callers from the graph alone. The gaps that a store records about
+itself are named in the same way, with a count per kind and build. The rules about possible callers and about lists of calls are part
+of a request, also without a store. So a recorded answer to a request that has such a caller or a `call_sites` entry from before these rules
+isn't used again, and the question is paid for once more. If `job_program_reachability` fails, this job and everything after it aren't
+started. That is intended, because later jobs need the stores anyway. There is no cycle: that job needs only the target catalog, the build and the CodeQL databases.
 
 ### Macros and the builds that use them
 
