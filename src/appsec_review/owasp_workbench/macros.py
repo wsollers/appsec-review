@@ -594,8 +594,9 @@ class Macros:
                     continue
                 name = match[2].replace("\\", "/")
                 plain, near = _joined("", name), _joined(_folder(path), name)
-                same = [other for other in self._paths.get(plain.rsplit("/", 1)[-1].casefold(), ())
-                        if other == near or f"/{other}".casefold().endswith(f"/{plain}".casefold())]
+                own = path if match[1] else None  # The next file of a name is never the file that asks for it.
+                same = [other for other in self._paths.get(plain.rsplit("/", 1)[-1].casefold(), ()) if other != own
+                        and (other == near or f"/{other}".casefold().endswith(f"/{plain}".casefold()))]
                 pending += [near] if near in same else same if len(same) == 1 else []
         return _Files(Build((), {}, files, sites, ())) if files else None
 

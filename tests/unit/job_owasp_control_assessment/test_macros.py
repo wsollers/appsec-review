@@ -484,6 +484,14 @@ def test_the_next_file_of_a_name_is_never_certain(tmp_path):
     assert entry["other_meaning"] == macros.ONLY_A_HINT and [item["path"] for item in entry["definitions"]] == ["lib/safe.h"]
 
 
+def test_the_next_file_of_a_name_is_not_the_file_itself(tmp_path):
+    files = {"tool/m.cpp": '#include "all.h"\n' + RUN.split("\n", 1)[1], "tool/all.h": "#include_next <all.h>\n", "lib/all.h": SAFER}
+    # No build read the tool.
+    entry = found(tmp_path, {MAIN: "int unrelated;\n"}, path="tool/m.cpp", name="copy_it", paths=files, read=files.get)
+    assert [item["path"] for item in entry["definitions"]] == ["lib/all.h"]
+    assert entry["other_meaning"] == macros.ONLY_A_HINT
+
+
 @pytest.mark.parametrize("saved", ['#pragma push_macro("copy_it")', '__pragma(pop_macro("copy_it"))',
                                    '_Pragma("pop_macro(\\"copy_it\\")")'])
 def test_a_macro_that_is_saved_or_brought_back_counts_as_removed(tmp_path, saved):
