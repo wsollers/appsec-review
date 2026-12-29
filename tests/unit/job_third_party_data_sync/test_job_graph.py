@@ -119,6 +119,15 @@ def test_validate_input_accepts_the_shipped_configuration_with_roots_inside_the_
     validate_input(context, None)
 
 
+def test_validate_input_accepts_the_metadata_area_shared_by_product_scoped_runs() -> None:
+    runs = ROOT / "runs"
+    validate_input(_job_context(ROOT, config=_real_job_config(), run_root=runs / "product" / "x",
+                                metadata_root=runs / "metadata"), None)
+    with pytest.raises(ValueError, match="metadata_root must be inside"):
+        validate_input(_job_context(ROOT, config=_real_job_config(), run_root=runs / "product" / "x",
+                                    metadata_root=runs / "other-product" / "metadata"), None)
+
+
 def test_validate_input_refuses_a_different_step_set_before_reading_any_setting() -> None:
     config = SimpleNamespace(steps={"nvd_sync": object()}, step=lambda step_id: pytest.fail("settings were read"))
     with pytest.raises(ValueError, match="steps must be exactly"):
