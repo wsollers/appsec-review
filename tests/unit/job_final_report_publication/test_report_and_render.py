@@ -818,12 +818,13 @@ def _candidate_job_fixture(
     }
     from appsec_review.jobs.job_final_report_publication import job as report_job_mod
     from appsec_review.runtime.artifacts import unit_step_dir
-    from tests.unit.job_final_report_publication.test_job_units import _PinnedJobContext
+    from appsec_review.runtime import JobContext
     (root / attempt).mkdir(parents=True, exist_ok=True)
     cfg = JobConfig(JOB_ID, "final_report_publication", 1, None, settings, {})
-    job_ctx = _PinnedJobContext(
+    atomic_json(root / attempt / "claim.json", {"upstream_handoffs": {gate_job: accepted.sha256}})
+    job_ctx = JobContext(
         root.name, "attempt_0001", "unit-fixture", ROOT, root, root / attempt, root / "metadata", {}, cfg, events(),
-        produces=report_job_mod.PRODUCES, consumes=report_job_mod.CONSUMES, upstream_handoffs={gate_job: accepted.sha256},
+        produces=report_job_mod.PRODUCES, consumes=report_job_mod.CONSUMES,
     )
 
     def mk_unit(unit_id: str, outputs: dict[str, Any] | None = None) -> UnitContext:

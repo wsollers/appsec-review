@@ -773,7 +773,8 @@ def test_job_reads_gate_bound_poc_and_remediation_sidecars_and_ignores_unbound_f
     atomic_json(handoff_path, fx.accepted.handoff)
     new_handoff_ref = artifact_ref(fx.root, handoff_path)
     object.__setattr__(fx.accepted, "sha256", new_handoff_ref["sha256"])
-    object.__setattr__(fx.job_ctx, "_pinned_upstream_handoffs", {"job_final_publication_gate": new_handoff_ref["sha256"]})
+    atomic_json(fx.job_ctx.attempt_root / "claim.json",
+                {"upstream_handoffs": {"job_final_publication_gate": new_handoff_ref["sha256"]}})
 
     # Delete unbound file to prove job_final_report_publication never attempts to open unbound refs!
     unbound_repro_path.unlink()
