@@ -295,6 +295,12 @@ query predicate declared_in(string function_key, string path) {
     (
       file = f.getADeclarationLocation().getFile()
       or
+      // An instance has no declaration of its own: its template has it.
+      exists(Function template |
+        f.isConstructedFrom(template) and
+        file = template.getADeclarationLocation().getFile()
+      )
+      or
       exists(FriendDecl friend |
         friend.getFriend() = f and
         file = friend.getADeclarationLocation().getFile()
