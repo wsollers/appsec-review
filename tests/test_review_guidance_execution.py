@@ -14,6 +14,7 @@ from appsec_review.jobs.job_inference_security_review.teams import (
 )
 from appsec_review.retrieval.core import RetrievalCore
 from appsec_review.review.accounting import exact_accounting
+from appsec_review.review.capability import CellCapability, with_entities
 from appsec_review.review.ledger import merge_shards, project
 from appsec_review.review.lead_families import collect_leads
 from appsec_review.review.models import CellStatus, Lane, Role
@@ -180,7 +181,7 @@ def test_production_rounds_use_actual_models_and_confirmed_local_variant_seeds(p
     assembly = assemble_packages(scope, PackageSettings.from_review_settings(settings))
     package = next(item for item in assembly.packages
                    if item.kind == "hunt" and prepared.fixture.ids["ci_high"] in item.lead_ids)
-    doc = package.document()
+    doc = package.resolved()  # as the job reads it: with the entities of the shared unit context
     work = PackageWork(package.package_id, Lane.HUNT, package.sha256, doc, (0, package.package_id),
                        doc["input_fingerprint"], tuple(doc["retrieval"]["entity_ids"]), package.unit_key)
     result = run_team(ctx, work, launch=True)
@@ -195,7 +196,9 @@ def test_production_rounds_use_actual_models_and_confirmed_local_variant_seeds(p
         seeds = request.task_input["input"]["variant_seeds"]
         assert seeds and all(seed["state"] == "confirmed" for seed in seeds)
         assert {seed["claim_id"] for seed in seeds} <= {claim.claim_id for claim in result.claims}
-        assert all(seed["adjudication_id"] and seed["policy_sha256"] and seed["evidence_labels"] for seed in seeds)
+        assert all(seed["policy_sha256"] and seed["evidence_labels"] for seed in seeds)
+        assert not any({"adjudication_id", "evidence_relations"} & seed.keys() for seed in seeds)
+    assert result.seeds and all(seed["adjudication_id"] and seed["evidence_relations"] for seed in result.seeds)
     assert {request.role for request in recording.requests} == {
         "hypothesis_hunter", "blue_team_refuter", "independent_verifier", "adjudication_judge"}
     for request in recording.requests:
@@ -244,31 +247,6 @@ def test_production_exploration_is_scheduled_with_follow_up_rounds(prepared, pro
     assert lane["exploration"][work.package_id]["status"] == "explored"
     assert ctx.budget.snapshot().team_packages[Lane.LEAD] == 1
     assert {item["round"] for item in lane["capabilities"]} == {0, 1}
-
-
-def test_production_all_packages_keeps_the_shared_active_claim_bound(tmp_path, monkeypatch):
-    from appsec_review.jobs.job_inference_security_review import teams
-
-    settings = load_config(ROOT / "appsec-review.toml", profile="prod").job(JOB).typed_settings
-    counts = {Lane.LEAD: 485, Lane.HUNT: 114}
-    assigned = {}
-
-    def record_allocation(ctx, work, *, launch, not_launched_reason):
-        assert launch
-        assigned[work.package_id] = work.active_claim_limit
-        return teams.TeamResult(work.package_id, work.lane, work.unit_key, launched=True)
-
-    monkeypatch.setattr(teams, "run_team", record_allocation)
-    for lane, count in counts.items():
-        packages = [PackageWork(f"{lane.value}-{index:04d}", lane, "a" * 64, {}, (index, str(index)),
-                                "fixture", (), None) for index in range(count)]
-        result = run_lane(SimpleNamespace(settings=settings), lane, packages,
-                          other_lane_count=sum(counts.values()) - count,
-                          ledger_path=tmp_path / lane.value / "ledger.jsonl",
-                          stream=f"{lane.value}_review.teams", signal_dir=tmp_path / "signals")
-        assert len(result["launched"]) == count
-    assert sum(assigned.values()) == settings.rounds.max_active_claims == 1000
-    assert all(value >= 1 for value in assigned.values())
 
 
 @pytest.mark.parametrize(("old", "new"), [
@@ -336,7 +314,7 @@ def test_variant_dispatch_requires_r5_r6_confirmed_seed(prepared):
     variant = next(cell for cell in cells if cell.strategy == "variant")
     assert variant.spec.round == variant.capability.round == variant.invocation.round == 1
     assert variant.spec.task_input["variant_seeds"]
-    evidence_changed = replace(hunt, known_claims=({**known[0], "evidence_relations": ["different-evidence"]},))
+    evidence_changed = replace(hunt, known_claims=({**known[0], "evidence_sha256": "different-evidence"},))
     other_variant = next(cell for cell in _red_cells(ctx, evidence_changed, route(ctx, evidence_changed))
                          if cell.strategy == "variant")
     assert other_variant.cell_id != variant.cell_id
@@ -350,12 +328,32 @@ def test_variant_dispatch_requires_r5_r6_confirmed_seed(prepared):
     assert known == []
 
 
-def test_round_cutoff_active_claim_limit_and_budget_are_honest(prepared):
-    ctx = prepared.context(prepared.infer, rounds=replace(prepared.settings.rounds, max_rounds=1))
-    work = replace(prepared.work("hunt", "sast_critical"), active_claim_limit=1)
-    result = run_team(ctx, work, launch=True)
-    assert len(result.claims) == 1
-    assert any(gap.reason == "max_active_claims" for gap in result.gaps)
+def test_a_seed_is_identified_by_what_its_evidence_says_not_by_its_receipts(prepared):
+    ctx = prepared.context(prepared.infer)
+    work = replace(prepared.work("lead", "ci_high"), lane=Lane.HUNT, round_index=1)
+    seed = {"claim_id": "claim-1", "state": "confirmed", "security_predicate": "missing_authorization",
+            "weakness_cwe": "CWE-862", "preconditions": [], "affected_entities": [work.entities[0]],
+            "evidence_entities": [work.entities[0]], "evidence_sha256": "a" * 64,
+            "evidence_relations": ["evrel-first"], "adjudication_id": "adj-first", "policy_sha256": "b" * 64}
+
+    def variant(**changes):
+        seeded = replace(work, known_claims=({**seed, **changes},))
+        return next(cell for cell in _red_cells(ctx, seeded, route(ctx, seeded)) if cell.strategy == "variant")
+
+    first, restarted = variant(), variant(evidence_relations=["evrel-second"], adjudication_id="adj-second")
+    assert restarted.cell_id == first.cell_id
+    assert restarted.spec.task_input == first.spec.task_input
+    assert variant(evidence_sha256="c" * 64).cell_id != first.cell_id
+
+
+def test_every_claim_is_judged_whatever_the_window_and_the_batch_size(prepared):
+    ctx = prepared.context(prepared.infer, rounds=replace(prepared.settings.rounds, max_rounds=1, max_active_claims=1),
+                           lanes=replace(prepared.settings.lanes, hunt_max_claims_per_package=1))
+    result = run_team(ctx, prepared.work("hunt", "sast_critical"), launch=True)
+    assert len(result.claims) > 1
+    assert {row["decision"] for row in result.triage if row["claim_id"]} == {"admitted"}
+    assert set(result.judging) == {claim.claim_id for claim in result.claims}
+    assert not any("max_active_claims" in gap.reason or "claims per package" in gap.reason for gap in result.gaps)
     assert result.rounds[-1]["stop_reason"] == "max_rounds"
     assert any(gap.reason == "follow_up_cutoff:max_rounds" for gap in result.gaps)
     assert any(gap.reason == "cross_package_and_cross_lane_variant_seeds_unavailable" for gap in result.gaps)
@@ -378,6 +376,23 @@ def test_referral_fields_and_round_survive_ledger(prepared):
     assert request.anchors == tuple(work.entities[:1])
     assert request.question.startswith("Which accepted")
     assert any(gap.reason == "unresolved_specialist_referral:business_logic_abuse" for gap in projection.gaps)
+
+
+def test_lane_document_holds_each_entity_set_once(prepared):
+    ctx = prepared.context(prepared.infer)
+    result = run_team(ctx, prepared.work("lead", "ci_high"), launch=True)
+    other = {**result.capabilities[0], "entities": ["asr:source_file:" + "0" * 64]}
+    rows = [*result.capabilities, other]
+    assert len(result.capabilities) > 1
+
+    lane = _seal(ctx, Lane.LEAD, [replace(result, capabilities=tuple(rows))], {Lane.LEAD: 1, Lane.HUNT: 0},
+                 prepared.tmp / "sets.jsonl", "sets")
+    assert not any("entities" in row for row in lane["capabilities"])
+    assert sorted(lane["entity_sets"].values()) == sorted([list(result.capabilities[0]["entities"]), other["entities"]])
+    restored = [with_entities(row, lane["entity_sets"]) for row in lane["capabilities"]]
+    assert restored == rows
+    for row in restored[:-1]:
+        CellCapability.from_json(row)
 
 
 def test_expected_specialists_are_not_satisfied_by_one_selected_persona(prepared):

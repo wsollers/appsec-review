@@ -383,7 +383,7 @@ def _publish(fixture, records: list[dict], *, mode: str = "assessment") -> dict:
 def test_verified_gaps_share_strict_verification_and_preserve_real_source_pins(tmp_path, verification):
     fixture = _fixture(tmp_path)
     record = _record(*_references(fixture))
-    record["verification_status"] = verification
+    record["verification_status"] = record["obligations"][0]["disposition"] = verification
     record["observations"][0]["summary"] = "A weak, partial, incomplete bypass in prose"
     record["obligations"][0]["status"] = "satisfied"
     resolver = EvidenceResolver(RetrievalCore(fixture.runs_dir, fixture.run_id), accept_manifest(fixture.run_root))
@@ -413,7 +413,7 @@ def test_verified_gaps_share_strict_verification_and_preserve_real_source_pins(t
 def test_verified_gap_summary_rejects_missing_or_changed_evidence(tmp_path, mutation):
     fixture = _fixture(tmp_path)
     record = _record(*_references(fixture))
-    record["verification_status"] = "independently_assessed"
+    record["verification_status"] = record["obligations"][0]["disposition"] = "independently_assessed"
     reference = record["evidence_used"][0]
     if mutation == "empty":
         record.update(evidence_used=[], obligations=[], observations=[])

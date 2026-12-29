@@ -11,9 +11,13 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+import hashlib
+import io
 import json
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+import struct
+import tempfile
+from typing import Any, Collection, Iterable, Iterator, Mapping, Sequence
 
 from appsec_review.review.claims import merge_preconditions
 from appsec_review.review.identity import make_id, sha256_hex
@@ -22,7 +26,11 @@ from appsec_review.review.models import (
     IntegrityError, JudgePredicateVerdict, JudgeVerdict, JudgeVerdictValue, Lane, Predicate, RelationKind, Role,
     SecurityPredicate,
 )
-from appsec_review.storage.atomic import atomic_bytes, canonical_json
+from appsec_review.storage.atomic import atomic_chunks, canonical_json
+from appsec_review.storage.rows import (
+    DiskRows, FileSet, RowStream, document_chunks, encoded_member, row_check,
+)
+from appsec_review.storage.verify import ArtifactIntegrityError
 from appsec_review.review import attack_chains as chains
 from appsec_review.review.team_contracts import OriginSubmission
 
@@ -200,6 +208,10 @@ class ShardReceipt:
     content_sha256: str
 
 
+#: A shard under construction stays in memory up to this size, then goes on in an unnamed file next to it.
+_SPOOL_BYTES = 8 * 1024 * 1024
+
+
 class LedgerWriter:
     """Builds one unit's hash-chained event stream and seals it once as an immutable JSONL shard."""
 
@@ -207,12 +219,20 @@ class LedgerWriter:
         if not stream or len(stream) > 200:
             raise ValueError("stream must be 1..200 characters")
         self.path, self.stream = Path(path), stream
-        self._events: list[dict[str, Any]] = []
+        self._lines = tempfile.SpooledTemporaryFile(max_size=_SPOOL_BYTES, dir=self.path.parent)
+        self._size = self._count = 0
+        self._head: str | None = None
+        self._content = _ListDigest()
         self._sealed: ShardReceipt | None = None
 
     @property
     def events(self) -> tuple[dict[str, Any], ...]:
-        return tuple(self._events)
+        if self._sealed is not None:
+            lines = self.path.read_bytes()
+        else:
+            self._lines.seek(0)
+            lines = self._lines.read()
+        return tuple(json.loads(line) for line in lines.splitlines())
 
     def append(self, kind: EventKind | str, subject_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
         if self._sealed is not None:
@@ -221,12 +241,18 @@ class LedgerWriter:
         if not subject_id:
             raise ValueError("subject_id is required")
         body = _plain(dict(body))
-        sequence = len(self._events)
-        prev = event_sha256(self._events[-1]) if self._events else None
+        sequence, prev = self._count, self._head
         event = {"schema": EVENT_SCHEMA, "stream": self.stream, "sequence": sequence,
                  "prev_event_sha256": prev, "kind": kind.value, "subject_id": subject_id, "body": body,
                  "event_id": _event_id(self.stream, sequence, prev, kind.value, subject_id, body)}
-        self._events.append(event)
+        line = canonical_json(event)
+        if self._size + len(line) > _SPOOL_BYTES:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lines.seek(self._size)
+        self._lines.write(line)
+        self._content.add(line)
+        self._head = hashlib.sha256(line).hexdigest()
+        self._size, self._count = self._size + len(line), sequence + 1
         return event
 
     def propose_claim(self, claim: Claim, *, round: int = 0) -> dict[str, Any]:
@@ -305,11 +331,12 @@ class LedgerWriter:
 
     def propose_chain(self, proposal: chains.Proposal, artifact: chains.Artifact) -> dict[str, Any]:
         return self.append(EventKind.CHAIN_PROPOSED, proposal.chain_id,
-                           {"proposal": chains.document(proposal), "artifact": chains.document(artifact)})
+                           {"proposal": chains.document(chains.summarized(proposal)),
+                            "artifact": chains.document(artifact)})
 
     def challenge_chain(self, challenge: chains.Challenge) -> dict[str, Any]:
         return self.append(EventKind.CHAIN_CHALLENGED, challenge.challenge_id,
-                           {"challenge": chains.document(challenge)})
+                           {"challenge": chains.document(chains.summarized(challenge))})
 
     def decide_chain(self, decision: chains.Decision) -> dict[str, Any]:
         return self.append(EventKind.CHAIN_DECIDED, decision.chain_id, {"decision": chains.document(decision)})
@@ -318,69 +345,94 @@ class LedgerWriter:
         """Write the shard once. Re-sealing identical bytes is idempotent; differing bytes are not."""
         if self._sealed is not None:
             return self._sealed
-        payload = b"".join(canonical_json(event) for event in self._events)
+        self._lines.seek(0)
         if self.path.exists():
-            if self.path.read_bytes() != payload:
-                raise IntegrityError(f"ledger shard already exists with different content: {self.path}")
+            with self.path.open("rb") as present:
+                if any(line != present.readline() for line in self._lines) or present.read(1):
+                    raise IntegrityError(f"ledger shard already exists with different content: {self.path}")
         else:
-            atomic_bytes(self.path, payload)
-        self._sealed = ShardReceipt(str(self.path), self.stream, len(self._events),
-                                    event_sha256(self._events[-1]) if self._events else None,
-                                    sha256_hex([event for event in self._events]))
+            atomic_chunks(self.path, self._lines)
+        self._sealed = ShardReceipt(str(self.path), self.stream, self._count, self._head, self._content.hexdigest())
+        self._lines.close()
         return self._sealed
 
 
-def verify_events(events: Sequence[Mapping[str, Any]], *, expected_head: str | None = None) -> None:
-    stream, prev = None, None
-    for index, event in enumerate(events):
+class _EventCheck:
+    """Verifies one stream's events as they are read: shape, sequence, hash chain and identities."""
+
+    def __init__(self) -> None:
+        self.stream: str | None = None
+        self.head: str | None = None
+        self._index = 0
+
+    def add(self, event: Mapping[str, Any], line: bytes | None = None) -> None:
+        index, prev = self._index, self.head
         if not isinstance(event, Mapping) or set(event) != {
                 "schema", "stream", "sequence", "prev_event_sha256", "event_id", "kind", "subject_id", "body"}:
             raise IntegrityError(f"ledger event {index} has an invalid shape")
         if event["schema"] != EVENT_SCHEMA:
             raise IntegrityError(f"ledger event {index} has an unknown schema")
-        stream = event["stream"] if stream is None else stream
-        if event["stream"] != stream:
+        self.stream = event["stream"] if self.stream is None else self.stream
+        if event["stream"] != self.stream:
             raise IntegrityError(f"ledger event {index} changes stream")
         if event["sequence"] != index:
             raise IntegrityError(f"ledger event {index} is out of sequence")
         if event["prev_event_sha256"] != prev:
             raise IntegrityError(f"ledger event {index} breaks the hash chain")
         try:
-            EventKind(event["kind"])
+            kind = EventKind(event["kind"])
         except ValueError as exc:
             raise IntegrityError(f"ledger event {index} has an unknown kind") from exc
         if not isinstance(event["body"], dict) or not isinstance(event["subject_id"], str):
             raise IntegrityError(f"ledger event {index} has an invalid body or subject")
-        if EventKind(event["kind"]) in _CHAIN_KINDS:
-            _validate_chain_body(EventKind(event["kind"]), event["subject_id"], event["body"])
-        if event["event_id"] != _event_id(stream, index, prev, event["kind"], event["subject_id"], event["body"]):
+        if kind in _CHAIN_KINDS:
+            _validate_chain_body(kind, event["subject_id"], event["body"])
+        if event["event_id"] != _event_id(self.stream, index, prev, event["kind"], event["subject_id"],
+                                          event["body"]):
             raise IntegrityError(f"ledger event {index} identity does not match its content")
-        prev = event_sha256(event)
-    if expected_head is not None and prev != expected_head:
-        raise IntegrityError("ledger shard head does not match the expected head")
+        self.head = event_sha256(event) if line is None else hashlib.sha256(line).hexdigest()
+        self._index = index + 1
+
+    def finish(self, expected_head: str | None = None) -> None:
+        if expected_head is not None and self.head != expected_head:
+            raise IntegrityError("ledger shard head does not match the expected head")
+
+
+def verify_events(events: Iterable[Mapping[str, Any]], *, expected_head: str | None = None) -> None:
+    check = _EventCheck()
+    for event in events:
+        check.add(event)
+    check.finish(expected_head)
+
+
+def _verified(path: Path, *, expected_head: str | None = None) -> Iterator[tuple[dict[str, Any], bytes]]:
+    """A shard's events and their lines, each verified before it is handed out."""
+    check = _EventCheck()
+    with Path(path).open("rb") as lines:
+        for index, line in enumerate(lines):
+            if not line.endswith(b"\n"):
+                raise IntegrityError(f"ledger shard is truncated: {path}")
+            try:
+                event = json.loads(line)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise IntegrityError(f"ledger event {index} is not JSON: {path}") from exc
+            if not isinstance(event, dict) or canonical_json(event) != line:
+                raise IntegrityError(f"ledger event {index} is not canonical: {path}")
+            check.add(event, line)
+            yield event, line
+    check.finish(expected_head)
 
 
 def verify_chain(path: Path, *, expected_head: str | None = None) -> tuple[dict[str, Any], ...]:
     """Re-read a shard from bytes and verify canonical encoding, sequence, chain, and identities."""
-    events: list[dict[str, Any]] = []
-    raw = Path(path).read_bytes()
-    if raw and not raw.endswith(b"\n"):
-        raise IntegrityError(f"ledger shard is truncated: {path}")
-    for index, line in enumerate(raw.splitlines(keepends=True)):
-        try:
-            event = json.loads(line)
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise IntegrityError(f"ledger event {index} is not JSON: {path}") from exc
-        if not isinstance(event, dict) or canonical_json(event) != line:
-            raise IntegrityError(f"ledger event {index} is not canonical: {path}")
-        events.append(event)
-    verify_events(events, expected_head=expected_head)
-    return tuple(events)
+    return tuple(event for event, _line in _verified(path, expected_head=expected_head))
 
 
 # Canonical merge.
 
-_CHAIN_KINDS = frozenset({EventKind.CHAIN_PROPOSED, EventKind.CHAIN_CHALLENGED, EventKind.CHAIN_DECIDED})
+_CHAIN_RECORDS = {EventKind.CHAIN_PROPOSED: "proposals", EventKind.CHAIN_CHALLENGED: "challenges",
+                  EventKind.CHAIN_DECIDED: "decisions"}
+_CHAIN_KINDS = frozenset(_CHAIN_RECORDS)
 
 
 def _validate_chain_body(kind: EventKind, subject: str, body: Mapping[str, Any]) -> None:
@@ -405,6 +457,7 @@ def _validate_chain_body(kind: EventKind, subject: str, body: Mapping[str, Any])
             raise ValueError("chain event subject does not match record identity")
     except (KeyError, TypeError, ValueError) as exc:
         raise IntegrityError(f"chain event body is malformed: {exc}") from exc
+
 
 def event_content(event: Mapping[str, Any]) -> dict[str, Any]:
     """The order-independent part of an event: chain metadata is excluded."""
@@ -442,34 +495,138 @@ def canonical_key(event: Mapping[str, Any]) -> tuple[str, int, str, int, str]:
             sha256_hex(event_content(event)))
 
 
+class _ListDigest:
+    """:func:`sha256_hex` of a list, taken item by item: a ledger with many attack chains has gigabytes."""
+
+    def __init__(self) -> None:
+        self._digest, self._between = hashlib.sha256(b"["), b""
+
+    def add(self, line: bytes) -> None:
+        """Add one item's canonical JSON."""
+        self._digest.update(self._between + line.rstrip(b"\n"))
+        self._between = b","
+
+    def hexdigest(self) -> str:
+        whole = self._digest.copy()
+        whole.update(b"]\n")
+        return whole.hexdigest()
+
+
+def _lines_sha256(lines: Iterable[bytes]) -> str:
+    digest = _ListDigest()
+    for line in lines:
+        digest.add(line)
+    return digest.hexdigest()
+
+
 def ledger_head(events: Iterable[Mapping[str, Any]]) -> str:
-    return sha256_hex([event_content(event) for event in sorted(events, key=canonical_key)])
+    return _lines_sha256(canonical_json(event_content(event)) for event in sorted(events, key=canonical_key))
+
+
+def _content_line(line: bytes) -> bytes:
+    """``canonical_json(event_content(event))`` from the event's own line, without encoding its body again."""
+    body = line.rindex(b',"event_id":"')      # inside a string the quotes would be escaped
+    rest = json.loads(b"{" + line[body + 1:])
+    return line[:body] + b"," + canonical_json({name: rest[name] for name in ("kind", "stream", "subject_id")})[1:]
+
+
+class LedgerEvents(DiskRows):
+    """Verified events in canonical order. They stay in their shards, and each is read when it is used."""
+
+    head: str
+
+    def raw(self, index: int) -> bytes:
+        try:
+            return super().raw(index)
+        except (OSError, ArtifactIntegrityError) as exc:
+            raise IntegrityError(f"a ledger shard changed while it was in use: {exc}") from exc
 
 
 @dataclass(frozen=True, slots=True)
 class MergedLedger:
-    events: tuple[dict[str, Any], ...]   # full events in canonical order
-    head: str
+    events: LedgerEvents                 # full events in canonical order
     streams: tuple[str, ...]
+
+    @property
+    def head(self) -> str:
+        return self.events.head
+
+    def identity(self) -> tuple[str, str]:
+        """What two merges of the same shards have in common, whatever order they were read in."""
+        return self.head, _lines_sha256(self.events.raws())
+
+
+def _packed_key(event: Mapping[str, Any], line: bytes) -> bytes:
+    """:func:`canonical_key` as one string of bytes with the same order; a tuple takes several times the memory."""
+    subject = _claim_key(event), event["subject_id"]
+    if any("\0" in part for part in subject):
+        raise ValueError("an identity has a zero byte")
+    return b"".join((
+        subject[0].encode(), b"\0", bytes((KIND_ORDER[EventKind(event["kind"])],)), subject[1].encode(), b"\0",
+        _round(event).to_bytes(8, "big"), hashlib.sha256(_content_line(line)).digest()))
+
+
+_PLACE = struct.Struct(">QQQQ")
 
 
 def merge_shards(paths: Iterable[Path]) -> MergedLedger:
-    """Verify every shard and merge in canonical order, independent of shard enumeration order."""
-    events: list[dict[str, Any]] = []
+    """Verify every shard and merge in canonical order, independent of shard enumeration order.
+
+    The order is total up to events with equal content, which only one stream can hold and which stay in its
+    order, so no other enumeration of the same shards can give another ledger.
+    """
+    paths = [Path(path) for path in paths]
+    keys: list[bytes] = []
     streams: set[str] = set()
-    for path in paths:
-        shard = verify_chain(path)
-        if not shard:
+    for number, path in enumerate(paths):
+        offset, stream = 0, None
+        for event, line in _verified(path):
+            stream = event["stream"]
+            try:
+                keys.append(_packed_key(event, line) + _PLACE.pack(number, offset, len(line), row_check(line)))
+            except (AttributeError, KeyError, OverflowError, TypeError, ValueError) as exc:
+                raise IntegrityError("ledger event body is malformed") from exc
+            offset += len(line)
+        if stream is None:
             continue
-        if shard[0]["stream"] in streams:
-            raise IntegrityError(f"ledger stream appears in more than one shard: {shard[0]['stream']}")
-        streams.add(shard[0]["stream"])
-        events.extend(shard)
-    try:
-        ordered = tuple(sorted(events, key=canonical_key))
-    except (KeyError, TypeError, ValueError) as exc:
-        raise IntegrityError("ledger event body is malformed") from exc
-    return MergedLedger(ordered, ledger_head(ordered), tuple(sorted(streams)))
+        if stream in streams:
+            raise IntegrityError(f"ledger stream appears in more than one shard: {stream}")
+        streams.add(stream)
+    return MergedLedger(_in_order(paths, keys), tuple(sorted(streams)))
+
+
+def _in_order(paths: Sequence[Path], keys: list[bytes]) -> LedgerEvents:
+    keys.sort()
+    events = LedgerEvents(FileSet(paths), (_PLACE.unpack_from(key, len(key) - _PLACE.size) for key in keys))
+    keys.clear()
+    events.head = _lines_sha256(map(_content_line, events.raws()))
+    return events
+
+
+def published_events(path: Path, ledger: bytes) -> LedgerEvents:
+    """The events of a published ledger, given with its bytes: every stream in it is verified.
+
+    Like the events of :func:`merge_shards` they stay in the file, and each is read when it is used.
+    """
+    keys: list[bytes] = []
+    streams: dict[str, list[tuple[int, int, int]]] = defaultdict(list)
+    offset = 0
+    for index, line in enumerate(io.BytesIO(ledger)):
+        event = json.loads(line)
+        if canonical_json(event) != line:
+            raise IntegrityError(f"ledger event {index} is not canonical: {path}")
+        try:
+            streams[event["stream"]].append((event["sequence"], offset, len(line)))
+            keys.append(_packed_key(event, line) + _PLACE.pack(0, offset, len(line), row_check(line)))
+        except (AttributeError, KeyError, OverflowError, TypeError, ValueError) as exc:
+            raise IntegrityError("ledger event body is malformed") from exc
+        offset += len(line)
+    for places in streams.values():
+        check = _EventCheck()
+        for _sequence, start, length in sorted(places):
+            line = ledger[start:start + length]
+            check.add(json.loads(line), line)
+    return _in_order([path], keys)
 
 
 # Projection.
@@ -528,6 +685,18 @@ class EvidenceRequestView:
 
 
 @dataclass(frozen=True, slots=True)
+class _Items:
+    """A list of the projection document whose items are made one at a time."""
+    items: Iterable[Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _Members:
+    """The same for an object, in the order of its keys."""
+    items: Iterable[tuple[str, Any]]
+
+
+@dataclass(frozen=True, slots=True)
 class Projection:
     head: str
     claims: Mapping[str, ClaimView]
@@ -539,20 +708,23 @@ class Projection:
     judge_verdicts: Mapping[str, tuple[JudgeVerdict, ...]] = field(default_factory=dict)
     attack_chains: Mapping[str, "ChainView"] = field(default_factory=dict)
 
-    def to_json(self) -> dict[str, Any]:
-        document = self._base_json()
-        if self.judge_verdicts:               # a review without a judge projects exactly as before
-            document["judge_verdicts"] = {claim_id: [judge_verdict_json(item) for item in items]
-                                          for claim_id, items in sorted(self.judge_verdicts.items())}
-        if self.attack_chains:
-            document["attack_chains"] = {chain_id: view.to_json()
-                                         for chain_id, view in sorted(self.attack_chains.items())}
-        return document
+    def to_json(self, names: Collection[str] | None = None) -> dict[str, Any]:
+        """The whole document, or only the members in ``names``."""
+        return {name: dict(value.items) if isinstance(value, _Members) else list(value.items)
+                if isinstance(value, _Items) else value for name, value in self._parts().items()
+                if names is None or name in names}
 
-    def _base_json(self) -> dict[str, Any]:
-        return {
+    def chunks(self) -> Iterator[bytes]:
+        """``canonical_json(self.to_json())`` in pieces, so that the whole document is never in memory."""
+        return document_chunks({
+            name: RowStream((encoded_member(*item) for item in value.items), mapping=True)
+            if isinstance(value, _Members) else RowStream(canonical_json(item)[:-1] for item in value.items)
+            if isinstance(value, _Items) else value for name, value in self._parts().items()})
+
+    def _parts(self) -> dict[str, Any]:
+        parts = {
             "schema": "appsec-review/claim-projection/1", "ledger_head_sha256": self.head,
-            "claims": [{
+            "claims": _Items({
                 **claim_json(view.claim),
                 "state_history": [
                     {"from_state": change.from_state.value, "to_state": change.to_state.value, "round": change.round,
@@ -563,28 +735,40 @@ class Projection:
                 "proposal_packages": list(view.proposal_packages or (view.claim.package_id,)),
                 "origin_submissions": [sub.to_json() for sub in view.origin_submissions],
                 "statement_disagreement": view.statement_disagreement,
-            } for _, view in sorted(self.claims.items())],
-            "relations": {claim_id: [relation_json(item) for item in items]
-                          for claim_id, items in sorted(self.relations.items())},
-            "gaps": [gap_json(gap) for gap in self.gaps],
-            "cells": {cell_id: [cell_json(item) for item in items] for cell_id, items in sorted(self.cells.items())},
-            "evidence_requests": [{"request_id": view.request_id, "claim_id": view.claim_id,
-                                   "predicate": view.predicate.value if view.predicate else None,
-                                   "requested_kind": view.requested_kind, "opened": view.opened,
-                                   "outcomes": [outcome.value for outcome in view.outcomes],
-                                   **({"anchors": list(view.anchors)} if view.anchors else {}),
-                                   **({"question": view.question} if view.question is not None else {}),
-                                   **({"specialist": view.specialist} if view.specialist is not None else {}),
-                                   **({"obligation_id": view.obligation_id} if view.obligation_id is not None else {}),
-                                   **({"reason_code": view.reason_code} if view.reason_code is not None else {}),
-                                   **({"relation_ids": list(view.relation_ids)} if view.relation_ids else {}),
-                                   **({"warrant_ids": list(view.warrant_ids)} if view.warrant_ids else {}),
-                                   **({"superseded_by": view.superseded_by} if view.superseded_by is not None else {})}
-                                  for _, view in sorted(self.evidence_requests.items())],
+            } for _, view in sorted(self.claims.items())),
+            "relations": _Members((claim_id, [relation_json(item) for item in items])
+                                  for claim_id, items in sorted(self.relations.items())),
+            "gaps": _Items(gap_json(gap) for gap in self.gaps),
+            "cells": _Members((cell_id, [cell_json(item) for item in items])
+                              for cell_id, items in sorted(self.cells.items())),
+            "evidence_requests": _Items({
+                "request_id": view.request_id, "claim_id": view.claim_id,
+                "predicate": view.predicate.value if view.predicate else None,
+                "requested_kind": view.requested_kind, "opened": view.opened,
+                "outcomes": [outcome.value for outcome in view.outcomes],
+                **({"anchors": list(view.anchors)} if view.anchors else {}),
+                **({"question": view.question} if view.question is not None else {}),
+                **({"specialist": view.specialist} if view.specialist is not None else {}),
+                **({"obligation_id": view.obligation_id} if view.obligation_id is not None else {}),
+                **({"reason_code": view.reason_code} if view.reason_code is not None else {}),
+                **({"relation_ids": list(view.relation_ids)} if view.relation_ids else {}),
+                **({"warrant_ids": list(view.warrant_ids)} if view.warrant_ids else {}),
+                **({"superseded_by": view.superseded_by} if view.superseded_by is not None else {})}
+                for _, view in sorted(self.evidence_requests.items())),
         }
+        if self.judge_verdicts:               # a review without a judge projects exactly as before
+            parts["judge_verdicts"] = _Members((claim_id, [judge_verdict_json(item) for item in items])
+                                               for claim_id, items in sorted(self.judge_verdicts.items()))
+        if self.attack_chains:
+            parts["attack_chains"] = _Members((chain_id, self.attack_chains[chain_id].to_json())
+                                              for chain_id in sorted(self.attack_chains))
+        return parts
 
     def sha256(self) -> str:
-        return sha256_hex(self.to_json())
+        digest = hashlib.sha256()
+        for chunk in self.chunks():
+            digest.update(chunk)
+        return digest.hexdigest()
 
 
 _IDENTITY_FIELDS = ("affected_entities", "weakness_cwe", "security_predicate")
@@ -599,54 +783,76 @@ class ChainView:
     decision: chains.Decision | None
 
     def to_json(self) -> dict[str, Any]:
+        if chains.is_summarized(self.proposal):
+            # Everything else is in the ledger and, with the evidence, in the two artifacts.
+            return {"status": self.decision.status.value if self.decision else None,
+                    "component_claim_ids": [item.claim_id for item in self.proposal.components],
+                    "proposal_artifact": chains.document(self.proposal_artifact),
+                    "artifact": chains.document(self.decision.artifact) if self.decision else None,
+                    "cells": [actor.conversation_id for actor in (
+                        self.proposal.composer, *(item.actor for item in self.challenges))]}
         return {"proposal": chains.document(self.proposal), "proposal_artifact": chains.document(self.proposal_artifact),
                 "challenges": [chains.document(item) for item in self.challenges],
                 "decision": chains.document(self.decision) if self.decision else None}
 
 
-def _chain_projection(events: Sequence[Mapping[str, Any]], claims: Mapping[str, ClaimView]) -> dict[str, ChainView]:
-    proposals: dict[str, tuple[chains.Proposal, chains.Artifact]] = {}
-    challenges: dict[str, chains.Challenge] = {}
-    decisions: dict[str, chains.Decision] = {}
+class ChainViews(Mapping[str, ChainView]):
+    """The chains of a ledger by id. A view is built from its events when it is asked for."""
+
+    def __init__(self, events: Sequence[Mapping[str, Any]], places: Mapping[str, range]) -> None:
+        self._events, self._places = events, places
+
+    def __getitem__(self, chain_id: str) -> ChainView:
+        return _chain_view(chain_id, map(self._events.__getitem__, self._places[chain_id]))
+
+    def __contains__(self, chain_id: object) -> bool:
+        return chain_id in self._places
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._places)
+
+    def __len__(self) -> int:
+        return len(self._places)
+
+
+def _chain_view(chain_id: str, events: Iterable[Mapping[str, Any]]) -> ChainView:
+    """One chain from all its events; the canonical order keeps them next to each other."""
+    records: dict[tuple[EventKind, str], Any] = {}
     for event in events:
-        kind = EventKind(event["kind"])
-        if kind not in _CHAIN_KINDS:
-            continue
-        body, subject = event["body"], event["subject_id"]
+        kind, body, subject = EventKind(event["kind"]), event["body"], event["subject_id"]
         _validate_chain_body(kind, subject, body)
         if kind is EventKind.CHAIN_PROPOSED:
-            item = (chains.proposal_from_json(body["proposal"]), chains.Artifact(**body["artifact"]))
-            if subject in proposals and proposals[subject] != item:
-                raise IntegrityError(f"conflicting chain proposals: {subject}")
-            proposals[subject] = item
+            item: Any = (chains.proposal_from_json(body["proposal"]), chains.Artifact(**body["artifact"]))
         elif kind is EventKind.CHAIN_CHALLENGED:
             item = chains.challenge_from_json(body["challenge"])
-            if subject in challenges and challenges[subject] != item:
-                raise IntegrityError(f"conflicting chain challenges: {subject}")
-            challenges[subject] = item
         else:
             item = chains.decision_from_json(body["decision"])
-            if subject in decisions and decisions[subject] != item:
-                raise IntegrityError(f"conflicting chain decisions: {subject}")
-            decisions[subject] = item
-    if set(decisions) - set(proposals) or any(item.chain_id not in proposals for item in challenges.values()):
+        if records.setdefault((kind, subject), item) != item:
+            raise IntegrityError(f"conflicting chain {_CHAIN_RECORDS[kind]}: {subject}")
+    if (EventKind.CHAIN_PROPOSED, chain_id) not in records:
         raise IntegrityError("chain challenge or decision names an unknown proposal")
-    result = {}
-    for chain_id, (proposal, artifact) in sorted(proposals.items()):
-        for component in proposal.components:
+    proposal, artifact = records[EventKind.CHAIN_PROPOSED, chain_id]
+    checked = tuple(sorted((item for (kind, _subject), item in records.items()
+                            if kind is EventKind.CHAIN_CHALLENGED), key=lambda item: item.challenge_id))
+    decision = records.get((EventKind.CHAIN_DECIDED, chain_id))
+    status, limitations = chains.decide(proposal, checked)
+    if decision and (decision.status is not status or decision.limitations != limitations
+                     or decision.challenge_ids != tuple(item.challenge_id for item in checked)):
+        raise IntegrityError("chain decision does not follow deterministic continuity/challenge policy")
+    return ChainView(proposal, artifact, checked, decision)
+
+
+def _chain_projection(events: Sequence[Mapping[str, Any]], places: Mapping[str, range],
+                      claims: Mapping[str, ClaimView]) -> ChainViews:
+    """Check every chain against the claims it joins."""
+    views = ChainViews(events, places)
+    for view in views.values():
+        for component in view.proposal.components:
             claim = claims.get(component.claim_id)
             if (claim is None or claim.claim.state is not component.state
                     or not claim.history or claim.history[-1].adjudication_id != component.adjudication_id):
                 raise IntegrityError("chain component is not bound to the accepted final adjudication")
-        checked = tuple(sorted((item for item in challenges.values() if item.chain_id == chain_id),
-                               key=lambda item: item.challenge_id))
-        decision = decisions.get(chain_id)
-        status, limitations = chains.decide(proposal, checked)
-        if decision and (decision.status is not status or decision.limitations != limitations
-                         or decision.challenge_ids != tuple(item.challenge_id for item in checked)):
-            raise IntegrityError("chain decision does not follow deterministic continuity/challenge policy")
-        result[chain_id] = ChainView(proposal, artifact, checked, decision)
-    return result
+    return views
 
 
 def _build_origin_submissions(proposals: Sequence[tuple[Claim, str]]) -> tuple[OriginSubmission, ...]:
@@ -724,7 +930,8 @@ def _walk(claim_id: str, transitions: list[tuple[int, ClaimState, ClaimState, st
 def project(events: Iterable[Mapping[str, Any]]) -> Projection:
     """Pure deterministic projection of ledger events; the input order does not matter."""
     try:
-        ordered = sorted(events, key=canonical_key)
+        ordered = events if isinstance(events, LedgerEvents) else sorted(events, key=canonical_key)
+        chain_places: dict[str, range] = {}
         proposals: dict[str, list[tuple[Claim, str]]] = defaultdict(list)
         transitions: dict[str, list] = defaultdict(list)
         relations: dict[str, EvidenceRelation] = {}
@@ -733,10 +940,12 @@ def project(events: Iterable[Mapping[str, Any]]) -> Projection:
         opened: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
         closed: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
         verdicts: dict[str, JudgeVerdict] = {}
-        for event in ordered:
+        for place, event in enumerate(ordered):
             kind, subject, body = EventKind(event["kind"]), event["subject_id"], event["body"]
             if kind in _CHAIN_KINDS:
-                _validate_chain_body(kind, subject, body)
+                chain_id = _claim_key(event)
+                first = chain_places.get(chain_id, range(place, place))
+                chain_places[chain_id] = range(first.start, place + 1)
             elif kind is EventKind.CLAIM_PROPOSED:
                 claim = claim_from_json(body["claim"])
                 if claim.claim_id != subject or claim.state is not ClaimState.PROPOSED or claim.duplicate_of:
@@ -846,7 +1055,7 @@ def project(events: Iterable[Mapping[str, Any]]) -> Projection:
                                       for wid in body.get("warrant_ids", ())})),
             superseded_by=close_source.get("superseded_by") if close_source else None)
     return Projection(
-        head=ledger_head(ordered),
+        head=ordered.head if isinstance(ordered, LedgerEvents) else ledger_head(ordered),
         claims=dict(sorted(claims.items())),
         relations={claim_id: tuple(sorted(items, key=lambda item: item.relation_id))
                    for claim_id, items in sorted(by_claim.items())},
@@ -856,7 +1065,7 @@ def project(events: Iterable[Mapping[str, Any]]) -> Projection:
         evidence_requests=requests,
         judge_verdicts={claim_id: tuple(sorted(items, key=lambda item: item.verdict_id))
                         for claim_id, items in sorted(judged.items())},
-        attack_chains=_chain_projection(ordered, claims),
+        attack_chains=_chain_projection(ordered, chain_places, claims),
     )
 
 

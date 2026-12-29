@@ -487,6 +487,44 @@
       ],
       "tools": []
     },
+    "pre_vetting_scorer": {
+      "responsibility": "Rate how bad each candidate issue would be if it is true, before refutation, verification and judgment.",
+      "path": "pipeline/prompt-fragments/roles/pre_vetting_scorer.md",
+      "lens": "skeptical",
+      "output_schema": "pre-vetting-score-result",
+      "outputs": [],
+      "prohibited": [
+        "accept_claim",
+        "execute_code",
+        "override_score",
+        "propose_claim",
+        "read_target_guidance",
+        "refute_claim",
+        "request_unlisted_tool",
+        "set_claim_state",
+        "widen_scope"
+      ],
+      "tools": []
+    },
+    "reach_judge": {
+      "responsibility": "Answer one small question about one step of a possible path of untrusted input: does this function hand it on, can this call happen, can it reach this place.",
+      "path": "pipeline/prompt-fragments/roles/reach_judge.md",
+      "lens": "skeptical",
+      "output_schema": "reach-judgment-result",
+      "outputs": [],
+      "prohibited": [
+        "accept_claim",
+        "execute_code",
+        "override_score",
+        "propose_claim",
+        "read_target_guidance",
+        "refute_claim",
+        "request_unlisted_tool",
+        "set_claim_state",
+        "widen_scope"
+      ],
+      "tools": []
+    },
     "bounded_comparator": {
       "responsibility": "Compare one approved property and countercase against only the supplied source excerpts.",
       "path": "pipeline/prompt-fragments/roles/bounded_comparator.md",
@@ -906,6 +944,15 @@
       },
       "lead_first_check": {
         "path": "pipeline/guidance/tasks/inference-security-review/lead_first_check.md"
+      },
+      "pre_vetting_score": {
+        "path": "pipeline/guidance/tasks/inference-security-review/pre_vetting_score.md"
+      },
+      "judge_reachability_step": {
+        "path": "pipeline/guidance/tasks/inference-security-review/judge_reachability_step.md"
+      },
+      "judge_outside_code": {
+        "path": "pipeline/guidance/tasks/inference-security-review/judge_outside_code.md"
       },
       "compare_approved_question": {
         "path": "pipeline/guidance/tasks/inference-security-review/compare_approved_question.md"

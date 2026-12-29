@@ -23,13 +23,12 @@
     },
     "finding_paths": {
       "type": "array",
-      "maxItems": 50,
+      "maxItems": 10000000,
       "items": {"$ref": "finding-path.schema.json"}
     },
     "items": {
       "type": "array",
-      "maxItems": 50,
-      "uniqueItems": true,
+      "maxItems": 10000000,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -98,33 +97,27 @@
       "properties": {
         "proposed": {
           "type": "integer",
-          "minimum": 0,
-          "maximum": 50
+          "minimum": 0
         },
         "admitted": {
           "type": "integer",
-          "minimum": 0,
-          "maximum": 50
+          "minimum": 0
         },
         "assessed": {
           "type": "integer",
-          "minimum": 0,
-          "maximum": 50
+          "minimum": 0
         },
         "capped": {
           "type": "integer",
-          "minimum": 0,
-          "maximum": 50
+          "minimum": 0
         },
         "rejected": {
           "type": "integer",
-          "minimum": 0,
-          "maximum": 50
+          "minimum": 0
         },
         "deduplicated": {
           "type": "integer",
-          "minimum": 0,
-          "maximum": 50
+          "minimum": 0
         },
         "seeds_received": {
           "type": "integer",
@@ -148,13 +141,11 @@
       "properties": {
         "expanded": {
           "type": "integer",
-          "minimum": 0,
-          "maximum": 10000
+          "minimum": 0
         },
         "limit": {
           "type": "integer",
-          "minimum": 1,
-          "maximum": 10000
+          "minimum": 1
         },
         "frontier": {
           "type": "array",
@@ -178,6 +169,16 @@
         },
         "frontier_truncated": {
           "type": "boolean"
+        },
+        "eligible": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Ordered claim pairs that can plausibly chain: expanded + remaining."
+        },
+        "remaining": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Eligible pairs beyond an integer max_expansions; frontier holds the first of them."
         }
       }
     }

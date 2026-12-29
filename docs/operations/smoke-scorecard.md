@@ -227,6 +227,7 @@ line that justifies it. `outcome` and `observed_disposition` are unchanged and s
 | `not_admitted` | positives with leads | leads exist, none admitted; the evidence lists the exclusion reasons and the reported and effective severities of the leads | admission policy (lead-severity triage, dispositions) |
 | `no_claim` | positives | admitted or hunted (in a hunt unit or a lead package), no claim proposed; the red cells on its packages succeeded and declined, or ended on a budget, authority or worker gap | analysts (red / hunters) |
 | `answer_rejected` | positives | admitted or hunted, no claim, and every red cell (`red_team_analyst`, `hypothesis_hunter`) on the item's packages ended `invalid` with a `schema_error` gap in the lane ledger's `cell_terminal` records: the analysis was lost to the answer-shape contract, not declined | answer shape contract (compact schema, salvage, role prompts) |
+| `set_aside` | positives | an issue at the planted site was found and rated, and the [issue gate](../architecture/filtered-issue-stream.md) left it out of vetting; the evidence names the label and the severity, and the weakness type if that is usually critical | vetting settings and the reachability step |
 | `out_of_scope` | positives with claims | every claim decided `out_of_scope` (or `duplicate`, `coverage_gap`) | scope rule |
 | `refuted` | positives with claims | a claim `contradicted`, `not_reachable` or `not_exploitable_in_observed_configuration`, none pending | verifier and judge (blue) |
 | `unverified` | positives with claims | a claim `supported`, `insufficient_evidence` or `proposed`, or a finding package in `verification_backlog` or `withheld`: decision pending or not independently confirmed | verifier and judge |
@@ -239,9 +240,14 @@ line that justifies it. `outcome` and `observed_disposition` are unchanged and s
 | `false_report` | fixed and false-positive items | a matching finding reached the report | whole pipeline |
 
 A dependency item whose advisory lead exists but was not admitted, not claimed or not decided takes the
-shared middle stages (`not_admitted`, `no_claim`, `answer_rejected`, `out_of_scope`, `refuted`, `unverified`) like
-a code item. Items at `no_claim` or later were looked at by the review (admitted or hunted); that set is the
-*coverage* of the radar chart.
+shared middle stages (`not_admitted`, `no_claim`, `answer_rejected`, `set_aside`, `out_of_scope`, `refuted`, `unverified`)
+like a code item. Items at `no_claim` or later were looked at by the review (admitted or hunted); that set is the
+*coverage* of the radar chart. An item at `set_aside` is in it only if a lead package, a hunt or a claim existed for it.
+One that was only rated was not examined, so it doesn't raise the coverage.
+
+`set_aside` and `kept_for_type` on an item list the issues that the gate left out there, and those that went on only
+because their weakness type is usually critical. In the second case `stage_evidence` says so. The scorecard names both
+numbers under the table of items.
 
 ## Axes and per-axis metrics
 
@@ -263,9 +269,9 @@ applied (`key`, `cwe`, `cwe_rollup`, `class`, `none`).
 | `parsing_data` | PARS | | |
 
 Per axis, `keyed.by_axis` gives: `planted` (true positives), `confirmed` (stage `confirmed` or
-`reported`), `recall` = confirmed / planted; `covered` and `coverage` = items at `no_claim` or later /
-planted; `negatives` (fixed and false-positive items), `correctly_passed`, `false_reports`, and
-`precision` = confirmed / (confirmed + false_reports); `stages` (count per funnel stage over every item of
+`reported`), `recall` = confirmed / planted; `covered` and `coverage` = items the review looked at
+([as above](#the-loss-funnel)) / planted; `negatives` (fixed and false-positive items),
+`correctly_passed`, `false_reports`, and `precision` = confirmed / (confirmed + false_reports); `stages` (count per funnel stage over every item of
 the axis); `low_confidence` (fewer than 3 planted true positives: one item decides the whole recall); and
 `severity`. Rates are `null` when their denominator is zero. `keyed.funnel` is the stage count over every
 item.

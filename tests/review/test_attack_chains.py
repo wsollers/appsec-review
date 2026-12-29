@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import permutations
 import json
 from pathlib import Path
 import random
@@ -341,16 +342,33 @@ def test_chain_guidance_is_bounded_question_data_not_new_authority():
         assert parse_task(path.read_text(encoding="utf-8"), tools=load_tool_names(ROOT), expected_id=name)
 
 
-def test_order_pairs_puts_seed_hints_then_chaining_predicates_then_the_rest():
+def test_linked_pairs_come_once_with_the_seed_hints_and_the_highest_risk_first():
     ids = ["claim-a", "claim-b", "claim-c", "claim-d"]
-    predicates = {"claim-a": "memory_corruption", "claim-b": "info_disclosure", "claim-c": "path_traversal",
-                  "claim-d": "memory_corruption"}
-    ordered = chain.order_pairs(ids, predicates, [["claim-d", "claim-a"], ["claim-d", "claim-zzz"]])
-    assert ordered[0] == ("claim-d", "claim-a")                       # the admitted seed hint first
-    chaining = {("claim-b", "claim-a"), ("claim-b", "claim-d"),      # leak into memory corruption
-                ("claim-c", "claim-a"), ("claim-c", "claim-b"), ("claim-c", "claim-d")}   # file control into anything
-    assert set(ordered[1:1 + len(chaining)]) == chaining
-    assert len(ordered) == len(set(ordered)) == 12 and all(left != right for left, right in ordered)
+    linked = [("claim-b", "claim-a"), ("claim-c", "claim-a"), ("claim-c", "claim-b"), ("claim-b", "claim-d"),
+              ("claim-c", "claim-d"), ("claim-d", "claim-zzz")]
+    risk = {"claim-a": (1, 0), "claim-b": (0, 1), "claim-c": (0, 3), "claim-d": (0, 0)}  # (unconfirmed, severity)
+    link = (chain.Link("same_object", "both use field size"),)
+    pairs = chain.LinkedPairs(dict.fromkeys(linked, link), [["claim-a", "claim-d"], ["claim-d", "claim-zzz"]], risk)
+    ordered = list(pairs)
+    assert ordered == [
+        ("claim-a", "claim-d"),                                                       # the admitted seed hint
+        ("claim-b", "claim-d"), ("claim-c", "claim-d"), ("claim-c", "claim-b"),       # confirmed, severest first
+        ("claim-b", "claim-a"), ("claim-c", "claim-a")]                               # one finding is not confirmed
+    every = [(left, right) for left in ids for right in ids]
+    assert len(pairs) == 6 and {pair for pair in every if pair in pairs} == set(ordered)
+    for count in range(1, 7):
+        head = pairs.head(count)
+        assert [pair for pair in ordered if pair in head] == ordered[:count]
+        assert not [pair for pair in every if pair in head and pair not in ordered]
+    assert pairs.links(("claim-c", "claim-a")) == link
+    assert [item.kind for item in pairs.links(("claim-a", "claim-d"))] == ["produces_needs"]
+
+
+def test_no_pair_is_made_of_two_findings_that_are_only_supported():
+    link = (chain.Link("call_path", "one calls the other"),)
+    risk = {"a": (1, 0), "b": (1, 0), "c": (0, 3)}
+    pairs = chain.LinkedPairs({("a", "b"): link, ("b", "c"): link}, [["a", "b"]], risk)
+    assert list(pairs) == [("b", "c")] and not pairs.named
 
 
 def _derived_proposal(tmp_path, right_path: str):

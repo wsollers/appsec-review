@@ -9,11 +9,12 @@ from typing import Any
 
 import pytest
 
-from appsec_review.observability import aggregate_run_metrics
+from appsec_review.observability import aggregate_run_metrics, triage_reduction
 from appsec_review.observability.triage_reduction import (
     DISMISSED_STATES, DISPOSITIONS, INTERPRETATION, SCOPE, TRIAGE_REDUCTION_SCHEMA, UNRESOLVED_REASONS,
-    triage_reduction_metrics,
+    load_verified_documents, triage_reduction_metrics,
 )
+from appsec_review.review.issue_stream import Rating, merge_records
 from appsec_review.review.lead_families import FAMILY_RULES
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.neighborhood import NEIGHBORHOOD_RULE
@@ -25,6 +26,7 @@ from appsec_review.review.slicing.contract import SLICE_RULE
 from appsec_review.review.units import RANK_RULE
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from tests.handoff_fixture import write_fixture_handoff
+from tests.issue_stream_support import HIGH_AND_ABOVE, AcceptedReview, claim_id, complete, gate_record
 from tests.review.test_packages_dataflow_bound import dataflow
 _IMPORTED_FIXTURES = (dataflow,)
 
@@ -318,10 +320,32 @@ def test_unresolved_leads_are_never_reduced(tmp_path: Path) -> None:
 
     assert section["admitted_dispositions"] == {**dict.fromkeys(DISPOSITIONS, 0), "unresolved": 6}
     assert section["unresolved_by_reason"] == {"blocked": 1, "unaccounted": 1, "insufficient_evidence": 1,
-                                               "coverage_gap": 1, "claim_not_final": 1, "proposal_without_claim": 1}
+                                               "coverage_gap": 1, "claim_not_final": 1, "proposal_without_claim": 1,
+                                               "set_aside_by_issue_gate": 0}
     assert section["reduction"] == {"ratio_over_resolved": None, "lower_bound_over_admitted": 0.0,
                                     "resolved_denominator": 0, "admitted_denominator": 6}
     assert section["accounting_complete"] is False
+
+
+def test_a_lead_whose_only_claim_the_issue_gate_set_aside_is_unresolved_for_that_reason(tmp_path: Path) -> None:
+    run_root = build_run(tmp_path, Scenario(
+        leads=[Lead("L1", outcome="proposal"), Lead("L2", outcome="proposal")],
+        claims=[Claim(claim_id("low"), "proposed", lead="L1"), Claim(claim_id("vetted"), "confirmed", lead="L2")]))
+    before, _ = load_verified_documents(run_root)
+    review = AcceptedReview(run_root)
+    review.gate(*(gate_record(name, rating=Rating("low", "low")) for name in ("low", "vetted")))
+    merge_records(review.attempt, review.attempt / "out/issue_gate", vetting=HIGH_AND_ABOVE)
+    complete(review.attempt)
+    del before["projection"]["claims"][claim_id("low")]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(triage_reduction, "_load_projection", lambda *_: before["projection"])
+        section = triage_reduction_metrics(run_root)
+
+    assert section["admitted_dispositions"] == {
+        **dict.fromkeys(DISPOSITIONS, 0), "unresolved": 1, "survived_confirmed": 1}
+    assert {reason: count for reason, count in section["unresolved_by_reason"].items() if count} == {
+        "set_aside_by_issue_gate": 1}
+    assert section["integrity_gap_codes"] == []
 
 
 def test_open_claim_outranks_a_dismissal_for_the_same_lead(tmp_path: Path) -> None:

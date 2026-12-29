@@ -13,6 +13,7 @@ from appsec_review.jobs import completion_contracts as contracts
 from appsec_review.jobs.job_final_publication_gate import attachments as intake
 from appsec_review.jobs.job_final_publication_gate import job as gate_job
 from appsec_review.review.models import IntegrityError
+from tests.issue_stream_support import AcceptedReview, NOT_REACHABLE, gate_record
 from tests.test_completion_publication import CLAIM, Fixture, ROOT
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -288,6 +289,29 @@ def test_attachments_cover_poc_compile_files_language_pin_and_corrupt_handoff_er
     snap = {**chain_fx.review, **chain_out}
     with pytest.raises(IntegrityError, match="changed during gate publication"):
         intake.reverify_snapshot(chain_fx.root, snap)
+
+
+def test_no_poc_or_plan_is_attached_to_an_issue_outside_the_filtered_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = Fixture(tmp_path / "set-aside", monkeypatch)
+    review = AcceptedReview(fixture.root, claims=[{"claim_id": CLAIM, "state": "confirmed"}])
+    review.gate(replace(gate_record("any", reachability=NOT_REACHABLE), issue_id=CLAIM))
+    review.publish()
+
+    def verify(name: str, document: Mapping[str, object]) -> list:
+        fixture.publish(name, document)
+        return intake.verify_attachments(fixture.root, fixture.review, repository_root=ROOT,
+                                         enabled={name: True})["attachments"][name]
+
+    poc, planning = fixture.poc(), fixture.planning()
+    with pytest.raises(IntegrityError, match="goes on to remediation"):
+        verify("remediation_planning", planning)
+    with pytest.raises(IntegrityError, match="PoC"):
+        verify("poc_generation", poc)
+    assert verify("remediation_planning", {**planning, "items": []}) == []
+    poc["counts"] = {**poc["counts"], "candidates": 0, "by_status": dict.fromkeys(poc["counts"]["by_status"], 0)}
+    assert verify("poc_generation", {**poc, "candidates": []}) == []
 
 
 def test_verify_attachments_admits_high_supported_remediation_intake(

@@ -687,7 +687,10 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
    so that it is scored before anything is filtered. Other controls, such as hard-coded keys, disabled TLS checks or
    secrets in logs, and other languages are not affected.
 5. Each function is judged by itself. `failures` of a control gap lists every failing function with its place and its
-   own `untrusted_input`; the label of the gap itself is `shown` when at least one of them is. Data indexing makes
+   own `untrusted_input`; the label of the gap itself is `shown` when at least one of them is. A failure that both
+   models agree on is verified even when they disagree about another function of the same row: the gap then holds
+   only the agreed failures, with their CWEs and mechanisms, and says `independently_assessed`. The row keeps its own
+   `dissent`. The disputed and open answers are not in the gap and are never verified by it. Data indexing makes
    [one lead per failing function](../architecture/owasp-control-workbench.md#one-lead-per-failing-function).
 
 ### `join`

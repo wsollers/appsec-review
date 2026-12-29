@@ -54,6 +54,7 @@ from appsec_review.runtime import JobContext
 from appsec_review.storage import atomic_json, canonical_json
 from tests import poc_support, remediation_support as support
 from tests.fixtures.poc_generation import relay
+from tests.issue_stream_support import publish_vetted, write_vetted
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POC_SCHEMAS = SchemaSet(REPO_ROOT / "docs" / "schemas" / "poc-generation")
@@ -211,14 +212,16 @@ def _projected_finding(
 
 
 # ---------------------------------------------------------------------------
-# 1. DU-15: Severity-first poc_candidates ordering before any max_candidates cap
+# 1. DU-15: Severity-first poc_candidates ordering, every candidate planned
 # ---------------------------------------------------------------------------
 
 
-def test_poc_candidates_sort_severity_first_before_max_candidates_cap(tmp_path: Path) -> None:
-    cfg = load_config(REPO_ROOT / "appsec-review.toml", profile="dev", overlay="")
-    assert cfg.job("job_poc_generation").settings["max_candidates"] == "all"
-
+@pytest.mark.parametrize("max_candidates,planned", [(3, 3), ("all", 8)], ids=["integer", "all"])
+def test_poc_candidates_sort_severity_first_before_max_candidates_cap(
+    tmp_path: Path, max_candidates: int | str, planned: int
+) -> None:
+    configured = load_config(REPO_ROOT / "appsec-review.toml", profile="dev", overlay="")
+    assert configured.job("job_poc_generation").settings["max_candidates"] == "all"
     raw_entries = [
         _poc_candidate_entry("0", state="confirmed"),  # low -> after critical/high/medium
         _poc_candidate_entry("1", state="confirmed"),  # info/unknown -> last among confirmed
@@ -266,7 +269,7 @@ def test_poc_candidates_sort_severity_first_before_max_candidates_cap(tmp_path: 
         package_records={},
     )
     settings_table = copy.deepcopy(poc_support.settings_table())
-    settings_table["max_candidates"] = 3
+    settings_table["max_candidates"] = max_candidates
     fake_builds = AcceptedBuilds(
         run_root, loader=lambda _r: {"receipts": [], "language_build_handoff_sha256": "e" * 64}
     )
@@ -289,8 +292,9 @@ def test_poc_candidates_sort_severity_first_before_max_candidates_cap(tmp_path: 
         )
         out = load_unit.handler(unit_ctx)
     inputs_doc = read_bound_json(run_root, out["artifact"])
-    assert [row["candidate"]["claim_id"][6] for row in inputs_doc["planned"]] == ["f", "d", "c"]
-    assert [cid[6] for cid in inputs_doc["omitted"]] == ["2", "0", "1", "a", "b"]
+    order = ["f", "d", "c", "2", "0", "1", "a", "b"]
+    assert [row["candidate"]["claim_id"][6] for row in inputs_doc["planned"]] == order[:planned]
+    assert [cid[6] for cid in inputs_doc["omitted"]] == order[planned:]
 
 
 # ---------------------------------------------------------------------------
@@ -498,7 +502,9 @@ def test_remediation_planning_admits_high_and_critical_supported_findings_cleanl
         ],
     }
 
-    admitted = confirmed_findings(review)
+    listed = tmp_path / "run-listed"
+    publish_vetted(listed, review["packages"])
+    admitted = confirmed_findings(listed, review)
     assert [item["finding_package_id"] for item in admitted] == [
         "finding-conf-crit",
         "finding-conf-low",
@@ -509,6 +515,7 @@ def test_remediation_planning_admits_high_and_critical_supported_findings_cleanl
 
     with pytest.raises(IntegrityError, match="overlap"):
         confirmed_findings(
+            listed,
             {
                 **review,
                 "partition": {"confirmed": ["finding-conf-crit"], "supported": ["finding-conf-crit"]},
@@ -594,6 +601,7 @@ def test_remediation_planning_admits_high_and_critical_supported_findings_cleanl
         },
     )
     from appsec_review.runtime.artifacts import flip_current_symlink, write_instance_status
+    write_vetted(icv_attempt / "out", [f_conf, f_sup_isr])
     write_instance_status(
         icv_attempt,
         run_id=run_root.name,
@@ -799,6 +807,7 @@ def test_remediation_validation_reviewers_follow_the_dispatcher_and_real_gaps_st
         "inputs": {"projection": proj12_ref, "job_handoff": jhref12, "review_handoff": rhref12},
         "bindings": [sman12_ref],
     }
+    publish_vetted(scale_root, pkgs12)
     monkeypatch.setattr(
         accepted_review,
         "load_accepted_review",

@@ -11,8 +11,9 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 
 ## Purpose
 
-Generate bounded PoC and negative-control functions for explicitly admitted review candidates,
-then validate policy and, when enabled, compile them against an accepted native build workspace.
+Generate bounded PoC and negative-control functions for the admitted review candidates that are in the
+[filtered issue stream](../architecture/filtered-issue-stream.md), then validate policy and, when
+enabled, compile them against an accepted native build workspace.
 Nothing is linked into an executable or run. `compile_verified` means compile checks passed,
 not exploit reproduction; compile failure neither refutes the finding nor changes its state.
 
@@ -46,13 +47,13 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compile` | `compile.build_check` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L503) |
-| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L299) |
-| `package` | `package.files` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L535) |
-| `plan` | `plan.briefs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L374) |
-| `publish` | `publish.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L554) |
-| `validate` | `validate.policy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L472) |
-| `write` | `write.poc_writer` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L410) |
+| `compile` | `compile.build_check` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L512) |
+| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L307) |
+| `package` | `package.files` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L544) |
+| `plan` | `plan.briefs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L383) |
+| `publish` | `publish.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L563) |
+| `validate` | `validate.policy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L481) |
+| `write` | `write.poc_writer` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L419) |
 
 ### Accepted input declarations
 
@@ -156,6 +157,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_inference_security_review` | `claim_ledger` | `appsec-review/ledger-event/1` | current_out | required | reject |
 | `job_inference_security_review` | `attack_chains` | `appsec-review/attack-chain-manifest/1` | current_out | optional | gap |
 | `job_inference_security_review` | `scores_and_findings` | `appsec-review/finding-package/2` | current_out | required | reject |
+| `job_inference_security_review` | `independent_club_verification` | `appsec-review/independent-club-verification/1` | current_out | optional | gap |
+| `job_inference_security_review` | `issue_gate` | `appsec-review/issue-gate/1` | current_out | optional | gap |
 | `job_lean_finding_verification` | `lean_finding_verification_summary` | `appsec-review/lean-finding-verification-summary/1` | current_out | optional | gap |
 | `job_lean_finding_verification` | `lean_finding_witnesses` | `appsec-review/lean-counterexample-witness/1` | current_out | optional | gap |
 
@@ -715,16 +718,26 @@ flowchart LR
   input_schema97["appsec-review/finding-package/2"]
   producer97 --> input97 --> job
   input97 -. schema .-> input_schema97
-  producer98["job_lean_finding_verification"]
-  input98["lean_finding_verification_summary"]
-  input_schema98["appsec-review/lean-finding-verification-summary/1"]
+  producer98["job_inference_security_review"]
+  input98["independent_club_verification"]
+  input_schema98["appsec-review/independent-club-verification/1"]
   producer98 --> input98 --> job
   input98 -. schema .-> input_schema98
-  producer99["job_lean_finding_verification"]
-  input99["lean_finding_witnesses"]
-  input_schema99["appsec-review/lean-counterexample-witness/1"]
+  producer99["job_inference_security_review"]
+  input99["issue_gate"]
+  input_schema99["appsec-review/issue-gate/1"]
   producer99 --> input99 --> job
   input99 -. schema .-> input_schema99
+  producer100["job_lean_finding_verification"]
+  input100["lean_finding_verification_summary"]
+  input_schema100["appsec-review/lean-finding-verification-summary/1"]
+  producer100 --> input100 --> job
+  input100 -. schema .-> input_schema100
+  producer101["job_lean_finding_verification"]
+  input101["lean_finding_witnesses"]
+  input_schema101["appsec-review/lean-counterexample-witness/1"]
+  producer101 --> input101 --> job
+  input101 -. schema .-> input_schema101
   output0["poc_generation_summary"]
   output_schema0["appsec-review/poc-generation-handoff/2"]
   job --> output0
@@ -757,9 +770,11 @@ The [handler](../../src/appsec_review/jobs/job_poc_generation/job.py) uses the t
    via `ctx.inputs(...)`, `ctx.read_json_inputs(...)`, `ctx.sqlite_inputs(...)`, and
    `ctx.dir_inputs(...)` from `jobs/<upstream>/*/current/out/<artifact>/`. Missing required
    candidate fields are rejected rather than treated as an empty candidate list.
-2. Order confirmed candidates before supported candidates, then by claim ID. Plan all of
-   them, or the first `max_candidates` when that is a number, and retain every omitted claim. Record resolved `job_language_build`
-   `BUILD_WORKSPACES` / receipt identity when available.
+2. Keep the candidates that are in the filtered issue stream, one per claim. The event of this step counts
+   the others in `left_out_count`.
+   Order confirmed candidates before supported candidates, then by claim ID. Plan all of them (`max_candidates =
+   "all"`) or, with an integer, that many; `work_accounting` lists the rest as waiting. Record resolved
+   `job_language_build` `BUILD_WORKSPACES` / receipt identity when available.
 3. Write the immutable `inputs.json` snapshot into the attempt step directory and retain
    candidate-bound and build-availability reasons.
 

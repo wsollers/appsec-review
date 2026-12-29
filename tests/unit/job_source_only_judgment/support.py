@@ -23,6 +23,7 @@ from appsec_review.runtime.artifacts import (
     flip_current_symlink, resolve_artifact_inputs, seal_tree, write_instance_status,
 )
 from appsec_review.storage import atomic_json
+from tests.issue_stream_support import review_documents
 
 ROOT = Path(__file__).resolve().parents[3]
 JOB = "job_source_only_judgment"
@@ -152,10 +153,13 @@ class Runs:
     def review(self, events: Sequence[Mapping[str, Any]] = EVENTS, club: Mapping[str, Any] | None = None,
                **more: Any) -> Runs:
         files: dict[str, Any] = {
+            **review_documents(events),
             "claim_ledger/ledger.jsonl": "".join(json.dumps(event) + "\n" for event in events),
             "accepted_scope/accepted-scope.json": {"schema": "appsec-review/inference-review-accepted-scope/1",
                                                    "run_id": self.run_id}, **more}
         if club is not None:
+            files["independent_club_verification/report.json"] = {
+                "propositions": club.get("propositions") or [item["claim"] for item in club["items"]]}
             files["independent_club_verification/verification.json"] = club
         self.publish("job_inference_security_review", files)
         return self

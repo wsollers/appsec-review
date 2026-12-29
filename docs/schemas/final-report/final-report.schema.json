@@ -162,7 +162,7 @@
       "items": {
         "$ref": "common.schema.json#/$defs/finding_projection"
       },
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "attack_chains": {
@@ -188,7 +188,7 @@
           "items": {
             "$ref": "common.schema.json#/$defs/chain_attachment"
           },
-          "maxItems": 1000,
+          "maxItems": 10000000,
           "uniqueItems": true
         },
         "status_counts": {
@@ -329,7 +329,7 @@
               }
             }
           },
-          "maxItems": 10000,
+          "maxItems": 10000000,
           "uniqueItems": true
         },
         "poc_handoff": {
@@ -342,7 +342,7 @@
       "items": {
         "$ref": "common.schema.json#/$defs/finding_projection"
       },
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "withheld": {
@@ -350,7 +350,7 @@
       "items": {
         "$ref": "common.schema.json#/$defs/finding_projection"
       },
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "limitations": {
@@ -366,7 +366,7 @@
       "items": {
         "$ref": "common.schema.json#/$defs/gap_id"
       },
-      "maxItems": 100000,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "renderers": {
@@ -473,14 +473,14 @@
     },
     "attack_chain_cards": {
       "type": "array",
-      "maxItems": 1000,
+      "maxItems": 10000000,
       "items": {
         "$ref": "#/$defs/attack_chain_card"
       }
     },
     "remediation_roadmap": {
       "type": "array",
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "items": {
         "$ref": "#/$defs/remediation_roadmap_item"
       }

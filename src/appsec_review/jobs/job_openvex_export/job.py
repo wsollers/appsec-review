@@ -2,11 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timezone
 import hashlib
 import os
 from pathlib import Path
-import time
 from typing import Any, Callable, Mapping
 
 from appsec_review.jobs.accepted_review import AUDIT_SOURCE_ARTIFACTS, dedup_artifacts
@@ -46,10 +44,10 @@ from .contracts import (
     ArtifactRef, DOCUMENT_NAME, ExportError, ExportFailureReason as Reason, ExportPhase,
     JOB_ID, MAX_RESULT_BYTES, OPENVEX_EXPORT_HANDOFF_SCHEMA, SCHEMA_SHA256,
     SizedArtifactRef, UPSTREAM_LICENSE_SHA256, UPSTREAM_LOCK_SHA256, VERIFIED_INPUTS_NAME,
-    VerifiedInputs, canonical_bytes, json_body, normalize_timestamp, parse_json_bytes,
+    VerifiedInputs, canonical_bytes, json_body, parse_json_bytes,
 )
 from . import dependencies
-from .inputs import BoundedInputReader, deadline_scope, reprove_inputs, verify_inputs
+from .inputs import BoundedInputReader, reprove_inputs, verify_inputs
 from .projection import assemble_export
 from .reporting import read_output, upstream_inputs
 from .settings import OpenVexExportSettings
@@ -375,16 +373,7 @@ def build_job(*, repository_root: Path | None = None) -> Job:
         def execute(unit: UnitContext) -> Mapping[str, Any]:
             try:
                 settings = _settings(unit)
-                reader = BoundedInputReader(unit.job.run_root, settings, phase=phase)
-                claim_path = (unit.job.attempt_root / "claim.json").relative_to(unit.job.run_root).as_posix()
-                claim = reader.json(reader.pin(claim_path).reference)
-                started = datetime.fromisoformat(normalize_timestamp(claim["started_at"]).replace("Z", "+00:00"))
-                elapsed = (datetime.now(timezone.utc) - started).total_seconds()
-                if elapsed < 0 or elapsed >= settings.timeout_seconds:
-                    raise ExportError("OpenVEX attempt deadline exceeded", reason=Reason.TIMED_OUT, phase=phase)
-                remaining = settings.timeout_seconds - elapsed
-                deadline = time.monotonic() + remaining
-                with deadline_scope(remaining), operation_span(unit.job.events, operation, unit_id=unit.unit_id):
+                with operation_span(unit.job.events, operation, unit_id=unit.unit_id):
                     result = handler(unit)
                     document = None
                     if phase == ExportPhase.ACCEPT:
@@ -392,8 +381,6 @@ def build_job(*, repository_root: Path | None = None) -> Job:
                         document = parse_json_bytes(read_output(
                             unit.job.run_root, reference, settings, max_bytes=MAX_RESULT_BYTES),
                             max_bytes=MAX_RESULT_BYTES)
-                    if time.monotonic() >= deadline:
-                        raise ExportError("OpenVEX attempt deadline exceeded", reason=Reason.TIMED_OUT, phase=phase)
                     if document is not None:
                         unit.job.events.write(
                             "OPENVEX_EXPORT_COMPLETED", invocation_id=unit.job.attempt_id,

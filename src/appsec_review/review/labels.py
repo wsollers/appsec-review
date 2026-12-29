@@ -15,7 +15,7 @@ from collections.abc import Iterable, Mapping
 import re
 from typing import Any
 
-LABEL = re.compile(r"^[A-Z][0-9]{1,4}$")
+LABEL = re.compile(r"^[A-Z][0-9]+$")
 LOGICAL_ID = re.compile(r"^asr:[a-z][a-z0-9_]*:[0-9a-f]{64}$")
 RETRIEVAL_PREFIX = "Q"
 PACKAGE_LETTERS = {"lead": "L", "source": "S", "sink": "K", "range": "R", "guard": "G", "call_site": "F",

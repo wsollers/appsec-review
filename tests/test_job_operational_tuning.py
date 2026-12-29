@@ -841,8 +841,12 @@ def test_shipped_resolved_config_supports_operational_settings_including_seeded_
             node[leaf] = not current
         elif setting.value_type == "backoff":
             node[leaf] = [min(3600, item + 1) for item in current] if current else [1]
+        elif setting.value_type == "rule":
+            node[leaf] = f"{current}0"
         elif setting.value_type == "model_list":
             node[leaf] = current[1:]
+        elif setting.value_type == "vetting_severities":
+            node[leaf] = [*current, "medium"]
         elif setting.value_type == "positive_integer_or_all":
             node[leaf] = 256 if current == "all" else "all"
         elif setting.value_type == "positive_integer_or_auto":
@@ -890,6 +894,52 @@ def test_shipped_resolved_config_supports_operational_settings_including_seeded_
     assert ("job_remediation_validation", ("settings", "max_packages")) not in declared
     assert ("job_remediation_validation", ("settings", "max_patch_bytes")) not in declared
     assert ("job_remediation_validation", ("settings", "max_patch_files")) not in declared
+
+
+def test_a_continued_run_accepts_all_for_the_review_limits_it_froze_as_integers(shipped):
+    after = json.loads(shipped.resolved_json)
+    before = deepcopy(after)
+    frozen = {("lanes", "hunt_max_units"): 256, ("hunting", "max_areas"): 128,
+              ("packages", "max_operation_records"): 2000, ("packages", "max_behavior_artifact_bytes"): 8388608,
+              ("rounds", "max_attack_chains"): 50, ("attack_chains", "max_expansions"): 100,
+              ("budgets", "max_model_turns"): 100000, ("budgets", "max_input_tokens"): 10000000000,
+              ("budgets", "max_output_tokens"): 1000000000, ("budgets", "max_retrieval_queries"): 400000}
+    settings = before["jobs"]["job_inference_security_review"]["settings"]
+    for (section, name), value in frozen.items():
+        settings[section][name] = value
+    changes = operational_changes(before, after)
+    assert {(*row["path"][1:], row["category"], row["before"], row["after"]) for row in changes} == {
+        (*path, "coverage", value, "all") for path, value in frozen.items()}
+    assert len(operational_changes(after, before)) == len(frozen)
+    later_jobs = {("job_poc_generation", ("settings", "max_candidates")): 96,
+                  ("job_lean_finding_verification", ("settings", "max_candidates")): 64,
+                  ("job_remediation_planning", ("settings", "bounds", "max_candidates")): 256,
+                  ("job_remediation_validation", ("settings", "bounds", "max_candidates")): 256}
+    frozen_jobs = deepcopy(after)
+    for (job_id, path), value in later_jobs.items():
+        table = frozen_jobs["jobs"][job_id]
+        for key in path[:-1]:
+            table = table[key]
+        table[path[-1]] = value
+    assert {(row["job_id"], tuple(row["path"]), row["before"], row["after"])
+            for row in operational_changes(frozen_jobs, after)} == {
+        (*key, value, "all") for key, value in later_jobs.items()}
+    for value in ("every", 0, True, None):
+        settings["lanes"]["hunt_max_units"] = value
+        with pytest.raises(MaterialConfigurationChange):
+            operational_changes(after, before)
+
+
+def test_a_continued_run_that_froze_a_workspace_byte_limit_is_admitted_without_it(shipped):
+    after = json.loads(shipped.resolved_json)
+    before = deepcopy(after)
+    limits = {("job_poc_generation", "build", "workspace_bytes_limit"),
+              ("job_remediation_planning", "bounds", "max_workspace_bytes"),
+              ("job_remediation_validation", "bounds", "max_workspace_bytes")}
+    for job_id, section, name in limits:
+        before["jobs"][job_id]["settings"][section][name] = 2**30
+    assert {(row["job_id"], *row["path"][1:], row["category"]) for row in operational_changes(before, after)} == {
+        (*limit, "coverage") for limit in limits}
 
 
 def test_codeql_export_query_tree_and_asset_lock_digests_are_operational_coverage_changes(shipped):

@@ -11,10 +11,11 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 
 ## Purpose
 
-Create bounded, inert remediation proposals for the accepted review's confirmed findings only.
-Each proposal describes the violated/corrected invariant, exact source edits and a separate safe
-regression specification. Planning neither applies a patch to the target nor proves a fix;
-supported findings stay outside remediation intake even when they have PoC documentation.
+Create bounded, inert remediation proposals for the accepted review's confirmed and supported findings
+that are in the [filtered issue stream](../architecture/filtered-issue-stream.md). Each proposal
+describes the violated/corrected invariant, exact source edits and a separate safe regression
+specification. Planning neither applies a patch to the target nor proves a fix, and a proposal for a
+supported finding doesn't confirm it.
 
 The `appsec-review/remediation-priority-ranking/2` artifact preserves missing or unrecognized
 severity as `unknown`, separately from informational, with `severity_missing_or_unrated`.
@@ -49,9 +50,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_planning/job.py#L343) |
-| `assess` | `assess.propose` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_planning/job.py#L339) |
-| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_planning/job.py#L115) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_planning/job.py#L347) |
+| `assess` | `assess.propose` | 1 | `inference_teams` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_planning/job.py#L343) |
+| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_remediation_planning/job.py#L119) |
 
 ### Accepted input declarations
 
@@ -155,6 +156,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_inference_security_review` | `claim_ledger` | `appsec-review/ledger-event/1` | current_out | required | reject |
 | `job_inference_security_review` | `attack_chains` | `appsec-review/attack-chain-manifest/1` | current_out | optional | gap |
 | `job_inference_security_review` | `scores_and_findings` | `appsec-review/finding-package/2` | current_out | required | reject |
+| `job_inference_security_review` | `independent_club_verification` | `appsec-review/independent-club-verification/1` | current_out | optional | gap |
+| `job_inference_security_review` | `issue_gate` | `appsec-review/issue-gate/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -687,6 +690,16 @@ flowchart LR
   input_schema97["appsec-review/finding-package/2"]
   producer97 --> input97 --> job
   input97 -. schema .-> input_schema97
+  producer98["job_inference_security_review"]
+  input98["independent_club_verification"]
+  input_schema98["appsec-review/independent-club-verification/1"]
+  producer98 --> input98 --> job
+  input98 -. schema .-> input_schema98
+  producer99["job_inference_security_review"]
+  input99["issue_gate"]
+  input_schema99["appsec-review/issue-gate/1"]
+  producer99 --> input99 --> job
+  input99 -. schema .-> input_schema99
   output0["remediation_planning_summary"]
   output_schema0["appsec-review/remediation-planning/1"]
   job --> output0
@@ -711,11 +724,13 @@ See the [handler](../../src/appsec_review/jobs/job_remediation_planning/job.py),
    `ATTACK_CHAINS`, `INFERENCE_REVIEW_PACKAGES`, and optional `BUILD_WORKSPACES` `kind="dir"` clumps from
    `job_language_build`) via `ctx.inputs(...)`, `ctx.read_json_inputs(...)`,
    `ctx.sqlite_inputs(...)`, and `ctx.dir_inputs(...)` under `jobs/<upstream>/*/current/out/<artifact>/`.
-2. Select exactly the confirmed partition and reject state/partition disagreement. Rank before
+2. Reject any disagreement between the finding states and the review's confirmed and supported partitions.
+   Take the findings of both that are in the filtered issue stream, one per claim, confirmed ones first. In a
+   review from before the filter, supported findings still need a critical or high severity. Rank before
    applying the candidate cap: accepted critical, high, medium/low attack-chain participants,
    remaining medium, low, informational, then unknown severity. Ties in accepted findings use
-   ascending finding-package identity, then claim identity. Record confirmed, bounded-admission
-   and supported-excluded counts.
+   ascending finding-package identity, then claim identity. Record how many
+   findings were selected, admitted and left out.
 3. Write the immutable `inputs.json` snapshot and `priority-ranking.json` inside the attempt; a
    missing required upstream `Artifact` fails the attempt rather than producing empty success.
 
@@ -735,7 +750,7 @@ of `0.0` for accepted projections, **not** a measured zero-risk score. Unknown s
 
 ### `assess`
 
-1. In `assess.propose`, account for every confirmed candidate. With the shipped
+1. In `assess.propose`, account for every selected finding. With the shipped
    `max_candidates = "all"` every one is worked on; a numeric bound records the rows beyond it as
    `capped`. The shared dispatcher decides
    [how many run at once](job-tuning.md#how-many-calls-and-workers-run-at-once). Resolve each
@@ -757,12 +772,12 @@ of `0.0` for accepted projections, **not** a measured zero-risk score. Unknown s
 1. In `acceptance.publish_handoff`, reload `SCORES_AND_FINDINGS` from
    `jobs/job_inference_security_review/*/current/out/` and verify its bytes have not changed;
    rehash its bindings.
-2. Require the ordered outcome finding triples to equal the confirmed candidate intake exactly.
+2. Require the ordered outcome finding triples to equal the selected findings exactly.
    Reverify each plan/schema and nested patch reference.
 3. Write `out/remediation_planning_summary/remediation-planning.json`, stream row
    `appsec-review/producer-gap/1` records to `gaps.jsonl`, seal `attempt_<NNNN>` read-only
    (`chmod a-w`), write `<16 KB` `status.json` (`appsec-review/instance-status/1` — `SKIPPED_NA`
-   when confirmed intake is empty), and atomically flip
+   when no finding was selected), and atomically flip
    `jobs/job_remediation_planning/default/current -> attempt_<NNNN>`.
 
 ## Dataflow
@@ -795,7 +810,7 @@ as `appsec-review/producer-gap/1` records; see
 
 | Emitted cause or outcome | Scope and cost |
 | --- | --- |
-| `remediation_planning:<claim>:capped` / reason `candidate_bound_reached` | Confirmed finding was not commissioned. |
+| `remediation_planning:<claim>:capped` / reason `candidate_bound_reached` | Selected finding was not commissioned. |
 | `remediation_planning:<claim>:manual_design_required` or `insufficient_evidence` | No valid exact proposal; inspect the retained row/model reason. |
 | `confirmed_finding_has_no_resolving_evidence`, writer failure/budget/schema reason, `invalid_patch` | Candidate could not produce a validated proposal. Integrity exceptions still propagate. |
 | `source_location_unavailable`, `run_owned_source_unavailable` | Relation/path lacks usable sealed build source. |
@@ -808,14 +823,14 @@ with their cost; no source retryability field implies no automatic advisory clas
 ## Acceptance
 
 1. **A. Inputs:** Compare resolved `jobs/job_inference_security_review/*/current/out/` `Artifact`
-   digests, confirmed partition, finding triples and direct relation IDs with `inputs.json`. Verify
+   digests, selected findings, finding triples and direct relation IDs with `inputs.json`. Verify
    each supplied source hash against both indexed locations and sealed `BUILD_WORKSPACES` files.
-2. **B. Independent comparison:** Independently count confirmed intake and supported exclusions;
-   require exactly one outcome per confirmed identity, including capped rows. Compare proposed
+2. **B. Independent comparison:** Independently count the confirmed and supported findings in the filtered
+   issue stream; require exactly one outcome for each, including capped rows. Compare proposed
    old bytes/offsets and new-file absence proofs with accepted source, and check cited relations
    and regression specifications against the finding's invariant without applying the patch.
 3. **C. Gaps:** Group `gaps.jsonl` (`appsec-review/producer-gap/1`) records and resolve row
-   reasons/source gaps. Separate empty confirmed intake from missing evidence or a failed writer.
+   reasons/source gaps. Separate an empty selection from missing evidence or a failed writer.
    Record proposal/manual/capped counts and stop on unexpected causes.
 4. **D. Baseline:** Save an authorized `stepwise.py accept` baseline and corpus namespace with
    intake identities, proposal/patch hashes, outcome partition and source/guidance receipt hashes
@@ -825,7 +840,7 @@ with their cost; no source retryability field implies no automatic advisory clas
 ## Resume and invalidation
 
 No separate proposal semantic cache or sub-job unit salvage is implemented. Each run executes all
-confirmed findings inside a fresh `jobs/job_remediation_planning/default/attempt_<NNNN>/`
+selected findings inside a fresh `jobs/job_remediation_planning/default/attempt_<NNNN>/`
 directory, binding settings, source context, guidance and writer receipt hashes before sealing
 `attempt_<NNNN>` read-only (`chmod a-w`) and atomically flipping `current -> attempt_<NNNN>`.
 When the operator switches it on, a restarted attempt can take a

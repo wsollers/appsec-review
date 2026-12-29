@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import asdict, replace
 import json
+import os
 from pathlib import Path
 import time
 
@@ -348,6 +349,23 @@ def test_compact_cfg_cell_pages_fit_final_serialization_and_report_stuck_item(tm
     stuck = retrieve(410)
     assert not stuck["results"] and stuck["next_cursor"] is None and stuck["truncated"]
     assert any("nothing advanced" in g for g in stuck["coverage_gaps"])
+
+
+def test_a_cell_reads_a_control_flow_graph_through_lookup_workers(tmp_path, monkeypatch):
+    """A review opens its index in worker processes, so everything a cell hands to a lookup has to be sendable."""
+    from types import SimpleNamespace
+    from appsec_review.retrieval.workers import open_worker_core
+    from appsec_review.review.cells import _Attempt, _retrieve
+
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(root / "src"), str(root))))
+    direct, source = _compact_cfg_index(tmp_path)
+    with open_worker_core(tmp_path / RUN_ID, manifest_path=tmp_path / RUN_ID / "manifest.json") as core:
+        capability = _capability(core, source, tools=("query_cfg_function",))
+        answers = [_retrieve(SimpleNamespace(view=None), "cell", _Attempt(1), capability, used, 0, 1,
+                             {"tool": "query_cfg_function", "parameters": {"subject": source}}, {"retrievals": []})
+                   for used in (core, direct)]
+    assert answers[0]["status"] == "ok" and answers[0]["results"] == answers[1]["results"] != []
 
 
 def test_compact_cfg_oversized_middle_items_do_not_hide_later_items_or_functions(tmp_path):

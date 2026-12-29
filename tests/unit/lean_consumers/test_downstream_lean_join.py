@@ -802,6 +802,7 @@ def test_gate_binds_lean_artifacts_and_final_report_renders_gate_bound_lean_sect
         ),
     )
     monkeypatch.setattr(gate_job, "reverify_snapshot", lambda r, v: [read_bound_json(r, ref) for ref in v["bindings"]])
+    monkeypatch.setattr(gate_job, "review_scope", lambda root: {"run_id": root.name})
 
     built_gate = gate_job.build_job(repository_root=ROOT)
     v_out = built_gate.units[0].handler(fx.unit("load.verify_review"))

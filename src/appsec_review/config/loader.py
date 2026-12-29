@@ -22,6 +22,7 @@ from .efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from .telemetry_report import TelemetryReportSettings, parse_telemetry_report
 from .inference_settings import InferenceSettings, parse_inference_settings
 from .timeouts import TimeoutSettings, apply_shared_timeouts, names_timeout_class, parse_timeouts
+from .vetting import VettingSettings, parse_vetting
 from .turn_limits import TurnLimitSettings, parse_turn_limits
 from .capacity import CapacitySettings, parse_capacity
 from .limits import parse_count_limit, parse_count_or_auto
@@ -806,6 +807,8 @@ class JobConfig:
     declared_entry_points: DeclaredEntryPoints | None = None
     # The run's shared limits, for calls that have no setting of their own (config/timeouts.py).
     timeouts: TimeoutSettings = TimeoutSettings()
+    # Which severities are vetted, the same for every stage (config/vetting.py).
+    vetting: VettingSettings = VettingSettings()
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"job_[a-z][a-z0-9_]*", self.job_id):
@@ -964,6 +967,7 @@ class AppConfig:
     turn_limits: TurnLimitSettings = TurnLimitSettings()
     capacity: CapacitySettings = CapacitySettings()
     timeouts: TimeoutSettings = TimeoutSettings()
+    vetting: VettingSettings = VettingSettings()
     inference: InferenceSettings = InferenceSettings()
     host_pins: HostPins | None = None
 
@@ -999,7 +1003,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
     (``PROFILE_BUDGET_KEYS``), the two lane exploration settings, team capacity, active-claim cap and the values of the
     first check. Every other key, wrong type and empty table is rejected by name.
     """
-    from .inference_review import JOB_ID, parse_team_package_budget
+    from .inference_review import BUDGET_COUNTS, JOB_ID
 
     def table(value: object, field: str, allowed: set[str] | None = None) -> Mapping[str, Any]:
         if not isinstance(value, Mapping) or not value:
@@ -1028,7 +1032,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                                  f"{'non-empty string' if kind is str else 'Boolean' if kind is bool else 'non-negative integer'}")
         return [f"{field}.{key}" for key in values]
 
-    root = table(document, "", {"jobs", "build_capture", "turn_limits", "capacity", "timeouts", "inference"})
+    root = table(document, "", {"jobs", "build_capture", "turn_limits", "capacity", "timeouts", "vetting", "inference"})
     keys: list[str] = []
     if "build_capture" in root:
         bc_table = table(root["build_capture"], "build_capture", {"mode"})
@@ -1056,6 +1060,9 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         keys += [f"capacity.{key}" for key in root["capacity"]]
     if "timeouts" in root:
         keys += typed(root["timeouts"], "timeouts", dict.fromkeys(TimeoutSettings().view(), int))
+    if "vetting" in root:
+        parse_vetting(root["vetting"])
+        keys += [f"vetting.{key}" for key in root["vetting"]]
     if "inference" in root:
         table(root["inference"], "inference", {"refusal_fallback_models"})
         parse_inference_settings(root["inference"])
@@ -1117,7 +1124,10 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             settings = table(job["settings"], f"{field}.settings", allowed_named)
             if "enabled" in settings:
                 keys += typed({"enabled": settings["enabled"]}, f"{field}.settings", {"enabled": bool})
-            for int_key in ("max_candidates", "max_excerpt_lines", "formulation_workers"):
+            if "max_candidates" in settings:
+                keys += typed({"max_candidates": settings["max_candidates"]}, f"{field}.settings", {},
+                              counts=("max_candidates",))
+            for int_key in ("max_excerpt_lines", "formulation_workers"):
                 if int_key in settings:
                     keys += typed({int_key: settings[int_key]}, f"{field}.settings", {int_key: int},
                                   counts=("max_candidates",) if int_key == "max_candidates" else (),
@@ -1218,14 +1228,26 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         settings = table(
             job["settings"],
             f"{field}.settings",
-            {"models", "roles", "budgets", "lanes", "teams", "rounds", "first_check", "red_output", "retry",
-             "verification"},
+            {"models", "roles", "budgets", "lanes", "teams", "rounds", "first_check", "pre_vetting", "reach_judgments",
+             "red_output",
+             "retry", "verification"},
         )
         if "first_check" in settings:
             from appsec_review.review.lead_triage_settings import FirstCheckSettings
             section = table(settings["first_check"], f"{field}.settings.first_check")
             FirstCheckSettings.from_mapping({"enabled": True, **section}, f"configuration profile {field}.settings.first_check")
             keys += [f"{field}.settings.first_check.{key}" for key in section]
+        if "pre_vetting" in settings:
+            from appsec_review.review.lead_triage_settings import PreVettingSettings
+            section = table(settings["pre_vetting"], f"{field}.settings.pre_vetting")
+            PreVettingSettings.from_mapping(section, f"configuration profile {field}.settings.pre_vetting")
+            keys += [f"{field}.settings.pre_vetting.{key}" for key in section]
+        if "reach_judgments" in settings:
+            from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
+            section = table(settings["reach_judgments"], f"{field}.settings.reach_judgments")
+            ReachJudgmentSettings.from_mapping({"enabled": True, **section},
+                                               f"configuration profile {field}.settings.reach_judgments")
+            keys += [f"{field}.settings.reach_judgments.{key}" for key in section]
         if "retry" in settings:
             keys += typed(
                 settings["retry"],
@@ -1287,13 +1309,8 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         if "budgets" in settings:
             budget_field = f"{field}.settings.budgets"
             budgets = table(settings["budgets"], budget_field, set(PROFILE_BUDGET_KEYS))
-            if "budget_team_packages" in budgets:
-                parse_team_package_budget(budgets["budget_team_packages"], f"{budget_field}.budget_team_packages")
-                keys.append(f"{budget_field}.budget_team_packages")
-            counters = {key: value for key, value in budgets.items() if key != "budget_team_packages"}
-            if counters:
-                keys += typed(counters, budget_field, {key: int for key in PROFILE_BUDGET_KEYS
-                                                       if key != "budget_team_packages"})
+            counts = ("budget_team_packages", *BUDGET_COUNTS)
+            keys += typed(budgets, budget_field, {key: int for key in PROFILE_BUDGET_KEYS if key not in counts}, counts)
     return tuple(sorted(keys))
 
 
@@ -1318,6 +1335,8 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
         base_table(("capacity",)).update(profile["capacity"])
     if "timeouts" in profile:
         base_table(("timeouts",)).update(profile["timeouts"])
+    if "vetting" in profile:
+        base_table(("vetting",)).update(profile["vetting"])
     if "inference" in profile:
         base_table(("inference",)).update(profile["inference"])
     for job_id, job in profile.get("jobs", {}).items():
@@ -1385,7 +1404,8 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
                 roles.setdefault(name, {}).update(values)
             continue
         review = ("jobs", job_id, "settings")
-        for section in ("lanes", "teams", "rounds", "first_check", "red_output", "retry", "verification"):
+        for section in ("lanes", "teams", "rounds", "first_check", "pre_vetting", "reach_judgments", "red_output", "retry",
+                        "verification"):
             if section in settings:
                 base_table((*review, section)).update(settings[section])
         for name, values in settings.get("models", {}).items():
@@ -2323,6 +2343,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
                              "sha256": exclusions_sha256, "keys": list(exclusions_keys),
                              "document": exclusions_document}
     timeouts = parse_timeouts(document.get("timeouts"))
+    vetting = parse_vetting(document.get("vetting"))
     apply_shared_timeouts(document, timeouts)
     _validate_runtime_job_guards(document)
     if _snapshot is None:
@@ -2471,6 +2492,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         resolved_document["capacity"] = capacity.view()
     if "timeouts" in document:
         resolved_document["timeouts"] = timeouts.view()
+    if "vetting" in document:
+        resolved_document["vetting"] = vetting.view()
     inference = parse_inference_settings(document.get("inference"))
     if "inference" in document:
         resolved_document["inference"] = inference.view()
@@ -2884,6 +2907,12 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             from .inference_review import parse_frozen_inference_review_settings, parse_inference_review_settings
             typed_settings = (parse_frozen_inference_review_settings(settings)
                               if _snapshot is not None else parse_inference_review_settings(settings))
+            if (_snapshot is None and settings.get("enabled", True) and vetting.configured and vetting.filters
+                    and not typed_settings.first_check.enabled):
+                raise ValueError(
+                    "jobs.job_inference_security_review.settings.first_check.enabled must be true while [vetting] filters "
+                    "issues: without the first check, leads are vetted without a rating and without the reachability step. "
+                    "To vet everything, list all five severities in [vetting] and set its reachable_only to false")
         elif job_id == "job_dossier_publication":
             from appsec_review.jobs.job_dossier_publication.settings import DossierPublicationSettings
             typed_settings = DossierPublicationSettings.from_mapping(settings)
@@ -2961,6 +2990,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             build_outputs=build_output_policy if job_id in BUILD_OUTPUT_JOBS else None,
             development=development,
             timeouts=timeouts,
+            vetting=vetting,
         )
     tagging_job = jobs.get("job_security_tagging")
     if tagging_job is not None:
@@ -3137,6 +3167,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         turn_limits=turn_limits,
         capacity=capacity,
         timeouts=timeouts,
+        vetting=vetting,
         inference=inference,
         host_pins=pins,
     )

@@ -21,7 +21,8 @@ An owner cannot restart after cessation; a resumed runtime attempt needs a new i
 that the named owner and its dispatches stopped. This module does not infer runtime lifecycle,
 verify worker liveness, reclaim by age, or backdate pauses. ``reconcile_owner`` closes abandoned
 owners, retaining unknown dispatch liability unless the caller positively proves no dispatch.
-Settlements and owner closures are append-only receipts within the atomic budget document.
+Settlements and owner closures are append-only receipts within the atomic budget document, which hands its
+closed rows over to sealed parts (``budget_archive``) so that a write costs the same after any number of calls.
 
 ``for_run`` imports the old runtime layout, ``attempts/attempt_NNNN/budget/budget.json``,
 once under the destination and source locks. Only original v1 ledgers with matching terminal
@@ -36,7 +37,8 @@ preserving existing/imported timing. In contrast, ``timing_mode`` is an exact-mo
 from __future__ import annotations
 
 import atexit
-from collections.abc import Callable, Iterable
+import copy
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -52,8 +54,11 @@ from typing import Any, Literal, Mapping
 from uuid import uuid4
 
 from appsec_review.config.inference_review import BudgetSettings
+from appsec_review.config.limits import ALL
 from appsec_review.inference.errors import ExecutionContractError
 from appsec_review.inference.usage import Usage, token_count
+from appsec_review.review.budget_archive import (
+    ROWS_PER_PART, BudgetArchive, accumulate_settlement, empty_settlement_sums, union)
 from appsec_review.review.models import Lane
 from appsec_review.stall import StallClock, work_finished
 from appsec_review.storage import FileLock, LockUnavailable, atomic_json, bounded_file_lock
@@ -164,35 +169,6 @@ def _publish_private_bytes(target: Path, payload: bytes) -> tuple[int, int, int,
         _TOUCHED_BUDGETS.add(target)
     stat = target.stat()
     return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
-
-
-def _empty_settlement_sums() -> dict[str, Any]:
-    return {
-        "turns": 0,
-        "known": {name: 0 for name in _TOKENS},
-        "unknown": {name: 0 for name in _TOKENS},
-        "liability": {name: 0 for name in _TOKENS[:2]},
-        "replayed_turns": 0,
-        "replayed": {name: 0 for name in _TOKENS},
-        "replay_unknown": {name: 0 for name in _TOKENS},
-    }
-
-
-def _accumulate_settlement(sums: dict[str, Any], receipt: Mapping[str, Any]) -> None:
-    if not receipt["dispatched"]:
-        return
-    sums["turns"] += 1
-    usage = receipt["usage"]
-    replay = usage["source"] == "replay"
-    if replay:
-        sums["replayed_turns"] += 1
-    for name in _TOKENS:
-        if usage[name] is None:
-            (sums["replay_unknown"] if replay else sums["unknown"])[name] += 1
-            if not replay and name in sums["liability"]:
-                sums["liability"][name] += receipt["reservation"][name]
-        else:
-            (sums["replayed"] if replay else sums["known"])[name] += usage[name]
 
 
 def _identity(value: object, name: str) -> str:
@@ -310,8 +286,9 @@ class JobBudget:
         self._cached_state: dict[str, Any] | None = None
         self._cached_stat: tuple[int, int, int, int] | None = None
         self._cached_attempts_sig: Any = _UNSET
-        self._settlement_sums: dict[str, Any] = _empty_settlement_sums()
+        self._settlement_sums: dict[str, Any] = empty_settlement_sums()
         self._encoded_settlements: dict[str, str] = {}
+        self._archive = BudgetArchive(self.root, check=self._validate_settled, write=_publish_private_bytes)
         self._transact(lambda state, sums, now: (None, False))
 
     @classmethod
@@ -470,6 +447,42 @@ class JobBudget:
             raise ExecutionContractError("malformed job budget reservation")
         _identity(value["owner_id"], "owner_id")
 
+    @classmethod
+    def _validate_settled(cls, settlements: Mapping[str, Any], ceased_owners: Mapping[str, Any]) -> None:
+        for owner, closure in ceased_owners.items():
+            _identity(owner, "owner_id")
+            if (not isinstance(closure, dict) or set(closure) != {"evidence", "dispatched"}
+                    or closure["dispatched"] is not None and type(closure["dispatched"]) is not bool):
+                raise ExecutionContractError("malformed owner cessation")
+            _identity(closure["evidence"], "cessation_evidence")
+        for identifier, receipt in settlements.items():
+            _identity(identifier, "reservation_id")
+            if (not isinstance(receipt, dict)
+                    or set(receipt) != {"reservation", "usage", "dispatched", "cessation_evidence"}
+                    or type(receipt["dispatched"]) is not bool):
+                raise ExecutionContractError("malformed job budget settlement")
+            cls._validate_reservation(receipt["reservation"])
+            usage = receipt["usage"]
+            if (not isinstance(usage, dict) or set(usage) != {*_TOKENS, "source", "unavailable_reason"}
+                    or usage["source"] not in ("provider", "replay")
+                    or any(v is not None and token_count(v) is None
+                           for v in (usage[name] for name in _TOKENS))
+                    or usage["unavailable_reason"] is not None
+                    and not isinstance(usage["unavailable_reason"], str)):
+                raise ExecutionContractError("malformed settled usage")
+            if (receipt["reservation"]["replay"] and usage["source"] != "replay"
+                    or not receipt["dispatched"] and any(usage[name] is not None for name in _TOKENS)):
+                raise ExecutionContractError("inconsistent settlement provenance")
+            if receipt["cessation_evidence"] is not None:
+                _identity(receipt["cessation_evidence"], "cessation_evidence")
+                closure = ceased_owners.get(receipt["reservation"]["owner_id"])
+                if closure != {"evidence": receipt["cessation_evidence"],
+                               "dispatched": receipt["dispatched"]}:
+                    raise ExecutionContractError("settlement has no matching cessation evidence")
+
+    def _ceased(self, state: Mapping[str, Any], owner_id: str) -> bool:
+        return owner_id in state["ceased_owners"] or self._archive.ceased(owner_id)
+
     def _validate(self, state: dict[str, Any]) -> None:
         self._validate_base(state)
         if (type(state.get("accounting_version")) is not int or state["accounting_version"] != 2
@@ -493,41 +506,12 @@ class JobBudget:
         reservations, settlements = state["reservations"], state["settlements"]
         if reservations.keys() & settlements.keys():
             raise ExecutionContractError("reservation is both live and settled")
-        for owner, closure in state["ceased_owners"].items():
-            _identity(owner, "owner_id")
-            if (not isinstance(closure, dict) or set(closure) != {"evidence", "dispatched"}
-                    or closure["dispatched"] is not None and type(closure["dispatched"]) is not bool):
-                raise ExecutionContractError("malformed owner cessation")
-            _identity(closure["evidence"], "cessation_evidence")
+        self._validate_settled(settlements, state["ceased_owners"])
         for identifier, reservation in reservations.items():
             _identity(identifier, "reservation_id")
             self._validate_reservation(reservation)
-            if reservation["owner_id"] in state["ceased_owners"]:
+            if self._ceased(state, reservation["owner_id"]):
                 raise ExecutionContractError("ceased owner still has live reservations")
-        for identifier, receipt in settlements.items():
-            _identity(identifier, "reservation_id")
-            if (not isinstance(receipt, dict)
-                    or set(receipt) != {"reservation", "usage", "dispatched", "cessation_evidence"}
-                    or type(receipt["dispatched"]) is not bool):
-                raise ExecutionContractError("malformed job budget settlement")
-            self._validate_reservation(receipt["reservation"])
-            usage = receipt["usage"]
-            if (not isinstance(usage, dict) or set(usage) != {*_TOKENS, "source", "unavailable_reason"}
-                    or usage["source"] not in ("provider", "replay")
-                    or any(v is not None and token_count(v) is None
-                           for v in (usage[name] for name in _TOKENS))
-                    or usage["unavailable_reason"] is not None
-                    and not isinstance(usage["unavailable_reason"], str)):
-                raise ExecutionContractError("malformed settled usage")
-            if (receipt["reservation"]["replay"] and usage["source"] != "replay"
-                    or not receipt["dispatched"] and any(usage[name] is not None for name in _TOKENS)):
-                raise ExecutionContractError("inconsistent settlement provenance")
-            if receipt["cessation_evidence"] is not None:
-                _identity(receipt["cessation_evidence"], "cessation_evidence")
-                closure = state["ceased_owners"].get(receipt["reservation"]["owner_id"])
-                if closure != {"evidence": receipt["cessation_evidence"],
-                               "dispatched": receipt["dispatched"]}:
-                    raise ExecutionContractError("settlement has no matching cessation evidence")
         timing = state["timing"]
         if (set(timing) != {"mode", "active_seconds", "active_since", "owners", "last_observed_at"}
                 or timing["mode"] not in ("wall_clock_v1", "active_v2")
@@ -554,18 +538,14 @@ class JobBudget:
                 or active and not (state["started_at"] <= timing["active_since"] <= min(active))
                 or timing["last_observed_at"] < state["started_at"]
                 or timing["mode"] == "wall_clock_v1"
-                and (timing["owners"] or timing["active_seconds"] != 0 or active)):
+                and (timing["owners"] or self._archive.intervals or timing["active_seconds"] != 0 or active)):
             raise ExecutionContractError("inconsistent active execution timing")
-        intervals: list[list[float]] = []
-        for interval in sorted(timing["owners"].values(), key=lambda v: v["started_at"]):
-            start = interval["started_at"]
-            stop = interval["stopped_at"] if interval["stopped_at"] is not None else timing["last_observed_at"]
-            if intervals and start <= intervals[-1][1]:
-                intervals[-1][1] = max(intervals[-1][1], stop)
-            else:
-                intervals.append([start, stop])
-        union = sum(stop - start for start, stop in intervals)
-        if not math.isclose(union, self._active_seconds(state, timing["last_observed_at"]), abs_tol=1e-4):
+        last = timing["last_observed_at"]
+        worked = union([*self._archive.intervals, *(
+            (v["started_at"], last if v["stopped_at"] is None else v["stopped_at"]) for v in timing["owners"].values())])
+        if (worked and not state["started_at"] <= worked[0][0] <= worked[-1][1] <= last
+                or not math.isclose(sum(stop - start for start, stop in worked), self._active_seconds(state, last),
+                                    abs_tol=1e-4)):
             raise ExecutionContractError("active execution total disagrees with owner receipts")
         if timing["mode"] == "active_v2" and any(
                 r["owner_id"] not in timing["owners"] for r in reservations.values()):
@@ -640,17 +620,15 @@ class JobBudget:
         return True
 
     def _rebuild_caches_from_state_locked(self, state: dict[str, Any]) -> None:
-        sums = _empty_settlement_sums()
         encoded: dict[str, str] = {}
         for rid, receipt in state["settlements"].items():
-            _accumulate_settlement(sums, receipt)
             encoded[rid] = (
                 json.dumps(rid, ensure_ascii=False)
                 + ":"
                 + json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
             )
         self._cached_state = state
-        self._settlement_sums = sums
+        self._settlement_sums = self._settled_sums(state)
         self._encoded_settlements = encoded
 
     def _ensure_synced_with_disk_locked(self, locks: ExitStack) -> None:
@@ -674,6 +652,7 @@ class JobBudget:
                     raise ExecutionContractError("malformed legacy job budget")
                 self._initialize_accounting(state, legacy=True)
                 needs_persist = True
+            self._archive.sync(state.get("archive"))
             fresh = False
         else:
             state = {
@@ -685,6 +664,7 @@ class JobBudget:
                 "exhausted": None,
             }
             self._initialize_accounting(state, legacy=False)
+            self._archive.sync(None)
             fresh = True
             needs_persist = True
         self._validate(state)
@@ -738,6 +718,7 @@ class JobBudget:
                 "owners": {k: dict(v) for k, v in timing["owners"].items()},
                 "last_observed_at": timing["last_observed_at"],
             },
+            **({"archive": state["archive"]} if "archive" in state else {}),
         }
         encoded_copy = dict(self._encoded_settlements)
         missing = {k: v for k, v in state["settlements"].items() if k not in encoded_copy}
@@ -764,8 +745,22 @@ class JobBudget:
             raw = raw.replace('"settlements":{}', f'"settlements":{{{joined}}}', 1)
         return (raw + "\n").encode("utf-8"), newly_encoded
 
+    def _seal_closed_rows_locked(self) -> None:
+        state = self._cached_state
+        assert state is not None
+        if len(state["settlements"]) + len(state["ceased_owners"]) < ROWS_PER_PART:
+            return
+        owners = state["timing"]["owners"]
+        state["archive"] = self._archive.seal(
+            state["settlements"], state["ceased_owners"],
+            {owner: interval for owner, interval in owners.items() if interval["stopped_at"] is not None})
+        state["settlements"], state["ceased_owners"], self._encoded_settlements = {}, {}, {}
+        state["timing"]["owners"] = {
+            owner: interval for owner, interval in owners.items() if interval["stopped_at"] is None}
+
     def _drain_pending_writes_locked(self) -> None:
         while self._written_generation < self._generation:
+            self._seal_closed_rows_locked()
             target_gen = self._generation
             snap_base, encoded_copy, missing = self._snapshot_for_serialize_locked()
             self._cond.release()
@@ -791,7 +786,7 @@ class JobBudget:
         if state["exhausted"] is not None:
             return state["exhausted"]
         for counter, ceiling in _CEILINGS:
-            if known[counter] >= getattr(self.limits, ceiling):
+            if known[counter] >= self._ceiling(ceiling):
                 return ceiling
         if (
             self.limits.budget_team_packages != "all"
@@ -881,6 +876,15 @@ class JobBudget:
                     self._cond.notify_all()
             raise
 
+    def _ceiling(self, name: str) -> float:
+        """The job ceiling ``name``; ``"all"`` follows the queued work and never ends it."""
+        limit = getattr(self.limits, name)
+        return math.inf if limit == ALL else limit
+
+    def _unknown_charges(self, state: Mapping[str, Any], name: str) -> bool:
+        """Whether charges of unknown size count against a token ceiling, which then can't be kept any more."""
+        return bool(state["direct_unknown"][name]) and self._ceiling(f"max_{name}") != math.inf
+
     def _totals_from_sums(
         self, state: dict[str, Any], sums: Mapping[str, Any]
     ) -> tuple[dict[str, int], ...]:
@@ -898,7 +902,7 @@ class JobBudget:
                 for name in _TOKENS[:2]:
                     reserved[name] += reservation[name]
         liability = {
-            name: (getattr(self.limits, f"max_{name}") if state["direct_unknown"][name] else 0)
+            name: (int(self._ceiling(f"max_{name}")) if self._unknown_charges(state, name) else 0)
             + sums["liability"][name]
             for name in _TOKENS[:2]
         }
@@ -906,37 +910,14 @@ class JobBudget:
         replay_unknown = dict(sums["replay_unknown"])
         return known, unknown, reserved, liability, replayed, replay_unknown
 
-    def _totals(self, state: dict[str, Any]) -> tuple[dict[str, int], ...]:
-        known = dict(state["direct_usage"])
-        for imported in state["legacy_imports"].values():
-            for name in USAGE_COUNTERS:
-                known[name] += imported["ledger"][name]
-        unknown = dict(state["direct_unknown"])
-        reserved = {"model_turns": len(state["reservations"]), "input_tokens": 0, "output_tokens": 0}
-        liability = {name: getattr(self.limits, f"max_{name}") if state["direct_unknown"][name] else 0
-                     for name in _TOKENS[:2]}
-        replayed = {"model_turns": 0, **{name: 0 for name in _TOKENS}}
-        replay_unknown = {name: 0 for name in _TOKENS}
-        for reservation in state["reservations"].values():
-            if not reservation["replay"]:
-                for name in _TOKENS[:2]:
-                    reserved[name] += reservation[name]
+    def _settled_sums(self, state: dict[str, Any]) -> dict[str, Any]:
+        sums = copy.deepcopy(self._archive.sums)
         for receipt in state["settlements"].values():
-            if not receipt["dispatched"]:
-                continue
-            known["model_turns"] += 1
-            usage = receipt["usage"]
-            replay = usage["source"] == "replay"
-            if replay:
-                replayed["model_turns"] += 1
-            for name in _TOKENS:
-                if usage[name] is None:
-                    (replay_unknown if replay else unknown)[name] += 1
-                    if not replay and name in liability:
-                        liability[name] += receipt["reservation"][name]
-                else:
-                    (replayed if replay else known)[name] += usage[name]
-        return known, unknown, reserved, liability, replayed, replay_unknown
+            accumulate_settlement(sums, receipt)
+        return sums
+
+    def _totals(self, state: dict[str, Any]) -> tuple[dict[str, int], ...]:
+        return self._totals_from_sums(state, self._settled_sums(state))
 
     @staticmethod
     def _active_seconds(state: dict[str, Any], now: float) -> float:
@@ -966,7 +947,7 @@ class JobBudget:
         if state["exhausted"] is not None:
             return
         for counter, ceiling in _CEILINGS:
-            if state[counter] >= getattr(self.limits, ceiling):
+            if state[counter] >= self._ceiling(ceiling):
                 state["exhausted"] = ceiling
                 return
         if (self.limits.budget_team_packages != "all" and
@@ -980,7 +961,7 @@ class JobBudget:
     ) -> str | None:
         known, _, reserved, liability, _, _ = totals
         for counter, ceiling in _CEILINGS:
-            if known[counter] + reserved.get(counter, 0) + liability.get(counter, 0) >= getattr(self.limits, ceiling):
+            if known[counter] + reserved.get(counter, 0) + liability.get(counter, 0) >= self._ceiling(ceiling):
                 return ceiling
         return self._time_exhausted(state, now)
 
@@ -1084,12 +1065,12 @@ class JobBudget:
             "retrieval_queries": 0,
         }
         for counter, ceiling in _CEILINGS:
-            limit = getattr(self.limits, ceiling)
+            limit = self._ceiling(ceiling)
             if known[counter] >= limit or (
                 known[counter] + reserved.get(counter, 0) + liability.get(counter, 0) + requested[counter] > limit
             ):
                 return ceiling
-            if not replay and counter in _TOKENS[:2] and state["direct_unknown"][counter]:
+            if not replay and counter in _TOKENS[:2] and self._unknown_charges(state, counter):
                 return ceiling
         if include_team_packages and (
             self.limits.budget_team_packages != "all"
@@ -1181,19 +1162,19 @@ class JobBudget:
         }
 
         def mutate(state: dict[str, Any], sums: dict[str, Any], now: float) -> tuple[str | None, bool]:
-            if owner_id in state["ceased_owners"]:
+            if self._ceased(state, owner_id):
                 raise ExecutionContractError("ceased budget owner cannot dispatch")
             if state["timing"]["mode"] == "active_v2" and owner_id not in state["timing"]["owners"]:
                 raise ExecutionContractError("call owner has no active execution")
             known, _, reserved, liability, _, _ = self._totals_from_sums(state, sums)
-            if not replay and any(state["direct_unknown"][name] for name in _TOKENS[:2]):
+            if not replay and any(self._unknown_charges(state, name) for name in _TOKENS[:2]):
                 return None, False
             if self._time_exhausted(state, now) is not None:
                 return None, False
             requested = {"model_turns": 1, "input_tokens": 0 if replay else input_tokens,
                          "output_tokens": 0 if replay else output_tokens, "retrieval_queries": 0}
             for counter, ceiling in _CEILINGS:
-                limit = getattr(self.limits, ceiling)
+                limit = self._ceiling(ceiling)
                 if known[counter] >= limit or (
                         known[counter] + reserved.get(counter, 0) + liability.get(counter, 0)
                         + requested[counter] > limit):
@@ -1242,6 +1223,8 @@ class JobBudget:
         def mutate(state: dict[str, Any], sums: dict[str, Any], now: float) -> tuple[None, bool]:
             del now
             existing = state["settlements"].get(reservation_id)
+            if existing is None and reservation_id not in state["reservations"]:
+                existing = self._archive.settlement(reservation_id)
             reservation = existing["reservation"] if existing else state["reservations"].get(reservation_id)
             if reservation is None:
                 raise ExecutionContractError("unknown call reservation")
@@ -1255,7 +1238,7 @@ class JobBudget:
                 "cessation_evidence": None}
             state["settlements"][reservation_id] = receipt
             del state["reservations"][reservation_id]
-            _accumulate_settlement(sums, receipt)
+            accumulate_settlement(sums, receipt)
             return None, True
 
         _, state, now = self._transact(mutate)
@@ -1272,7 +1255,7 @@ class JobBudget:
             timing = state["timing"]
             if timing["mode"] != "active_v2":
                 raise ExecutionContractError("wall-clock budgets cannot opt into active timing")
-            if owner_id in state["ceased_owners"]:
+            if self._ceased(state, owner_id):
                 raise ExecutionContractError("ceased execution requires a new immutable owner_id")
             if owner_id in timing["owners"]:
                 return None, False
@@ -1306,11 +1289,11 @@ class JobBudget:
             del sums
             if state["timing"]["mode"] != "active_v2":
                 raise ExecutionContractError("wall-clock budgets cannot pause")
-            if owner_id not in state["timing"]["owners"]:
+            existing = state["ceased_owners"].get(owner_id) or self._archive.closure(owner_id)
+            if existing is None and owner_id not in state["timing"]["owners"]:
                 raise ExecutionContractError("unknown execution owner")
             if any(r["owner_id"] == owner_id for r in state["reservations"].values()):
                 raise ExecutionContractError("settle or reconcile live reservations before pausing")
-            existing = state["ceased_owners"].get(owner_id)
             if existing:
                 if existing["evidence"] != cessation_evidence:
                     raise ExecutionContractError("conflicting owner cessation evidence")
@@ -1335,18 +1318,22 @@ class JobBudget:
         if type(dispatched) is not bool:
             raise ExecutionContractError("dispatched must be boolean")
 
+        def settled_by_owner(state: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+            yield from ((key, receipt) for key, receipt in state["settlements"].items()
+                        if receipt["reservation"]["owner_id"] == owner_id)
+            yield from self._archive.settled_by(owner_id)
+
         def mutate(state: dict[str, Any], sums: dict[str, Any], now: float) -> tuple[tuple[str, ...], bool]:
             closure = {"evidence": cessation_evidence, "dispatched": dispatched}
-            existing = state["ceased_owners"].get(owner_id)
+            existing = state["ceased_owners"].get(owner_id) or self._archive.closure(owner_id)
             if existing:
                 if existing != closure:
                     raise ExecutionContractError("conflicting owner reconciliation")
-                return tuple(sorted(key for key, receipt in state["settlements"].items()
-                                    if receipt["reservation"]["owner_id"] == owner_id
-                                    and receipt["cessation_evidence"] == cessation_evidence)), False
+                return tuple(sorted(key for key, receipt in settled_by_owner(state)
+                                    if receipt["cessation_evidence"] == cessation_evidence)), False
             selected = sorted(key for key, r in state["reservations"].items() if r["owner_id"] == owner_id)
             if (not selected and owner_id not in state["timing"]["owners"]
-                    and not any(r["reservation"]["owner_id"] == owner_id for r in state["settlements"].values())):
+                    and next(settled_by_owner(state), None) is None):
                 raise ExecutionContractError("unknown budget owner")
             state["ceased_owners"][owner_id] = closure
             for identifier in selected:
@@ -1356,7 +1343,7 @@ class JobBudget:
                     "usage": self._reported_usage(None, replay=reservation["replay"], dispatched=dispatched),
                     "cessation_evidence": cessation_evidence}
                 state["settlements"][identifier] = receipt
-                _accumulate_settlement(sums, receipt)
+                accumulate_settlement(sums, receipt)
             self._close_execution(state, owner_id, now)
             return tuple(selected), True
 

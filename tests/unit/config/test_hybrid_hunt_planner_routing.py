@@ -269,11 +269,14 @@ def test_all_profiles_cumulative_job_budgets_exceed_ten_times_single_call_model_
         checked_jobs += 1
         max_single_output = max(int(m["max_output_tokens"]) for m in model_entries)
         max_single_input = max(int(m["max_input_tokens"]) for m in model_entries)
-        assert int(budgets["max_output_tokens"]) >= 10 * max_single_output, (
+        # "all" follows the queue: no job total can fall below one call.
+        job_output, job_input = (float("inf") if budgets[name] == "all" else int(budgets[name])
+                                 for name in ("max_output_tokens", "max_input_tokens"))
+        assert job_output >= 10 * max_single_output, (
             f"{profile_name}:{job_id} budgets.max_output_tokens={budgets['max_output_tokens']} "
             f"< 10 * {max_single_output}"
         )
-        assert int(budgets["max_input_tokens"]) >= 10 * max_single_input, (
+        assert job_input >= 10 * max_single_input, (
             f"{profile_name}:{job_id} budgets.max_input_tokens={budgets['max_input_tokens']} "
             f"< 10 * {max_single_input}"
         )

@@ -327,7 +327,7 @@ def test_real_package_and_publish_preserve_nested_qualifications_without_upgradi
                 "record": _bound(ctx.run_root, "fixtures/compile.json", outcome.record)}
     planned = {"brief": _bound(ctx.run_root, "fixtures/brief.json", {"gaps": brief_gaps}),
                "brief_gaps": brief_gaps, "build": unit.identity()}
-    for name, value in [("plan.briefs", planned), ("write.poc_writer", {}), ("validate.policy", validated),
+    for name, value in [("plan.briefs", planned), ("write.poc_writer", {"outcome": "answered"}), ("validate.policy", validated),
                         ("compile.build_check", compiled)]:
         outputs[name] = {"artifact": _bound(ctx.run_root, f"fixtures/{name}.json", {"entries": {claim: value}})}
     built_job = job.build_job(repository_root=ROOT)

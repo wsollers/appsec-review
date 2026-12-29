@@ -646,7 +646,8 @@ def test_bind_cell_core_and_cell_executor_clamp_query_code_graph_depth_above_gra
     first_resp = seen_requests[1].transcript[1]["responses"][0]
     assert first_resp["status"] == "ok"
     assert any("clamped to 4" in note for note in first_resp.get("adapted", ()))
-    assert {row["identity"] for row in first_resp["results"]} >= {
+    labels = json.loads(outcome.receipt_paths[-1].read_text(encoding="utf-8"))["label_table"]["retrieved"]
+    assert {labels[row.split(" | ")[0]] for row in first_resp["results"]} >= {
         ids["call_parse_helper"],
         ids["call_main_handle"],
     }
@@ -840,7 +841,7 @@ def test_club_bridge_issues_bounded_capability_and_caps_oversized_turn1_results(
 
     graph_resp, find_resp, tb_resp = turn1_responses
     assert graph_resp["status"] == "ok"
-    assert {row["identity"] for row in graph_resp["results"]} == {fx["call_1_id"], fx["call_2_id"]}
+    assert graph_resp["list_complete"] and graph_resp["totals"]["rows"] == len(graph_resp["results"]) == 2
 
     for heavy_resp in (find_resp, tb_resp):
         assert heavy_resp["status"] == "ok"

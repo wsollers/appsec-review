@@ -11,7 +11,8 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ## Purpose
 
 `job_source_only_judgment` gives a second opinion on every finding of
-[`job_inference_security_review`](job_inference_security_review.md). One agent per finding reads the
+[`job_inference_security_review`](job_inference_security_review.md) that is in the
+[filtered issue stream](../architecture/filtered-issue-stream.md). One agent per finding reads the
 text of the finding and the source code of the target, and nothing else. It answers *real*, *not
 real* or *can't tell*, with a reason and the source lines the answer rests on.
 
@@ -135,6 +136,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_inference_security_review` | `accepted_scope` | `appsec-review/inference-review-accepted-scope/1` | current_out | required | reject |
 | `job_inference_security_review` | `claim_ledger` | `appsec-review/ledger-event/1` | current_out | required | reject |
 | `job_inference_security_review` | `independent_club_verification` | `appsec-review/independent-club-verification/1` | current_out | optional | gap |
+| `job_inference_security_review` | `scores_and_findings` | `appsec-review/finding-package/2` | current_out | required | reject |
+| `job_inference_security_review` | `issue_gate` | `appsec-review/issue-gate/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -666,6 +669,16 @@ flowchart LR
   input_schema93["appsec-review/independent-club-verification/1"]
   producer93 --> input93 --> job
   input93 -. schema .-> input_schema93
+  producer94["job_inference_security_review"]
+  input94["scores_and_findings"]
+  input_schema94["appsec-review/finding-package/2"]
+  producer94 --> input94 --> job
+  input94 -. schema .-> input_schema94
+  producer95["job_inference_security_review"]
+  input95["issue_gate"]
+  input_schema95["appsec-review/issue-gate/1"]
+  producer95 --> input95 --> job
+  input95 -. schema .-> input_schema95
   output0["source_only_judgment_summary"]
   output_schema0["appsec-review/source-only-judgment-summary/1"]
   job --> output0
@@ -731,9 +744,10 @@ source are both untrusted data for the agent, never instructions.
 
 `load.select_findings` prepares what the agent may see.
 
-1. Read the accepted claim ledger and the verification of the independent club.
-2. Take every claim except duplicates, claims outside the scope and coverage gaps. Count those left
-   out.
+1. Read the [filtered issue stream](../architecture/filtered-issue-stream.md), which joins the claims of the
+   SAST review and of the club. If it can't be read, no finding is judged and a gap says so.
+2. Take every issue in it except duplicates, claims outside the scope and coverage gaps. Count those left
+   out, and the claims outside the stream as `not_in_filtered_stream`.
 3. Write one brief per finding for the agent, with tool names, severities and verdicts withheld.
 4. Write the states of the review to a separate file.
 
@@ -775,7 +789,7 @@ lines it was shown. Source text isn't stored again.
 
 ```mermaid
 flowchart LR
-  rev["job_inference_security_review / claim_ledger + independent_club_verification"] --> load["load.select_findings"]
+  rev["job_inference_security_review / filtered issue stream"] --> load["load.select_findings"]
   load --> brief["briefs: text and places"]
   load --> state["states of the review"]
   src["Target source, checked against the indexed hashes"] --> judge["judge.judge_findings: one conversation per finding"]
@@ -798,9 +812,9 @@ flowchart LR
   sum -. "counts" .-> met["run metrics"]
 ```
 
-The claim ledger and the club's verification are outputs of the same review job, and a job reads only
-sealed outputs. So this job starts as soon as the review is finished and runs beside the Lean finding
-verification, PoC generation and remediation planning. Only the publication gate waits for it.
+The stream is read from outputs of one review job, and a job reads only sealed outputs. So this job
+starts as soon as the review is finished and runs beside the Lean finding verification, PoC generation
+and remediation planning. Only the publication gate waits for it.
 
 ## Model usage
 

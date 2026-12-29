@@ -12,12 +12,15 @@ integrity rules (accepted pointer, receipt set hash, swift policy) are the ones 
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
+import shutil
+import threading
 from typing import Any
 
 from appsec_review.container_runtime.project_images import derived_base_image_id
@@ -25,7 +28,7 @@ from appsec_review.config.windows_msvc import uses_windows_container
 from appsec_review.indexing.build_facts import classify_command
 from appsec_review.retrieval.source_text import SourceEncodingError, decode_source_lossy, decode_source_text
 from appsec_review.review.models import IntegrityError
-from appsec_review.storage import canonical_json, file_sha256
+from appsec_review.storage import DiskRoom, NoDiskRoom, canonical_json, file_sha256
 
 COMPILE_DATABASE_SCHEMA = "appsec-review/protected-compile-commands/1"
 SOURCE_SUFFIXES = {".c": "c", ".cc": "cxx", ".cpp": "cxx", ".cxx": "cxx", ".c++": "cxx"}
@@ -189,6 +192,67 @@ def workspace_bytes(workspace: Path, manifest: Mapping[str, str], relative: str,
     return data
 
 
+class CopyDoesNotFit(ValueError):
+    """The disk of the copy has less free space than the accepted files need."""
+
+
+def _accepted_sizes(workspace: Path, manifest: Mapping[str, str]) -> dict[str, int]:
+    """The size of each accepted file, sorted by path; only the manifest's files count, because only they are copied."""
+    sizes: dict[str, int] = {}
+    for relative in sorted(manifest):
+        source = _owned_path(workspace, relative, "accepted workspace manifest")
+        try:
+            sizes[relative] = source.stat().st_size
+        except OSError as exc:
+            raise IntegrityError(f"accepted build workspace file is missing: {relative}") from exc
+    return sizes
+
+
+@contextmanager
+def copy_room(metadata_root: Path, destination: Path, workspace: Path, manifest: Mapping[str, str], *,
+              copies: int = 1, waits: Callable[[Mapping[str, int]], None] | None = None) -> Iterator[Callable[[], None]]:
+    """Room for ``copies`` copies of the accepted files, held until the caller has removed them.
+
+    Waits while the copies of others take the space; refused only when the disk could not take these copies
+    with no other copy on it. Ask for all copies that exist together at once, and call the yielded function when
+    one of them is complete: its bytes are then on the disk and no longer only promised.
+    """
+    size = sum(_accepted_sizes(workspace, manifest).values())
+    room = DiskRoom(metadata_root / "workspace-copies", destination, size * copies, waits=waits)
+    try:
+        room.__enter__()
+    except NoDiskRoom as exc:
+        together = f"{copies} copies of it are needed together, " if copies > 1 else ""
+        raise CopyDoesNotFit(f"not enough free disk space: the accepted workspace has {size} bytes, "
+                             f"{together}{exc.free} bytes are free") from exc
+    try:
+        yield lambda: room.wrote(size)
+    finally:
+        room.__exit__()
+
+
+def workspace_sizes(workspace: Path, manifest: Mapping[str, str], destination: Path) -> dict[str, int]:
+    """The size of each accepted file, sorted by path; refused when ``destination``'s disk cannot take them all.
+
+    The accepted build decides how large they are; the free space decides whether a copy is possible.
+    """
+    sizes = _accepted_sizes(workspace, manifest)
+    needed, free = sum(sizes.values()), shutil.disk_usage(destination).free
+    if needed > free:
+        raise CopyDoesNotFit(f"not enough free disk space: the accepted workspace has {needed} bytes, "
+                             f"{free} bytes are free")
+    return sizes
+
+
+def accepted_files(workspace: Path, manifest: Mapping[str, str], destination: Path) -> Iterator[tuple[str, bytes]]:
+    """Each accepted file with its verified bytes, for a copy into the existing directory ``destination``."""
+    for relative, size in workspace_sizes(workspace, manifest, destination).items():
+        data = workspace_bytes(workspace, manifest, relative, byte_limit=size)
+        if data is None:
+            raise IntegrityError(f"accepted build workspace file changed after acceptance: {relative}")
+        yield relative, data
+
+
 class AcceptedBuilds:
     """Lookup over the run's accepted language build."""
 
@@ -200,18 +264,21 @@ class AcceptedBuilds:
         self._loader = loader
         self.file_limit = file_limit
         self._accepted: Mapping[str, Any] | None = None
+        self._loading = threading.Lock()
         self._rows: dict[str, list[Mapping[str, Any]]] = {}
 
     @property
     def accepted(self) -> Mapping[str, Any]:
-        if self._accepted is None:
-            try:
-                self._accepted = self._loader(self.run_root)
-            except ValueError as exc:
-                if "handoff is required" in str(exc):
-                    raise MissingBuild("the run has no accepted language build") from exc
-                raise IntegrityError(f"the accepted language build cannot be verified: {exc}") from exc
-        return self._accepted
+        # Workers share this lookup and ask first at the same time. A large build's handoff takes hundreds of MB to read.
+        with self._loading:
+            if self._accepted is None:
+                try:
+                    self._accepted = self._loader(self.run_root)
+                except ValueError as exc:
+                    if "handoff is required" in str(exc):
+                        raise MissingBuild("the run has no accepted language build") from exc
+                    raise IntegrityError(f"the accepted language build cannot be verified: {exc}") from exc
+            return self._accepted
 
     @property
     def handoff_sha256(self) -> str | None:
@@ -415,22 +482,15 @@ class AcceptedBuilds:
             derived_base_image_id(image))
 
     # -- the disposable copy -----------------------------------------------------------------------
-    def materialize(self, unit: BuildUnit, destination: Path, *, byte_limit: int,
-                    file_limit: int | None = None) -> int:
+    def materialize(self, unit: BuildUnit, destination: Path, *, file_limit: int | None = None) -> int:
         """Copy the manifest's files into ``destination``, verifying each hash; the copy's file count."""
         limit = self.file_limit if file_limit is None else file_limit
         if len(unit.workspace_manifest) > limit:
             raise ValueError(f"the accepted workspace has {len(unit.workspace_manifest)} files; the bound is "
                              f"{limit}")
         destination.mkdir(parents=True, exist_ok=True)
-        total = 0
-        for relative in sorted(unit.workspace_manifest):
-            logical = PurePosixPath(relative)
-            data = workspace_bytes(unit.workspace, unit.workspace_manifest, relative, byte_limit=byte_limit - total)
-            if data is None:
-                raise ValueError(f"the accepted workspace exceeds {byte_limit} bytes")
-            total += len(data)
-            target = destination.joinpath(*logical.parts)
+        for relative, data in accepted_files(unit.workspace, unit.workspace_manifest, destination):
+            target = destination.joinpath(*PurePosixPath(relative).parts)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
         return len(unit.workspace_manifest)

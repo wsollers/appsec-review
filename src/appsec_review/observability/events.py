@@ -182,23 +182,6 @@ def _bounded(value: Any, *, depth: int = 0) -> Any:
     return redact_secret_text(str(value))[:8192]
 
 
-def _valid_lines(payload: bytes) -> tuple[list[dict[str, Any]], int]:
-    records: list[dict[str, Any]] = []
-    offset = 0
-    for line in payload.splitlines(keepends=True):
-        if not line.endswith(b"\n"):
-            break
-        try:
-            record = json.loads(line)
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError(f"malformed complete pipeline log record at byte {offset}") from exc
-        if not isinstance(record, dict) or record.get("sequence") != len(records) + 1:
-            raise ValueError(f"invalid pipeline log sequence at byte {offset}")
-        records.append(record)
-        offset += len(line)
-    return records, offset
-
-
 @lru_cache(maxsize=256)
 def _tail_sequence(line: bytes) -> int:
     if len(line) + 1 > MAX_RECORD_BYTES:
@@ -664,10 +647,10 @@ class PipelineLog:
         from appsec_review.observability.spans import operation_phase
 
         shared = _shared_append(self.path)
-        deadline = time.monotonic() + 30.0
         # For the thread that writes the group the wait ends at the file lock; for the others when it is written.
         with operation_phase("telemetry.lock_wait") as waiting:
-            shared.run(_Batch(entries), lambda: self._write_group(shared, waiting, deadline))
+            # Only another process that holds the file is a fault: waiting for this process's threads is load.
+            shared.run(_Batch(entries), lambda: self._write_group(shared, waiting, time.monotonic() + 30.0))
 
     def _write_group(self, shared: _SharedAppend, waiting: Any, deadline: float) -> None:
         lock = _LogLock(self.lock_path)
@@ -782,19 +765,28 @@ class PipelineLog:
         with _TOUCHED_LOCK:
             _TOUCHED.add(self.path)
 
-    def read(self) -> tuple[list[dict[str, Any]], bool]:
-        if not self.path.exists():
-            return [], False
-        payload = self.path.read_bytes()
-        records, valid_length = _valid_lines(payload)
-        return records, valid_length != len(payload)
+    def read(self, keep: Callable[[dict[str, Any]], bool] | None = None) -> tuple[list[dict[str, Any]], bool]:
+        """The complete records, and whether a torn trailing line was left out.
+
+        ``keep`` is shown every record; the ones it refuses aren't held in memory. About 90 % of the log of
+        a large review are lookups, and a held record takes about six times its size in the file.
+        """
+        records = []
+        stream = self.iterate()
+        while True:
+            try:
+                record = next(stream)
+            except StopIteration as end:
+                return records, bool(end.value)
+            if keep is None or keep(record):
+                records.append(record)
 
     def iterate(self):
         """Yield the complete, sequence-valid records one at a time, never holding the log in memory.
 
         The run-wide log grows with every job (smoke-cpp run 2026-11-14-0003 reached 2.06 GB); a
-        consumer that needs one fact about it must stream. A torn trailing line is ignored, as in
-        :meth:`read`; a malformed complete record or a sequence break is an error, as there.
+        consumer that needs one fact about it must stream. A torn trailing line is ignored (the generator
+        then returns ``True``); a malformed complete record or a sequence break is an error.
         """
         if not self.path.exists():
             return
@@ -803,7 +795,7 @@ class PipelineLog:
         with self.path.open("rb") as stream:
             for line in stream:
                 if not line.endswith(b"\n"):
-                    return
+                    return True
                 try:
                     record = json.loads(line)
                 except (UnicodeDecodeError, json.JSONDecodeError) as exc:

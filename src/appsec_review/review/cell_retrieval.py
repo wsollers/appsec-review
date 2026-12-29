@@ -40,6 +40,7 @@ from appsec_review.review.capability import (
     EXPAND_TOOL,
     INDEX_PARAMETER_TOOLS,
     LOCATOR_TOOLS,
+    SITE_LOCATOR_TOOLS,
     SCANNER_BLIND_FORBIDDEN_INDEXES,
     SCANNER_BLIND_FORBIDDEN_TOOLS,
     TOOL_INDEXES,
@@ -291,14 +292,7 @@ def sanitize_retrieval_response(
             scanner_blind=True,
         )
         cleaned["results"] = filtered
-        if len(filtered) != len(raw_results):
-            pagination = response.get("pagination")
-            if response.get("next_cursor") or (isinstance(pagination, Mapping) and pagination.get("next_cursor")):
-                cleaned["truncated"] = True  # the later pages are dropped with the cursor
-            if isinstance(cleaned.get("pagination"), Mapping):
-                cleaned["pagination"] = {**cleaned["pagination"], "next_cursor": None}
-            if "next_cursor" in cleaned:
-                cleaned["next_cursor"] = None
+        # The signed cursor stays: it carries a position only, and without it the rows after this page were lost.
     raw_gaps = response.get("coverage_gaps")
     if isinstance(raw_gaps, (list, tuple)):
         cleaned["coverage_gaps"] = [
@@ -644,8 +638,9 @@ def corrected_shape(
             "note": "resolve_evidence accepts only evidence-bearing identities",
         }
     if tool in LOCATOR_TOOLS and (path is not None or code == "invalid_locator"):
-        return {"tool": tool, "parameters": {"locator": {"path": path or "<a file path shown in the package>",
-                                                         "line": "<line number>"}}}
+        shape = {"tool": tool, "parameters": {"locator": {"path": path or "<a file path shown in the package>",
+                                                          "line": "<line number>"}}}
+        return shape if tool in SITE_LOCATOR_TOOLS else {**shape, "note": "leave out line for the whole file"}
     schema = TOOL_SCHEMAS[tool]
     properties = schema.get("properties", {})
     names = list(schema.get("required", ())) or sorted(properties)[:1]
@@ -678,12 +673,16 @@ def corrected_shape(
             else:
                 shape["note"] = ("depth applies only to callers and callees" if mode not in DEPTH_MODES else
                                  "depth is 1 to the cell depth cap")
-    if code in {"page_cap_exceeded", "depth_cap_exceeded"}:
-        shape["note"] = "lower limit or depth; the cell caps are in capability"
+    if code == "invalid_cursor":
+        shape = {"tool": tool, "parameters": {name: value for name, value in parameters.items()
+                                              if name != "cursor" and isinstance(value, (str, int))},
+                 "note": "without a cursor the list starts again"}
+    if code == "depth_cap_exceeded":
+        shape["note"] = "lower depth; the cell cap is in capability"
     return shape
 
 
-_LABEL_RE = re.compile(r"^[A-Z][0-9]{1,4}$")
+_LABEL_RE = re.compile(r"^[A-Z][0-9]+$")
 _FUNCTION_AST_NAMES_BY_LANG: Mapping[str, tuple[str, ...]] = {
     "c": ("function_definition",),
     "cpp": ("function_definition", "lambda_expression"),
@@ -1213,6 +1212,7 @@ def _map_subject(
         EntityKind.AST_NODE,
         EntityKind.SOURCE_SPAN,
         EntityKind.SOURCE_FILE,
+        EntityKind.TOOL_OBSERVATION,
     }:
         if kind is EntityKind.SOURCE_FILE and path:
             file_syms = _find_symbol_rows(core, path, scanner_blind=scanner_blind, capability=capability)

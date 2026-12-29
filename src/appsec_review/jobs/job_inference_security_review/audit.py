@@ -2,9 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-import json
 from pathlib import Path, PurePosixPath
-from typing import Any, Mapping
+from typing import Any, Callable, Iterator, Mapping
 
 from appsec_review.config.inference_review import DecisionAuditSettings, semantic_settings_sha256
 from appsec_review.review.cells import RECEIPT_SCHEMA, _OPTIONAL_RECEIPT_KEYS, _RECEIPT_KEYS, _valid_reused_from
@@ -18,13 +17,12 @@ from appsec_review.review.decision_audit.publication import (
 )
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_families import LeadCollection
-from appsec_review.review.ledger import project as ledger_project, verify_events
+from appsec_review.review.ledger import project as ledger_project, published_events
 from appsec_review.review.models import CellStatus, IntegrityError
 from appsec_review.review.models import Role
 from appsec_review.review.scope import AcceptedScope
 from appsec_review.runtime.release import read_document
 from appsec_review.runtime.units import UnitContext
-from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import safe_path
 
 from appsec_review.review.evidence_obligations import LANE_OBLIGATIONS_SCHEMA
@@ -176,6 +174,26 @@ def publish_decision_audit(*, run_root: Path, attempt_root: Path, origin: c.Orig
         raise IntegrityError("malformed or unsupported decision audit source input") from exc
 
 
+class _Receipts(Mapping[str, Document]):
+    """The checked cell receipts, each read again by its pinned hash when the projection asks for it."""
+
+    def __init__(self, read: Callable[[Mapping[str, Any]], Document]) -> None:
+        self._read = read
+        self._references: dict[str, Mapping[str, Any]] = {}
+
+    def add(self, cell_id: str, reference: Mapping[str, Any]) -> None:
+        self._references[cell_id] = reference
+
+    def __getitem__(self, cell_id: str) -> Document:
+        return self._read(self._references[cell_id])
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._references)
+
+    def __len__(self) -> int:
+        return len(self._references)
+
+
 def _publish(*, run_root, attempt_root, origin, scope, collection, inputs, settings):
     directory = audit_directory(run_root, attempt_root, origin)
     if (scope.run_id, scope.target_snapshot, scope.manifest_sha256) != (
@@ -210,15 +228,7 @@ def _publish(*, run_root, attempt_root, origin, scope, collection, inputs, setti
         raise IntegrityError("inner review handoff differs from audit origin")
     if not inputs.ledger["path"].startswith(attempt + "/"):
         raise IntegrityError("audit ledger belongs to a foreign review attempt")
-    raw_ledger = reader.read(inputs.ledger)
-    events = tuple(json.loads(line) for line in raw_ledger.splitlines())
-    if b"".join(canonical_json(event) for event in events) != raw_ledger:
-        raise IntegrityError("audit ledger is not canonical")
-    streams = {event["stream"] for event in events}
-    for stream in streams:
-        verify_events(sorted((event for event in events if event["stream"] == stream),
-                             key=lambda event: event["sequence"]))
-    projection = ledger_project(events)
+    projection = ledger_project(published_events(Path(run_root) / inputs.ledger["path"], reader.read(inputs.ledger)))
     projected = document(inputs.projection, "appsec-review/claim-projection/1")
     lanes = tuple(document(ref, "appsec-review/inference-review-lane/1") for ref in inputs.lanes)
     warrants: dict[str, Document] = {}
@@ -262,10 +272,15 @@ def _publish(*, run_root, attempt_root, origin, scope, collection, inputs, setti
             identity = ref["package_id"]
             if package.value["package_id"] != identity:
                 raise IntegrityError("audit package identity changed")
-            if identity in packages and packages[identity] != package:
+            if identity in packages and packages[identity].source != package.source:
                 raise IntegrityError("conflicting package inputs")
-            packages[identity] = package
-    receipts = {}
+            # The projection needs no source text, and all packages together hold most of the review's.
+            packages[identity] = replace(package, value={
+                key: package.value[key] for key in ("package_id", "scope", "lead_menu") if key in package.value})
+    def cell_receipt(reference):
+        return document(reference, RECEIPT_SCHEMA, namespace="review-cell", owned=False)
+
+    receipts = _Receipts(cell_receipt)
     for cell_id, records in projection.cells.items():
         if len(records) != 1:
             raise IntegrityError("ambiguous terminal cell receipts")
@@ -280,10 +295,9 @@ def _publish(*, run_root, attempt_root, origin, scope, collection, inputs, setti
             or not (Path(run_root) / "data/jobs/job_inference_security_review/cells").is_dir()
             else "data/jobs/job_inference_security_review/cells"
         )
-        path = f"{cells_prefix}/{cell_id}/attempt-{record.attempts}.json"
-        receipt = document({"path": path, "sha256": record.receipt_sha256}, RECEIPT_SCHEMA,
-                           namespace="review-cell", owned=False)
-        value = receipt.value
+        reference = {"path": f"{cells_prefix}/{cell_id}/attempt-{record.attempts}.json",
+                     "sha256": record.receipt_sha256}
+        value = cell_receipt(reference).value
         if (set(value) - _OPTIONAL_RECEIPT_KEYS != _RECEIPT_KEYS or value["cell_id"] != cell_id
                 or type(value["attempt"]) is not int or value["attempt"] != record.attempts or value["status"] != record.status
                 or value["attempt_id"] != f"{cell_id}/attempt-{record.attempts}"):
@@ -300,7 +314,7 @@ def _publish(*, run_root, attempt_root, origin, scope, collection, inputs, setti
                 and record.role in (Role.RED_TEAM_ANALYST, Role.HYPOTHESIS_HUNTER)
                 and value["result"].get("schema") != "appsec-review/red-discovery-result/1"):
             raise IntegrityError("unsupported red result schema")
-        receipts[cell_id] = receipt
+        receipts.add(cell_id, reference)
     checks = {}
     for lane in lanes:
         for rows in lane.value["independence"].values():
@@ -344,7 +358,11 @@ def _publish(*, run_root, attempt_root, origin, scope, collection, inputs, setti
             shard = shards.get((lead.shard_name, lead.shard_id, lead.shard_sha256))
             if shard is None:
                 raise IntegrityError("lead provenance names an unaccepted shard")
-            reader.read({"path": shard["relative_path"], "sha256": shard["sha256"]})
+            known = reader.sizes.get(shard["relative_path"])
+            if known is None:
+                reader.read({"path": shard["relative_path"], "sha256": shard["sha256"]})
+            elif known[0] != shard["sha256"]:
+                raise IntegrityError("conflicting audit input hashes")
             lead_sources[lead.observation_id] = c.SourceRef(origin.run_id, shard["relative_path"], shard["sha256"],
                                                             link(lead.observation_id), (c.EvidenceUse.READ,))
     result = project(ProjectionInputs(
@@ -361,6 +379,6 @@ def _publish(*, run_root, attempt_root, origin, scope, collection, inputs, setti
                               artifact_sink=artifacts, byte_budget=reader.remaining)
     published = publish_descriptor(run_root=run_root, attempt_root=attempt_root, origin=origin, settings=settings,
                                    manifest=manifest, artifacts=tuple(artifacts))
-    sources = tuple({"path": path, "sha256": digest, "size_bytes": len(data)}
-                    for path, (digest, data) in sorted(reader.cache.items()) if path.startswith(attempt + "/"))
+    sources = tuple({"path": path, "sha256": digest, "size_bytes": size}
+                    for path, (digest, size) in sorted(reader.sizes.items()) if path.startswith(attempt + "/"))
     return replace(published, source_artifacts=sources)

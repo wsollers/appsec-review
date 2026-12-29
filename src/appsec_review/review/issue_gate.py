@@ -1,0 +1,510 @@
+"""The gate between finding an issue and vetting it: its severity first, then whether untrusted input leads to it.
+
+``issue_stream.decide`` holds the rule. This module gets it the second fact and writes the record. The lead, hunt and
+club lanes share one gate per attempt and process: each hands over its scored issues and waits for their records.
+
+The reachability step reads whole programs, so its cost hardly depends on how many places it is asked about. While one
+pass runs, the issues of all other packages wait together and share the next one. An issue is asked about once for each
+of its places, with what it says: a place in no C++ function is decided by the issue, not by the calls that lead there.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+import time
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from appsec_review.config.vetting import SEVERITY_LEVELS, VettingSettings
+from appsec_review.reachability.published import (
+    NO_CODEQL_RESULT, NO_CPP_DATABASE, PublishedStores, cpp_databases, published_stores,
+)
+from appsec_review.reachability.sweep import VerifiedGraphs
+from appsec_review.storage import atomic_json
+from appsec_review.storage.shared import publication_scope_for_owner
+
+from .issue_stream import (
+    REACHABILITY_STATES, IssueGateWriter, IssueRecord, Rating, Reachability, decide, lacks_score, record_reachability_limits,
+    start_records,
+)
+from .lead_first_check import (
+    OUTAGE_LEADS, UNAVAILABLE, LeadCheckOutageError, ReachabilityMissingError, VettingNotConfiguredError, unreached,
+)
+from .lead_triage import BUSY
+from .line_owners import C_FAMILY
+from .reach_outside_evidence import NOT_INPUT
+from .without_input import MISSING_FACT_KEPT, is_secret, types_without_input
+
+#: ``judge(stores, items, output)`` decides one line per item in ``output`` and returns the step's summary.
+Judge = Callable[[Sequence[Path], Sequence[Mapping[str, Any]], Path], Mapping[str, Any]]
+#: An issue at one of its places: where it is and what it says. Its key is the hash of these fields.
+Asked = Mapping[str, Any]
+Key = str
+
+#: The job that makes the program store of every C++ database of a run.
+STORE_JOB = "job_program_reachability"
+NO_STORE = "no_program_store"
+#: The run has a C++ database without a store, so callers may be missing and nothing can be ruled out.
+STORE_MISSING = "program_store_missing"
+#: The run has no tree-sitter output at all, so no line's function can be confirmed.
+NOTHING_PARSED = "no_tree_sitter_output"
+SWITCHED_OFF = "reachability_not_required"
+#: An issue with several places is as reachable as the best of them. A place that is unknown and goes on only for its weakness
+#: type comes after the other unknown ones.
+BEST = ("reachable", "model_judged", "unknown", "file_not_parsed", "file_not_built", "missing_fact", "no_route_found",
+        "set_aside_by_model", "not_reachable")
+#: Seconds to wait before a pass that got no answer at all is tried again.
+PAUSES = (10, 60)
+#: So many questions in a row without an answer are no outage yet: one that no model can answer must not stop the job.
+SILENT_QUESTIONS = 3
+
+#: The counts of a pass, and those that are split by a reason, a state or an answer.
+SINGLE = ("items", "items_in_no_build", "items_without_a_function", "calls", "reused_answers", "second_looks",
+          "second_look_disagreements", "citations_not_found")
+GROUPS = ("states", "outside", "in_no_build_by_reason", "kept_in_by_reason", "answers", "unanswered", "tokens",
+          "missing_facts")
+
+
+NOT_CONFIGURED = (
+    "the run's configuration has no [vetting] table, so nothing says which issues may be paid for. Restart the run with "
+    "the current configuration, which has one. To vet everything, turn filtering off in it: severities = "
+    f"{json.dumps(list(SEVERITY_LEVELS))} and reachable_only = false")
+
+
+def require_configured(vetting: VettingSettings) -> None:
+    """Call it before anything is paid for. A run that was frozen before the table existed filters nothing, and nobody
+    decided that. Reading what such a run has published needs no table (``issue_stream.frozen_vetting``)."""
+    if not vetting.configured:
+        raise VettingNotConfiguredError(f"the review stopped before its first model call: {NOT_CONFIGURED}")
+
+
+def store_job(configuration: Mapping[str, Any] | None) -> bool | None:
+    """Whether the job for the program stores is switched on in a resolved configuration. ``None``: it has no such job."""
+    from appsec_review.runtime.selection import resolved_job_is_enabled
+
+    job = ((configuration or {}).get("jobs") or {}).get(STORE_JOB)
+    return None if job is None else resolved_job_is_enabled(STORE_JOB, job)
+
+
+def stores_of_target(stores: PublishedStores, files: Iterable[str]) -> PublishedStores:
+    """The stores, with a gap when the target has C or C++ files and the run has no C++ database at all, for example
+    because its native build failed. A target without such files needs no database."""
+    if stores.paths or stores.gaps not in ((), (NO_CODEQL_RESULT,)):
+        return stores
+    if not any(PurePosixPath(path).suffix.casefold() in C_FAMILY for path in files):
+        return PublishedStores()
+    return stores if stores.gaps else PublishedStores(gaps=(NO_CPP_DATABASE,))
+
+
+def missing_reachability(vetting: VettingSettings, stores: PublishedStores, *, parsed: bool,
+                         built: bool = False) -> tuple[str, ...]:
+    """In plain words, what is missing to decide reachability: a C++ database, its program store, or the tree-sitter
+    output, without which no line's function can be confirmed (``parsed``). Empty for a target without C and C++ files.
+    ``built``: the run is going to make the stores itself."""
+    if not vetting.reachable_only:
+        return ()
+    reasons = [gap.removeprefix("reachability: ") for gap in stores.gaps]
+    if (stores.paths or reasons or built) and not parsed:
+        reasons.append("the run has no tree-sitter output to check the lines with")
+    return tuple(reasons)
+
+
+def reachability_limits(vetting: VettingSettings, stores: PublishedStores, *, parsed: bool,
+                        built: bool = False) -> tuple[str, ...]:
+    """What the plan and the summary of a run say first about reachability. Empty: nothing stands in its way.
+
+    When something is missing, the review stops before its first model call. With ``allow_missing_reachability``, it vets
+    everything in C++ that is severe enough and costs accordingly.
+    """
+    missing = missing_reachability(vetting, stores, parsed=parsed, built=built)
+    if missing and not vetting.allow_missing_reachability:
+        return tuple(f"the review stops before its first model call: {reason}" for reason in missing)
+    if vetting.reachable_only and not stores.paths and not built:
+        return tuple(f"reachability filters nothing, every issue that is severe enough goes on: {reason}"
+                     for reason in missing or ("the run has no C++ database",))
+    return tuple(f"reachability can't set any C++ finding aside: {reason}" for reason in missing)
+
+
+def planned_vetting(vetting: VettingSettings, run_root: Path, metadata_root: Path, *, again: Collection[str],
+                    store_job: bool | None = None) -> dict[str, Any]:
+    """What the plan of a run says about vetting: the setting that will apply, the program stores that will be used or
+    that the run makes itself (``program_stores_note``), and ``reachability_limits``. A configuration without the table is
+    named there first, because it stops the review, too.
+
+    ``again``: the jobs that run again. Their present output is about to be replaced, so it doesn't count.
+    ``store_job``: what the function of that name says about the configuration.
+    """
+    from appsec_review.jobs.artifacts import CODEQL_PLAN_AND_SUMMARY, TREE_SITTER_AST
+    from appsec_review.runtime.artifacts import resolve_artifact_inputs
+
+    codeql = CODEQL_PLAN_AND_SUMMARY.job
+    builds, built = bool(store_job) and (STORE_JOB in again or codeql in again), False
+    if codeql in again:
+        built, stores = builds, PublishedStores()
+        if not built:
+            stores = PublishedStores(gaps=(
+                f"reachability: {codeql} runs again, and a new C++ database has no program store until "
+                + (f"{STORE_JOB} is switched on" if store_job is False else "one is published for it"),))
+    elif builds:
+        databases, gaps = cpp_databases(run_root)
+        built, stores = bool(databases), PublishedStores(gaps=gaps)
+    else:
+        stores = published_stores(run_root, metadata_root)
+    if not (stores.paths or stores.gaps or built or vetting.allow_missing_reachability):
+        stores = PublishedStores(gaps=(NO_CPP_DATABASE,))
+    parsed = TREE_SITTER_AST.job in again
+    if not parsed:
+        try:
+            parsed = any(item.path.suffix == ".sqlite" for item in resolve_artifact_inputs(run_root, TREE_SITTER_AST))
+        except FileNotFoundError:
+            pass
+    limits = list(reachability_limits(vetting, stores, parsed=parsed, built=built))
+    # The plan doesn't read the target's file list, so it can't say whether there is any C++ code to need a store for.
+    if not vetting.allow_missing_reachability and (
+            codeql in again or not {NO_CODEQL_RESULT, NO_CPP_DATABASE}.isdisjoint(stores.gaps)):
+        limits = [f"if the target has C or C++ code, {text}" for text in limits]
+    if not vetting.configured:
+        limits.insert(0, f"the review stops before its first model call: {NOT_CONFIGURED}")
+    note = (f"The program store of each C++ database will be built by this run ({STORE_JOB})."
+            if built and vetting.reachable_only else "")
+    return {**vetting.view(), "program_stores": [dict(row) for row in stores.rows], "program_stores_note": note,
+            "reachability_limits": limits}
+
+
+@dataclass(frozen=True, slots=True)
+class ScoredIssue:
+    """A potential issue with its rating. ``locations`` hold ``path`` and ``start_line`` at least.
+
+    ``facts`` are the further fields of a scanner's finding that ``reach_outside_code`` reads: its rule, family, package
+    and advisory.
+    """
+
+    issue_id: str
+    weaknesses: tuple[str, ...]
+    statement: str
+    locations: tuple[Mapping[str, Any], ...]
+    rating: Rating
+    tools: tuple[str, ...] = ()
+    leads: tuple[str, ...] = ()
+    facts: Mapping[str, Any] = field(default_factory=dict)
+
+
+class _Ticket:
+    """What one caller asks about."""
+
+    __slots__ = ("asked", "done", "error", "found")
+
+    def __init__(self, asked: Mapping[Key, Asked]) -> None:
+        self.asked = asked
+        self.found: Mapping[Key, Reachability] = {}
+        self.error: BaseException | None = None
+        self.done = False
+
+
+class IssueGate:
+    """Decides which scored issues are vetted. Safe to use from many threads.
+
+    Without what reachability needs, nothing is decided and ``require_reachability`` stops the job. With
+    ``allow_missing_reachability``, or in a run without a C++ database, it stays unknown instead, and every issue that is
+    severe enough goes on. ``limits`` says so, also in the summary of the attempt.
+    """
+
+    def __init__(self, attempt_root: Path, *, vetting: VettingSettings, stores: PublishedStores,
+                 judge: Judge | None, parsed: bool = True, record: Callable[..., Any] | None = None,
+                 close: Callable[[], None] | None = None, pause: Callable[[float], Any] = time.sleep,
+                 store_job: bool | None = None) -> None:
+        self.vetting, self.stores, self._parsed, self._store_job = vetting, stores, parsed, store_job
+        self.limits = reachability_limits(vetting, stores, parsed=parsed)
+        self._missing = () if vetting.allow_missing_reachability else missing_reachability(vetting, stores, parsed=parsed)
+        self._root = Path(attempt_root)
+        start_records(self._root)
+        if self.limits:
+            record_reachability_limits(self._root, self.limits)
+        self._judge, self._record, self._close, self._pause = judge, record, close, pause
+        self._turn = threading.Condition()
+        self._waiting: list[_Ticket] = []
+        self._running = False
+        self._known: dict[Key, Reachability] = {}
+        self._silent = 0
+        self._number = 0
+        self._writers: dict[str, IssueGateWriter] = {}
+        self._writers_lock = threading.Lock()
+
+    def close(self) -> None:
+        if self._close is not None:
+            self._close()
+
+    def writer(self, lane: str) -> IssueGateWriter:
+        with self._writers_lock:
+            if lane not in self._writers:
+                self._writers[lane] = IssueGateWriter(self._root, lane)
+            return self._writers[lane]
+
+    def require_reachability(self) -> None:
+        """Call it before anything is paid for. Without a program store, every severe C++ issue would be vetted."""
+        if self._missing:
+            advice = []
+            if self.stores.gaps:
+                advice.append({True: f"Run {STORE_JOB} again", False: f"Switch {STORE_JOB} on and run it"}.get(
+                    self._store_job, "Make and publish the program store of each C++ database (python -m "
+                                     "appsec_review.reachability; docs/architecture/reachability-core.md)")
+                    + "; if there's no C++ database, the summary of job_codeql_analysis says why.")
+            if not self._parsed:
+                advice.append("Run job_tree_sitter_ast again.")
+            raise ReachabilityMissingError(
+                f"the review stopped before its first model call, because reachability can't be decided: "
+                f"{'; '.join(self._missing)}. {' '.join(advice)} Then restart this job. With [vetting] "
+                "allow_missing_reachability = true, every issue that is severe enough is vetted without it.")
+
+    def settle(self, lane: str, package_id: str, issues: Sequence[ScoredIssue], *, scope: str = "",
+               ) -> dict[str, IssueRecord]:
+        """Decide the issues of one scope, write their records in place of an earlier try's, and return them by id."""
+        self.require_reachability()
+        reached = self.reachability([issue for issue in issues if issue.rating.reaches(self.vetting)
+                                     and not lacks_score(issue.rating, self.vetting)])
+        writer = self.writer(lane)
+        scope = scope or package_id
+        writer.start(scope)
+        return {issue.issue_id: writer.add(decide(
+            issue_id=issue.issue_id, lane=lane, package_id=package_id, weaknesses=issue.weaknesses,
+            statement=issue.statement, locations=issue.locations, rating=issue.rating,
+            reachability=reached.get(issue.issue_id), tools=issue.tools, leads=issue.leads, vetting=self.vetting,
+        ), scope) for issue in issues}
+
+    # -- reachability -----------------------------------------------------------------------------------
+    def reachability(self, issues: Sequence[ScoredIssue]) -> dict[str, Reachability]:
+        """Whether untrusted input leads to each issue, or someone outside the project can influence it."""
+        reason = SWITCHED_OFF if not self.vetting.reachable_only else (
+            NO_STORE if self._judge is None or not self.stores.paths else None)
+        if reason is not None:
+            return {issue.issue_id: Reachability("unknown", reasons=(reason,)) for issue in issues}
+        asked = {issue.issue_id: _asked(issue) for issue in issues if not _is_secret(issue)}
+        found = self._ask({key: item for group in asked.values() for key, item in group.items()})
+        return {issue.issue_id: Reachability("unknown", reasons=(NOT_INPUT,)) if issue.issue_id not in asked else
+                min((found[key] for key in asked[issue.issue_id]), key=_best_first) for issue in issues}
+
+    def _ask(self, asked: Mapping[Key, Asked]) -> Mapping[Key, Reachability]:
+        ticket, leader = _Ticket(asked), False
+        with self._turn:
+            if asked.keys() <= self._known.keys():
+                return {key: self._known[key] for key in asked}
+            self._waiting.append(ticket)
+            while self._running and not ticket.done:
+                self._turn.wait()
+            if not ticket.done:
+                leader = self._running = True
+                tickets, self._waiting = self._waiting, []
+        if leader:
+            found: Mapping[Key, Reachability] = {}
+            error: BaseException | None = None
+            try:
+                found = self._pass({key: item for each in tickets for key, item in each.asked.items()})
+            except BaseException as exc:
+                error = exc
+            with self._turn:
+                for each in tickets:
+                    each.found, each.error, each.done = found, error, True
+                self._running = False
+                self._turn.notify_all()
+        if ticket.error is not None:
+            raise ticket.error
+        return ticket.found
+
+    def _pass(self, asked: Mapping[Key, Asked]) -> dict[Key, Reachability]:
+        """One pass at a time, so nothing here needs the lock."""
+        found = {key: self._known[key] for key in asked if key in self._known}
+        # In the order of the files, so that questions about one file share a request and a restart asks the same ones.
+        new = sorted(asked.keys() - found.keys(), key=lambda key: (asked[key].get("path", ""), asked[key].get("line", 0), key))
+        if not new:
+            return found
+        items = [{"item": key, **asked[key]} for key in new]
+        folder = self._folder()
+        for number, pause in enumerate((*PAUSES, None), start=1):
+            output = folder / f"try-{number}.jsonl"
+            assert self._judge is not None
+            summary = self._judge(self.stores.paths, items, output)
+            atomic_json(folder / f"try-{number}.totals.json", summary)
+            silent = _silent(summary)
+            if self._record is not None:
+                self._record("INFERENCE_REVIEW_REACHABILITY_CHECKED", places=len(items), folder=folder.name, attempt=number,
+                             **{key: summary[key] for key in ("states", "missing_facts", "kept_in_by_reason",
+                                                              "items_in_no_build", "calls",
+                                                              "reused_answers", "unanswered", "stopped", "seconds")})
+            if not silent or summary["stopped"] in _GONE or pause is None:
+                break
+            self._pause(pause)
+        self._check_outage(summary, silent)
+        with output.open(encoding="utf-8") as stream:
+            for key, row in zip(new, map(json.loads, stream), strict=True):
+                found[key] = self._sure(Reachability.from_decision(row), asked[key], row)
+                if not any(item.get("status") == "unanswered" for item in found[key].open):
+                    self._known[key] = found[key]
+        return found
+
+    def _sure(self, found: Reachability, asked: Asked, row: Mapping[str, Any]) -> Reachability:
+        reason = STORE_MISSING if self.stores.gaps else NOTHING_PARSED if not self._parsed else None
+        if reason is None or REACHABILITY_STATES[found.state] == "goes_on" and MISSING_FACT_KEPT not in found.reasons:
+            return found
+        if reason == NOTHING_PARSED and found.state == "file_not_built":
+            return found                    # the builds say so, whatever tree-sitter knows
+        if row.get("outside") and PurePosixPath(asked.get("path", "")).suffix.casefold() not in C_FAMILY:
+            return found                    # a missing C++ program says nothing about a workflow or a script
+        return replace(found, state="unknown", reasons=(reason,))
+
+    def _folder(self) -> Path:
+        """A folder of its own for each pass; the lanes of one attempt may run in several processes."""
+        root = _passes(self._root)
+        root.mkdir(parents=True, exist_ok=True)
+        while True:
+            self._number += 1
+            try:
+                (root / f"{self._number:06d}").mkdir()
+            except FileExistsError:
+                continue
+            return root / f"{self._number:06d}"
+
+    def _check_outage(self, summary: Mapping[str, Any], silent: int) -> None:
+        """Stop the job when no model answers. Otherwise everything still unknown would go to the full review.
+
+        Rate limits that pass, refusals and single failures are not an outage. The answers so far are stored, so a
+        restart asks only for the rest.
+        """
+        answered, missing = sum(summary["answers"].values()), _unreached(summary)
+        self._silent = self._silent + silent if silent else 0 if answered else self._silent
+        if (missing and summary["stopped"] in _GONE or self._silent > SILENT_QUESTIONS
+                or missing >= OUTAGE_LEADS and missing > answered):
+            causes = ", ".join(f"{cause}: {count}" for cause, count in summary["unanswered"].items())
+            raise LeadCheckOutageError(
+                f"reachability step stopped: no model could be reached for {missing} questions ({causes}). Everything "
+                "they are about would go to the full review. The answers so far are stored; restart the job when a "
+                "model answers again.")
+
+
+_GONE = frozenset({UNAVAILABLE, *BUSY, "model_profile_disabled"})
+
+
+def _unreached(summary: Mapping[str, Any]) -> int:
+    return sum(count for cause, count in summary["unanswered"].items() if unreached(cause, summary["stopped"]))
+
+
+def _silent(summary: Mapping[str, Any]) -> int:
+    """How many questions a pass asked in vain, if none got an answer."""
+    return 0 if sum(summary["answers"].values()) else _unreached(summary)
+
+
+def _is_secret(issue: ScoredIssue) -> bool:
+    return is_secret(issue.weaknesses, issue.facts.get("family"))
+
+
+def _best_first(found: Reachability) -> tuple[int, bool]:
+    return BEST.index(found.state), MISSING_FACT_KEPT in found.reasons
+
+
+def _asked(issue: ScoredIssue) -> dict[Key, Asked]:
+    """The issue at each of its places. One without a place is asked about as well, so that it is listed."""
+    exact = {(item["path"], item["start_line"]) for item in issue.locations if item.get("path") and item.get("start_line")}
+    places: list[dict[str, Any]] = [{"path": path, "line": line} for path, line in sorted(exact)] or [
+        {"path": path} for path in sorted({item["path"] for item in issue.locations if item.get("path")})] or [{}]
+    types = types_without_input(issue.weaknesses)
+    items = [{**place, "statement": issue.statement, **issue.facts, **({"weaknesses": types} if types else {})}
+             for place in places]
+    return {hashlib.sha256(json.dumps(item, sort_keys=True).encode()).hexdigest(): item for item in items}
+
+
+def _passes(attempt_root: Path) -> Path:
+    return Path(attempt_root) / "issue-gate" / "reach"
+
+
+def reach_totals(attempt_root: Path) -> dict[str, Any]:
+    """What the reachability step did in this attempt, added up over its passes in all processes.
+
+    An issue that several packages found with the same words counts once per process that asked about it.
+    """
+    totals: Counter[str] = Counter()
+    split: dict[str, Counter[str]] = {name: Counter() for name in GROUPS}
+    passes = 0
+    for folder in sorted(_passes(attempt_root).glob("*")):
+        summaries = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(folder.glob("try-*.totals.json"))]
+        passes += bool(summaries)
+        for number, summary in enumerate(summaries, start=1):
+            # A repeated pass decides the same issues again; only the calls add up.
+            last = number == len(summaries)
+            totals.update({name: summary[name] for name in SINGLE if last or name == "calls"})
+            for name in GROUPS:
+                if last or name == "tokens":
+                    split[name].update(summary.get(name, {}))       # an older attempt has no ``missing_facts``
+    return {"passes": passes, **{name: totals[name] for name in SINGLE},
+            **{name: dict(sorted(counts.items())) for name, counts in split.items()}}
+
+
+class ReachStep:
+    """Both reachability steps with the review's settings: the calls of the program, then what is in no C++ function.
+
+    ``open_sources`` runs before the first pass. With ``calls_settle=False`` no model is asked about calls, because a C++
+    program is missing and no answer could set anything aside. ``not_reachable_is_proof`` and ``allow_files_not_built``
+    are those of ``[vetting]``.
+    """
+
+    def __init__(self, *, settings: Any, infer: Callable[..., Any], repository_root: Path, schemas: Any, shared: Any,
+                 slots: Any, cache: Path, open_sources: Callable[[], tuple[Any, Callable[[], None]]],
+                 pin: Callable[[Any], Any], calls_settle: bool = True, not_reachable_is_proof: bool = False,
+                 allow_files_not_built: bool = False) -> None:
+        from .reach_judgments import load_reach_judgment_guidance
+        from .reach_missing_facts import MissingFacts
+        from .reach_outside_code import load_outside_code_guidance
+
+        self._shared, self._open, self._cache = shared, open_sources, cache
+        judging, retry = settings.reach_judgments, settings.retry
+        self._calls = {"settings": replace(judging, enabled=judging.enabled and calls_settle),
+                       "guidance": load_reach_judgment_guidance(repository_root), "allow_files_not_built": allow_files_not_built}
+        self._outside = {"settings": judging, "guidance": load_outside_code_guidance(repository_root)}
+        for step in (self._calls, self._outside):
+            pin(step["guidance"])
+        self._turn = {
+            "infer": infer, "schemas": schemas, "slots": slots, "shared": shared,
+            "profile": settings.models[judging.model_profile], "max_attempts": retry.max_attempts,
+            "backoff_seconds": retry.backoff_seconds, "retry_on_timeout": retry.retry_on_timeout,
+            "retry_on_provider_error": retry.retry_on_provider_error}
+        self._graphs, self._facts = VerifiedGraphs(), MissingFacts()        # for all passes of this process
+        self._proof = not_reachable_is_proof
+        self._sources: tuple[Any, Callable[[], None]] | None = None
+
+    def __call__(self, stores: Sequence[Path], items: Sequence[Mapping[str, Any]], output: Path) -> Mapping[str, Any]:
+        from .reach_judgments import judge_reachability
+        from .reach_outside_code import judge_outside_code
+
+        if self._sources is None:
+            self._sources = self._open()
+        turn = {**self._turn, "sources": self._sources[0], "not_reachable_is_proof": self._proof}
+        by_calls = output.with_name(f"{output.stem}-calls.jsonl")
+        with publication_scope_for_owner(self._shared):
+            calls = judge_reachability(stores, items, by_calls, cache=self._cache, graphs=self._graphs, facts=self._facts,
+                                       **self._calls, **turn)
+            if calls["stopped"] in _GONE and _unreached(calls):
+                return {**calls, "items_without_a_function": 0, "outside": {}}
+            outside = judge_outside_code(by_calls, items, output, **self._outside, **turn)
+        return _together(calls, outside)
+
+    def close(self) -> None:
+        sources, self._sources = self._sources, None
+        if sources is not None:
+            sources[1]()
+
+
+def _together(calls: Mapping[str, Any], outside: Mapping[str, Any]) -> dict[str, Any]:
+    """One summary for both steps. The second one decides, so the states are its own."""
+    added = {name: calls[name] + outside[name] for name in (
+        "calls", "reused_answers", "second_looks", "second_look_disagreements", "citations_not_found", "seconds")}
+    split = {name: dict(Counter(calls[name]) + Counter(outside[name])) for name in (
+        "kept_in_by_reason", "answers", "unanswered", "tokens")}
+    return {
+        **{name: calls[name] for name in ("items", "items_in_no_build", "in_no_build_by_reason", "missing_facts")},
+        **added, **split, "states": outside["states"],
+        "items_without_a_function": outside["items_without_a_function"],
+        "outside": {f"{kind}:{state}": count for kind, row in outside["kinds"].items() for state, count in row["states"].items()},
+        "stopped": calls["stopped"] or outside["stopped"], "model_switch": calls["model_switch"] or outside["model_switch"]}

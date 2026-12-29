@@ -5,6 +5,8 @@ from dataclasses import dataclass, fields
 import re
 from typing import Any, Mapping
 
+from appsec_review.config.limits import ALL, CountLimit, parse_count_limit
+
 #: Deterministic continuity derivations the stage may count (closed vocabulary; see
 #: ``review/native_continuity.py``). ``same_native_executable``: identity and privilege continuity hold
 #: across an edge whose two source files the accepted native build links into one executable or shared
@@ -15,7 +17,10 @@ DERIVED_CONTINUITY = frozenset({"same_native_executable"})
 @dataclass(frozen=True, slots=True)
 class AttackChainSettings:
     max_links: int = 6
-    max_expansions: int = 100
+    #: Ordered claim pairs given to the composer, best first; ``"all"``: every pair that evidence links.
+    #: An integer is an explicit cost ceiling.
+    max_expansions: CountLimit = ALL
+    #: Candidates one composer reply may hold.
     max_candidates_per_composition: int = 8
     max_evidence_per_obligation: int = 8
     max_result_bytes: int | None = None
@@ -26,7 +31,8 @@ class AttackChainSettings:
     derived_continuity: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        bounds = {"max_links": (2, 8), "max_expansions": (1, 10000),
+        parse_count_limit(self.max_expansions, "attack_chains.max_expansions")
+        bounds = {"max_links": (2, 8),
                   "max_candidates_per_composition": (1, 50),
                   "max_evidence_per_obligation": (1, 32)}
         for name, (low, high) in bounds.items():

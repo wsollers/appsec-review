@@ -550,7 +550,9 @@ def test_peelf_dissection_source_prefix_and_blint_hardening_and_sca_reachability
                         "symbol": "zlib.h",
                         "kind": "package_import",
                         "ffi_mechanism": "direct_include",
-                    }
+                    },
+                    *({"path": "source/native/src/parse.c", "file_sha256": c_sha, "line": line, "symbol": "inflate",
+                       "kind": "call"} for line in range(2, 9)),
                 ],
                 "dependency_ids": ["dependency-zlib"],
             },
@@ -669,6 +671,8 @@ def test_peelf_dissection_source_prefix_and_blint_hardening_and_sca_reachability
     assert dep_pkg_id.value in dep_view.packaged_refs
     assert dep_view.document["leads"][0]["advisory"]["sca_reachability"]["reachability_class"] == "package_imported"
     assert dep_view.document["source"], "cited_source window for #include call site should be rendered"
+    assert len(dep_view.document["source"]) == 4
+    assert any("4 of 8 call sites of the dependency are shown" in str(gap) for gap in dep_view.document["material_gaps"])
 
     # Confirm R5 confirmation using the pre-inlined packaged_refs!
     build_ref = dep_pkg["neighborhood"]["build"]["ref"]

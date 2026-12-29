@@ -30,7 +30,8 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 
 ### Purpose & Epistemic Boundary
 
-`job_lean_finding_verification` forks candidate and adjudicated findings from
+`job_lean_finding_verification` forks the confirmed and supported issues of the
+[filtered issue stream](../../architecture/filtered-issue-stream.md) from
 [`job_inference_security_review`](../../operations/job_inference_security_review.md) alongside
 [`job_remediation_planning`](../../operations/remediation.md), intersects affected source files and line spans with
 the verified coverage map from [`job_lean_formalization`](../../operations/job_lean_formalization.md), formulates
@@ -184,7 +185,7 @@ flowchart LR
 
 ### Step 1: `load` (1 task)
 
-1. In `load.select_candidates`, resolve `scores_and_findings`, `claim_ledger`, and
+1. In `load.select_candidates`, resolve `issue_gate`, `scores_and_findings`, `claim_ledger`, and
    `independent_club_verification` from `job_inference_security_review` together with optional
    `lean_formalization_summary`, `lean_formalization_coverage`, and `lean_build_cache`
    (`kind = "dir"`) from `job_lean_formalization` via `JobContext` consumer helpers

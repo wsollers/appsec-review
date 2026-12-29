@@ -275,7 +275,7 @@
           }
         }
       },
-      "maxItems": 4096,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "finding_packages": {
@@ -296,13 +296,13 @@
           }
         }
       },
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "remediation_intake": {
       "description": "Decision 4: confirmed finding packages only; the sole input of remediation planning.",
       "type": "array",
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true,
       "items": {
         "type": "object",
@@ -341,7 +341,7 @@
     "verification_backlog": {
       "description": "Decision 4: supported finding packages, labelled unconfirmed; never remediation input.",
       "type": "array",
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true,
       "items": {
         "type": "object",
@@ -551,7 +551,7 @@
           }
         }
       },
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "gap_ids": {
@@ -559,7 +559,7 @@
       "items": {
         "$ref": "common.schema.json#/$defs/gap_id"
       },
-      "maxItems": 100000,
+      "maxItems": 10000000,
       "uniqueItems": true
     },
     "package_manifest_sha256": {
@@ -593,7 +593,7 @@
     },
     "possible_duplicates": {
       "type": "array",
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true,
       "items": {
         "type": "array",
@@ -607,7 +607,7 @@
     },
     "poc_candidates": {
       "type": "array",
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "uniqueItems": true,
       "items": {
         "$ref": "common.schema.json#/$defs/poc_candidate"
@@ -674,7 +674,7 @@
             },
             "first_check": {
               "type": "object",
-              "description": "Counts of the first check of the leads that admission would leave out or that first_check.check_admitted names; absent when it did not run. admitted_without_check + looks_real + true_but_harmless + true_but_harmless_not_admitted + does_not_look_real + does_not_look_real_admitted + undecided + no_source + undecided_not_admitted + unchecked = in_scope_leads.",
+              "description": "Counts of the first check of the in-scope leads; absent when it did not run. admitted_without_check + admitted_rated + admitted_unrated + rated_below_vetting + not_scored + not_reachable + set_aside_by_model + no_route_found + missing_fact + file_not_built + file_not_parsed + looks_real + true_but_harmless + true_but_harmless_not_admitted + does_not_look_real + does_not_look_real_admitted + undecided + no_source + undecided_not_admitted + unchecked = in_scope_leads. A count that is not required is absent in results of earlier versions; the score_* counts are the leads by their rating before vetting.",
               "required": [
                 "in_scope_leads",
                 "admitted_without_check",

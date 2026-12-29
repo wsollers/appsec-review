@@ -73,6 +73,8 @@ def test_authorized_request_is_normalized_to_granted_indexes_and_page_size() -> 
     assert decision.parameters == {"query": "memcpy length", "indexes": ["observations", "source"],
                                    "limit": 10}
     assert len(decision.filter_sha256) == 64
+    larger = _capability().authorize({"tool": "search", "parameters": {"query": "memcpy length", "limit": 50}})
+    assert isinstance(larger, Authorized) and larger.parameters["limit"] == 50
     assert isinstance(_capability().authorize(
         {"tool": "read_excerpt", "parameters": {"identity": IN_SCOPE}}), Authorized)
     assert isinstance(_capability().authorize(
@@ -102,7 +104,6 @@ def test_authorized_request_is_normalized_to_granted_indexes_and_page_size() -> 
     ({"tool": "search", "parameters": {"query": "1 union select payload_json"}}, "sql_like_value"),
     ({"tool": "read_excerpt", "parameters": {"identity": OTHER}}, "entity_out_of_scope"),
     ({"tool": "search", "parameters": {"query": "x", "indexes": ["history"]}}, "index_not_granted"),
-    ({"tool": "search", "parameters": {"query": "x", "limit": 50}}, "page_cap_exceeded"),
     ({"tool": "trace", "parameters": {"identity": IN_SCOPE, "depth": 8}}, "depth_cap_exceeded"),
 ])
 def test_model_requests_outside_the_capability_are_denied_without_raising(request_value, code) -> None:

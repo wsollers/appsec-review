@@ -420,7 +420,8 @@ class _Neighborhood:
             for identity in subjects:
                 query = _GraphQuery(self.core, self.settings, mode=mode, subject=identity, depth=None,
                                     sink_class=None, source_class=None)
-                for row in (query._row(*found) for found in query._select(databases, deadline, self.bound)):
+                sites = query._select(databases, deadline, self.bound)
+                for row in query._site_rows(databases, sites, deadline):
                     row.update(fact=name, **{label: identity})
                     key = (name, row["identity"])
                     if key not in found:

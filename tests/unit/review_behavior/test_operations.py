@@ -5,7 +5,7 @@ import pytest
 
 from appsec_review.review.behavior import graph_operations, opportunity_sites
 from appsec_review.review.models import IntegrityError
-from appsec_review.review.scope import SourceFile
+from appsec_review.review.scope import AcceptedScope, BuildUnit, SourceFile
 from appsec_review.review.units import build_units, rank_units, select_hunts, lead_hints
 
 from .support import ENTRY, PATH, SHA, SINK, SOURCE, Scope, collection, graph_row, tag_row
@@ -29,6 +29,20 @@ def test_shardset_location_projection_uses_its_verified_scope_snapshot():
     row = graph_row()
     row["location"].pop("target_snapshot")
     operations, gaps = graph_operations(Scope(graph=[row]), limit=8)
+    assert len(operations) == 1 and not gaps
+
+
+@pytest.mark.parametrize("declared", ["cmake", "scripts"])
+def test_a_fact_of_any_build_unit_with_the_same_root_is_an_operation(declared):
+    class SharedRoot(Scope):
+        build_unit_for = AcceptedScope.build_unit_for
+        build_unit_ids_for = AcceptedScope.build_unit_ids_for
+
+    row = graph_row()
+    row["payload"]["scope"]["build_unit_id"] = declared
+    scope = SharedRoot(graph=[row])
+    scope.build_units = tuple(BuildUnit(name, ".", name, ("C++",)) for name in ("cmake", "scripts"))
+    operations, gaps = graph_operations(scope, limit=10)
     assert len(operations) == 1 and not gaps
 
 

@@ -52,6 +52,7 @@ from appsec_review.review import ship_block
 from appsec_review.review.ship_block import ShipBlockInputs, ShipBlockSettings
 from appsec_review.review.warrants import PredicateWarrant
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
+from appsec_review.storage.atomic import atomic_chunks
 
 from appsec_review.review.finding_severity import resolve_finding_chain_severity
 
@@ -114,12 +115,8 @@ TRANSITION_PATHS: Mapping[ClaimState, tuple[ClaimState, ...]] = {
 
 
 def merge_verified(paths: Sequence[Path]) -> MergedLedger:
-    """Merge shards in two enumeration orders; differing heads are a non-deterministic merge."""
-    forward = merge_shards(paths)
-    backward = merge_shards(list(reversed(paths)))
-    if forward.head != backward.head or forward.events != backward.events:
-        raise IntegrityError("non-deterministic ledger merge")
-    return forward
+    """Merge shards; :func:`merge_shards` says why the order they are read in cannot matter."""
+    return merge_shards(paths)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -155,19 +152,27 @@ def locate_entity_path(core: Any, identity: str) -> str | None:
     return path if isinstance(path, str) and path else None
 
 
-def _containing_packages(entity: str, entity_sets: Mapping[str, frozenset[str]],
-                         package_paths: Mapping[str, frozenset[str]], path: str | None) -> dict[str, str]:
-    """Packages whose scope holds ``entity``: ``listed`` when the entity id is in the package's entities,
-    ``located`` when the entity's accepted source path is a source file of the package."""
-    found = {package_id: "listed" for package_id, entities in entity_sets.items() if entity in entities}
-    if path is not None:
-        for package_id, paths in package_paths.items():
-            if path in paths and package_id not in found:
-                found[package_id] = "located"
+def _containing_packages(wanted: Collection[str], entity_sets: Mapping[str, frozenset[str]],
+                         package_paths: Mapping[str, frozenset[str]], located: Mapping[str, str | None]
+                         ) -> dict[str, dict[str, str]]:
+    """For each wanted entity the packages whose scope holds it: ``listed`` when the entity id is in the
+    package's entities, ``located`` when the entity's accepted source path is a source file of the package."""
+    found: dict[str, dict[str, str]] = {entity: {} for entity in wanted}
+    for package_id, entities in entity_sets.items():
+        for entity in entities & found.keys():
+            found[entity][package_id] = "listed"
+    at_path: dict[str, list[str]] = defaultdict(list)
+    for entity in found:
+        if (path := located.get(entity)) is not None:
+            at_path[path].append(entity)
+    for package_id, paths in package_paths.items():
+        for path in paths & at_path.keys():
+            for entity in at_path[path]:
+                found[entity].setdefault(package_id, "located")
     return found
 
 
-def resolve_claim_scopes(claims: Iterable[Claim], proposals: Mapping[str, Collection[str]],
+def resolve_claim_scopes(claims: Collection[Claim], proposals: Mapping[str, Collection[str]],
                          package_entities: Mapping[str, Sequence[str]], components: Sequence[str], *,
                          entity_paths: Mapping[str, str | None] | None = None,
                          package_paths: Mapping[str, Collection[str]] | None = None
@@ -183,6 +188,9 @@ def resolve_claim_scopes(claims: Iterable[Claim], proposals: Mapping[str, Collec
     id) and adjudicated there with the same predicates and verifier evidence: the hunt unit still cannot widen
     its own scope, the claim simply lands where it belongs. A claim none of whose entities any package holds
     keeps its own scope and falls to row 2 (``out_of_scope``) as outside the review's accepted scope.
+
+    The returned scopes leave the components out: every claim's scope holds all of them, so a list per claim
+    would grow with claims times components.
     """
     entity_sets = {package_id: frozenset(entities) for package_id, entities in package_entities.items()}
     paths = {package_id: frozenset(values) for package_id, values in (package_paths or {}).items()}
@@ -190,22 +198,22 @@ def resolve_claim_scopes(claims: Iterable[Claim], proposals: Mapping[str, Collec
     component_set = frozenset(components)
     scope: dict[str, list[str]] = {}
     resolution: dict[str, dict[str, Any]] = {}
+    holders = _containing_packages({entity for claim in claims for entity in claim.affected_entities},
+                                   entity_sets, paths, located)
     for claim in sorted(claims, key=lambda item: item.claim_id):
         proposing = sorted(proposals[claim.claim_id])
-        own = set(component_set)
-        for package_id in proposing:
-            own.update(entity_sets[package_id])
-        containing = {entity: _containing_packages(entity, entity_sets, paths, located.get(entity))
-                      for entity in claim.affected_entities}
+        own = {entity for package_id in proposing for entity in entity_sets[package_id]} - component_set
+        containing = {entity: holders[entity] for entity in claim.affected_entities}
         in_own = [entity for entity in claim.affected_entities
-                  if entity in own or any(package_id in proposing for package_id in containing[entity])]
+                  if entity in component_set or entity in own
+                  or any(package_id in proposing for package_id in containing[entity])]
         record: dict[str, Any] = {"rule": SCOPE_RESOLUTION_RULE, "proposing_packages": proposing,
                                   "rehomed_from": [], "rehomed_to": None,
                                   "entities": {entity: {"path": located.get(entity),
                                                         "packages": dict(sorted(containing[entity].items()))}
                                                for entity in claim.affected_entities}}
         if in_own:
-            extra = sorted(entity for entity in in_own if entity not in own)
+            extra = sorted(entity for entity in in_own if entity not in own and entity not in component_set)
             scope[claim.claim_id] = sorted(own | set(extra))
             record.update(status="in_scope", basis="located" if extra else "listed", located_entities=extra)
         else:
@@ -218,7 +226,7 @@ def resolve_claim_scopes(claims: Iterable[Claim], proposals: Mapping[str, Collec
             else:
                 owner = sorted(owners.items(), key=lambda item: (-item[1], item[0]))[0][0]
                 contained = sorted(entity for entity, packages in containing.items() if owner in packages)
-                scope[claim.claim_id] = sorted(component_set | entity_sets[owner] | set(contained))
+                scope[claim.claim_id] = sorted((entity_sets[owner] | set(contained)) - component_set)
                 record.update(status="rehomed", basis="located" if any(
                     containing[entity][owner] == "located" for entity in contained) else "listed",
                               located_entities=contained, rehomed_from=proposing, rehomed_to=owner,
@@ -265,6 +273,7 @@ def merge_claims(lanes: Sequence[Mapping[str, Any]], shard_paths: Sequence[Path]
                          for key, values in sorted(independence.items())},
         "verifier_gaps": {key: sorted(values, key=lambda item: item["gap_id"])
                           for key, values in sorted(verifier_gaps.items())},
+        "scope_components": sorted(set(components)),
         "scope_entities": scope,
         "scope_resolution": resolution,
         "rehoming": {claim_id: {"from": record["rehomed_from"], "to": record["rehomed_to"],
@@ -503,6 +512,8 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
                     and cell.claim_id is not None
                     and cell.status is CellStatus.SUCCEEDED):
                 verifier_cells_by_claim[cell.claim_id].add(cell.cell_id)
+    resolved_sca_tiers = sca_tiers if sca_tiers is not None else claim_sca_tiers(merged, package_documents)
+    components = frozenset(merged.get("scope_components", ()))
     for claim_id, view in projection.claims.items():          # canonical claim id order
         round_index = merged.get("claim_rounds", {}).get(claim_id, 0)
         verifiers = merged["independence"].get(claim_id, [])
@@ -518,11 +529,6 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
         verifier_gap = None
         if not independent and merged["verifier_gaps"].get(claim_id):
             verifier_gap = gap_from_json(merged["verifier_gaps"][claim_id][0])
-        resolved_sca_tiers = (
-            dict(sca_tiers)
-            if sca_tiers is not None
-            else claim_sca_tiers(merged, package_documents)
-        )
         claim_sca_tier = resolved_sca_tiers.get(claim_id)
         claim_rels = projection.relations.get(claim_id, ())
         effective_ind = independent
@@ -549,7 +555,8 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
         claim_warrants = warrants_by_claim.get(claim_id, ()) if warrant_policy_enabled else None
         resolution = (merged.get("scope_resolution") or {}).get(claim_id) or {}
         decision = adjudicate(view.claim, effective_rels, effective_ind,
-                              merged["scope_entities"].get(claim_id, ()), adjudicated, view.claim.state,
+                              components.intersection(view.claim.affected_entities).union(
+                                  merged["scope_entities"].get(claim_id, ())), adjudicated, view.claim.state,
                               verifier_gap=verifier_gap, round=round_index,
                               warrants=claim_warrants, warrant_policy_enabled=warrant_policy_enabled,
                               rehomed_from=resolution.get("rehomed_from", ()),
@@ -1213,6 +1220,9 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
     Each package carries its ``ship-block-policy/1`` decision with the inputs and citations that
     decided it. ``references`` and ``lead_families`` are :func:`claim_references` and
     :func:`claim_lead_families`; without them no finding is a KEV-listed dependency finding.
+
+    A package names its chains and carries the severity they give it. The boundaries a chain crosses stay in the
+    chain's own files: one finding can be in half of 100,000 chains.
     """
     by_claim_scores: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for score in scores:
@@ -1223,6 +1233,19 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
     judge_cells = judge_cells_by_claim(projection)
     for claim_id, cells in judge_cells.items():
         claim_gaps[claim_id].extend(gap_id for cell in cells for gap_id in cell.gap_ids)
+    # Looked up per claim: a run has thousands of findings and may have far more chains than findings.
+    chains_of_claim: dict[str, set[str]] = defaultdict(set)
+    for chain_id, chain in projection.attack_chains.items():
+        if chain.decision is not None and chain.decision.status.value in ("confirmed", "qualified_supported"):
+            for component in chain.proposal.components:
+                chains_of_claim[component.claim_id].add(chain_id)
+    # One record per status and severity decides a claim's severity; the others are read and dropped.
+    records_of_claim: dict[str, dict[tuple[Any, ...], Mapping[str, Any]]] = defaultdict(dict)
+    for record in chain_records or ():
+        decides = {key: record.get(key) for key in ("status", "composed_severity")}
+        for claim_id in dict.fromkeys(record.get("component_claim_ids") or record.get("step_claim_ids") or ()):
+            records_of_claim[claim_id].setdefault(
+                tuple(decides.values()), {**decides, "component_claim_ids": (claim_id,)})
     written = []
     for record in adjudications:
         state = ClaimState(record["state"])
@@ -1265,17 +1288,11 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
         decision = ship_block.decide(inputs, ship_block_settings, require_distinct_model=require_distinct_model)
         judged = projection.judge_verdicts.get(claim.claim_id, ())
         judge = finding_judge(judged)
-        active_chains = sorted({
-            chain_id
-            for chain_id, chain in projection.attack_chains.items()
-            if chain.decision is not None
-            and chain.decision.status.value in ("confirmed", "qualified_supported")
-            and claim.claim_id in (item.claim_id for item in chain.proposal.components)
-        })[:32]
+        active_chains = sorted(chains_of_claim.get(claim.claim_id, ()))
         chain_sev = resolve_finding_chain_severity(
             claim.claim_id,
             standalone_severity=inputs.technical_severity,
-            chain_records=chain_records or (),
+            chain_records=records_of_claim.get(claim.claim_id, {}).values(),
         ) if chain_records else None
         raw_title = f"{claim.security_predicate} ({claim.weakness_cwe or 'unmapped weakness'})".strip()
         bounded_title = (raw_title[:200].rstrip() if raw_title else "security_finding (unmapped weakness)") or "security_finding"
@@ -1320,7 +1337,6 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
         body["statement_disagreement"] = statement_disagreement
         if active_chains and chain_sev is not None and chain_sev.composed_severity is not None:
             body["composed_severity"] = chain_sev.composed_severity
-            body["chain_boundary_crossings"] = [dict(item) for item in chain_sev.chain_boundary_crossings][:32]
         package = {**body, "finding_package_id": make_id("finding_package", 1, body)}
         schemas.validate("finding-package", package)
         path = Path(out_dir) / f"{package['finding_package_id']}.json"
@@ -1345,7 +1361,6 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
                       "lead_severities": list(body["lead_severities"])}
         if active_chains and chain_sev is not None and chain_sev.composed_severity is not None:
             entry_meta["composed_severity"] = chain_sev.composed_severity
-            entry_meta["chain_boundary_crossings"] = [dict(item) for item in chain_sev.chain_boundary_crossings]
         written.append(entry_meta)
     return sorted(written, key=lambda item: item["finding_package_id"])
 
@@ -2059,7 +2074,8 @@ def build_handoff(*, run_id: str, manifest_sha256: str, configuration_sha256: st
 def shard_records(run_root: Path, paths: Sequence[Path]) -> list[dict[str, Any]]:
     records = []
     for path in sorted(paths, key=lambda item: item.as_posix()):
-        rows = sum(1 for _ in Path(path).read_bytes().splitlines())
+        with Path(path).open("rb") as stream:
+            rows = sum(1 for _ in stream)
         records.append({"path": Path(path).resolve().relative_to(Path(run_root).resolve()).as_posix(),
                         "schema": EVENT_SCHEMA, "sha256": file_sha256(path), "rows": rows})
     return records
@@ -2067,13 +2083,14 @@ def shard_records(run_root: Path, paths: Sequence[Path]) -> list[dict[str, Any]]
 
 def write_ledger(merged: MergedLedger, projection: Projection, out_dir: Path) -> dict[str, Any]:
     ledger = Path(out_dir) / "claim-ledger.jsonl"
-    atomic_bytes(ledger, b"".join(canonical_json(event) for event in merged.events))
+    atomic_chunks(ledger, merged.events.raws())
     projection_path = Path(out_dir) / "projection.json"
-    atomic_bytes(projection_path, canonical_json(projection.to_json()))
+    atomic_chunks(projection_path, projection.chunks())
+    projection_sha256 = file_sha256(projection_path)      # the projection's hash is the hash of these bytes
     head = {"schema": "appsec-review/claim-ledger-head/1", "ledger_head_sha256": merged.head,
-            "projection_sha256": projection.sha256(), "streams": list(merged.streams),
+            "projection_sha256": projection_sha256, "streams": list(merged.streams),
             "events": len(merged.events), "ledger_sha256": file_sha256(ledger),
-            "projection_file_sha256": file_sha256(projection_path)}
+            "projection_file_sha256": projection_sha256}
     atomic_json(Path(out_dir) / "ledger-head.json", head)
     return head
 

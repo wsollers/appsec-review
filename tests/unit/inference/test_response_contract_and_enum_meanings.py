@@ -94,6 +94,7 @@ def test_every_non_upstream_schema_enum_has_explicit_semantic_meanings() -> None
         ("review", "appsec-review/owasp-assessment-turn/1", "control_assessor", ""),
         ("review", "appsec-review/owasp-review-stage/1", "independent_reviewer", ""),
         ("review", "appsec-review/lead-triage-result/1", "lead_triager", ""),
+        ("review", "appsec-review/pre-vetting-score-result/1", "pre_vetting_scorer", ""),
         ("review", "appsec-review/hunt-plan/1", "campaign_planner", ""),
         ("review", "appsec-review/bounded-comparison-answer/1", "bounded_comparator", ""),
         ("review", "appsec-review/worker-turn/1", "red_discoverer", "appsec-review/red-compact/1"),

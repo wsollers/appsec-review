@@ -256,13 +256,13 @@ def test_a_configuration_that_no_longer_matches_its_manifest_is_no_identity(tmp_
     assert identities["configuration_sha256"] is None and identities["model_sha256"] is None
 
 
-def _admitted_operational_revision_run(tmp_path):
+def _admitted_operational_revision_run(tmp_path, monkeypatch):
     from appsec_review.config import load_config
     from appsec_review.runtime import JobRunner
     import appsec_review.runtime.configuration as runtime_cfg
     from appsec_review.runtime.configuration import persist_configuration_revision
 
-    runtime_cfg.CONFIGURATION_SCHEMA = "appsec-review/run-configuration/3"
+    monkeypatch.setattr(runtime_cfg, "CONFIGURATION_SCHEMA", "appsec-review/run-configuration/3")
     from appsec_review.storage import atomic_json, canonical_json, file_sha256
     from tests.capture_fakes import build_capture_toml
     from tests.release_support import write_release
@@ -329,8 +329,8 @@ def _admitted_operational_revision_run(tmp_path):
     return root, base_config, revised_config, None
 
 
-def test_run_identities_follow_admitted_operational_configuration_revision(tmp_path):
-    root, base_config, revised_config, _graph_ref = _admitted_operational_revision_run(tmp_path)
+def test_run_identities_follow_admitted_operational_configuration_revision(tmp_path, monkeypatch):
+    root, base_config, revised_config, _graph_ref = _admitted_operational_revision_run(tmp_path, monkeypatch)
     identities = adapter.run_identities(root)
     assert identities["configuration_sha256"] == revised_config.resolved_sha256
     assert identities["configuration_sha256"] != base_config.resolved_sha256

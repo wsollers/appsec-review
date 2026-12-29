@@ -51,6 +51,7 @@ from appsec_review.review.models import (
 from appsec_review.review.native_continuity import NativeLinkFacts, UnitLinkFacts
 from appsec_review.review.teams import ReviewTeamSemaphore
 from appsec_review.storage import file_sha256
+from tests.review.finding_links_support import link_plausible
 
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMAS = SchemaSet(ROOT / SCHEMA_DIRECTORY)
@@ -415,7 +416,7 @@ def test_full_three_step_chain_lifecycle_verifies_and_elevates_severity(tmp_path
                         "score_id": "score-1",
                         "claim_id": leak_claim.claim_id,
                         "provider": "application_risk_matrix/3",
-                        "technical_severity": "medium",
+                        "technical_severity": "high",
                     },
                     {
                         "score_id": "score-2",
@@ -450,6 +451,7 @@ def test_full_three_step_chain_lifecycle_verifies_and_elevates_severity(tmp_path
         ledger_path=compose_shard,
         stream="attack_chains.compose_candidates",
         component_units={leak_claim.claim_id: "unit:http_front", overflow_claim.claim_id: "unit:session_core"},
+        links=link_plausible,
     )
     refuted = chains.challenge(
         ctx,
@@ -586,7 +588,8 @@ def test_refuter_contradicting_continuity_fact_transitions_chain_to_refuted(tmp_
         out_dir=out_dir / "proposals",
         ledger_path=compose_shard,
         stream="compose",
-        component_severities={leak_claim.claim_id: "medium", overflow_claim.claim_id: "high"},
+        component_severities={leak_claim.claim_id: "critical", overflow_claim.claim_id: "high"},
+        links=link_plausible,
     )
     refuted = chains.challenge(
         ctx, composed, None, kind="refuter", out_dir=out_dir, ledger_path=refute_shard, stream="refute"
@@ -686,7 +689,8 @@ def test_deduplication_rejection_and_accounting_exactness(tmp_path: Path) -> Non
     verify_shard = out_dir / "verify.jsonl"
 
     composed = chains.compose(
-        ctx, base_proj, adjudications, out_dir=out_dir / "proposals", ledger_path=compose_shard, stream="compose"
+        ctx, base_proj, adjudications, out_dir=out_dir / "proposals", ledger_path=compose_shard, stream="compose",
+        links=link_plausible,
     )
     refuted = chains.challenge(
         ctx, composed, None, kind="refuter", out_dir=out_dir, ledger_path=refute_shard, stream="refute"
@@ -772,7 +776,8 @@ def test_max_attack_chains_cap_marks_excess_candidates_capped_and_verifies(tmp_p
     verify_shard = out_dir / "verify.jsonl"
 
     composed = chains.compose(
-        ctx, base_proj, adjudications, out_dir=out_dir / "proposals", ledger_path=compose_shard, stream="compose"
+        ctx, base_proj, adjudications, out_dir=out_dir / "proposals", ledger_path=compose_shard, stream="compose",
+        links=link_plausible,
     )
     refuted = chains.challenge(
         ctx, composed, None, kind="refuter", out_dir=out_dir, ledger_path=refute_shard, stream="refute"
@@ -834,7 +839,8 @@ def test_fast_path_skips_composer_and_makes_zero_model_calls(tmp_path: Path, sce
     verify_shard = out_dir / "verify.jsonl"
 
     composed = chains.compose(
-        ctx, base_proj, selected_adj, out_dir=out_dir / "proposals", ledger_path=compose_shard, stream="compose"
+        ctx, base_proj, selected_adj, out_dir=out_dir / "proposals", ledger_path=compose_shard, stream="compose",
+        links=link_plausible,
     )
     refuted = chains.challenge(
         ctx, composed, None, kind="refuter", out_dir=out_dir, ledger_path=refute_shard, stream="refute"

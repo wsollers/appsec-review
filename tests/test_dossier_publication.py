@@ -21,6 +21,7 @@ from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import JobContext, UnitContext
 from appsec_review.storage import atomic_json
 from tests.dossier_fixture import ROOT, seed, settings
+from tests.issue_stream_support import publish_vetted
 
 
 def write(root, name, value):
@@ -53,6 +54,7 @@ def seeded(tmp_path, monkeypatch):
     review_job = acceptance(root, inputs.REVIEW_JOB, {
         "job_id": inputs.REVIEW_JOB, "outputs": {"scope.accept_manifest": {"artifact": scope}}}, "review-job.json")
     accepted = {inputs.REVIEW_JOB: review_job}
+    publish_vetted(root, [finding])
 
     def producer(job, schema, handoff_schema, items, *, review=review_ref, gaps=None):
         key = "candidates" if job == "job_poc_generation" else "items"
@@ -237,7 +239,7 @@ def test_remediation_is_confirmed_only_and_stays_assurance_labelled(seeded):
 
 @pytest.mark.parametrize("disposition", ["assessed", "capped"])
 def test_chain_projection_retains_actual_artifact_qualifications_and_identity(seeded, disposition):
-    from appsec_review.jobs.job_dossier_publication.job import _chains
+    from appsec_review.jobs.job_dossier_publication.job import _ChainRows, _chains
     from appsec_review.reporting.dossiers import build_dossier
 
     chain_id = "chain-" + "c" * 64
@@ -254,7 +256,7 @@ def test_chain_projection_retains_actual_artifact_qualifications_and_identity(se
         "chain_id": chain_id, "status": "qualified_supported", "limitations": limitations,
         "component_claim_ids": [seeded.source["finding"]["claim_id"]],
         "disposition": disposition, "artifact": artifact}]}}
-    projected = _chains(seeded.root, document, seeded.source["finding"], settings())
+    projected = _chains(seeded.root, _ChainRows(document), seeded.source["finding"], settings())
     assert projected == [{"chain_id": chain_id, "status": "qualified_supported",
                           "objective": objective, "qualifications": limitations}]
     model = build_dossier(kind="confirmed_finding", chains=projected, **seeded.source)

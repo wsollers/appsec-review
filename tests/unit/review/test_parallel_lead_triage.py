@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from appsec_review.config.inference_review import BudgetSettings, ModelProfileSettings
-from appsec_review.inference import ModelResult
+from appsec_review.inference import ModelResult, recording
 from appsec_review.inference.errors import ModelTokenCapExceeded, PromptLimitExceeded
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.review import lead_triage
@@ -72,8 +72,8 @@ def _reader(lead: Lead) -> tuple[list[str] | None, str | None]:
     ], None
 
 
-def _shared_owner(run_root: Path) -> SharedArtifacts:
-    attempt_root = run_root / "jobs" / "job_inference_security_review" / "default" / "attempt_0001"
+def _shared_owner(run_root: Path, attempt: str = "attempt_0001") -> SharedArtifacts:
+    attempt_root = run_root / "jobs" / "job_inference_security_review" / "default" / attempt
     attempt_root.mkdir(parents=True, exist_ok=True)
     return SharedArtifacts(
         run_root=run_root,
@@ -81,7 +81,7 @@ def _shared_owner(run_root: Path) -> SharedArtifacts:
         actor={
             "run_id": "2026-12-15-0001",
             "job_id": "job_inference_security_review",
-            "attempt_id": "attempt_0001",
+            "attempt_id": attempt,
         },
     )
 
@@ -531,3 +531,58 @@ def test_parallel_excerpt_preparation_runs_concurrently_and_preserves_order() ->
 
     assert max_readers >= 2
     assert canonical_json(parallel.document) == canonical_json(serial.document)
+
+
+@pytest.mark.parametrize("batch_size, kept, repeated, asked", [
+    # Two of the three leads of the second batch were kept: only the third is asked, on its own.
+    (3, 5, [], ["lead-05", "lead-06,lead-07"]),
+    # The first batch was kept; the second was answered, but the stop came before its results were kept.
+    (4, 4, ["batch-0002"], []),
+], ids=["kept-in-part", "answered-not-kept"])
+def test_a_restarted_attempt_sends_the_open_batches_unchanged(tmp_path, monkeypatch, batch_size, kept, repeated, asked):
+    monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
+    run_root, keys = tmp_path / "2026-12-15-0001", []
+    real_write, written, stopped = lead_triage.cache_write, [], threading.Event()
+
+    def write_until_stopped(*args: Any, **kwargs: Any) -> Any:
+        if len(written) == kept:
+            stopped.set()
+            raise KeyboardInterrupt
+        written.append(args[2])
+        return real_write(*args, **kwargs)
+
+    def attempt(number: int) -> tuple[dict[str, str], list[str]]:
+        sent, paid = {}, []
+
+        def provider(request: Any, *, timeout_seconds: int) -> ModelResult:
+            lead_ids = [item["lead_id"] for item in request.task_input["findings"]]
+            paid.append(",".join(lead_ids))
+            return ModelResult({"schema": RESULT_SCHEMA, "items": [_item_for_lead(lead) for lead in lead_ids]},
+                               input_tokens=90, output_tokens=35)
+
+        answered = recording.recorded(provider)
+
+        def infer(request: Any, *, timeout_seconds: int) -> ModelResult:
+            if stopped.is_set():
+                raise KeyboardInterrupt
+            sent[request.cell_id] = recording.request_key(request)
+            return answered(request, timeout_seconds=timeout_seconds)
+
+        name = f"attempt_{number:04d}"
+        owner = _shared_owner(run_root, name)
+        with recording.unit_scope(run_root=run_root, job_id="job_inference_security_review", repository_root=None,
+                                  target_root=None, run_id=run_root.name, attempt_id=name,
+                                  unit_id="lead_review.prepare"), publication_scope_for_owner(owner), \
+                contextlib.suppress(KeyboardInterrupt):
+            run_triage([_lead(f"lead-{index:02d}") for index in range(8)], settings=_settings(batch_size=batch_size),
+                       profile=PROFILE, infer=infer, read_excerpt=_reader, reference=None, guidance=GUIDANCE,
+                       schemas=SCHEMAS, shared=owner, slots=lambda _live, _waiting: 1)
+        return sent, paid
+
+    with monkeypatch.context() as patched:
+        patched.setattr(lead_triage, "cache_write", write_until_stopped)
+        first, _paid = attempt(1)
+    stopped.clear()
+    second, paid = attempt(2)
+    assert [name for name in second if second[name] == first.get(name)] == repeated
+    assert paid == asked

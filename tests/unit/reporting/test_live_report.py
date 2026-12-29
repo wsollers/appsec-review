@@ -24,6 +24,7 @@ from appsec_review.reporting.live_report import (
 )
 from appsec_review.runtime.release import digest
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from tests.issue_stream_support import every_case
 from tests.reporting.fixture import RUN_ID as FIXTURE_RUN_ID, build_fixture
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -312,6 +313,21 @@ def test_zero_findings_renders_slanted_diagonal_na_watermark(tmp_path: Path) -> 
     assert ">N/A</text>" in html
     assert "NO FINDINGS RECORDED" in html
     assert "never evidence that the target is clean" in html
+
+
+def test_issues_that_were_not_examined_further_appear_once_the_review_is_published(tmp_path: Path) -> None:
+    run_dir = tmp_path / "runs" / "2026-11-26-0009"
+    _build_monitored_run(run_dir)
+    review = every_case(run_dir)
+    before = render_live_report_html(collect_live_report_data(run_dir, now=NOW))
+    review.publish()
+    after = render_live_report_html(collect_live_report_data(run_dir, now=NOW))
+
+    assert "What was not examined" not in before
+    assert "What was not examined" in after
+    for text in ("Not vetted: severity below the setting", "No input path found (model-judged)",
+                 "No OWASP control was assessed: this run has no published control assessment."):
+        assert text in after
 
 
 def test_published_dossier_and_midflight_ledger_sources(tmp_path: Path) -> None:

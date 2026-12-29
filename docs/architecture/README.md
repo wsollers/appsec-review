@@ -14,6 +14,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 | --- | --- | --- |
 | [SEI CERT coverage](../SEI-CERT.md) | scanners and evidence collection | current |
 | [Third-party binary decompilation with Ghidra](binary-decompilation.md) | scanners and evidence collection | current |
+| [Binary evidence](binary-evidence.md) | scanners and evidence collection | current |
 | [Bounded acceptance architecture](bounded-acceptance.md) | testing and operations | current |
 | [Shared bounded model execution](bounded-worker-execution.md) | review inference and guidance | current |
 | [Build environments, execution capture, and secret scanning](build-environments-and-execution-capture.md) | target acquisition and build | current |
@@ -37,6 +38,7 @@ last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 | [Engineering security signals](engineering-security-signals.md) | scanners and evidence collection | current |
 | [Evidence completion and remediation](evidence-completion-and-remediation.md) | review inference and guidance | current |
 | [Evidence sources, dataflow precomputation, and model-facing retrieval](evidence-sources-and-dataflow-retrieval.md) | runtime interchange | historical |
+| [The filtered issue stream](filtered-issue-stream.md) | review inference and guidance | current |
 | [Finding metrics](finding-metrics.md) | reporting and metrics | current |
 | [Alias, slice, and type-layout graph modes (design)](graph-alias-slice-layout-modes.md) | code intelligence | historical |
 | [Role-selected review procedures](guidance-procedures.md) | review inference and guidance | current |

@@ -564,6 +564,45 @@ def _triage_reduction(inputs: TelemetryInputs) -> Box:
 
 SOURCE_ONLY_TITLE = "Judgment from the source code alone"
 LIBRARY_TITLE = "Known vulnerabilities in bundled libraries"
+ISSUE_GATE_TITLE = "Filter before vetting"
+#: The rows of the filter's table: what is counted, and where it is in the numbers of a source.
+_GATE_ROWS = (
+    ("Issues scored", ("steps", "severity", "in")),
+    ("– severity not rated", ("steps", "severity", "by_severity", "not_rated")),
+    ("– severity from a CVSS score", ("steps", "severity", "from_cvss")),
+    ("– not vetted: severity below the setting", ("steps", "severity", "below_severity")),
+    ("– held: not scored", ("steps", "severity", "not_scored")),
+    ("– – not scored, critical by the tool", ("steps", "severity", "not_scored_by_reported", "critical")),
+    ("– – not scored, high by the tool", ("steps", "severity", "not_scored_by_reported", "high")),
+    ("Checked for reachability", ("steps", "reachability", "in")),
+    ("– reachable", ("steps", "reachability", "reachable")),
+    ("– reachable by model judgement", ("steps", "reachability", "model_judged")),
+    ("– reachability unknown, went on", ("steps", "reachability", "unknown")),
+    ("– not reachable", ("steps", "reachability", "not_reachable")),
+    ("– no input path found (model-judged)", ("steps", "reachability", "set_aside_by_model")),
+    ("– held: no route found, not ruled out", ("steps", "reachability", "no_route_found")),
+    ("– – no route found, critical", ("steps", "reachability", "held", "no_route_found", "critical")),
+    ("– – no route found, high", ("steps", "reachability", "held", "no_route_found", "high")),
+    ("– held: no route found, not ruled out (missing fact)", ("steps", "reachability", "missing_fact")),
+    ("– – missing fact, critical", ("steps", "reachability", "held", "missing_fact", "critical")),
+    ("– – missing fact, high", ("steps", "reachability", "held", "missing_fact", "high")),
+    ("– held: route not checked, file in no build", ("steps", "reachability", "file_not_built")),
+    ("– – file in no build, critical", ("steps", "reachability", "held", "file_not_built", "critical")),
+    ("– – file in no build, high", ("steps", "reachability", "held", "file_not_built", "high")),
+    ("– held: route not checked, file not parsed", ("steps", "reachability", "file_not_parsed")),
+    ("– – file not parsed, critical", ("steps", "reachability", "held", "file_not_parsed", "critical")),
+    ("– – file not parsed, high", ("steps", "reachability", "held", "file_not_parsed", "high")),
+    ("Went on to vetting", ("passed",)),
+    ("– a named fact is missing, kept for its weakness type",
+     ("marks", "a named fact is missing, kept for its weakness type")),
+    ("– rated below the setting, kept for its weakness type",
+     ("marks", "rated below the setting, kept for its weakness type")),
+)
+#: Reachability states that the setting of a run may rule out. Its numbers don't name those.
+_GATE_BY_SETTING = {"not_reachable", "no_route_found", "missing_fact"}
+#: Outcomes and marks that few runs have.
+_GATE_IF_ANY = {"not_scored", "not_scored_by_reported", "file_not_built", "file_not_parsed",
+                "a named fact is missing, kept for its weakness type"}
 CLUB_TITLE = "Independent Review Club"
 _CLUB_LIFECYCLE_ORDER = (
     "unstarted",
@@ -595,6 +634,48 @@ def _club_Sub_or_flat(section: Mapping[str, Any], nested_key: str, nested_field:
     if isinstance(nested, Mapping) and nested_field in nested:
         return nested.get(nested_field)
     return section.get(flat_key)
+
+
+def _issue_gate(inputs: TelemetryInputs) -> tuple[Block, ...]:
+    section = _mapping(inputs.summary, "issue_gate")
+    if section.get("available") is not True:
+        # A review from before the filter has nothing to show, and one that isn't finished has no numbers yet.
+        return ()
+    lanes = _mapping(section, "lanes")
+    sources = [_mapping(lanes, "lead"), _mapping(lanes, "hunt"), _mapping(section, "sast"), _mapping(lanes, "club"),
+               _mapping(section, "total")]
+
+    def number(numbers: Any, keys: tuple[str, ...]) -> Any:
+        for key in keys:
+            numbers = numbers.get(key) if isinstance(numbers, Mapping) else None
+        return numbers
+
+    rows = tuple(
+        (Cell(title), *(Cell(fmt.count(number(numbers, keys))) for numbers in sources)) for title, keys in _GATE_ROWS
+        if (_GATE_BY_SETTING.isdisjoint(keys) or any(number(numbers, keys) is not None for numbers in sources))
+        and (_GATE_IF_ANY.isdisjoint(keys) or any(number(numbers, keys) for numbers in sources)))
+    leads = _mapping(section, "lead_scoring")
+    details = [_field("Severities that are vetted", ", ".join(section.get("severities") or ())),
+               Field("Scanner leads rated before the review", fmt.count(leads.get("in"))),
+               Field("– below the setting", fmt.count(leads.get("below_severity"))),
+               *((Field("– held, not scored", fmt.count(leads["not_scored"])),) if leads.get("not_scored") else ())]
+    for label, numbers in (("SAST leads", sources[0]), ("Review club", sources[3])):
+        severity = _mapping(_mapping(numbers, "steps"), "severity")
+        details.append(_field(f"Not vetted although the weakness type is usually critical, {label}",
+                              _breakdown(severity.get("usually_critical"))))
+    for label, numbers in (("SAST", sources[2]), ("Review club", sources[3])):
+        reached = _mapping(_mapping(numbers, "steps"), "reachability")
+        details.append(_field(f"Why unknown, {label}", _breakdown(reached.get("unknown_because"))))
+        if "missing_fact" in reached:
+            details.append(_field(f"Missing facts, {label}", _breakdown(reached.get("missing_facts"))))
+    limits = tuple(Para(f"{text[:1].upper()}{text[1:]}.") for text in section.get("reachability_limits") or ())
+    return (Box(BoxKind.GAP if limits else BoxKind.RESULT, ISSUE_GATE_TITLE, items=(
+        *limits,
+        Table(("", "SAST leads", "SAST hunt", "SAST together", "Review club", "Each issue once"), rows,
+              (.40, .12, .12, .12, .12, .12)),
+        Fields(tuple(details)),
+        Para("An issue that did not go on was not examined further. That says nothing about whether it is real.",
+             muted=True))),)
 
 
 def _source_only_judgment(inputs: TelemetryInputs) -> tuple[Block, ...]:
@@ -868,6 +949,7 @@ def overview_sections(inputs: TelemetryInputs) -> tuple[Block, ...]:
         _builds_and_findings(inputs),
         _engine_builds(inputs),
         _triage_reduction(inputs),
+        *_issue_gate(inputs),
         *_source_only_judgment(inputs),
         *_library_reachability(inputs),
         *_independent_review_club(inputs),
@@ -884,7 +966,7 @@ def appendix_sections(inputs: TelemetryInputs) -> tuple[Block, ...]:
             _field("Metrics summary source", inputs.summary_source),
             _field("Metrics summary sha256", inputs.summary_sha256, mono=True),
             _field("Event log sha256", inputs.events_sha256, mono=True),
-            Field("Events read", fmt.count(len(inputs.events)) if inputs.events_sha256 else fmt.UNAVAILABLE),
+            Field("Events read", fmt.count(inputs.events_read) if inputs.events_sha256 else fmt.UNAVAILABLE),
             _field("Run started", inputs.run_started_at, mono=True),
             _field("Run ended", inputs.run_ended_at, mono=True),
             _field("Report renderer", RENDERER, mono=True))

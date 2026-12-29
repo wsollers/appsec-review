@@ -92,5 +92,7 @@ def test_real_assembly_handler_supplies_original_core_and_preserves_cutoff_sourc
     assert output["units"] == [{**row, "hunt_area": None, "hunt_gap": None} for row in manifest["units"]]
     assert output["lane"] == lane and result["terminal_status"] == "SUCCEEDED"
     assert output["hunt_plan"]["status"] == "disabled" and output["hunt_plan"]["plan_id"] is None
-    assert events == [("INFERENCE_REVIEW_PACKAGES_ASSEMBLED", {"lane": lane, "package_count": 0})]
+    assert events == [("INFERENCE_REVIEW_PACKAGES_ASSEMBLED", {"lane": lane, "package_count": 0,
+                                                              "packages_above_max_bytes": 0})]
+    assert result["packages_above_max_bytes"] == 0
     assert set(observed) == {"collect", "assembly", "publication"}

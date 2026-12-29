@@ -16,7 +16,8 @@ from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.review import hunt_plan
 from appsec_review.review.hunt_plan import (
     ARTIFACT_SCHEMA, BRIEF_SCHEMA, RESULT_SCHEMA, Brief, BriefInputs, EntryFact, FileFact, FunctionFact,
-    HuntSelection, PlannerGuidance, UnitFact, build_brief, run_planner, selection_from_document, validate_plan,
+    HuntSelection, PlannerGuidance, UnitFact, build_brief, build_briefs, run_planner, run_planner_batches,
+    select_units, selection_from_document, validate_plan,
 )
 from appsec_review.review.hunt_plan_settings import BriefBounds, HuntingSettings
 from appsec_review.review.units import RankedUnit, ReviewUnit
@@ -295,7 +296,7 @@ def _planned_document(current: Brief, proposal: dict, settings: HuntingSettings 
     return dict(outcome.document)
 
 
-def test_selection_orders_units_by_area_priority_then_rank_and_names_every_gap() -> None:
+def test_selection_orders_planned_units_first_and_hunts_the_rest_by_rank() -> None:
     current = brief()
     # Two reached areas and one beyond the budget; the rank would have put the whole-file unit second.
     proposal = plan([area("decoders", 2, 1, files=["F2"], functions=["N3", "N4"]),
@@ -311,7 +312,11 @@ def test_selection_orders_units_by_area_priority_then_rank_and_names_every_gap()
     whole_log = _unit("unit:log", (log,))
     orphan = _unit("unit:orphan", ("src/other/none.cpp",))
     ranked = _ranked(whole_packet, whole_log, operation, orphan)
-    hunted, gaps, areas, reasons = selection.select(ranked, hunt_max_units=10)
+    for limit in (10, "all"):
+        hunted, gaps, areas, reasons = selection.select(ranked, hunt_max_units=limit)
+        assert [item.unit.key for item in hunted] == ["unit:op-server", "unit:packet", "unit:log", "unit:orphan"]
+        assert areas == {"unit:op-server": "ingress", "unit:packet": "decoders"} and not gaps and not reasons
+    hunted, gaps, areas, reasons = selection.select(ranked, hunt_max_units=2)
     assert [item.unit.key for item in hunted] == ["unit:op-server", "unit:packet"]
     assert areas == {"unit:op-server": "ingress", "unit:packet": "decoders"}
     assert reasons == {"unit:log": "not_reached:logging", "unit:orphan": "not_in_plan"}
@@ -328,16 +333,115 @@ def test_selection_orders_units_by_area_priority_then_rank_and_names_every_gap()
     assert reasons["unit:packet"] == "beyond_hunt_max_units:decoders" and "unit:packet" not in areas
 
 
-def test_selection_sets_aside_units_whose_members_were_unassigned() -> None:
+def test_units_whose_members_were_unassigned_are_hunted_last_and_named_when_a_limit_leaves_them_out() -> None:
     current = brief()
     proposal = plan([area("ingress", 1, 3, files=["F1"], functions=["N1", "N2"], entry_points=["E1", "E2"])],
                     unassigned=[{"id": label, "reason": "set aside"} for label in ("N3", "N4", "N5")])
     selection = HuntSelection(_planned_document(current, proposal))
     log = _unit("unit:log", ("src/util/log.cpp",))
     hunted, gaps, areas, reasons = selection.select(_ranked(log), hunt_max_units=10)
+    assert [item.unit.key for item in hunted] == ["unit:log"] and not (gaps or areas or reasons)
+    hunted, gaps, areas, reasons = selection.select(_ranked(log), hunt_max_units=0)
     assert hunted == () and reasons == {"unit:log": "unassigned"} and "set this unit aside" in gaps[0].reason
     with pytest.raises(ValueError):
         HuntSelection({"schema": ARTIFACT_SCHEMA, "status": "fallback"})
+
+
+def _wide_inputs(files: int = 30, functions: int = 90) -> BriefInputs:
+    """More files and functions than one brief of 4 files and 10 functions shows."""
+    paths = [f"src/m{index:02d}.cpp" for index in range(files)]
+    file_facts = tuple(FileFact(path, _identity("source_file", index), "C++", "component:0001", 900 - index, None, 1, 0, 0)
+                       for index, path in enumerate(paths))
+    function_facts = tuple(FunctionFact(_identity("symbol", index), f"fn_{index}", paths[index % files], 10 * index + 1)
+                           for index in range(functions))
+    entries = tuple(EntryFact(_identity("entry_point", index), paths[index], 1, "remote", "recv", None)
+                    for index in range(0, files, 3))
+    units = tuple(UnitFact(f"unit:{path}", 1, 900 - index, (path,), None, 1, True) for index, path in enumerate(paths))
+    return replace(inputs(), files=file_facts, functions=function_facts, entry_points=entries, units=units)
+
+
+def _plan_per_file(brief_document: dict[str, Any], *, skip_last: bool = False) -> dict:
+    """The fake planner: one area per listed file; the last file's members are set aside with ``skip_last``."""
+    areas, unassigned, files = [], [], brief_document["files"]
+    for number, row in enumerate(files, 1):
+        members = {key: [item["id"] for item in brief_document[key] if item["file"] == row["id"]]
+                   for key in ("functions", "entry_points")}
+        if skip_last and row is files[-1]:
+            unassigned += [{"id": label, "reason": "set aside"} for labels in members.values() for label in labels]
+        else:
+            areas.append(area("same_name" if number == 1 else f"area_{number}", number, 1, files=[row["id"]], **members))
+    return plan(areas, unassigned)
+
+
+BATCH_BOUNDS = BriefBounds(max_functions=10, max_files=4, max_leads=60)
+
+
+@pytest.mark.parametrize("limit", ["all", 5])
+def test_the_planner_sees_the_whole_surface_over_several_briefs_and_every_unit_is_hunted(limit) -> None:
+    facts = _wide_inputs()
+    settings = replace(SETTINGS, max_areas=limit)
+    briefs = build_briefs(facts, BATCH_BOUNDS, agents=settings.agents, max_areas=limit, hunt_max_units="all")
+    assert len(briefs) > 5 and all(len(item.files) <= 4 and len(item.functions) <= 10 for item in briefs)
+    listed = [fact.identity for item in briefs for fact in (*item.functions.values(), *item.entry_points.values())]
+    assert sorted(listed) == sorted(fact.identity for fact in (*facts.functions, *facts.entry_points))
+    assert [item.document["part"]["number"] for item in briefs] == list(range(1, len(briefs) + 1))
+    assert briefs[0].files["F1"].path == "src/m00.cpp"   # the riskiest file is planned first
+    by_first_file = {item.document["files"][0]["path"]: item.document for item in briefs}
+
+    def infer(request, **_kw):
+        document = next(value for path, value in by_first_file.items() if path in str(request))
+        return ModelResult(_plan_per_file(document, skip_last=True), input_tokens=10, output_tokens=10)
+
+    outcome = run_planner_batches(briefs, settings=settings, profile=PROFILE, infer=infer, guidance=GUIDANCE,
+                                  schemas=SCHEMAS, slots=lambda live, waiting: 4)
+    document = outcome.document
+    assert outcome.model_calls == len(briefs) and document["status"] == "planned" and document["gap"] is None
+    areas = document["plan"]["areas"]
+    assert len({item["area_id"] for item in areas}) == len(areas)
+    assert [item["priority"] for item in areas] == list(range(1, len(areas) + 1))
+    assert document["accounting"]["complete"] and document["accounting"]["total"] == len(listed)
+    reached = sum(item["status"] == "reached" for item in areas)
+    assert reached == (len(areas) if limit == "all" else limit)
+    selection = selection_from_document(document)
+    ranked = _ranked(*(_unit(f"unit:{fact.path}", (fact.path,)) for fact in facts.files))
+    hunted, gaps, assigned, reasons = select_units(ranked, "all", selection=selection)
+    assert sorted(item.unit.key for item in hunted) == sorted(item.unit.key for item in ranked)
+    assert len(assigned) == reached and {item.unit.key for item in hunted[:reached]} == set(assigned)
+    assert not gaps and not reasons
+
+
+def test_a_failed_planner_batch_is_named_and_its_units_are_hunted_after_the_plan() -> None:
+    facts = _wide_inputs(files=8, functions=8)
+    briefs = build_briefs(facts, BATCH_BOUNDS, agents=3, max_areas="all", hunt_max_units="all")
+    assert len(briefs) == 2
+    failing = briefs[0].document["files"][0]["path"]
+
+    def infer(request, **_kw):
+        if failing in str(request):
+            raise ProviderError("no answer")
+        return ModelResult(_plan_per_file(briefs[1].document), input_tokens=10, output_tokens=10)
+
+    document = run_planner_batches(briefs, settings=replace(SETTINGS, max_areas="all"), profile=PROFILE, infer=infer,
+                                   guidance=GUIDANCE, schemas=SCHEMAS).document
+    assert document["status"] == "planned" and "1 of 2 planner batches failed: 1 (" in document["gap"]
+    assert document["accounting"]["failed"] == len(briefs[0].functions) + len(briefs[0].entry_points)
+    ranked = _ranked(*(_unit(f"unit:{fact.path}", (fact.path,)) for fact in facts.files))
+    hunted, gaps, _areas, reasons = HuntSelection(document).select(ranked, "all")
+    planned = {fact.path for fact in briefs[1].files.values()}
+    assert [item.unit.paths[0] in planned for item in hunted] == [True] * 4 + [False] * 4 and not gaps and not reasons
+
+
+def test_files_the_plan_set_aside_become_their_own_part_of_a_split_file_unit() -> None:
+    current = brief()
+    proposal = plan([area("ingress", 1, 1, files=["F1"], functions=["N1", "N2"], entry_points=["E1", "E2"])],
+                    unassigned=[{"id": label, "reason": "set aside"} for label in ("N3", "N4", "N5")])
+    paths = ("src/net/server.cpp", "src/parse/packet.cpp", "src/util/log.cpp", "src/no/signal.cpp")
+    hunted, _gaps, areas, reasons = HuntSelection(_planned_document(current, proposal)).select(
+        _ranked(_unit("unit:all", paths)), "all")
+    assert [(item.unit.key, item.unit.paths) for item in hunted] == [
+        ("unit:all", ("src/net/server.cpp", "src/no/signal.cpp")),
+        ("unit:all@area:_unplanned", ("src/parse/packet.cpp", "src/util/log.cpp"))]
+    assert areas == {"unit:all": "ingress"} and not reasons
 
 
 def test_settings_reject_unknown_keys_and_out_of_range_values() -> None:

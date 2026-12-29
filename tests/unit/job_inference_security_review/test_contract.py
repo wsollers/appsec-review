@@ -75,7 +75,7 @@ def test_contract_datasets_topology_and_registry_parity(tmp_path: Path) -> None:
     assert job.produces == PRODUCES == ARTIFACTS_BY_JOB[JOB_ID]
     assert job.consumes == CONSUMES
     assert job.schedule_after == ("job_document_issue_analysis",)
-    assert len(PRODUCES) == 16
+    assert len(PRODUCES) == 17
     assert {item.name for item in PRODUCES} == {
         "accepted_scope",
         "lead_triage",
@@ -93,6 +93,7 @@ def test_contract_datasets_topology_and_registry_parity(tmp_path: Path) -> None:
         "review_decision_bases",
         "review_audit_continuations",
         "scores_and_findings",
+        "issue_gate",
     }
     expected_units = tuple(
         f"{step}.{task}" for step, tasks in TOPOLOGY.items() for task in tasks

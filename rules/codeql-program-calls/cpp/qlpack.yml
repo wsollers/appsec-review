@@ -1,0 +1,7 @@
+name: appsec-review/program-calls-cpp
+version: 1.0.0
+description: >-
+  Whole-program functions, calls, roots and untrusted inputs of a C/C++ database
+  (appsec-review/program-calls/1). Nothing is limited to findings, depth, neighbours or rows.
+dependencies:
+  codeql/cpp-all: 12.1.0

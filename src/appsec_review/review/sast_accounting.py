@@ -8,12 +8,15 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
+from appsec_review.review.issue_stream import PROGRESS, IssueRecord, Outcome
 from appsec_review.review.lead_families import FIRST_CHECK_RESIDUALS, LeadCollection
 from appsec_review.review.repeated_patterns import RESIDUAL as REPEATED_PATTERN_RESIDUAL
 from appsec_review.review.team_contracts import (
     SAST_ALERT_ACCOUNTING_SCHEMA,
+    SAST_SET_ASIDE_PREFIX,
     ExcludedObservationRecord,
     SastAlertRecord,
     SastIncompleteReason,
@@ -195,6 +198,50 @@ def _unadmitted_disposition(entry: Mapping[str, Any]) -> tuple[str, str]:
     )
 
 
+@dataclass(slots=True)
+class _SetAside:
+    """What the issue gate set aside of one lead or one lead package."""
+
+    outcome: Outcome = Outcome.BELOW_SEVERITY
+    rationale: str = ""
+    claim_ids: set[str] = field(default_factory=set)
+
+    def add(self, record: IssueRecord) -> None:
+        if not self.rationale or PROGRESS[record.outcome] > PROGRESS[self.outcome]:
+            self.outcome, self.rationale = record.outcome, f"{record.label}: severity {record.rating.text}"
+        if not record.is_lead:
+            self.claim_ids.add(record.issue_id)
+
+    @property
+    def disposition(self) -> str:
+        return f"{SAST_SET_ASIDE_PREFIX}{self.outcome.value}"
+
+
+def _set_aside(gate: Iterable[IssueRecord], claims: Mapping[str, Any],
+               ) -> tuple[dict[str, _SetAside], dict[str, _SetAside], dict[str, set[str]]]:
+    """What was set aside by lead and by lead package; a lead with an issue that goes on isn't set aside.
+
+    Two packages can propose the same claim. If one set it aside and the other vetted it, the last dictionary links
+    the first package to it.
+    """
+    by_lead, by_package, going_on = dict[str, _SetAside](), dict[str, _SetAside](), set[str]()
+    vetted_elsewhere: dict[str, set[str]] = {}
+    for record in gate:
+        leads = (record.issue_id,) if record.is_lead else record.leads
+        packages = {item["package_id"] for item in record.proposals
+                    if item["lane"] == "lead" and item["outcome"] != Outcome.PASSED} - {""}
+        if record.outcome is Outcome.PASSED or record.issue_id in claims:
+            going_on.update(leads)
+            for package in packages:
+                vetted_elsewhere.setdefault(package, set()).add(record.issue_id)
+            continue
+        for lead in leads:
+            by_lead.setdefault(lead, _SetAside()).add(record)
+        for package in packages:
+            by_package.setdefault(package, _SetAside()).add(record)
+    return {lead: item for lead, item in by_lead.items() if lead not in going_on}, by_package, vetted_elsewhere
+
+
 def _repeated_patterns(excluded_leads_doc: Mapping[str, Any] | None,
                        records: Iterable[SastAlertRecord]) -> list[dict[str, Any]]:
     """The repeated-pattern groups with what the review concluded about each representative.
@@ -227,8 +274,12 @@ def build_sast_alert_accounting(
     lane_doc: Mapping[str, Any] | None = None,
     projection_doc: Mapping[str, Any] | None = None,
     excluded_leads_doc: Mapping[str, Any] | None = None,
+    gate: Iterable[IssueRecord] = (),
 ) -> dict[str, Any]:
-    """Freeze out-of-scope vs eligible SAST alerts and account for every eligible alert."""
+    """Freeze out-of-scope vs eligible SAST alerts and account for every eligible alert.
+
+    ``gate`` has the records of the issue gate. The claims that it set aside aren't in the projection.
+    """
     meta_by_id: dict[str, dict[str, Any]] = {}
     collection_excluded_ids: set[str] = set()
 
@@ -480,6 +531,7 @@ def build_sast_alert_accounting(
     claims_map = proj_info[0] if proj_info is not None else {}
     cell_packages = proj_info[1] if proj_info is not None else {}
     claims_by_pkg = _claims_by_package(lane_doc, claims_map, cell_packages)
+    set_aside_leads, set_aside_packages, vetted_elsewhere = _set_aside(gate, claims_map)
 
     manifest_lane_a_passed = (
         lane_doc is None
@@ -517,8 +569,10 @@ def build_sast_alert_accounting(
         )
         assessed_sev = str(assessed_raw) if assessed_raw is not None else None
 
+        set_aside = set_aside_leads.get(obs_id)
         if not admitted:
-            disposition, rationale = _unadmitted_disposition(entry)
+            disposition, rationale = (set_aside.disposition, set_aside.rationale) if set_aside \
+                else _unadmitted_disposition(entry)
             records.append(
                 SastAlertRecord(
                     observation_id=obs_id,
@@ -532,6 +586,7 @@ def build_sast_alert_accounting(
                     assessed_severity=assessed_sev,
                     admitted=False,
                     disposition=disposition,
+                    claim_ids=tuple(sorted(set_aside.claim_ids)) if set_aside else (),
                     canonical_observation_id=canonical_by_obs.get(obs_id),
                     suppression_or_rationale=rationale,
                 )
@@ -543,7 +598,9 @@ def build_sast_alert_accounting(
         pkg_id = pkg_by_obs.get(obs_id) or (pkg_by_obs.get(canonical_id) if canonical_id else None)
 
         if pkg_id is None:
-            if manifest_lane_a_passed:
+            if set_aside:
+                disposition, rationale = set_aside.disposition, set_aside.rationale
+            elif manifest_lane_a_passed:
                 disposition = sast_incomplete_disposition(SastIncompleteReason.UNACCOUNTED)
                 rationale = "lane_accounting_unavailable"
             else:
@@ -577,8 +634,17 @@ def build_sast_alert_accounting(
         final_states_tuple: tuple[str, ...] = ()
         rationale_opt: str | None = None
 
-        if outcome == "proposal":
-            raw_linked = claims_by_pkg.get(pkg_id, set())
+        raw_linked: set[str] = set()
+        if set_aside is None and outcome == "proposal":
+            package_set_aside = set_aside_packages.get(pkg_id, _SetAside())
+            raw_linked = (claims_by_pkg.get(pkg_id, set()) | vetted_elsewhere.get(pkg_id, set())
+                          ) - package_set_aside.claim_ids
+            if not raw_linked and package_set_aside.claim_ids:
+                set_aside = package_set_aside
+        if set_aside:
+            disposition, rationale_opt = set_aside.disposition, set_aside.rationale
+            claim_ids_tuple = tuple(sorted(set_aside.claim_ids))
+        elif outcome == "proposal":
             if not raw_linked:
                 disposition = sast_incomplete_disposition(SastIncompleteReason.UNACCOUNTED)
                 rationale_opt = "proposal_without_linked_claim"
@@ -688,7 +754,7 @@ def build_sast_alert_accounting(
     }
 
     complete_total = sum(1 for rec in records if rec.is_complete)
-    incomplete_total = sum(1 for rec in records if not rec.is_complete)
+    set_aside_total = sum(1 for rec in records if rec.is_set_aside)
     unaccounted_disposition = sast_incomplete_disposition(SastIncompleteReason.UNACCOUNTED)
 
     return {
@@ -696,7 +762,8 @@ def build_sast_alert_accounting(
         "eligible_total": len(records),
         "excluded_out_of_scope_total": len(excluded_records),
         "complete_total": complete_total,
-        "incomplete_total": incomplete_total,
+        "set_aside_total": set_aside_total,
+        "incomplete_total": len(records) - complete_total - set_aside_total,
         "unaccounted_total": sum(1 for rec in records if rec.disposition == unaccounted_disposition),
         "all_eligible_complete": all(rec.is_complete for rec in records),
         "by_disposition": dict(sorted(Counter(rec.disposition for rec in records).items())),

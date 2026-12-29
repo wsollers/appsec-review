@@ -151,7 +151,7 @@
     },
     "items": {
       "type": "array",
-      "maxItems": 10000,
+      "maxItems": 10000000,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -258,9 +258,37 @@
         }
       }
     },
+    "work_accounting": {
+      "description": "Every candidate by identity: done + failed + waiting = total. Absent in results from before this record existed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "stage", "total", "done", "failed", "waiting", "complete", "unfinished"],
+      "properties": {
+        "schema": {"const": "appsec-review/work-accounting/1"},
+        "stage": {"type": "string", "minLength": 1, "maxLength": 100},
+        "total": {"type": "integer", "minimum": 0},
+        "done": {"type": "integer", "minimum": 0},
+        "failed": {"type": "integer", "minimum": 0},
+        "waiting": {"type": "integer", "minimum": 0},
+        "complete": {"type": "boolean"},
+        "unfinished": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "state", "reason"],
+            "properties": {
+              "id": {"type": "string", "minLength": 1, "maxLength": 200},
+              "state": {"enum": ["failed", "waiting"]},
+              "reason": {"type": "string", "minLength": 1, "maxLength": 512}
+            }
+          }
+        }
+      }
+    },
     "gaps": {
       "type": "array",
-      "maxItems": 256,
+      "maxItems": 10000000,
       "items": {
         "type": "string",
         "maxLength": 512

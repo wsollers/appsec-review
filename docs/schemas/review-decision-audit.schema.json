@@ -268,7 +268,7 @@
           }
         },
         {"if": {"properties": {"stage": {"const": "red_discovery"}}}, "then": {"properties": {"outcome": {"enum": ["proposed", "explicit_no_claim", "blocked", "invalid", "timed_out", "not_launched", "proposal_rejected"]}}}},
-        {"if": {"properties": {"stage": {"const": "proposal_normalization"}}}, "then": {"properties": {"outcome": {"enum": ["normalized", "merged", "rejected"]}}}},
+        {"if": {"properties": {"stage": {"const": "proposal_normalization"}}}, "then": {"properties": {"outcome": {"enum": ["normalized", "merged", "rejected", "set_aside"]}}}},
         {"if": {"properties": {"stage": {"const": "claim_cap"}}}, "then": {"properties": {"outcome": {"enum": ["admitted", "capped"]}}}},
         {"if": {"properties": {"stage": {"enum": ["blue_review", "independent_verification"]}}}, "then": {"properties": {"outcome": {"enum": ["succeeded", "failed", "blocked", "timed_out", "canceled", "invalid", "not_launched"]}}}},
         {"if": {"properties": {"stage": {"const": "judge_review"}}}, "then": {"properties": {"outcome": {"enum": ["red_correct", "blue_correct", "partly", "neither", "unresolved", "failed", "blocked", "timed_out", "canceled", "invalid", "not_launched"]}}}},

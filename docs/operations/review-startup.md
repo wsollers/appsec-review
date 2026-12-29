@@ -153,12 +153,12 @@ These profiles and `copilot-dev` have the same budgets for the whole job as the 
 profiles, but development host capacity. Same-model ship-blocking findings
 remain pending distinct verification; selecting a comparison profile does not weaken assurance.
 
-`prod` and every `copilot-*` profile except `copilot-fast-triage` review all packages, with at most 1,000
-active claims at once. `dev` and `wsollers1-dev` review at most 200 packages, with up to 10,000 active
-claims. The two fast-triage profiles review 40 packages, with 200 active claims, and stop after 2,700
-seconds; the others have no total time limit. Token, turn, query and concurrency limits also apply.
-The profiles that review all packages also explore medium and low leads (reserve 20); the others do not.
-See [model profiles](model-profiles.md) for exact limits and distinct-model verification behavior.
+`prod` and every `copilot-*` profile except `copilot-fast-triage` review all packages; at most 1,000 claims are
+open at once, and the rest wait their turn. `dev` and `wsollers1-dev` review at most 200 packages. The two
+fast-triage profiles review 40 packages, with 200 claims open at once, and stop after 2,700 seconds; the others
+have no total time limit. Token, turn and query totals (`"all"` in `dev`, `wsollers1-dev` and `copilot-dev`) and the
+per-call limits also apply. The profiles that review all packages also explore medium and low leads (reserve 20); the
+others do not. See [model profiles](model-profiles.md) for exact limits and distinct-model verification behavior.
 
 For an approved host capacity increase, select the checked-in
 `prod-capacity-overlay.toml` instead of `none`. It sets four I/O slots and a scanner pool of

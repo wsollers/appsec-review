@@ -140,8 +140,9 @@ manifest content hash must equal required `lead_package_manifest_sha256`. Both i
 retained in the verified review spine; verifying only one lane does not certify the other.
 It checks run identity, duplicate finding/claim/score identities, canonical PoC-basis digest and
 finding chain membership against the ledger, retaining these nested refs in its bindings.
-It also verifies the chain manifest through `chains.verify_publication`
-and proves that `remediation_intake` (confirmed) and `verification_backlog` (supported) exactly
+It also verifies the chain manifest: it hashes every file named by the check that the inference review recorded
+(`chain_check.confirm`), and the final publication gate runs `chains.verify_publication` in full. It
+proves that `remediation_intake` (confirmed) and `verification_backlog` (supported) exactly
 partition accepted finding packages. Its current projection is intentionally narrower than a
 developer dossier. A dossier needing the claim, adjudication or evidence content must resolve the
 bound underlying artifacts rather than invent content omitted by `project_finding`.
@@ -191,8 +192,8 @@ pagination/truncation; exhausted bounds are never evidence of absence.
 | `query_guard_dominators` | `subject`, `path`, guard filters, bounded paging | Recorded guard/dominator facts with producer provenance; no invented guard verdict. |
 | `query_cpg_slice` | `subject`, bounded direction/depth | Accepted alternate CPG slices with resolution tiers. |
 | `query_call_paths` | source/target identities, bounded depth | Bounded call-path navigation, not confirmation of exploitability. |
-| `query_threat_boundaries` | `subject`, `path`, `boundary_id`, `trust_level` | Declared or source-resolved trust boundaries; unassigned threats stay gaps. |
-| `query_owasp_gaps` | `component_id`, `control_id`, `status` | Independently assessed `not_satisfied` controls with re-resolved evidence. |
+| `query_threat_boundaries` | `subject`, `path`, `boundary_id`, `trust_level` | Declared or source-resolved trust boundaries; unassigned threats stay gaps. `path` also finds the boundaries of every process that the file is part of, not only the files listed in the row. |
+| `query_owasp_gaps` | `component_id`, `control_id`, `status` | Independently assessed `not_satisfied` controls with re-resolved evidence, one result per failing function. |
 | `query_doc_drift` | `subject`, `path`, `drift_kind`, `severity` | Recognized document-drift kinds; coverage gaps are not drift findings. |
 | `query_engineering_signals` | `path`, bounded filters/paging | Engineering context and prioritization signals, not adjudicated findings. |
 | `query_sca_reachability` | bounded dependency/advisory filters | Pinned SCA reachability records; no-call observations do not establish unreachability. |

@@ -61,6 +61,7 @@ STAGE_OWNERS: dict[str, str] = {
     "not_admitted": "admission policy (leads existed; none admitted; lead-severity triage and exclusions)",
     "no_claim": "analysts (admitted or hunted; no claim proposed)",
     "answer_rejected": "answer shape contract (every red cell on the item's packages ended invalid with a schema_error gap; the analysis was lost to the validator, not declined)",
+    "set_aside": "vetting settings and the reachability step (found, but left out of vetting)",
     "out_of_scope": "scope rule (every claim decided out_of_scope)",
     "refuted": "verifier and judge (contradicted, not reachable or not exploitable)",
     "unverified": "verifier and judge (supported or insufficient evidence; decision pending)",
@@ -78,7 +79,8 @@ SERIES = (
     ("Precision", "supported", "precision", "confirmed true positives over confirmed plus false reports (fixed or "
                                             "false-positive items of the axis that reached the report)"),
     ("Coverage", "proposed", "coverage", "planted true positives the review looked at (admitted or hunted: stage "
-                                         "no_claim or later) over planted true positives"),
+                                         "no_claim or later; one that was only rated and set aside does not count) "
+                                         "over planted true positives"),
 )
 SCALE_NOTE = ("Every spoke is a fraction of the axis's own planted items: the rim (1.0) is every item counted, "
               "the raw counts are in the key and the table. An axis with fewer than "
@@ -95,6 +97,15 @@ def _pct(value: Any) -> str:
 
 def _ratio_text(value: Any) -> str:
     return "n/a" if value is None else f"{float(value):.2f}"
+
+
+def _critical_types(items: Iterable[Mapping[str, Any]]) -> str:
+    """What became of the issues at the items that were rated below the setting although their type is usually critical."""
+    kept = {issue["issue_id"] for row in items for issue in row.get("kept_for_type") or ()}
+    left_out = {issue["issue_id"] for row in items for issue in row.get("set_aside") or () if issue.get("critical_type")}
+    return "" if not (kept or left_out) else (
+        "Issues at these items that a model rated below the setting although their weakness type is usually critical: "
+        f"{len(kept)} went on to vetting because of the type, {len(left_out)} were not vetted.")
 
 
 def _plural(count: int, noun: str) -> str:
@@ -496,7 +507,8 @@ def smoke_scorecard_document(
             table(("Item", "Axis", "Class", "Expected", "Stage", "Outcome", "Evidence"), item_rows, LIMITS,
                   widths=(.085, .13, .14, .11, .12, .08, .3)),
             Para("Outcome is the key's expected disposition against the report (hit, miss, not_evaluable); stage is "
-                 "the furthest point the item reached in the review before it was lost, or confirmed.", muted=True))),
+                 "the furthest point the item reached in the review before it was lost, or confirmed.", muted=True),
+            *((Para(text, muted=True),) if (text := _critical_types(items)) else ()))),
         Heading(1, "Severity handling", "severity"),
         _severity_box(axis_rows),
         *((Heading(1, "Team responsibilities", "team-responsibilities"),

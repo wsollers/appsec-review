@@ -9,12 +9,14 @@ accepted pins, filesystem custody and bytes through the existing bound-artifact 
 """
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from enum import StrEnum
 from functools import lru_cache
 import hashlib
 import json
+import threading
 from typing import TYPE_CHECKING, ClassVar, TypeAlias
 
 from appsec_review.application_paths import application_asset
@@ -164,6 +166,20 @@ def _schemas() -> SchemaSet:
     return schemas
 
 
+_reading = threading.local()
+
+
+@contextmanager
+def _validated() -> Iterator[None]:
+    """Build from a document whose schema was checked as a whole, which covers every nested part."""
+    before = getattr(_reading, "validated", False)
+    _reading.validated = True
+    try:
+        yield
+    finally:
+        _reading.validated = before
+
+
 def _validate(name: str, value: object) -> None:
     try:
         _schemas().validate(f"audit-{name}", value)
@@ -215,7 +231,8 @@ class _Contract:
         return {field.name: _json(getattr(self, field.name)) for field in fields(self)}
 
     def __post_init__(self) -> None:
-        _validate(self.DEF, self.to_dict())
+        if not getattr(_reading, "validated", False):
+            _validate(self.DEF, self.to_dict())
 
 
 @dataclass(frozen=True, slots=True)
@@ -515,14 +532,18 @@ class _Product(_Contract):
 
     @property
     def record_id(self) -> str:
-        return f"{self.PREFIX}-{hashlib.sha256(canonical_json(self._body())).hexdigest()}"
+        return self._identified(self._body())
+
+    def _identified(self, body: dict[str, JSON]) -> str:
+        return f"{self.PREFIX}-{hashlib.sha256(canonical_json(body)).hexdigest()}"
 
     def _body(self) -> dict[str, JSON]:
         return {"schema": self.SCHEMA, "visibility": "protected_audit",
                 "authority": "projection_only", **super().to_dict()}
 
     def to_dict(self) -> dict[str, JSON]:
-        return {**self._body(), "record_id": self.record_id}
+        body = self._body()
+        return {**body, "record_id": self._identified(body)}
 
     @property
     def sha256(self) -> str:
@@ -729,7 +750,7 @@ class RecordRef(_Contract):
 
     @classmethod
     def of(cls, record: DecisionRecord | VerificationRecord | DecisionBasisRecord) -> RecordRef:
-        return cls(_kind(record), record.record_id, record.sha256)
+        return encoded(record).ref
 
 
 @dataclass(frozen=True, slots=True)
@@ -836,7 +857,9 @@ class ManifestRef(_Contract):
 
     @classmethod
     def of(cls, path: str, manifest: AuditManifest) -> ManifestRef:
-        return cls(manifest.origin, path, manifest.sha256, manifest.record_id)
+        document = manifest.to_dict()
+        return cls(manifest.origin, path, hashlib.sha256(canonical_json(document)).hexdigest(),
+                   document["record_id"])
 
     @classmethod
     def from_document(cls, value: object, *, expected_origin: Origin) -> ManifestRef:
@@ -850,7 +873,9 @@ class ManifestRef(_Contract):
     def verify(self, manifest: AuditManifest, *, expected_origin: Origin) -> None:
         if self.origin != expected_origin or manifest.origin != expected_origin:
             raise IntegrityError("manifest reference differs from the accepted origin")
-        if (self.record_id, self.sha256) != (manifest.record_id, manifest.sha256):
+        document = manifest.to_dict()
+        if (self.record_id, self.sha256) != (
+                document["record_id"], hashlib.sha256(canonical_json(document)).hexdigest()):
             raise IntegrityError("manifest reference has a changed identity or hash")
 
 
@@ -861,13 +886,34 @@ def canonical_bytes(record: Product | AuditManifest) -> bytes:
     return canonical_json(record.to_dict())
 
 
+@dataclass(frozen=True, slots=True)
+class Encoded:
+    """One record's canonical line and the identity computed from it."""
+    ref: RecordRef
+    line: bytes
+
+
+def encoded(record: Product) -> Encoded:
+    document = record.to_dict()
+    line = canonical_json(document)
+    return Encoded(RecordRef(_kind(record), document["record_id"], hashlib.sha256(line).hexdigest()), line)
+
+
 def make_shard(path: str, records: Sequence[Product]) -> ShardRef:
     """Describe canonical JSONL without writing it. Caller chooses the semantic row order."""
     if not records:
         raise IntegrityError("empty shards are not publications; record zero/unknown coverage instead")
-    data = b"".join(canonical_bytes(item) for item in records)
-    return ShardRef(_kind(records[0]), path, hashlib.sha256(data).hexdigest(),
-                    len(data), len(records), tuple(RecordRef.of(item) for item in records))
+    return shard_of(path, map(encoded, records))
+
+
+def shard_of(path: str, records: Iterable[Encoded]) -> ShardRef:
+    """``make_shard`` for records encoded one at a time."""
+    digest, size, refs = hashlib.sha256(), 0, []
+    for record in records:
+        digest.update(record.line)
+        size += len(record.line)
+        refs.append(record.ref)
+    return ShardRef(refs[0].kind, path, digest.hexdigest(), size, len(refs), tuple(refs))
 
 
 def reference_bytes(field: ReferenceField, records: Sequence[SourceRef | RelationRef], *,
@@ -929,38 +975,70 @@ def validate_bundle(manifest: AuditManifest, shards: Mapping[str, Sequence[Produ
     manifest_reference.verify(manifest, expected_origin=expected_origin)
     if set(shards) != {item.path for item in manifest.shards}:
         raise IntegrityError("supplied shards differ from the manifest")
-    records: dict[str, Product] = {}
+    check = BundleCheck(expected_origin, {} if continuations is None else continuations)
     for shard in manifest.shards:
-        items = shards[shard.path]
-        if make_shard(shard.path, items) != shard:
+        if make_shard(shard.path, shards[shard.path]) != shard:
             raise IntegrityError("shard bytes, count, kind or ordered membership changed")
-        for item in items:
-            if item.context.origin != expected_origin:
-                raise IntegrityError("record belongs to a foreign audit origin")
-            records[item.record_id] = item
-    continued = {} if continuations is None else continuations
-    if set(continued) != {ref.path for record in records.values() for ref in record.context.continuations}:
-        raise IntegrityError("supplied reference continuations differ from the declared references")
-    if set(shards) & set(continued) or manifest_reference.path in set(shards) | set(continued):
-        raise IntegrityError("manifest, product and reference shards must have distinct paths")
-    for record in records.values():
-        _verify_continuations(record, continued)
+        for item, ref in zip(shards[shard.path], shard.records):
+            check.add(item, ref.record_id)
+    check.finish(manifest, manifest_reference)
+
+
+class BundleCheck:
+    """The links between the records of a bundle, checked while each record passes by once.
+
+    A bundle holds a record for every cell of the review, so no caller keeps all of them. The caller
+    has compared every record with its manifest entry; ``finish`` checks what needs the whole bundle.
+    """
+
+    def __init__(self, origin: Origin, continuations: Mapping[str, Sequence[SourceRef | RelationRef]]) -> None:
+        self._origin = origin
+        self._continuations = continuations
+        self._declared: set[str] = set()
+        self._claims: dict[str, str] = {}
+        self._bases: list[tuple[str, tuple[RecordRef, ...]]] = []
+        self._paths: dict[str, str] = {}
+
+    def add(self, record: Product, record_id: str) -> None:
+        context = record.context
+        if context.origin != self._origin:
+            raise IntegrityError("record belongs to a foreign audit origin")
+        if any(ref.path not in self._continuations for ref in context.continuations):
+            raise IntegrityError("supplied reference continuations differ from the declared references")
+        sources = _verify_continuations(record, self._continuations)
+        self._declared.update(ref.path for ref in context.continuations)
+        self._bind((*context.continuations, *sources))
+        claim_id = context.subject.claim_id.value
+        if claim_id is not None:
+            self._claims[record_id] = claim_id
         if isinstance(record, DecisionBasisRecord):
-            refs = (*record.decisions, *((record.verification.value,) if record.verification.value else ()))
+            self._bases.append((claim_id or "", (
+                *record.decisions, *((record.verification.value,) if record.verification.value else ()))))
+
+    def finish(self, manifest: AuditManifest, reference: ManifestRef) -> None:
+        paths = {item.path for item in manifest.shards}
+        if self._declared != set(self._continuations):
+            raise IntegrityError("supplied reference continuations differ from the declared references")
+        if paths & self._declared or reference.path in paths | self._declared:
+            raise IntegrityError("manifest, product and reference shards must have distinct paths")
+        members = {ref.record_id: ref for shard in manifest.shards for ref in shard.records}
+        for claim_id, refs in self._bases:
             for ref in refs:
-                linked = records.get(ref.record_id)
-                if linked is None or RecordRef.of(linked) != ref:
+                if members.get(ref.record_id) != ref:
                     raise IntegrityError("decision basis references an absent or changed record")
-                if linked.context.subject.claim_id != record.context.subject.claim_id:
+                if self._claims.get(ref.record_id) != claim_id:
                     raise IntegrityError("decision basis references a foreign claim")
-    _check_paths((
-        manifest_reference, *manifest.shards,
-        *(ref for record in records.values() for ref in record.context.continuations),
-        *_source_bindings(tuple(records.values())),
-        *_source_bindings(tuple(row for rows in continued.values() for row in rows))))
+        self._bind((reference, *manifest.shards))
+
+    def _bind(self, sources: Iterable[SourceRef | ContinuationRef | ShardRef | ManifestRef]) -> None:
+        for source in sources:
+            if self._paths.setdefault(source.path, source.sha256) != source.sha256:
+                raise IntegrityError("source path has conflicting hash bindings")
 
 
-def _verify_continuations(record: Product, continued: Mapping[str, Sequence[SourceRef | RelationRef]]) -> None:
+def _verify_continuations(record: Product, continued: Mapping[str, Sequence[SourceRef | RelationRef]],
+                          ) -> list[SourceRef]:
+    """Check a record with its continued references; returns every source it binds."""
     context = record.context
     grouped: dict[ReferenceField, list[SourceRef | RelationRef]] = {
         ReferenceField.SOURCES: list(context.sources), ReferenceField.RELATIONS: list(context.relations),
@@ -990,6 +1068,7 @@ def _verify_continuations(record: Product, continued: Mapping[str, Sequence[Sour
         else:
             sources = [item for item in rows if isinstance(item, SourceRef)]
             _source_identities(sources)
+    return all_sources
 
 
 def _link(value: object) -> Link:
@@ -1043,13 +1122,18 @@ def _origin(value: object) -> Origin:
                                ("lead_package_manifest_sha256", "guidance_sha256", "implementation_sha256")}})
 
 
-def _context(value: object) -> Context:
+@lru_cache(maxsize=8)
+def _origin_document(origin: Origin) -> dict[str, JSON]:
+    return origin.to_dict()
+
+
+def _context(value: object, expected_origin: Origin) -> Context:
     data = _object(value)
     subject = _object(data["subject"])
     explanation = _object(data["explanation"])
     future = _object(data["future"])
     return Context(
-        origin=_origin(data["origin"]),
+        origin=expected_origin if data["origin"] == _origin_document(expected_origin) else _origin(data["origin"]),
         subject=Subject(**{key: Round(**{**_object(item),
             "absence_reason": _absence(_object(item)["absence_reason"])}) if key == "round" else _link(item)
                            for key, item in subject.items()}),
@@ -1075,6 +1159,24 @@ def from_document(value: object, *, expected_origin: Origin) -> Product | AuditM
     Declared continuations defer only reference-dependent checks. Before publication or
     consumption, validate_bundle must resolve them against the complete accepted population.
     """
+    record, record_id = _from_document(value, expected_origin)
+    if record.record_id != record_id:
+        raise IntegrityError("decision audit content identity mismatch")
+    return record
+
+
+def product_from_document(value: object, *, expected_origin: Origin) -> tuple[Product, Encoded]:
+    """``from_document`` for a record line, with the canonical line the identity was checked on."""
+    record, record_id = _from_document(value, expected_origin)
+    if isinstance(record, AuditManifest):
+        raise IntegrityError("audit manifest cannot be a product row")
+    result = encoded(record)
+    if result.ref.record_id != record_id:
+        raise IntegrityError("decision audit content identity mismatch")
+    return record, result
+
+
+def _from_document(value: object, expected_origin: Origin) -> tuple[Product | AuditManifest, object]:
     data = _object(value)
     schemas = {DECISION_SCHEMA: "decision", VERIFICATION_SCHEMA: "verification",
                BASIS_SCHEMA: "basis", MANIFEST_SCHEMA: "manifest"}
@@ -1082,6 +1184,15 @@ def from_document(value: object, *, expected_origin: Origin) -> Product | AuditM
     if not isinstance(schema, str) or schema not in schemas:
         raise IntegrityError("unknown or missing decision audit schema")
     _validate(schemas[schema], data)
+    with _validated():
+        record = _built(schema, data, expected_origin)
+    origin = record.origin if isinstance(record, AuditManifest) else record.context.origin
+    if origin != expected_origin:
+        raise IntegrityError("audit origin differs from the accepted origin")
+    return record, data["record_id"]
+
+
+def _built(schema: str, data: dict[str, object], expected_origin: Origin) -> Product | AuditManifest:
     body = {key: item for key, item in data.items() if key not in
             ("schema", "record_id", "visibility", "authority")}
     record: Product | AuditManifest
@@ -1094,10 +1205,8 @@ def from_document(value: object, *, expected_origin: Origin) -> Product | AuditM
             tuple(CoverageCount(**{**_object(item), "population": Population(_object(item)["population"]),
                 "reason": None if _object(item)["reason"] is None else CoverageReason(_object(item)["reason"])})
                 for item in _array(body["coverage"])))
-        origin = record.origin
     else:
-        context = _context(body.pop("context"))
-        origin = context.origin
+        context = _context(body.pop("context"), expected_origin)
         if schema == DECISION_SCHEMA:
             record = DecisionRecord(context=context, **{**body, **{
                 name: tuple(Predicate(item) for item in _array(body[name])) for name in
@@ -1149,23 +1258,19 @@ def from_document(value: object, *, expected_origin: Origin) -> Product | AuditM
                 missing_predicates=tuple(Predicate(item) for item in _array(body["missing_predicates"])),
                 judge_verdicts=tuple(_source(item) for item in _array(body["judge_verdicts"])),
                 score_refs=tuple(_source(item) for item in _array(body["score_refs"])))
-    if origin != expected_origin:
-        raise IntegrityError("audit origin differs from the accepted origin")
-    if record.record_id != data["record_id"]:
-        raise IntegrityError("decision audit content identity mismatch")
     return record
 
 
 __all__ = [
-    "AbsenceReason", "AuditManifest", "BASIS_SCHEMA", "BasisStatus", "Blindness", "Check",
+    "AbsenceReason", "AuditManifest", "BASIS_SCHEMA", "BasisStatus", "Blindness", "BundleCheck", "Check",
     "Context", "ContinuationRef", "CoverageCount", "CoverageReason", "DECISION_SCHEMA",
-    "DecisionBasisRecord", "DecisionRecord", "Diversity", "EvidenceOverlap", "EvidenceUse",
+    "DecisionBasisRecord", "DecisionRecord", "Diversity", "Encoded", "EvidenceOverlap", "EvidenceUse",
     "Explanation", "FutureReferences", "HashLink", "Link", "MANIFEST_SCHEMA", "ManifestRef", "MAX_EXPLANATION",
     "MAX_INLINE_REFERENCES", "MAX_SHARD_BYTES", "MAX_SHARD_RECORDS", "NoncountedReason",
     "OptionalRecord", "OptionalSource", "OptionalSources", "Origin", "Population",
     "PredicateCoverage", "Product", "ProductKind", "ReasonCode", "RecordRef", "ReferenceField",
     "RelationRef", "Round", "SCHEMA_FILE", "ShardRef", "SourceRef", "Stage", "Subject",
     "SupportCoverage", "VERIFICATION_SCHEMA", "VerificationRecord", "canonical_bytes",
-    "deciding_roles", "from_document", "make_continuation", "make_shard", "reference_bytes",
-    "reference_from_document", "validate_bundle",
+    "deciding_roles", "encoded", "from_document", "make_continuation", "make_shard", "product_from_document",
+    "reference_bytes", "reference_from_document", "shard_of", "validate_bundle",
 ]
