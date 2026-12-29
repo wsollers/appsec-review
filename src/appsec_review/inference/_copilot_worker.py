@@ -26,7 +26,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from appsec_review.config.limits import AUTO
 
@@ -34,6 +34,9 @@ from .errors import (
     PROCESS_LIMIT, ExecutionContractError, ExecutionLimit, FailureCategory, ModelTimeout, ProviderError,
     failure_category, is_start_refusal, process_limit_error,
 )
+
+if TYPE_CHECKING:
+    from .conversation import Turn
 
 
 _CLEANUP_SECONDS = 5
@@ -856,6 +859,7 @@ class ConnectionObservation:
     peak_output_tokens: int | None = None
     model_limits: Mapping[str, Any] | None = None
     model_answer: Mapping[str, Any] | None = None
+    turn: Turn | None = None  # the request as sent, for the next turn of its conversation
 
     def record_subcall_peaks(
         self,

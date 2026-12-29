@@ -14,11 +14,12 @@ import shutil
 import signal
 import subprocess
 import time
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from appsec_review.runtime import execution_safety as safety
 
 from .claude_cli import ModelOutputError, parse_model_payload
+from .conversation import Conversation, SessionNotContinued, current_conversation
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection, raise_for_soft_cyber_refusal
 from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
 from .untrusted_boundary import sanitize_transport_request
@@ -174,7 +175,8 @@ async def _session_scope(session, state: dict[str, bool]):
 
 
 @asynccontextmanager
-async def _delete_after_use(client, session_id: str, working: str, state: dict[str, bool]):
+async def _delete_after_use(client, session_id: str, working: str, state: dict[str, bool],
+                            on_closed: Callable[[], None]):
     # CopilotClient runs with base_directory=auth_home(), whereas each turn isolates
     # config_directory=working. On delete_session, Copilot CLI 1.0.25+ checks base_directory
     # and raises "Session file not found"; accept that exact error only after clean disconnect
@@ -182,6 +184,8 @@ async def _delete_after_use(client, session_id: str, working: str, state: dict[s
     # scratch state is unheld and removed.
     try:
         yield
+        if state["disconnected"]:
+            on_closed()
     finally:
         try:
             await client.delete_session(session_id)
@@ -535,23 +539,44 @@ def _is_unrequested_model_error(exc: ProviderError) -> bool:
     )
 
 
+def _whole_text_may_help(exc: BaseException, observation: ConnectionObservation) -> bool:
+    """Whether a continued session, not the request, may be why the provider answered nothing."""
+    if (observation.turn is None or observation.turn.continuation is None
+            or observation.model_answer is not None or observation.policy_refusal is not None):
+        return False
+    return (isinstance(exc, (SessionNotContinued, ExecutionLimit))
+            or (isinstance(exc, ProviderError) and not exc.retryable
+                and exc.code in {"session_error", "rpc_invalid_request"}))
+
+
 async def _send(request: ModelRequest | ReviewModelRequest, timeout_seconds: int,
-                observation: ConnectionObservation) -> ModelResult:
+                observation: ConnectionObservation, conversation: Conversation | None = None) -> ModelResult:
     started = time.monotonic()
     client, catalog = await _connection(observation)
     attempt = 0
     call_timeout: float = timeout_seconds
-    limit_output = True
+    limit_output = resume = True
     while True:
         try:
-            return await _send_once(client, catalog, request, call_timeout, observation, limit_output=limit_output)
-        except ProviderError as exc:
-            if exc.code == "output_limit_rejected" and limit_output:
+            return await _send_once(client, catalog, request, call_timeout, observation, limit_output=limit_output,
+                                    conversation=conversation, resume=resume)
+        except (ProviderError, ExecutionLimit) as exc:
+            if isinstance(exc, ProviderError) and exc.code == "output_limit_rejected" and limit_output:
                 # The runtime's own limit for this model is higher and fixed. It refused before sending anything.
                 safety.check_running()
                 limit_output = False
                 call_timeout = timeout_seconds - (time.monotonic() - started)
                 continue
+            if (resume and _whole_text_may_help(exc, observation)
+                    and timeout_seconds - (time.monotonic() - started) > 5.0):
+                safety.check_running()
+                resume = False
+                if isinstance(exc, SessionNotContinued) or _current_worker_tainted():
+                    client, catalog = await _reset_connection(observation)
+                call_timeout = timeout_seconds - (time.monotonic() - started)
+                continue
+            if not isinstance(exc, ProviderError):
+                raise
             if exc.code in {"session_error", "network", PROCESS_LIMIT}:
                 taint_current_worker(exc.code)
             if observation.policy_refusal is not None:
@@ -657,7 +682,8 @@ def _whole_answer(final: Any, usage: Sequence[Any],
 
 async def _send_once(client: Any, catalog: Mapping[str, Any],
                      request: ModelRequest | ReviewModelRequest, timeout_seconds: float,
-                     observation: ConnectionObservation, *, limit_output: bool = True) -> ModelResult:
+                     observation: ConnectionObservation, *, limit_output: bool = True,
+                     conversation: Conversation | None = None, resume: bool = True) -> ModelResult:
     async with _managed(_private_directory("appsec-copilot-turn-"), "turn directory") as working:
         from copilot.session import (
             ModelCapabilitiesOverride, ModelLimitsOverride, PermissionDecisionUserNotAvailable,
@@ -686,6 +712,12 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
         observation.model_answer = None
         observation.peak_input_tokens = None
         observation.peak_output_tokens = None
+        observation.turn = conversation.next_turn(
+            wire_request, prompt, resume=resume,
+            max_input_tokens=min(expected_prompt_limit or request.max_input_tokens, request.max_input_tokens),
+        ) if conversation is not None and isinstance(wire_request, ReviewModelRequest) else None
+        continuation = observation.turn.continuation if observation.turn is not None else None
+        answer_id: Any = None  # of an answer that the next turn can follow
         usage: list[AssistantUsageData] = []
         messages: dict[str, list[Mapping[str, Any]]] = {}
         last_session_error: Any | None = None
@@ -745,7 +777,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
         context_tier = _context_tier_for_request(model, request.max_input_tokens)
         if context_tier is not None:
             session_kwargs["context_tier"] = context_tier
-        session = await client.create_session(
+        options: dict[str, Any] = dict(
             model=request.model, reasoning_effort=request.reasoning,
             working_directory=working, config_directory=working,
             available_tools=[], tools=[], mcp_servers={}, custom_agents=[],
@@ -762,14 +794,33 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
             on_event=observe,
             **session_kwargs,
         )
+        if continuation is None:
+            session = await client.create_session(**options)
+        else:
+            try:
+                continuation.restore(working)
+                session = await client.resume_session(continuation.session_id, **options)
+            except Exception as error:
+                if is_start_refusal(error):
+                    raise
+                raise SessionNotContinued() from error
         session_state = {"entered": False, "disconnected": False}
+
+        def keep_turn() -> None:
+            if observation.turn is not None:
+                observation.turn = observation.turn.answered(
+                    working, session_id=session.session_id, message_id=answer_id,
+                    context_tokens=total_reported([observation.peak_input_tokens, observation.peak_output_tokens]))
+
         async with (
-            _managed(_delete_after_use(client, session.session_id, working, session_state), "session deletion"),
+            _managed(_delete_after_use(client, session.session_id, working, session_state, keep_turn),
+                     "session deletion"),
             _managed(_session_scope(session, session_state), "session"),
         ):
             # The outer deadline covers authentication, catalog lookup, creation, and inference.
             try:
-                response = await _send_and_wait(session, prompt, timeout_seconds=timeout_seconds)
+                response = await _send_and_wait(session, prompt if continuation is None else continuation.text,
+                                                timeout_seconds=timeout_seconds)
             except (asyncio.CancelledError, TimeoutError) as original:
                 try:
                     # _run owns the single cleanup deadline; wait_for could itself wait forever
@@ -924,12 +975,16 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                 peak_input_tokens=peak_input_tokens,
                 peak_output_tokens=peak_output_tokens,
             )
-            return Usage.from_result(result).normalize(result)
+            result = Usage.from_result(result).normalize(result)
+            if parts == 1:
+                answer_id = getattr(data, "message_id", None)
+            return result
 
 def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
     observation = ConnectionObservation()
+    conversation = current_conversation()
     try:
-        result = _run(_send(request, timeout_seconds, observation), timeout_seconds)
+        result = _run(_send(request, timeout_seconds, observation, conversation), timeout_seconds)
         if observation.policy_refusal is not None:
             raise observation.policy_refusal
     except BaseException as error:
@@ -952,6 +1007,8 @@ def send(request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int) ->
         if failure is not error:
             raise failure from None
         raise
+    if conversation is not None and observation.turn is not None:
+        conversation.record(observation.turn)
     base = ModelResult(**{name: getattr(result, name) for name in ModelResult.__slots__})
     updated = replace(
         base,

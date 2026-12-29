@@ -21,7 +21,7 @@ from .target_acquisition import TargetAcquisitionSettings, parse_target_acquisit
 from .banned_functions import BannedFunctions, parse_banned_functions
 from .efficacy_report import EfficacyReportSettings, parse_efficacy_report
 from .telemetry_report import TelemetryReportSettings, parse_telemetry_report
-from .inference_settings import InferenceSettings, parse_inference_settings
+from .inference_settings import INFERENCE_KEYS, InferenceSettings, parse_inference_settings
 from .timeouts import TimeoutSettings, apply_shared_timeouts, names_timeout_class, parse_timeouts
 from .vetting import VettingSettings, parse_vetting
 from .turn_limits import TurnLimitSettings, parse_turn_limits
@@ -1065,9 +1065,9 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         parse_vetting(root["vetting"])
         keys += [f"vetting.{key}" for key in root["vetting"]]
     if "inference" in root:
-        table(root["inference"], "inference", {"refusal_fallback_models"})
+        table(root["inference"], "inference", set(INFERENCE_KEYS))
         parse_inference_settings(root["inference"])
-        keys.append("inference.refusal_fallback_models")
+        keys += [f"inference.{key}" for key in root["inference"]]
     jobs = (
         table(root["jobs"], "jobs", {
             "job_source_only_judgment",

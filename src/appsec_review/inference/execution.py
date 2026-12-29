@@ -19,6 +19,7 @@ import time
 from typing import Any, Protocol
 from uuid import uuid4
 
+from appsec_review.config.inference_settings import run_inference_setting
 from appsec_review.fault_context import fault_context_fields, model_activity
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.stall import work_finished
@@ -26,6 +27,7 @@ from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import current, immutable_bytes
 
 from ._copilot_worker import last_queue_delay_ms, reset_last_queue_delay_ms
+from .conversation import Conversation, conversation_scope
 from .cyber_filter import (
     ActiveDispatch,
     active_dispatch_scope,
@@ -335,6 +337,9 @@ class Execution:
         self._call_fallback: dict[str, Any] | None = None
         # The request as last sent. A refusal or a timeout step can have moved it to another model.
         self.last_request: ModelRequest | ReviewModelRequest | None = None
+        run_root = self.context.run_root if self.context is not None else None
+        self.conversation = Conversation() if max_calls > 1 and run_inference_setting(
+            run_root, "continue_copilot_sessions") is not False else None
 
     @property
     def last_call_receipts(self) -> tuple[CallReceipt, ...]:
@@ -534,7 +539,7 @@ class Execution:
                 call_started = self.deadline.clock()
                 reset_last_queue_delay_ms()
                 try:
-                    with active_dispatch_scope(dispatch):
+                    with active_dispatch_scope(dispatch), conversation_scope(self.conversation):
                         dispatch_phase = "model.replay" if usage.source == "replay" else "model.dispatch"
                         try:
                             with model_activity(model_root, dispatch_phase, fields):
@@ -593,6 +598,8 @@ class Execution:
         except BaseException as exc:
             error = exc
             self._last_error = exc
+            if self.conversation is not None and not isinstance(exc, ModelOutputError):
+                self.conversation.clear()  # the next attempt starts again with the whole text
             if result is not None and failure_category(exc) is not FailureCategory.CANCELLED:
                 answer_rejected("limit" if isinstance(exc, ExecutionLimit) else "invalid")
             # First-error admission may have latched a stop around the original dispatch error.
