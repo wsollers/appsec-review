@@ -67,7 +67,9 @@ def load(root: Path, name: str, sha256: str) -> Branches | None:
         if value["schema"] != SCHEMA:
             raise ValueError("schema")
         path, build, digest = value["path"], value["build"], value["source_sha256"]
-        if not isinstance(path, str) or not isinstance(build, str) or type(value["source_matches"]) is not bool:
+        # Null if the build's database does not have the file.
+        compared = value["source_matches"] is None or type(value["source_matches"]) is bool
+        if not isinstance(path, str) or not isinstance(build, str) or not compared:
             raise TypeError("place")
         if build in files.setdefault(path, {}):
             raise ValueError("the same file twice")

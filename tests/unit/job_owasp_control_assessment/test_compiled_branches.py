@@ -30,6 +30,9 @@ def asked(first=10, last=20, **changes):
 
 
 WHOLE = (5, 25, 4)
+# What the producer writes for a file that the build's database lacks: there is no source to compare with.
+ABSENT = ranges("server", source_sha256=None, source_matches=None, compiled=None, not_compiled=None,
+                reasons=["not_in_database"], contradicted=[])
 
 
 def test_a_function_that_every_build_leaves_out_is_not_asked_and_stays_unresolved(tmp_path):
@@ -54,11 +57,12 @@ def test_a_function_that_every_build_leaves_out_is_not_asked_and_stays_unresolve
     (ranges("server", WHOLE, source_matches=False), ["client", "server"], 0, {}),
     (ranges("server", WHOLE, source_sha256="b" * 64), ["client", "server"], 0, {}),
     (ranges("server", not_compiled=None, reasons=["header"]), ["client"], 0, {}),
+    (ABSENT, ["client", "server"], 0, {}),
     (None, ["client", "server"], 0, {}),
     (None, ["client"], 1, {}),
     (None, ["client"], 0, {"complete": False}),
-], ids=["compiled there", "last line compiled", "errors", "other source", "other hash", "header", "no record",
-        "build without records", "function cut off"])
+], ids=["compiled there", "last line compiled", "errors", "other source", "other hash", "header", "not in the database",
+        "no record", "build without records", "function cut off"])
 def test_one_build_that_may_contain_the_function_keeps_the_question(tmp_path, server, readers, unrecorded, changes):
     found = written(tmp_path, ranges("client", WHOLE), *([server] if server else []))
     entry, everywhere = found.of(asked(**changes), readers, unrecorded=unrecorded)
