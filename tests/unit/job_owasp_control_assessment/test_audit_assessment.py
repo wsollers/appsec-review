@@ -320,7 +320,7 @@ def test_prerequisite_custody_survives_blinded_review_join_and_gap_projection(ac
     boundary, primary, context, package = prerequisite_fixture(accepted, settings)
     row, projection = project_prerequisites(boundary, primary, context, package, settings, tmp_path)
     assert row["control_status"] == "not_satisfied" and row["verification_status"] == "independently_assessed"
-    assert projection["verified_gaps_indexed"] == 1 and not projection["coverage_gaps"]
+    assert len(projection["control_gaps"]) == 1 and not projection["coverage_gaps"]
     assert {span["path"] for span in projection["control_gaps"][0]["subject_spans"]} == {"copy.c", "caller.c"}
     assert {ref["source_identity"] for ref in row["evidence_used"]} == {
         primary["reference"]["source_identity"], context["reference"]["source_identity"]}
@@ -349,7 +349,7 @@ def test_comments_before_free_calls_preserve_valid_projection(accepted, settings
         accepted, settings, caller=CALLER.replace("copy(in)", call))
     row, projection = project_prerequisites(boundary, primary, context, package, settings, tmp_path)
     assert row["control_status"] == "not_satisfied" and row["verification_status"] == "independently_assessed"
-    assert projection["verified_gaps_indexed"] == 1 and not projection["coverage_gaps"]
+    assert len(projection["control_gaps"]) == 1 and not projection["coverage_gaps"]
 
 
 def test_inline_qualified_subject_cannot_bind_a_separate_free_function_caller(accepted, settings, tmp_path):
@@ -482,7 +482,7 @@ def test_verified_violation_obligation_indexes_control_gap_despite_unresolved_si
     assert joined_row["verification_status"] == "independently_assessed"
     projection = extract_verified_control_gaps(
         boundary.scope.run_id, "assessment", [joined_row], resolver=boundary.resolver)
-    assert projection["verified_gaps_indexed"] == 1
+    assert len(projection["control_gaps"]) == 1
 
     dissent_assessed = assessment.run_batch(
         repository_root=ROOT, run_root=tmp_path / "dissent", batch=BATCH, packages=[package],
@@ -746,7 +746,7 @@ def test_incomplete_auxiliary_citation_does_not_poison_complete_primary_obligati
     assert joined_row["control_status"] == "not_satisfied" and joined_row["verification_status"] == "independently_assessed"
     projection = extract_verified_control_gaps(boundary.scope.run_id, "assessment", [joined_row],
                                                resolver=boundary.resolver)
-    assert projection["verified_gaps_indexed"] == 1
+    assert len(projection["control_gaps"]) == 1
     [gap_record] = projection["control_gaps"]
     assert [span["path"] for span in gap_record["subject_spans"]] == ["copy.c"]
 

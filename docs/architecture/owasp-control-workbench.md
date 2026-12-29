@@ -726,7 +726,7 @@ Attempted or reused, subject-bound results become PRECOMPUTED `control_evidence`
 lead/hunt packages. Deep custody and obligations stay lossless in the hash-pinned workbench
 authority rather than being corrupted by depth-limited index summaries. Consumers re-open that
 authority and re-resolve original refs, preserving proof scope, counterevidence, dissent and gaps.
-Component-level leads do not invent an exact source line. Every PRECOMPUTED interpretation is
+A failure without a function has a component-level lead, which does not invent a source line. Every PRECOMPUTED interpretation is
 **indirect for every final predicate**; a naked source-file identity alone is also not a direct
 predicate fact. Red/blue/verifier claims must retrieve underlying evidence and establish their own
 predicates. Duplicate underlying sources do not multiply rank or corroboration.
@@ -735,6 +735,26 @@ unresolved rows are counted as coverage gaps, never promoted to context evidence
 context matches both component and the resolved primary subject's source file. Worker references
 use `query_precomputed query_set=control_evidence`; `query_owasp_workbench` remains
 application-side and its finding-package filters read nested component/project/control identities.
+
+### One lead per failing function
+
+A row covers one control for a whole component, so its failures can lie in several functions. Each failing function is
+a lead with its own file, line, rationale, evidence, score and `untrusted_input` label. The row is the summary: its
+`failures` name the leads, and it is no lead itself.
+
+- The same function under several components is one lead that names all of them.
+- Two controls that fail on one function are two leads, each with the other in `linked`.
+- A failure that names no function stays one lead per row. So does a row from an index that was written before
+  this rule.
+- The lead's identity comes from the snapshot, control, place, function and question. The place includes the columns
+  of the site, or its text where it has no columns, so two calls on one line are two leads. The identity does not
+  change with the attempt, batch, component or wording.
+- Nothing is dropped without a count. The product's `failed_answers` is the sum of `failure_leads`,
+  `failed_answers_merged`, `failures_without_usable_evidence` and `failures_beyond_fact_bound`. The last two also
+  have a gap. In the row's `failures` both have `lead: null` and count in `failures_without_lead`; a row with
+  `failures_beyond_fact_bound` stays a lead.
+- The gap list for the threat model also names a failure without a function, so a gap stays when only that one is
+  confirmed.
 
 Model receipts live at `data/indexes/owasp/receipts/<semantic-key>.json` in the registered shared
 namespace. Their key binds assessment mode, local evidence/routing, catalogs/proof/rules, guidance,

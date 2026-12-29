@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from appsec_review.config.owasp import ControlGroups, GroupEffort
+from .logged_secrets import logs_secret
 from .standards import digest
 
 WHY = "control_group"
@@ -24,7 +25,11 @@ def _in_sample(control: str, item: Mapping[str, Any], share: float) -> bool:
 
 
 def leave_out(packages: Sequence[dict[str, Any]], groups: ControlGroups) -> dict[str, int]:
-    """Mark the questions that the settings do not ask; return how many per control."""
+    """Mark the questions that the settings do not ask; return how many per control.
+
+    A sample always keeps the questions about a function that passes a secret to a logging call
+    (``asked_beyond_sample`` names those that the draw left out).
+    """
     counts: dict[str, int] = {}
     for package in packages:
         control = str(package["control"]["id"])
@@ -33,17 +38,31 @@ def leave_out(packages: Sequence[dict[str, Any]], groups: ControlGroups) -> dict
             continue
         reason = (f"not assessed: the settings do not ask controls of the {group} group" if effort is GroupEffort.OFF
                   else f"not assessed: outside the {groups.sample_share:g} share that is asked of the {group} group")
+        records = {record["evidence_id"]: record for record in package.get("evidence_references", ())}
         items = [
             {**item, "supported": False, "reason": reason,
              "not_asked": {"why": WHY, "group": group, "effort": effort.value}}
             if item.get("supported") and (
-                effort is GroupEffort.OFF or not _in_sample(control, item, groups.sample_share)) else item
+                effort is GroupEffort.OFF or not (_in_sample(control, item, groups.sample_share)
+                                                  or logs_secret(control, item, records))) else item
             for item in package["proof_obligations"]]
         marked = sum(new is not old for new, old in zip(items, package["proof_obligations"], strict=True))
         if marked:
             package["proof_obligations"] = items
             counts[control] = counts.get(control, 0) + marked
     return counts
+
+
+def asked_beyond_sample(packages: Sequence[Mapping[str, Any]], groups: ControlGroups) -> list[dict[str, str]]:
+    """The questions of a sampled control that are asked although the draw left them out.
+
+    They were chosen, not drawn: a rate for the whole control may only be worked out from the other answers.
+    """
+    return sorted(({"control": control, "row_id": package["row_id"], "obligation_id": item["obligation_id"]}
+                   for package in packages for control in (str(package["control"]["id"]),)
+                   if groups.effort(control) is GroupEffort.SAMPLE for item in package["proof_obligations"]
+                   if item.get("supported") and not _in_sample(control, item, groups.sample_share)),
+                  key=lambda value: tuple(value.values()))
 
 
 def is_left_out(item: Mapping[str, Any]) -> bool:

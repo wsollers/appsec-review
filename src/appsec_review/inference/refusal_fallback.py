@@ -77,6 +77,15 @@ def fallback_request(request: AnyRequest, model: str) -> AnyRequest:
         max_output_tokens=min(request.max_output_tokens, limits.max_output_tokens or request.max_output_tokens))
 
 
+def fallback_profile(profile: Mapping[str, Any], model: str) -> dict[str, Any]:
+    """The profile of a job's own call to a fallback model, with the limits `fallback_request` would set."""
+    limits = _MODEL_LIMITS.get(_name(model), _Limits())
+    most_input, most_output = int(profile["max_input_tokens"]), int(profile["max_output_tokens"])
+    return {**profile, "model": model, "reasoning": _reasoning(str(profile["reasoning"]), limits.reasoning),
+            "max_input_tokens": min(most_input, limits.max_input_tokens or most_input),
+            "max_output_tokens": min(most_output, limits.max_output_tokens or most_output)}
+
+
 @lru_cache(maxsize=16)
 def _run_models(path: str, _mtime_ns: int, _size: int) -> tuple[str, ...] | None:
     document = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -342,7 +351,7 @@ class RefusalFallback:
 
 
 __all__ = [
-    "FALLBACK_PROVIDER", "REFUSAL_FALLBACK_EVENT", "RefusalFallback", "fallback_request", "refusal_fallback_of",
-    "raise_if_refused", "refusal_summary", "resolve_refusal_fallback_models", "unanswered_refusal",
+    "FALLBACK_PROVIDER", "REFUSAL_FALLBACK_EVENT", "RefusalFallback", "fallback_profile", "fallback_request",
+    "refusal_fallback_of", "raise_if_refused", "refusal_summary", "resolve_refusal_fallback_models", "unanswered_refusal",
     "with_refusals",
 ]

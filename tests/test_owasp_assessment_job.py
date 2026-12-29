@@ -312,13 +312,18 @@ def assert_adverse_downstream(fixture, row, *, check_roles: bool = False):
     leads = [lead for lead in downstream.collection.leads if lead.family == "owasp_control"]
     assert leads
     for lead in leads:
-        assert lead.path is None and not lead.location_exact
         assessment = lead.control_assessment
+        failure = assessment["failure"]
+        assert (lead.path, lead.start_line) == (failure["path"], failure["start_line"]) and lead.location_exact
         assert assessment["production_eligible"] and assessment["provisional"]
         assert assessment["control_status"] == "not_satisfied"
-        assert assessment["obligations"] == published_row["obligations"]
-        assert assessment["observations"] == published_row["observations"]
-        assert assessment["limitations"] == published_row["limitations"]
+        # The lead tells its own failure; the rest of the control stays on the summary row.
+        failed = [item for item in published_row["obligations"]
+                  if item["obligation"]["obligation_id"] in failure["obligation_ids"]]
+        assert failed and assessment["obligations"] == failed
+        assert assessment["observations"] == [item for item in published_row["observations"]
+                                              if item["obligation_id"] in failure["obligation_ids"]]
+        assert all(set(item["limitations"]) <= set(assessment["limitations"]) for item in failed)
         assert assessment["disagreements"] == published_row["disagreements"]
         assert all(item["resolved"] for item in assessment["evidence"])
         package = next(package for package in downstream.assembly.packages

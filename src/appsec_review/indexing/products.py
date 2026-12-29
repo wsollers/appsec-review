@@ -9,7 +9,7 @@ result is never published as a clean one. No product executes target code or a s
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -1525,7 +1525,8 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
                         reference: Mapping[str, Any], resolver: Any) -> dict[str, Any]:
     """Re-resolve the original references, including the independent review and counterevidence."""
     from appsec_review.owasp_workbench.engine import (
-        CONTROL_CWE_IDS, control_evidence_references, verified_control_gap_candidate,
+        CONTROL_CWE_IDS, REACH_NOT_SHOWN, control_evidence_references, untrusted_input_reach,
+        verified_control_gap_candidate,
     )
     from appsec_review.owasp_workbench.evidence import redact
     from appsec_review.owasp_workbench.observations import (
@@ -1640,6 +1641,7 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
         gaps.append("assessment_unavailable: no resolving evidence was supplied for this control")
     if unresolved:
         gaps.append(f"validator_gap: {unresolved} citation(s) do not resolve to accepted upstream evidence")
+    reach = untrusted_input_reach(record) if record.get("control_status") == "not_satisfied" else None
     return {
         "control_identity": record.get("control_identity"), "component_id": record.get("component_id"),
         "applicability": record.get("applicability"), "control_status": record.get("control_status"),
@@ -1649,10 +1651,11 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
             {"verified_gap": True}
             if (
                 verified_control_gap_candidate({**record, "assessment_mode": mode})
-                and evidence and not unresolved
+                and evidence and not unresolved and reach != REACH_NOT_SHOWN
             )
             else {}
         ),
+        **({"untrusted_input": reach} if reach else {}),
         "execution_completion": record.get("execution_completion"),
         "worker_attempt_count": record.get("worker_attempt_count"),
         "reviewer_attempt_count": record.get("reviewer_attempt_count"),
@@ -1673,6 +1676,22 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
     }
 
 
+def _failure_assessment(record: Mapping[str, Any], obligation_ids: Iterable[str], publication: Mapping[str, Any],
+                        reference: Mapping[str, Any], resolver: Any) -> dict[str, Any]:
+    """The assessment of these failed answers alone: their own evidence, limits, state and reachability."""
+    from appsec_review.owasp_workbench.failures import failed_answers, obligation_id, own_record, reach_of
+
+    wanted = set(obligation_ids)
+    answers = [item for item in failed_answers(record) if obligation_id(item) in wanted]
+    if not wanted or {obligation_id(item) for item in answers} != wanted:
+        raise ValueError("OWASP failure names an answer that its accepted row does not hold")
+    assessment = _control_assessment(own_record(record, answers), publication, reference, resolver)
+    if assessment["control_status"] == "cannot_verify" and (
+            reach := reach_of(record.get("control_identity"), answers[0])):
+        assessment["untrusted_input"] = reach  # Failed by the reviewer only; the question of reach is the same.
+    return assessment
+
+
 def load_control_assessment(run_root: Path, snapshot: str, result: Mapping[str, Any], *,
                             cache: dict[str, Any] | None = None) -> dict[str, Any]:
     """Expand the immutable authority, not depth-bounded index payloads.
@@ -1688,7 +1707,9 @@ def load_control_assessment(run_root: Path, snapshot: str, result: Mapping[str, 
     publication_key = "publication:" + digest({
         "run_root": str(run_root.resolve()), "snapshot": snapshot,
         "path": reference["manifest_path"], "sha256": reference["manifest_sha256"]})
-    key = "assessment:" + digest({"publication": publication_key, "reference": reference})
+    failure = result.get("failure")
+    key = "assessment:" + digest({"publication": publication_key, "reference": reference,
+                                  "failure": failure, "failures": result.get("failures")})
     if key in cache:
         return cache[key]
     if publication_key not in cache:
@@ -1727,8 +1748,15 @@ def load_control_assessment(run_root: Path, snapshot: str, result: Mapping[str, 
     try:
         if resolver_key not in cache:
             cache[resolver_key] = _control_resolver(run_root, snapshot, publication)
-        cache[key] = _control_assessment(rows[0], publication, reference, cache[resolver_key])
-        return cache[key]
+        if failure:
+            value = {**_failure_assessment(rows[0], failure["obligation_ids"], publication, reference,
+                                           cache[resolver_key]), "failure": dict(failure)}
+        else:
+            value = _control_assessment(rows[0], publication, reference, cache[resolver_key])
+            value.update({name: result[name] for name in (
+                "failures", "failure_count", "failures_without_lead", "failures_beyond_fact_bound") if name in result})
+        cache[key] = value
+        return value
     finally:
         if not caller_supplied_cache:
             temp_res = cache.get(resolver_key)
@@ -1764,6 +1792,79 @@ def _build_control_evidence(context: ProductContext, selected: tuple[Mapping[str
             resolver.close()
 
 
+MAX_LISTED_FAILURES = 400
+
+
+@dataclass(frozen=True)
+class _Finding:
+    """One failed answer with its copies: the fact that becomes a lead."""
+
+    identity: str
+    key: Mapping[str, Any]
+    shard: Mapping[str, Any]
+    assessment: dict[str, Any]
+    copies: Sequence[Any]
+
+
+def _control_findings(
+    context: ProductContext, groups: Sequence[Sequence[Any]], shard_of: Mapping[str, Mapping[str, Any]],
+    reference_of: Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any]], resolver: Any,
+) -> list[_Finding]:
+    from appsec_review.owasp_workbench.failures import obligation_id
+
+    findings = []
+    for copies in groups:
+        chosen = None
+        for item in copies:  # A copy stands in only when the evidence of the stronger one cannot be used.
+            shard = shard_of[str(item.record.get("row_id"))]
+            value = _failure_assessment(item.record, [obligation_id(answer) for answer in item.answers], context.owasp,
+                                        reference_of(shard, item.record), resolver)
+            if chosen is None or value["lead_eligible"]:
+                chosen = item, shard, value
+            if value["lead_eligible"]:
+                break
+        item, shard, assessment = chosen
+        others = sorted(str(copy.record.get("component_id")) for copy in copies)
+        assessment["failure"] = {
+            **(item.place or {}), "obligation_ids": [obligation_id(answer) for answer in item.answers],
+            "components": list(dict.fromkeys([str(item.record.get("component_id")), *others])),
+            "answers": [{"component_id": str(copy.record.get("component_id")), "row_id": str(copy.record.get("row_id")),
+                         "obligation_id": obligation_id(answer)} for copy in copies for answer in copy.answers],
+        }
+        identity = LogicalIdentity.derive(EntityKind.PRECOMPUTED_FACT, context.snapshot,
+                                          {"query_set": "control_evidence", "key": item.key}).value
+        findings.append(_Finding(identity, item.key, shard, assessment, copies))
+    at_place: dict[tuple[Any, ...], list[_Finding]] = defaultdict(list)
+    for finding in findings:
+        if (place := finding.copies[0].place) and finding.assessment["lead_eligible"]:
+            at_place[tuple(place.values())].append(finding)
+    for together in at_place.values():
+        for finding in together:
+            if linked := [{"lead": other.identity, "control_identity": other.assessment["control_identity"]}
+                          for other in together if other is not finding]:
+                finding.assessment["failure"]["linked"] = linked
+    return findings
+
+
+def _listed_failures(record: Mapping[str, Any], findings: Mapping[tuple[str, str], _Finding]) -> dict[str, Any]:
+    """What the summary row says about its findings; it stays a finding itself for those that have no fact.
+
+    A finding whose evidence cannot be used has a fact, but it is no lead.
+    """
+    from appsec_review.owasp_workbench.failures import failed_answers, obligation_id, place_of, reach_of
+
+    listed, beyond = [], 0
+    for answer in failed_answers(record):
+        reach = reach_of(record.get("control_identity"), answer)
+        finding = findings.get((str(record.get("row_id")), obligation_id(answer)))
+        beyond += finding is None
+        listed.append({"lead": finding.identity if finding and finding.assessment["lead_eligible"] else None,
+                       "obligation_id": obligation_id(answer), **(place_of(answer) or {}),
+                       **({"untrusted_input": reach} if reach else {})})
+    return {"failures": listed[:MAX_LISTED_FAILURES], "failure_count": len(listed),
+            "failures_without_lead": sum(item["lead"] is None for item in listed), "failures_beyond_fact_bound": beyond}
+
+
 def _build_control_evidence_with_resolver(
     context: ProductContext,
     name: str,
@@ -1771,6 +1872,8 @@ def _build_control_evidence_with_resolver(
     components: Mapping[str, str],
     resolver: Any,
 ) -> Derived:
+    from appsec_review.owasp_workbench.failures import by_finding, failed_answers, obligation_id, split_failures
+
     results: list[tuple[Mapping[str, Any], Mapping[str, Any]]] = []
     for shard in context.owasp["shards"]:
         if shard.get("family") != "control-result":
@@ -1793,16 +1896,18 @@ def _build_control_evidence_with_resolver(
         derived.gap(f"assessment_unavailable: {omitted} coverage-only control-result rows retained in the "
                     "workbench ledger; no assessed subject evidence is projected")
     unresolved_total = 0
-    for shard, record in results[:context.max_facts]:
-        component = str(record.get("component_id"))
-        reference = {"family": "control-result", "shard_id": shard.get("shard_id"),
-                     "manifest_path": context.owasp.get("manifest_path"),
-                     "manifest_sha256": context.owasp.get("manifest_sha256"),
-                     "path": shard["path"], "sha256": shard["sha256"], "row_id": record.get("row_id"),
-                     "query": "query_precomputed query_set=control_evidence"}
-        assessment = _control_assessment(record, context.owasp, reference, resolver)
+    projected = results[:context.max_facts]
+
+    def reference_of(shard: Mapping[str, Any], record: Mapping[str, Any]) -> dict[str, Any]:
+        return {"family": "control-result", "shard_id": shard.get("shard_id"),
+                "manifest_path": context.owasp.get("manifest_path"),
+                "manifest_sha256": context.owasp.get("manifest_sha256"),
+                "path": shard["path"], "sha256": shard["sha256"], "row_id": record.get("row_id"),
+                "query": "query_precomputed query_set=control_evidence"}
+
+    def add_fact(assessment: Mapping[str, Any], shard: Mapping[str, Any], key: Mapping[str, Any], label: str,
+                 **fields: Any) -> None:
         evidence, gaps = assessment["evidence"], [*assessment["gaps"], *assessment["limitations"]]
-        unresolved_total += assessment["unresolved_evidence"]
         # Deep custody and obligation trees stay losslessly in the hash-pinned authority. Copying them
         # through sanitize_producer_data's depth limit would silently corrupt typed citations.
         result = {key: value for key, value in assessment.items()
@@ -1811,22 +1916,63 @@ def _build_control_evidence_with_resolver(
         result["evidence"] = [{"source_identity": item.get("source_identity"), "resolved": item["resolved"],
                                "resolution_gap": item["resolution_gap"]} for item in evidence]
         record_fact = fact(
-            context.snapshot, name, context.rule_version,
-            {"row": record.get("row_id"), "control": record.get("control_identity"), "component": component},
-            name=f"{record.get('control_identity')} {component}",
-            text=f"control evidence {record.get('control_identity')} {component} {record.get('control_status')}",
-            subject_identity=components.get(component), status="partial" if gaps else "complete", gaps=gaps,
+            context.snapshot, name, context.rule_version, key,
+            name=f"{assessment['control_identity']} {label}",
+            text=f"control evidence {assessment['control_identity']} {label} {assessment['control_status']}",
+            subject_identity=components.get(str(assessment["component_id"])),
+            status="partial" if gaps else "complete", gaps=gaps,
             basis="accepted OWASP workbench control result; the workbench shard remains the authority and is "
                   "referenced, not copied", upstream=[{"name": "owasp/control-result",
                                                        "shard_id": str(shard.get("shard_id")),
                                                        "sha256": str(shard.get("sha256"))}],
-            result=result)
+            result=result, **fields)
         derived.entities.append(record_fact)
         for item in evidence:
             if item["resolved"]:
                 derived.relations.append(RelationRecord(RelationKind.DERIVED_FROM, record_fact.identity.value,
                                                         item["source_identity"], True, 1.0, None,
                                                         {"query_set": name, "role": "control-evidence"}))
+
+    groups = by_finding(item for _, record in projected for item in split_failures(record))
+    room = max(0, context.max_facts - len(projected))
+    findings = _control_findings(context, groups[:room], {str(record.get("row_id")): shard for shard, record in projected},
+                                 reference_of, resolver)
+    finding_of = {(str(copy.record.get("row_id")), obligation_id(answer)): finding
+                  for finding in findings for copy in finding.copies for answer in copy.answers}
+    split = {str(copy.record.get("row_id")) for group in groups for copy in group}
+    answers = sum(len(failed_answers(record)) for _, record in projected)
+    leads, unusable = 0, []
+    for shard, record in projected:
+        assessment = _control_assessment(record, context.owasp, reference_of(shard, record), resolver)
+        if str(record.get("row_id")) in split:
+            assessment.update(_listed_failures(record, finding_of))
+        elif failed_answers(record):
+            leads += assessment["lead_eligible"]
+            if not assessment["lead_eligible"]:
+                unusable.append(f"{assessment['control_identity']} {assessment['component_id']}")
+        unresolved_total += assessment["unresolved_evidence"]
+        component = str(record.get("component_id"))
+        add_fact(assessment, shard, {"row": record.get("row_id"), "control": record.get("control_identity"),
+                                     "component": component}, component)
+    for finding in findings:
+        block = finding.assessment["failure"]
+        label = block.get("function") or block["components"][0]
+        leads += finding.assessment["lead_eligible"]
+        if not finding.assessment["lead_eligible"]:
+            unusable.append(f"{finding.assessment['control_identity']} {label}")
+        add_fact(finding.assessment, finding.shard, finding.key, label, fact_type="failure",
+                 subject_path=block.get("path"))
+    beyond = len(groups) - len(findings)
+    for label, amount in (("failed_answers", answers), ("failure_leads", leads),
+                          ("failures_without_usable_evidence", len(unusable)), ("failures_beyond_fact_bound", beyond),
+                          ("failed_answers_merged", answers - leads - len(unusable) - beyond)):
+        if amount:
+            derived.count(label, amount)
+    if unusable:
+        derived.gap(f"failure_not_a_lead: {len(unusable)} failed answer(s) have no evidence that can be used, so they "
+                    f"are no lead: {', '.join(sorted(unusable)[:10])}")
+    if beyond:
+        derived.gap(f"truncated: {beyond} failed function(s) exceeded the fact bound; their rows stay one lead each")
     if len(results) > context.max_facts:
         derived.gap(f"truncated: {len(results) - context.max_facts} control result(s) exceeded the fact bound")
     if unresolved_total:
@@ -2963,7 +3109,7 @@ PRODUCT_RULES: tuple[ProductRule, ...] = (
     ProductRule("ci_trust", "ci-trust/1", _select_ci_trust, _build_ci_trust),
     ProductRule("history_context", "history-context/2", _select_history_context, _build_history_context,
                 links=("history_code",)),
-    ProductRule("control_evidence", "control-evidence/7", _select_control_evidence, _build_control_evidence,
+    ProductRule("control_evidence", "control-evidence/9", _select_control_evidence, _build_control_evidence,
                 owasp=True),
     ProductRule("reference_intelligence", "reference-intelligence/3", _select_reference,
                 _build_reference_intelligence, feeds=("mitre",)),

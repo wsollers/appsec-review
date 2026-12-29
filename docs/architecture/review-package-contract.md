@@ -355,7 +355,8 @@ The three view bounds live next to the package bounds:
    `missing` gap and a stale feed a `stale` gap, with ids from `make_id("gap", 1, ...)`. Then
    normalize every accepted lead of every family with its versioned rule
    `appsec-review/lead-family/<family>/<n>` from `review/lead_families.py::FAMILY_RULES`.
-   OWASP uses `lead-family/owasp_control/3` for provisional evidence-bound hypotheses:
+   OWASP uses `lead-family/owasp_control/4` for provisional evidence-bound hypotheses, one per
+   [failing function](owasp-control-workbench.md#one-lead-per-failing-function):
 
    | Family | Accepted records | Reported severity |
    |---|---|---|
