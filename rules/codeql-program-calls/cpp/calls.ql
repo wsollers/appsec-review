@@ -47,7 +47,7 @@ predicate edge(Function caller, Function callee, string kind, Element at) {
   exists(MemberFunction base, Class c |
     base.isVirtual() and
     not Program::inSource(base.getFile()) and
-    callee.(MemberFunction).getAnOverriddenFunction+() = base and
+    callee = Program::overrider+(base) and
     c = callee.getDeclaringType() and
     caller = c.getAConstructor() and
     at = caller and
@@ -63,12 +63,41 @@ predicate edge(Function caller, Function callee, string kind, Element at) {
   )
 }
 
+/** What the code at `at` runs, where nothing names the function. */
+predicate open(Expr at, string kind, string text) {
+  kind = "unresolved_pointer" and text = at.(ExprCall).getExpr().toString()
+  or
+  kind = "unresolved_thread" and
+  exists(Expr routine | Program::threadStart(at, routine) |
+    not exists(Expr other |
+      Program::threadStart(at, other) and exists(Program::named(other))
+    )
+  ) and
+  text = Program::name(at.(FunctionCall).getTarget())
+  or
+  kind = "unresolved_template" and
+  Program::owner(at).isFromUninstantiatedTemplate(_) and
+  not at instanceof FunctionCall and
+  not at instanceof ExprCall and
+  at instanceof Call and
+  text = at.toString()
+}
+
+bindingset[at]
+predicate place(Element at, string path, int line, int column) {
+  path = Program::path(at.getFile()) and
+  line = at.getLocation().getStartLine() and
+  column = at.getLocation().getStartColumn()
+}
+
 query predicate calls(
   string caller_key, string callee_key, string kind, int candidates, string path, int line,
   int column, string text
 ) {
   exists(Function callee, Element at |
-    target(at, callee, kind, candidates) and caller_key = Program::ownerKey(at)
+    target(at, callee, kind, candidates) and
+    not CompileTime::neverRuns(at) and
+    caller_key = Program::ownerKey(at)
     or
     exists(Function caller |
       edge(caller, callee, kind, at) and
@@ -79,9 +108,7 @@ query predicate calls(
     )
   |
     callee_key = Program::key(callee) and
-    path = Program::path(at.getFile()) and
-    line = at.getLocation().getStartLine() and
-    column = at.getLocation().getStartColumn() and
+    place(at, path, line, column) and
     text = ""
   )
   or
@@ -97,33 +124,45 @@ query predicate calls(
   )
   or
   exists(Expr at |
+    open(at, kind, text) and
+    not CompileTime::neverRuns(at) and
     caller_key = Program::ownerKey(at) and
     callee_key = "" and
     candidates = 0 and
-    path = Program::path(at.getFile()) and
-    line = at.getLocation().getStartLine() and
-    column = at.getLocation().getStartColumn()
-  |
-    kind = "unresolved_pointer" and text = at.(ExprCall).getExpr().toString()
-    or
-    kind = "unresolved_virtual" and
-    at.(FunctionCall).isVirtual() and
-    not exists(Program::virtualTarget(at)) and
-    text = Program::name(at.(FunctionCall).getTarget())
-    or
-    kind = "unresolved_thread" and
-    exists(Expr routine | Program::threadStart(at, routine) |
-      not exists(Expr other |
-        Program::threadStart(at, other) and exists(Program::named(other))
-      )
-    ) and
-    text = Program::name(at.(FunctionCall).getTarget())
-    or
-    kind = "unresolved_template" and
-    Program::owner(at).isFromUninstantiatedTemplate(_) and
-    not at instanceof FunctionCall and
-    not at instanceof ExprCall and
-    at instanceof Call and
-    text = at.toString()
+    place(at, path, line, column)
   )
+}
+
+/** A row that code writes which the compiler evaluates. */
+private predicate compiled(
+  Expr at, string caller_key, string callee_key, string kind, string path, int line, int column
+) {
+  exists(CompileTime::contextOf(at)) and
+  caller_key = Program::ownerKey(at) and
+  place(at, path, line, column) and
+  (
+    exists(Function callee | target(at, callee, kind, _) and callee_key = Program::key(callee))
+    or
+    open(at, kind, _) and callee_key = ""
+  )
+}
+
+/**
+ * The number of rows that `calls` doesn't have because no program evaluates the code, and of those it has although the
+ * compiler evaluates the code, because the program may do so too. Each row counts once, under one context.
+ */
+query predicate compile_time(string context, string kind, string left_out, int rows) {
+  rows =
+    strictcount(string caller_key, string callee_key, string path, int line, int column |
+      context =
+        min(string c, Expr at |
+          compiled(at, caller_key, callee_key, kind, path, line, column) and
+          c = CompileTime::contextOf(at)
+        |
+          c order by CompileTime::rankOf(c)
+        ) and
+      if calls(caller_key, callee_key, kind, _, path, line, column, _)
+      then left_out = "false"
+      else left_out = "true"
+    )
 }

@@ -210,17 +210,22 @@ def test_every_no_that_closed_a_way_is_named_with_both_answers(tmp_path, kind, e
     edges += [("one", "only1", "direct_call"), ("one", "shared", "direct_call"),
               ("two", "only2", "direct_call"), ("two", "shared", "direct_call")]
     roots = [MAIN, *(Root(reader, "untrusted_input", source="network", detail="recv") for reader in ("read1", "read2"))]
+    if kind == "hand_back":     # a caller that nothing starts gets no input back; one that runs leaves a question about the item
+        roots += [Root("one", "main"), Root("two", "main")]
     model = Model(lambda *_: "no")
     decisions, _ = judge(build(tmp_path / "a.sqlite", edges, roots=roots), model, "only1", "only2", "shared")
     first, second = (("hand_back", "read1"), ("hand_back", "read2")) if kind == "hand_back" else (
         ("call", "read1", "one"), ("call", "read2", "two"))
-    assert states(decisions) == dict.fromkeys(("only1", "only2", "shared"), ASIDE) and len(model.asked) == 4
-    assert {item: decided_by(tmp_path, row) for item, row in decisions.items()} == {
-        "only1": {first}, "only2": {second}, "shared": {first, second}}
+    ways = {"only1": {first}, "only2": {second}, "shared": {first, second}}
+    if kind == "hand_back":
+        ways = {item: {*nos, ("item", item)} for item, nos in ways.items()}
+    assert states(decisions) == dict.fromkeys(("only1", "only2", "shared"), ASIDE)
+    assert len(model.asked) == 2 * len(set().union(*ways.values()))
+    assert {item: decided_by(tmp_path, row) for item, row in decisions.items()} == ways
 
     asked = questions(tmp_path)
     assert decisions["shared"]["ruled_out_by"] == [
-        {"question": name, "kind": kind, "answers": [
+        {"question": name, "kind": asked[name]["kind"], "answers": [
             {"answer": "no", "evidence": [{"path": f"{asked[name]['functions'][0]['keys'][0]}.cpp", "line": 5}],
              "model": PROFILE.model}] * 2} for name in decisions["shared"]["judgments"]]
 
@@ -450,6 +455,7 @@ def test_only_two_noes_close_a_gap_and_the_item_is_asked_about_otherwise(tmp_pat
 
 def test_a_gap_whose_place_cannot_be_shown_is_not_asked_about(tmp_path):
     for name, gap, missing in (("line", Gap("callers_not_recorded", "hidden", "macro.cpp"), ()),
+                               ("binary", Gap("caller_not_named_in_binary", "hidden", detail="references without a named caller"), ()),
                                ("file", Gap("callers_not_recorded", "hidden", "macro.cpp", line=5), ("macro.cpp",))):
         model = Model(lambda *_: "no")
         decisions, _ = judge(build(tmp_path / f"{name}.sqlite", HIDDEN, gaps=[gap]), model, "hidden", *LATE, sources=Sources(missing))
@@ -621,6 +627,42 @@ def test_a_possible_call_is_asked_about_with_its_target(tmp_path):
     assert model.asked == [("call", "handler")] and states(decisions)["handler"] == JUDGED
     finding = model.requests[0].task_input["findings"][0]
     assert finding["address_taken_at"] == [{"path": "table.cpp", "line": 7}] and finding["line"] == 5
+
+
+@pytest.mark.parametrize(("path", "line"), [("reader.cpp", 7), ("", 0), ("other.h", 7)])
+def test_a_question_names_the_call_that_only_the_compiled_program_shows(tmp_path, path, line):
+    """The reader takes the handler's address on line 5. A no must also be about the call that the binary has, and doesn't
+    count if the reader's source can't show it: neither for this step nor for the handler as a whole."""
+    store = tmp_path / "a.sqlite"
+    with Builder(store, build="server", producer="test") as builder:
+        builder.add_functions([Function(key, key, f"{key}.cpp", 1, 9, True, False) for key in ("main", "reader", "handler")])
+        builder.add_edges([Edge("main", "reader", "direct_call", "main.cpp", 5), Edge("reader", "handler", "address_taken", "reader.cpp", 5),
+                           Edge("reader", "handler", "binary_call", path, line)])
+        builder.add_roots((MAIN, READER))
+        builder.finish(complete=True)
+    model = Model(lambda *_: "no")
+    decisions, _ = judge(store, model, "handler")
+    finding = model.requests[0].task_input["findings"][0]
+    place = "line 7" if path == "reader.cpp" else "an unknown place"
+    assert (finding["line"], finding["step"]) == (5, "the target's address is taken here; the compiled program also has a call or "
+                                                     f"a reference that may run the target, at {place}")
+    assert states(decisions)["handler"] == (ASIDE if path == "reader.cpp" else KEPT)
+    assert set(model.asked) == {("call", "handler")}
+
+
+@pytest.mark.parametrize("line", [7, 0])
+def test_a_no_about_a_function_counts_only_if_the_source_shows_the_call_of_the_binary(tmp_path, line):
+    """The first question stays open, so the function as a whole is asked about."""
+    edges = [("main", "reader", "direct_call"), ("reader", "handler", "binary_call")]
+    with Builder(tmp_path / "a.sqlite", build="server", producer="test") as builder:
+        builder.add_functions([Function(key, key, f"{key}.cpp", 1, 9, True, False) for key in ("main", "reader", "handler")])
+        builder.add_edges([Edge(*edge, f"{edge[0]}.cpp" if line else "", line) for edge in edges])
+        builder.add_roots((MAIN, READER))
+        builder.finish(complete=True)
+    model = Model(lambda question, _look: "cannot_tell" if question[0] == "call" else "no")
+    decisions, _ = judge(tmp_path / "a.sqlite", model, "handler")
+    assert states(decisions)["handler"] == (ASIDE if line else KEPT)
+    assert (("item", "handler") in model.asked) == bool(line)
 
 
 def test_the_registered_guidance_loads_and_its_answer_format_is_the_schema(tmp_path):

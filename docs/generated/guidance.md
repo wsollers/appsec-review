@@ -1023,6 +1023,32 @@ Jobs: `job_inference_security_review`.
 }
 ```
 
+## roles reach_judge
+
+Jobs: `job_inference_security_review`.
+
+```json
+{
+  "lens": "skeptical",
+  "output_schema": "reach-judgment-result",
+  "outputs": [],
+  "path": "pipeline/prompt-fragments/roles/reach_judge.md",
+  "prohibited": [
+    "accept_claim",
+    "execute_code",
+    "override_score",
+    "propose_claim",
+    "read_target_guidance",
+    "refute_claim",
+    "request_unlisted_tool",
+    "set_claim_state",
+    "widen_scope"
+  ],
+  "responsibility": "Answer one small question about one step of a possible path of untrusted input: does this function hand it on, can this call happen, can it reach this place.",
+  "tools": []
+}
+```
+
 ## roles red_team_analyst
 
 Jobs: `job_inference_security_review`.

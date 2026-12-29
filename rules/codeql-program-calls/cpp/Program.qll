@@ -1,6 +1,7 @@
 /** Function keys and edges shared by the whole-program tables. */
 
 import cpp
+import CompileTime
 
 module Program {
   /** The path relative to the source root, or the absolute path of a file outside it. */
@@ -281,10 +282,15 @@ module Program {
   /** `a::run<int>(char const*) const` */
   cached
   string signature(Function f) {
+    result =
+      name(f) + arguments(f) + "(" + concat(int i | | text(f.getParameter(i).getType()), ", " order by i) +
+        ending(f)
+  }
+
+  private string ending(Function f) {
     exists(string more | if f.isVarargs() then more = "..." else more = "" |
       result =
-        name(f) + arguments(f) + "(" + concat(int i | | text(f.getParameter(i).getType()), ", " order by i) +
-          more + ")" +
+        more + ")" +
           concat(string word |
             word = ["const", "volatile", "&", "&&"] and f.hasSpecifier(word)
           |
@@ -331,6 +337,63 @@ module Program {
     exists(string place | place = placed(definition(f)) or not exists(definition(f)) and place = "" |
       result = "k2|" + place + min(identity(f))
     )
+  }
+
+  /** The type of a parameter without its own `const`: `f(int const)` defines the function that `f(int)` declares. */
+  private string passed(Type t) { result = text(t).regexpReplaceAll("( (const|volatile))+$", "") }
+
+  /** What two entities of one C++ function have in common. Not for functions that only one file or function knows. */
+  private string common(Function f, string c) {
+    inProgram(f) and
+    not unnamed(f) and
+    not name(f).matches("%(unnamed namespace)%") and
+    (f instanceof MemberFunction or not f.isStatic()) and
+    (if f.hasCLinkage() then c = "C" else c = "C++") and
+    result =
+      name(f) + arguments(f) + "(" + concat(int i | | passed(f.getParameter(i).getType()), ", " order by i) +
+        ending(f) + concat(string scope | scope = min(scopes(f.getDeclaringType())) | " in " + scope)
+  }
+
+  private predicate commonWithBody(Function f, string text, string c) {
+    text = common(f, c) and exists(f.getBlock())
+  }
+
+  /** `f` has no body, and `result` has one and the same text. */
+  private Function sameText(Function f) {
+    exists(string text, string c |
+      text = common(f, c) and not exists(f.getBlock()) and commonWithBody(result, text, c)
+    )
+  }
+
+  /** The full mangled names say that these are two functions, such as those of two templates with the same text. */
+  private predicate namedApart(Function f, Function g) {
+    g = sameText(f) and
+    exists(@mangledname n | mangled_name(unresolveElement(f), n, true)) and
+    exists(@mangledname n | mangled_name(unresolveElement(g), n, true)) and
+    not exists(@mangledname n |
+      mangled_name(unresolveElement(f), n, true) and mangled_name(unresolveElement(g), n, true)
+    )
+  }
+
+  /**
+   * `f` has no body, and `result` is the same function with its body.
+   *
+   * CodeQL joins the two by their mangled name, but only if the database has the complete one. Without it, `f` is a
+   * function of its own, and the calls from every file that only sees the declaration go to it.
+   */
+  cached
+  Function defined(Function f) {
+    result = sameText(f) and
+    not namedApart(f, result) and
+    strictcount(string key | key = key(sameText(f))) = 1
+  }
+
+  /** `f` with its body, if that is another entity: the one that has a row of its own. */
+  private Function withBody(Function f) { if exists(defined(f)) then result = defined(f) else result = f }
+
+  /** A function that directly overrides `f`. The database links overriders to one entity of a function only. */
+  MemberFunction overrider(MemberFunction f) {
+    exists(MemberFunction same | withBody(same) = withBody(f) | result = same.getAnOverridingFunction())
   }
 
   /** The body of a template that has instantiations stands for no code of its own. */
@@ -574,6 +637,7 @@ module Program {
     not exists(owner(e)) and
     not exists(sharedCode(e)) and
     not staticInitialiser(e, _) and
+    not CompileTime::neverRuns(e) and
     (exists(looseAround(e)) or not e.getLocation().getStartLine() > 0)
   }
 
@@ -616,12 +680,177 @@ module Program {
     not v instanceof Parameter
   }
 
-  Function virtualTarget(FunctionCall call) {
-    call.isVirtual() and
-    exists(MemberFunction declared | declared = call.getTarget() |
+  /** Several entities can stand for one class. They have the same name, and sometimes other classes have it too. */
+  string className(Class c) {
+    result = min(string n | n = c.getQualifiedName() or not exists(c.getQualifiedName()) and n = c.getName())
+  }
+
+  private predicate inherits(string derived, string base) {
+    exists(Class c | derived = className(c) and base = className(c.getABaseClass()))
+  }
+
+  predicate isError(Diagnostic d) {
+    d instanceof CompilerDiscretionaryError or
+    d instanceof CompilerError or
+    d instanceof CompilerCatastrophe
+  }
+
+  /** The file with this error. The compiler also reports one without a place: that is about the file it compiled. */
+  string failed(Diagnostic d) {
+    result = path(d.getFile()) and result != ""
+    or
+    not path(d.getFile()) != "" and
+    (
+      result = path(d.getCompilation().getAFileCompiled())
+      or
+      not exists(d.getCompilation().getAFileCompiled()) and result = ""
+    )
+  }
+
+  /** A compilation that failed, and no error says in which file. */
+  private predicate failedAnywhere(Compilation c) {
+    (not c.normalTermination() or exists(Diagnostic d | isError(d) and d.getCompilation() = c)) and
+    not exists(Diagnostic d | isError(d) and d.getCompilation() = c and path(d.getFile()) != "")
+  }
+
+  predicate hasErrors(string path) {
+    exists(Diagnostic d | isError(d) and path = failed(d))
+    or
+    exists(Compilation c, File f |
+      failedAnywhere(c) and f = c.getAFileCompiled().getAnIncludedFile*() and path = path(f)
+    )
+  }
+
+  /** `path` is a file with a definition of the class `c` in `line` or, if there is none, with a declaration of it. */
+  private predicate classIn(string c, string path, int line) {
+    exists(Class each, Location l |
+      c = className(each) and
+      path = path(l.getFile()) and
+      line = l.getStartLine() and
+      if exists(each.getDefinitionLocation())
+      then l = each.getDefinitionLocation()
+      else l = each.getADeclarationLocation()
+    )
+  }
+
+  /**
+   * The class `c` or one of its bases is in `line` of `path`, a file with errors. Then the database can miss a base of it, and
+   * doesn't show what the functions of `c` override.
+   */
+  private predicate faultyClass(string c, string path, int line) {
+    classIn(c, path, line) and hasErrors(path)
+    or
+    exists(string base | inherits(c, base) and faultyClass(base, path, line))
+  }
+
+  /** `path`, a file with errors, declares the class of `f` or a base of it in `line`. */
+  predicate inFaultyClass(MemberFunction f, string path, int line) {
+    inProgram(f) and faultyClass(className(f.getDeclaringType()), path, line)
+  }
+
+  private predicate isOrInherits(string derived, string base) {
+    derived = className(_) and base = derived or inherits+(derived, base)
+  }
+
+  /** The object of a call as the code writes it: with the outermost cast, if it has one. */
+  private Expr object(FunctionCall call) {
+    exists(Expr e | call.isVirtual() and e = call.getQualifier() |
+      if exists(cast(e)) then result = cast(e) and not exists(cast(result)) else result = e
+    )
+  }
+
+  private Cast cast(Expr e) { result = e.getConversion+() and not result.isImplicit() }
+
+  private Class classAt(Type t) {
+    exists(Type u | u = t.getUnspecifiedType() |
+      result = u or
+      result = u.(PointerType).getBaseType() or
+      result = u.(ReferenceType).getBaseType()
+    )
+  }
+
+  /**
+   * The object of `call` has the type that the code gives, and not one derived from it: it is a variable, or the
+   * object whose constructor or destructor makes the call. Then the call runs the function that it names.
+   */
+  private predicate exactObject(FunctionCall call) {
+    exists(Expr e | e = object(call) |
+      e.(VariableAccess).getTarget().getUnspecifiedType() instanceof Class
+      or
+      e instanceof ThisExpr and
+      exists(Function f | f = call.getEnclosingFunction() | f instanceof Constructor or f instanceof Destructor)
+    )
+  }
+
+  /** The number of parameters stands for the types: they can be written in several ways. */
+  private predicate memberNamed(string c, string name, MemberFunction f) {
+    inProgram(f) and
+    c = className(f.getDeclaringType()) and
+    if f instanceof Destructor then name = "~" else name = f.getName() + "/" + f.getNumberOfParameters()
+  }
+
+  private predicate calledIn(string c, string name) {
+    memberNamed(c, name, any(FunctionCall call | call.isVirtual()).getTarget())
+  }
+
+  /** A member of a class below `c` that can override `name` in `c`, although the database doesn't link it to anything. */
+  pragma[nomagic]
+  private MemberFunction unlinkedOverrider(string c, string name) {
+    exists(string below |
+      calledIn(c, name) and
+      inherits+(below, c) and
+      memberNamed(below, name, result) and
+      not exists(result.getAnOverriddenFunction())
+    )
+  }
+
+  /** What a call of `declared` runs, for an object of any class. */
+  private MemberFunction dispatched(MemberFunction declared) {
+    declared = any(FunctionCall call | call.isVirtual()).getTarget() and
+    (
       result = declared and not declared instanceof PureVirtualFunction
       or
-      result = declared.getAnOverridingFunction+()
+      result = overrider+(declared)
+      or
+      // A class overrides a function once. If the database has that function, another with this name is an overload.
+      exists(string c, string name | memberNamed(c, name, declared) and result = unlinkedOverrider(c, name)) and
+      not overrider+(declared).getDeclaringType() = result.getDeclaringType()
+    )
+  }
+
+  private predicate callFor(MemberFunction declared, string object) {
+    exists(FunctionCall call | declared = call.getTarget() and object = className(classAt(object(call).getType())))
+  }
+
+  /**
+   * What a call of `declared` runs for an object that the code knows as an `object`: the functions of the classes
+   * that a class derived from `object` has or inherits.
+   */
+  private MemberFunction dispatchedFor(MemberFunction declared, string object) {
+    callFor(declared, object) and
+    result = dispatched(declared) and
+    exists(string whole |
+      isOrInherits(whole, object) and isOrInherits(whole, className(result.getDeclaringType()))
+    )
+  }
+
+  /**
+   * What `call` can run. If the program has no function for it, this is the declaration: then another program or
+   * library implements it.
+   */
+  cached
+  Function virtualTarget(FunctionCall call) {
+    call.isVirtual() and
+    exists(MemberFunction declared, MemberFunction each | declared = call.getTarget() and result = withBody(each) |
+      if exactObject(call)
+      then each = declared
+      else
+        if exists(dispatchedFor(declared, className(classAt(object(call).getType()))))
+        then each = dispatchedFor(declared, className(classAt(object(call).getType())))
+        else
+          if exists(dispatched(declared))
+          then each = dispatched(declared)
+          else each = declared
     )
   }
 

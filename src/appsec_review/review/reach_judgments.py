@@ -85,6 +85,7 @@ RELATION = {
     "address_taken": "the target's address is taken here",
     "thread_start_possible": "a thread is started here that may run the target",
     "data_table": "a table that holds the target is used here",
+    "binary_call": "the compiled program has a call or a reference here that may run the target",
 }
 OPEN_ORDERS = (POSSIBLE, HANDED_BACK)
 TOKENS = ("input_tokens", "output_tokens")
@@ -815,12 +816,27 @@ class _Step:
                    **({"suspected_through": via[:PLACES]} if via else {})}
         return _Evidence(content, self._function(at, number, line), extra=[self._signature(at, other) for other in others])
 
+    def _between(self, at: int, caller: int, target: int) -> tuple[dict[str, Any], str | None, bool]:
+        """The step between two functions, what it is in words, and whether the caller's source shows all of it.
+
+        A no is about every call between the two. So a call that only a binary has is named beside a possible one."""
+        view = self.builds[at].view
+        edge = view.edge(caller, target, True) or {"edge": "", "certain": False, "call_line": None}
+        step = RELATION.get(edge["edge"])
+        found = [] if edge["certain"] else view.program.binary_edges(caller, target)
+        own = view.function(caller)["path"]
+        lines = [call["call_line"] if call["call_path"] in (None, own) else None for call in found]
+        if found and edge["edge"] != "binary_call":
+            places = ", ".join(f"line {line}" for line in sorted(set(filter(None, lines)))[:PLACES])
+            step = f"{step}; the compiled program also has a call or a reference that may run the target, at {places or 'an unknown place'}"
+        return edge, step, None not in lines
+
     def _call(self, at: int, caller: str, target: str) -> _Evidence:
         a, b = self._id(at, caller), self._id(at, target)
-        edge = self.builds[at].view.edge(a, b, True) or {"edge": "", "call_line": None}
+        edge, step, in_source = self._between(at, a, b)
         content = {"question": CALL, "caller": self._named(at, a), "target": self._named(at, b),
-                   "step": RELATION.get(edge["edge"], edge["edge"]), "line": edge["call_line"]}
-        shown = _Evidence(content, self._function(at, a, edge["call_line"]), signatures=[self._signature(at, b)])
+                   "step": step or edge["edge"], "line": edge["call_line"]}
+        shown = _Evidence(content, self._function(at, a, edge["call_line"]), signatures=[self._signature(at, b)], whole=in_source)
         if edge["edge"] in ("virtual_call", "call_by_name"):
             return shown
         places, more = self._address_taken(at, b)
@@ -911,9 +927,9 @@ class _Step:
 
     def _told_callers(self, at: int, number: int, callers: Iterable[int]) -> Iterator[tuple[dict[str, Any], Read]]:
         for caller in callers:
-            edge = self.builds[at].view.edge(caller, number, True) or {"edge": "", "call_line": None}
-            yield (self._named(at, caller, call_line=edge["call_line"], step=RELATION.get(edge["edge"])),
-                   self._function(at, caller, edge["call_line"]) or _no_source)
+            edge, step, in_source = self._between(at, caller, number)
+            yield (self._named(at, caller, call_line=edge["call_line"], step=step),
+                   in_source and self._function(at, caller, edge["call_line"]) or _no_source)
 
     def _pointer_calls(self, at: int, number: int) -> Iterator[tuple[dict[str, Any], Read]]:
         build = self.builds[at]

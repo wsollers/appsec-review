@@ -252,7 +252,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `collect` | `collect.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_claim_intake/job.py#L273) |
+| `collect` | `collect.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_claim_intake/job.py#L277) |
 
 ### Accepted input declarations
 
@@ -356,6 +356,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | current_out | required | reject |
 | `job_inference_security_review` | `claim_ledger` | `appsec-review/ledger-event/1` | current_out | required | reject |
 | `job_inference_security_review` | `independent_club_verification` | `appsec-review/independent-club-verification/1` | current_out | optional | gap |
+| `job_inference_security_review` | `scores_and_findings` | `appsec-review/finding-package/2` | current_out | required | reject |
+| `job_inference_security_review` | `issue_gate` | `appsec-review/issue-gate/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_snapshot_inventory` | `appsec-review/lean-snapshot-inventory/1` | current_out | optional | gap |
 | `job_lean_model_generation` | `lean_generated_sources` | `appsec-review/lean-generated-source/1` | current_out | optional | gap |
 
@@ -882,16 +884,26 @@ flowchart LR
   input_schema97["appsec-review/independent-club-verification/1"]
   producer97 --> input97 --> job
   input97 -. schema .-> input_schema97
-  producer98["job_lean_model_generation"]
-  input98["lean_snapshot_inventory"]
-  input_schema98["appsec-review/lean-snapshot-inventory/1"]
+  producer98["job_inference_security_review"]
+  input98["scores_and_findings"]
+  input_schema98["appsec-review/finding-package/2"]
   producer98 --> input98 --> job
   input98 -. schema .-> input_schema98
-  producer99["job_lean_model_generation"]
-  input99["lean_generated_sources"]
-  input_schema99["appsec-review/lean-generated-source/1"]
+  producer99["job_inference_security_review"]
+  input99["issue_gate"]
+  input_schema99["appsec-review/issue-gate/1"]
   producer99 --> input99 --> job
   input99 -. schema .-> input_schema99
+  producer100["job_lean_model_generation"]
+  input100["lean_snapshot_inventory"]
+  input_schema100["appsec-review/lean-snapshot-inventory/1"]
+  producer100 --> input100 --> job
+  input100 -. schema .-> input_schema100
+  producer101["job_lean_model_generation"]
+  input101["lean_generated_sources"]
+  input_schema101["appsec-review/lean-generated-source/1"]
+  producer101 --> input101 --> job
+  input101 -. schema .-> input_schema101
   output0["lean_claim_intake"]
   output_schema0["appsec-review/lean-claim-intake/1"]
   job --> output0

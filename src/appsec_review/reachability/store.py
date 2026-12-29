@@ -19,7 +19,7 @@ import sqlite3
 import struct
 import sys
 import time
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Protocol
 
 try:
     import resource
@@ -28,28 +28,35 @@ except ModuleNotFoundError:         # Windows
 
 CORE_VERSION = "reachability-core/1"
 # Raise this when a store needs another version of the code to be read correctly, also if its tables stay the same.
-FORMAT = "appsec-review/reachability-program/2"
+FORMAT = "appsec-review/reachability-program/4"
 
-# The position is the stored code. Certain kinds come first, and handed-back input first in each class: the sweep
-# relies on both.
+# The position is the stored code. Certain kinds come first. In each class handed-back input is first, and what only a binary
+# says is last: the sweep relies on all of this.
 KINDS = ("input_returned", "direct_call", "constructor_call", "destructor_call", "virtual_call_single", "inlined_call",
-         "import_call", "thread_start",
+         "import_call", "thread_start", "binary_direct_call",
          "input_returned_possible", "virtual_call", "pointer_call", "callback", "address_taken", "thread_start_possible",
-         "data_table")
+         "data_table", "binary_call")
 CODES = {kind: code for code, kind in enumerate(KINDS)}
 RETURNED, RETURNED_POSSIBLE = CODES["input_returned"], CODES["input_returned_possible"]
 FIRST_POSSIBLE = RETURNED_POSSIBLE
+BINARY, BINARY_DIRECT = CODES["binary_call"], CODES["binary_direct_call"]
+FROM_BINARY = frozenset((BINARY, BINARY_DIRECT))
 BY_SITE = len(KINDS)
 _STAGED = {**CODES, "virtual_call_by_site": BY_SITE}
 _HANDS_BACK = frozenset(range(1, CODES["thread_start"]))  # certain calls whose caller gets what the function returns
+_CALLED = frozenset((CODES["virtual_call"], CODES["pointer_call"]))
+# What a binary refers to wherever it has the code of the caller.
+_REFERRED = frozenset(CODES[kind] for kind in ("direct_call", "constructor_call", "destructor_call", "import_call", "thread_start",
+                                               "callback", "address_taken"))
 
 ROOTS = ("untrusted_input", "main", "entry_point", "export", "thread_start", "static_initialiser",
          "address_in_global_data", "local_input")
 SOURCES = ("network", "ipc", "file", "command_line", "environment", "")
 # What a gap hides: calls to the named functions, calls that could go anywhere, calls through pointers, or facts about input.
 OWN, ANY, POINTER, INPUT = "own", "any", "pointer", "input"
-GAPS = {"source_file_not_compiled": OWN, "callers_not_recorded": OWN, "caller_files_missing": ANY,
-        "calls_cut_by_limit": ANY, "producer_gap": ANY, "pointer_targets_missing": POINTER, "input_facts_missing": INPUT}
+GAPS = {"source_file_not_compiled": OWN, "callers_not_recorded": OWN, "caller_not_named_in_binary": OWN,
+        "caller_files_missing": ANY, "calls_cut_by_limit": ANY, "producer_gap": ANY, "pointer_targets_missing": POINTER,
+        "input_facts_missing": INPUT}
 # How a call without a known target picks its target. Without a kind nothing is known about that.
 UNRESOLVED = ("pointer", "virtual", "thread", "template")
 
@@ -65,6 +72,7 @@ REASONS = {
     "pointer_targets_missing": "the targets of calls through pointers are missing or partial, and such a call may call this function",
     "caller_files_missing": "functions of this build that may call this function couldn't be exported",
     "callers_not_recorded": "the producer says that calls to this function may be missing",
+    "caller_not_named_in_binary": "the binary shows a caller of this function that it can't name, or can't rule one out",
     "calls_cut_by_limit": "the producer cut calls that may lead here",
     "calls_incomplete": "the producer didn't state that the store is complete",
     "no_program_roots": "no `main`, entry point or export of this build is known, so unused code can't be told apart",
@@ -102,6 +110,15 @@ CREATE TABLE roots(function INTEGER NOT NULL, kind TEXT NOT NULL, basis TEXT NOT
   detail TEXT NOT NULL, file INTEGER NOT NULL, line INTEGER NOT NULL);
 CREATE TABLE gaps(kind TEXT NOT NULL, function INTEGER NOT NULL, file INTEGER NOT NULL, name TEXT NOT NULL,
   detail TEXT NOT NULL, line INTEGER NOT NULL);
+CREATE TABLE evidence(id INTEGER PRIMARY KEY, binary TEXT NOT NULL, binary_sha256 TEXT NOT NULL, symbols_sha256 TEXT,
+  tool TEXT NOT NULL, tool_version TEXT NOT NULL, file_sha256 TEXT NOT NULL);
+CREATE TABLE target_sets(id INTEGER PRIMARY KEY, targets BLOB NOT NULL);
+CREATE TABLE set_calls(function INTEGER NOT NULL, target_set INTEGER NOT NULL, file INTEGER NOT NULL, line INTEGER NOT NULL,
+  via INTEGER NOT NULL);
+CREATE TABLE closed_calls(function INTEGER NOT NULL, target TEXT NOT NULL, file INTEGER NOT NULL, line INTEGER NOT NULL,
+  kind TEXT NOT NULL, arguments INTEGER NOT NULL, via INTEGER NOT NULL);
+CREATE TABLE lifted_gaps(function INTEGER NOT NULL, via INTEGER NOT NULL);
+CREATE TABLE not_in_binary(function INTEGER NOT NULL, inlined_at BLOB, via INTEGER NOT NULL);
 """
 _INDEXES = """
 CREATE INDEX files_folded ON files(folded);
@@ -109,11 +126,14 @@ CREATE INDEX functions_line ON functions(file, start_line);
 CREATE INDEX functions_short ON functions(short);
 CREATE INDEX unresolved_function ON unresolved(function);
 CREATE INDEX roots_function ON roots(function);
+CREATE INDEX set_calls_function ON set_calls(function);
+CREATE INDEX closed_calls_function ON closed_calls(function);
+CREATE INDEX lifted_gaps_function ON lifted_gaps(function);
 """
 _STAGE = """
 CREATE TABLE functions(key TEXT PRIMARY KEY, id INTEGER, rank INTEGER, path TEXT, start_line INTEGER, end_line INTEGER,
   name TEXT, is_virtual INTEGER, parameters INTEGER, variadic INTEGER, generated INTEGER) WITHOUT ROWID;
-CREATE TABLE unresolved(key TEXT, target TEXT, path TEXT, line INTEGER, kind TEXT, arguments INTEGER,
+CREATE TABLE unresolved(key TEXT, target TEXT, path TEXT, line INTEGER, kind TEXT, arguments INTEGER, calls INTEGER,
   PRIMARY KEY(key, target, path, line, kind, arguments)) WITHOUT ROWID;
 CREATE TABLE roots(key TEXT, kind TEXT, basis TEXT, source TEXT, detail TEXT, path TEXT, line INTEGER,
   PRIMARY KEY(key, kind, basis, source, detail, path, line)) WITHOUT ROWID;
@@ -218,6 +238,25 @@ class Meter:
         self.phases[name] = {"seconds": round(time.monotonic() - started, 3), "peak_memory_bytes": peak}
 
 
+class FromBinaries:
+    """What the edges say about the evidence: how many calls each source added, and the functions that code of the export
+    refers to although no list of references has it. ``references`` and ``copies``: the vias of what such a list has."""
+
+    def __init__(self, functions: int) -> None:     # 0 without evidence
+        self.cited: Counter[int] = Counter()
+        self.doubted = bytearray(functions)
+        self.references: frozenset[int] = frozenset()
+        self.copies: frozenset[int] = frozenset()
+
+
+class Settles(Protocol):
+    references: set[int]
+    copies: set[int]
+
+    def settle(self, store: sqlite3.Connection, ids: array[int], files: array[int], vias: array[int],
+               compared: FromBinaries) -> dict[str, Any]: ...
+
+
 def clean_path(path: str) -> str:
     path = path.replace("\\", "/")
     return posixpath.normpath(path) if path else ""
@@ -228,7 +267,7 @@ def short_name(text: str) -> str:
     before = None
     while before != text:
         before, text = text, re.sub(r"\([^()]*\)|<[^<>]*>|\[[^\[\]]*\]", " ", text)
-    names = re.findall(r"~?\w+", text)
+    names = re.findall(r"~?[\w$\x80-\U0010ffff]+", text)
     return names[-1] if names else ""
 
 
@@ -299,6 +338,7 @@ class Builder:
                                   "PRAGMA temp_store=MEMORY;" + _STAGE + "BEGIN;")
         self._edges = (self._folder / "edges").open("w+b")
         self._edge_count = 0
+        self.evidence: Settles | None = None      # what binaries say, see evidence.py
 
     def __enter__(self) -> Builder:
         return self
@@ -370,11 +410,13 @@ class Builder:
             self._flush()
             self._meter.report("add_edges", self._edge_count)
 
-    def add_unresolved(self, rows: Iterable[tuple[Any, ...]]) -> None:
-        for batch in _batches(rows):
-            self._insert("unresolved", [(self._key(key), target, self._path(path), int(line),
-                                         _known(kind, (*UNRESOLVED, ""), "kind of an unresolved call"), int(arguments))
-                                        for key, target, path, line, kind, arguments in (Unresolved(*row) for row in batch)])
+    def add_unresolved(self, calls: Iterable[tuple[Any, ...]]) -> None:
+        for batch in _batches(calls):
+            rows = [(self._key(key), target, self._path(path), int(line),
+                     _known(kind, (*UNRESOLVED, ""), "kind of an unresolved call"), int(arguments))
+                    for key, target, path, line, kind, arguments in (Unresolved(*row) for row in batch)]
+            self._flush()
+            self._stage.executemany("INSERT INTO unresolved VALUES(?,?,?,?,?,?,1) ON CONFLICT DO UPDATE SET calls=calls+1", rows)
 
     def add_outputs(self, rows: Iterable[tuple[Any, ...]]) -> None:
         for batch in _batches(rows):
@@ -418,16 +460,20 @@ class Builder:
                 store.executemany("INSERT INTO files VALUES(?,?,?)",
                                   ((number, path, path.lower()) for number, path in enumerate(sorted(self._files))))
                 ids, counts = self._write_functions(store, files)
+            compared = FromBinaries(len(ids) if self.evidence else 0)
             with self._meter.phase("write_edges"):
-                edges = self._write_edges(store, ids, files, vias)
+                edges = self._write_edges(store, ids, files, vias, compared)
             with self._meter.phase("write_facts"):
                 store.executemany("INSERT INTO vias VALUES(?,?)", enumerate(sorted(self._vias)))
                 counts |= {"edges": {KINDS[code]: edges[code] for code in sorted(edges)}, **self._write_facts(store, ids, files)}
                 for statement in _INDEXES.strip().splitlines():
                     store.execute(statement)
-                meta = {**self._identity, "counts": counts}
-                store.executemany("INSERT INTO meta VALUES(?,?)", ((key, json.dumps(value)) for key, value in meta.items()))
+            meta = {**self._identity, "counts": counts}
+            if self.evidence is not None:
+                with self._meter.phase("write_evidence"):
+                    meta["evidence"] = self.evidence.settle(store, ids, files, vias, compared)
             with self._meter.phase("hash"):
+                store.executemany("INSERT INTO meta VALUES(?,?)", ((key, json.dumps(value)) for key, value in meta.items()))
                 digest = content_hash(store, meta)
                 store.execute("INSERT INTO meta VALUES('content_sha256',?)", (json.dumps(digest),))
             store.execute("COMMIT")
@@ -435,7 +481,8 @@ class Builder:
             store.close()
         publish(partial, self.destination)
         return {"program_sha256": digest, **counts, "rows_added": self._edge_count,
-                "store_bytes": self.destination.stat().st_size, "phases": self._meter.phases}
+                "store_bytes": self.destination.stat().st_size, "phases": self._meter.phases,
+                **({"evidence": meta["evidence"]} if "evidence" in meta else {})}
 
     def _write_functions(self, store: sqlite3.Connection, files: array[int]) -> tuple[array[int], dict[str, Any]]:
         ids = array("I", bytes(4 * len(self._degree)))
@@ -453,7 +500,8 @@ class Builder:
         store.executemany("INSERT INTO functions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", rows())
         return ids, {"files": len(self._files) - 1, "functions": len(ids), "functions_with_body": bodies}
 
-    def _write_edges(self, store: sqlite3.Connection, ids: array[int], files: array[int], vias: array[int]) -> Counter[int]:
+    def _write_edges(self, store: sqlite3.Connection, ids: array[int], files: array[int], vias: array[int],
+                     compared: FromBinaries) -> Counter[int]:
         """Split the edges by source into parts that fit in memory, then sort and write each part."""
         texts: dict[str, list[str]] = {}
         for key, via in self._stage.execute("SELECT key,via FROM outputs ORDER BY key,via"):
@@ -466,6 +514,9 @@ class Builder:
             outputs[ids[staged]] = self._vias.setdefault(text, len(self._vias))
         if outputs:
             vias[:] = _ranks(self._vias)
+        if self.evidence is not None:
+            compared.references = frozenset(vias[via] for via in self.evidence.references)
+            compared.copies = frozenset(vias[via] for via in self.evidence.copies)
         degree = array("I", bytes(4 * len(ids)))
         for staged, number in enumerate(ids):
             degree[number] = self._degree[staged]
@@ -484,7 +535,8 @@ class Builder:
             for source, target, kind, file, line, via in _RAW.iter_unpack(data):
                 source, target, file = ids[source], ids[target], files[file]
                 held[bucket[source]] += _SORTED.pack(source, kind, target, file, line, vias[via])
-                if target in outputs and kind not in (RETURNED, RETURNED_POSSIBLE):
+                # A caller that only a binary shows gets no such edge: the sweep assumes that input is handed back to it.
+                if target in outputs and kind not in (RETURNED, RETURNED_POSSIBLE, *FROM_BINARY):
                     held[bucket[target]] += _SORTED.pack(target, RETURNED if kind in _HANDS_BACK else RETURNED_POSSIBLE,
                                                          source, file, line, vias[outputs[target]])
             for path, block in zip(parts, held, strict=True):
@@ -500,7 +552,7 @@ class Builder:
                 data = path.read_bytes()
                 path.unlink()
                 records = sorted(data[at:at + _SORTED.size] for at in range(0, len(data), _SORTED.size))
-                store.executemany("INSERT INTO calls VALUES(?,?,?,?,?)", _call_rows(records, counts))
+                store.executemany("INSERT INTO calls VALUES(?,?,?,?,?)", _call_rows(records, counts, compared))
                 self._meter.report("write_edges", counts.total())
         return counts
 
@@ -547,11 +599,13 @@ def _ranks(numbers_by_text: dict[str, int]) -> array[int]:
     return ranks
 
 
-def _call_rows(records: list[bytes], counts: Counter[int]) -> Iterator[tuple[Any, ...]]:
+def _call_rows(records: list[bytes], counts: Counter[int], compared: FromBinaries) -> Iterator[tuple[Any, ...]]:
     for source, group in groupby(map(_SORTED.unpack, records), key=itemgetter(0)):
         edges = [item[1:] for item in group]
         if edges[-1][0] == BY_SITE:
             edges = _by_site(edges)
+        if compared.doubted:
+            edges = _beside_source(edges, compared)
         targets, kinds, sites = [], bytearray(), []
         last = None
         for kind, target, *site in edges:
@@ -560,6 +614,8 @@ def _call_rows(records: list[bytes], counts: Counter[int]) -> Iterator[tuple[Any
                 kinds.append(kind)
                 targets.append(target)
                 sites += site
+                if kind in FROM_BINARY:
+                    compared.cited[site[2]] += 1
         counts.update(kinds)
         yield source, sum(kind < FIRST_POSSIBLE for kind in kinds), packed(targets), bytes(kinds), packed(sites)
 
@@ -575,13 +631,37 @@ def _by_site(edges: list[tuple[int, ...]]) -> list[tuple[int, ...]]:
                   if kind == BY_SITE else (kind, target, file, line, via) for kind, target, file, line, via in edges)
 
 
+def _beside_source(edges: list[tuple[int, ...]], compared: FromBinaries) -> list[tuple[int, ...]]:
+    """Without the calls of a binary that the first call of the source to the same function covers: that is the one which
+    answers and questions show."""
+    referring = compared.references | compared.copies
+    listed = {edge[1] for edge in edges if edge[0] == BINARY and edge[4] in referring}
+    source: dict[int, tuple[int, ...]] = {}
+    for edge in edges:
+        if edge[0] not in (RETURNED, RETURNED_POSSIBLE, BINARY):    # a call that the binary proves stands in for the source's
+            source.setdefault(edge[1], edge)
+        if edge[0] in _REFERRED and edge[1] not in listed:
+            compared.doubted[edge[1]] = 1
+
+    def covered(kind: int, target: int, file: int, line: int, via: int) -> bool:
+        found, _, *place, _ = source.get(target, (BINARY, 0, 0, 0, 0))
+        if kind == BINARY_DIRECT:
+            return found < BINARY_DIRECT
+        if found < FIRST_POSSIBLE:
+            return True
+        return bool(line) and place == [file, line] if found in _CALLED else found != BINARY and via in compared.references
+
+    return [edge for edge in edges if edge[0] not in FROM_BINARY or not covered(*edge)]
+
+
 def content_hash(store: sqlite3.Connection, meta: dict[str, Any]) -> str:
     digest = hashlib.sha256(json.dumps(meta, sort_keys=True).encode())
-    for table in ("files", "vias", "functions", "unresolved", "roots", "gaps"):
+    for table in ("files", "vias", "functions", "unresolved", "roots", "gaps", "evidence", "target_sets", "set_calls", "closed_calls",
+                  "lifted_gaps", "not_in_binary"):
         digest.update(table.encode())
         cursor = store.execute(f"SELECT * FROM {table} ORDER BY rowid")  # noqa: S608
         while rows := cursor.fetchmany(1000):
-            digest.update(json.dumps(rows).encode())
+            digest.update(json.dumps(rows, default=bytes.hex).encode())
     for source, certain, targets, kinds, sites in store.execute("SELECT * FROM calls ORDER BY source"):
         digest.update(struct.pack("<III", source, certain, len(kinds)) + targets + kinds + sites)
     return digest.hexdigest()
@@ -602,6 +682,7 @@ class Program:
     def __init__(self, path: Path | str):
         self.path = Path(path)
         self.text = lru_cache(10_000)(self._text)
+        self.target_set = lru_cache(16)(self._set)
         if not self.path.is_file():
             raise StoreError(f"no program store at {self.path}")
         self.file = file_state(self.path)       # the state of the file that this connection reads
@@ -612,6 +693,9 @@ class Program:
             if self.meta["format"] != FORMAT:
                 raise StoreError(f"the store has format {self.meta['format']} and this version of the code reads {FORMAT}: "
                                  "load the export again with this version, or use the version that made the store")
+            if "functions_with_unnamed_callers" not in self.meta.get("evidence", {"functions_with_unnamed_callers": {}}):
+                raise StoreError("an older version of the code loaded this store and its binary evidence. It has no gap for a function "
+                                 "whose caller a binary shows without a name: load the export and the evidence again")
             self.build: str = self.meta["build"]
             self.sha256: str = self.meta["content_sha256"]
             self.count: int = self.meta["counts"]["functions"]
@@ -653,6 +737,35 @@ class Program:
                 found.setdefault(function if function >= 0 else f"file {path}", set()).add(kind)
         return found
 
+    @cached_property
+    def file_gaps(self) -> dict[int, list[str]]:
+        """What is unknown about a whole file. One scan: the table has no index, and can have millions of rows."""
+        found: dict[int, list[str]] = {}
+        for file, kind in self.store.execute("SELECT DISTINCT file,kind FROM gaps WHERE function<0 AND name='' ORDER BY file,kind"):
+            found.setdefault(file, []).append(kind)
+        return found
+
+    @cached_property
+    def lifted(self) -> frozenset[int]:
+        """Functions whose callers are all known, because every binary of the build proves it."""
+        return frozenset(number for number, in self.store.execute("SELECT DISTINCT function FROM lifted_gaps"))
+
+    def lifted_by(self, function: int) -> list[str]:
+        """The binaries that prove this."""
+        return [text for text, in self.store.execute(
+            "SELECT v.text FROM lifted_gaps l JOIN vias v ON v.id=l.via WHERE l.function=? ORDER BY v.text", (function,))]
+
+    def _set(self, number: int) -> frozenset[int]:
+        return frozenset(numbers(self.store.execute("SELECT targets FROM target_sets WHERE id=?", (number,)).fetchone()[0]))
+
+    def set_edges(self, source: int, target: int) -> Iterator[dict[str, Any]]:
+        """The calls whose set of targets, listed from a binary, has the target."""
+        for number, file, line, via in self.store.execute(
+                "SELECT target_set,file,line,via FROM set_calls WHERE function=? ORDER BY rowid", (source,)):
+            if target in self.target_set(number):
+                yield {"edge": KINDS[BINARY], "certain": False, "via": self.text("vias", "text", via),
+                       "call_path": self.text("files", "path", file) or None, "call_line": line or None}
+
     def by_key(self, key: str) -> int | None:
         row = self.store.execute("SELECT id FROM functions WHERE key=?", (key,)).fetchone()
         return None if row is None else row[0]
@@ -693,11 +806,22 @@ class Program:
             if start < line < end:
                 passed.update(around)
         innermost = {outermost[place] for place in functions if place[2] - place[1] == best[1]}
-        return sorted((number, functions[outermost[place]][0][1]) for place, found in functions.items()
-                      if place not in passed and outermost[place] in innermost for number, _ in found)
+        chosen = {place: functions[outermost[place]][0][1] for place in functions
+                  if place not in passed and outermost[place] in innermost}
+        # An instance of a template that only a library has: its body is these lines too.
+        shorts = {(short, start, end): chosen[name, start, end] for body, _, _, short, name, start, end in rows
+                  if body and (name, start, end) in chosen}
+        return sorted([(number, short) for place, short in chosen.items() for number, _ in functions[place]] + [
+            (number, shorts[short, start, end]) for body, _, number, short, _, start, end in rows
+            if not body and (short, start, end) in shorts and number in self.caller_gaps])
 
-    def edge(self, source: int, target: int, calls_only: bool = False) -> dict[str, Any] | None:
-        """The strongest edge between two functions."""
+    def binary_edges(self, source: int, target: int) -> list[dict[str, Any]]:
+        """The calls and references that a binary has, also beside one of the source."""
+        found = self.edge(source, target, binary=True)
+        return [*([found] if found else ()), *self.set_edges(source, target)]
+
+    def edge(self, source: int, target: int, calls_only: bool = False, binary: bool = False) -> dict[str, Any] | None:
+        """The strongest edge between two functions. ``binary``: only one that a binary added."""
         row = self.store.execute("SELECT certain,targets,kinds,sites FROM calls WHERE source=?", (source,)).fetchone()
         if row is None:
             return None
@@ -706,7 +830,7 @@ class Program:
         try:
             while True:
                 at = targets.index(target, at + 1)
-                if not calls_only or kinds[at] not in (RETURNED, RETURNED_POSSIBLE):
+                if kinds[at] in FROM_BINARY or not binary and (not calls_only or kinds[at] not in (RETURNED, RETURNED_POSSIBLE)):
                     break
         except ValueError:
             return None
@@ -717,7 +841,9 @@ class Program:
     def call_lines(self, function: int) -> set[int]:
         """Lines of the function's own file where it calls something, one for each function that it calls."""
         file = self.store.execute("SELECT file FROM functions WHERE id=?", (function,)).fetchone()[0]
-        lines = {line for line, in self.store.execute("SELECT line FROM unresolved WHERE function=? AND file=?", (function, file))}
+        lines = {line for line, in self.store.execute(
+            "SELECT line FROM unresolved WHERE function=?1 AND file=?2 UNION SELECT line FROM closed_calls WHERE function=?1 AND file=?2 "
+            "UNION SELECT line FROM set_calls WHERE function=?1 AND file=?2 AND line>0", (function, file))}
         row = self.store.execute("SELECT sites FROM calls WHERE source=?", (function,)).fetchone()
         return lines.union(line for at, line, _via in struct.iter_unpack("<III", row[0]) if at == file) if row else lines
 

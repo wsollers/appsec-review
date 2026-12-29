@@ -43,10 +43,10 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L358) |
-| `check` | `check.kernel_verify` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L292) |
-| `formulate` | `formulate.lean_obligations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L252) |
-| `load` | `load.select_candidates` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L224) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L360) |
+| `check` | `check.kernel_verify` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L294) |
+| `formulate` | `formulate.lean_obligations` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L254) |
+| `load` | `load.select_candidates` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L226) |
 
 ### Accepted input declarations
 
@@ -154,6 +154,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_inference_security_review` | `claim_ledger` | `appsec-review/ledger-event/1` | current_out | required | reject |
 | `job_inference_security_review` | `scores_and_findings` | `appsec-review/finding-package/2` | current_out | required | reject |
 | `job_inference_security_review` | `independent_club_verification` | `appsec-review/independent-club-verification/1` | current_out | optional | gap |
+| `job_inference_security_review` | `issue_gate` | `appsec-review/issue-gate/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -728,6 +729,11 @@ flowchart LR
   input_schema101["appsec-review/independent-club-verification/1"]
   producer101 --> input101 --> job
   input101 -. schema .-> input_schema101
+  producer102["job_inference_security_review"]
+  input102["issue_gate"]
+  input_schema102["appsec-review/issue-gate/1"]
+  producer102 --> input102 --> job
+  input102 -. schema .-> input_schema102
   output0["lean_finding_results"]
   output_schema0["appsec-review/lean-finding-result/1"]
   job --> output0

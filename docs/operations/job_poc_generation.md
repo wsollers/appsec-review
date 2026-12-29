@@ -47,13 +47,13 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compile` | `compile.build_check` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L504) |
-| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L300) |
-| `package` | `package.files` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L536) |
-| `plan` | `plan.briefs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L375) |
-| `publish` | `publish.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L555) |
-| `validate` | `validate.policy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L473) |
-| `write` | `write.poc_writer` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L411) |
+| `compile` | `compile.build_check` | 1 | `cpp_build` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L509) |
+| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L304) |
+| `package` | `package.files` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L541) |
+| `plan` | `plan.briefs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L380) |
+| `publish` | `publish.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L560) |
+| `validate` | `validate.policy` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L478) |
+| `write` | `write.poc_writer` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_poc_generation/job.py#L416) |
 
 ### Accepted input declarations
 
@@ -161,6 +161,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_inference_security_review` | `claim_ledger` | `appsec-review/ledger-event/1` | current_out | required | reject |
 | `job_inference_security_review` | `attack_chains` | `appsec-review/attack-chain-manifest/1` | current_out | optional | gap |
 | `job_inference_security_review` | `scores_and_findings` | `appsec-review/finding-package/2` | current_out | required | reject |
+| `job_inference_security_review` | `independent_club_verification` | `appsec-review/independent-club-verification/1` | current_out | optional | gap |
+| `job_inference_security_review` | `issue_gate` | `appsec-review/issue-gate/1` | current_out | optional | gap |
 | `job_lean_finding_verification` | `lean_finding_verification_summary` | `appsec-review/lean-finding-verification-summary/1` | current_out | optional | gap |
 | `job_lean_finding_verification` | `lean_finding_witnesses` | `appsec-review/lean-counterexample-witness/1` | current_out | optional | gap |
 
@@ -740,16 +742,26 @@ flowchart LR
   input_schema101["appsec-review/finding-package/2"]
   producer101 --> input101 --> job
   input101 -. schema .-> input_schema101
-  producer102["job_lean_finding_verification"]
-  input102["lean_finding_verification_summary"]
-  input_schema102["appsec-review/lean-finding-verification-summary/1"]
+  producer102["job_inference_security_review"]
+  input102["independent_club_verification"]
+  input_schema102["appsec-review/independent-club-verification/1"]
   producer102 --> input102 --> job
   input102 -. schema .-> input_schema102
-  producer103["job_lean_finding_verification"]
-  input103["lean_finding_witnesses"]
-  input_schema103["appsec-review/lean-counterexample-witness/1"]
+  producer103["job_inference_security_review"]
+  input103["issue_gate"]
+  input_schema103["appsec-review/issue-gate/1"]
   producer103 --> input103 --> job
   input103 -. schema .-> input_schema103
+  producer104["job_lean_finding_verification"]
+  input104["lean_finding_verification_summary"]
+  input_schema104["appsec-review/lean-finding-verification-summary/1"]
+  producer104 --> input104 --> job
+  input104 -. schema .-> input_schema104
+  producer105["job_lean_finding_verification"]
+  input105["lean_finding_witnesses"]
+  input_schema105["appsec-review/lean-counterexample-witness/1"]
+  producer105 --> input105 --> job
+  input105 -. schema .-> input_schema105
   output0["poc_generation_summary"]
   output_schema0["appsec-review/poc-generation-handoff/2"]
   job --> output0

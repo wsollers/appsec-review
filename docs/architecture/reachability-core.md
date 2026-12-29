@@ -44,7 +44,7 @@ keeps the step it came from. A finding is then a lookup.
 | 1 `data` | `untrusted_input` roots with basis `data_flow`, and what gets input from any `untrusted_input` root over `input_returned` | `input_returned` | `reachable`, basis `data_flow` |
 | 2 `certain` | every `untrusted_input` root, and 1 | certain edges | `reachable`, basis `call_path` |
 | 3 `possible` | 2 | certain and possible edges | `unknown` |
-| 4 `handed_back` | callers of functions that hold input, over any number of levels | certain and possible edges | `unknown` |
+| 4 `handed_back` | callers that may run of functions that hold input, over any number of levels | certain and possible edges | `unknown` |
 | 5 `program` | every other root | certain and possible edges | `unknown` |
 | 6 `uncovered` | functions whose callers may be missing | certain and possible edges | `unknown` |
 | - | everything left | | `not_reachable`, or `unknown` if a gap applies to all functions or the build doesn't have the code |
@@ -69,6 +69,11 @@ any number of levels:
 - **Assumed** by the core (`input_returned_assumed`): possible. In order 4 the core assumes that each function that holds
   input hands it to every caller, and those to theirs. It can't guess field readers.
 
+Input that comes back starts nothing. A caller that no root, no gap and no code outside the program leads to never runs,
+so it never gets the input, and order 4 leaves it out. That depends only on calls: whether the input really comes back
+doesn't matter for it. Without a known start (`no_program_roots`), or with a gap that applies to all functions, every
+caller counts.
+
 Order 4 covers most of a program that reads input anywhere, so it only ever gives `unknown`. `assumed_returns` in the
 answer counts the assumptions: a path with one is a better candidate than a path with twelve.
 
@@ -90,6 +95,7 @@ An edge goes from the function that calls to the function that is called; `input
 | `inlined_call` | certain | the target was inlined into the source |
 | `import_call` | certain | call through an import slot, joined to the export of another binary |
 | `thread_start` | certain | starts a thread whose function is known |
+| `binary_direct_call` | certain | only a linked binary shows it, and there it is proven: see [evidence from binaries](#evidence-from-binaries). `load` writes it, not a producer |
 | `input_returned_possible` | possible | untrusted data may get from the source to the target |
 | `virtual_call` | possible | one edge per override that a virtual call may choose |
 | `pointer_call` | possible | one edge per function that a call through a pointer may choose |
@@ -97,6 +103,7 @@ An edge goes from the function that calls to the function that is called; `input
 | `address_taken` | possible | the source takes the address, including a lambda that is stored or passed on |
 | `thread_start_possible` | possible | starts a thread; this is one of several possible functions |
 | `data_table` | possible | the source refers to a table or vtable that holds the function |
+| `binary_call` | possible | only a linked binary says so, and it isn't proven. `load` writes it, not a producer |
 
 Two more names have a special use. `virtual_call_by_site` is for producers that write one row per possible target: the
 builder stores `virtual_call_single` if the call line has one target and `virtual_call` if it has more.
@@ -164,6 +171,7 @@ The kinds are a closed list, and each is also a reason in the answers.
 |---|---|---|---|
 | `source_file_not_compiled` | path | the file isn't part of this build | findings in that file. It hides no caller of anything else. |
 | `callers_not_recorded` | function, path or name | calls to it may be missing. `path` and `line` say where such a call may be; a function or a name says to what. | those functions, and what they call |
+| `caller_not_named_in_binary` | function | a binary shows a caller of it that has no name here. `load` writes this one from evidence (see "Callers without a name"). | as `callers_not_recorded` |
 | `caller_files_missing` | path or nothing | a file is part of this build, but its functions couldn't be exported | every function that nothing leads to |
 | `caller_files_missing` | name | a text search found the name in such a file. If all such files were searched, give these rows **instead of** the path rows: the gap stays small. | functions with that name, and what they call |
 | `calls_cut_by_limit` | function, path or nothing | rows were cut | every function that nothing leads to; if a function is named, only if it may run |
@@ -180,6 +188,7 @@ export is really incomplete, and there is nothing to show about it:
 |---|---|---|
 | `callers_not_recorded` with a function or a name; `caller_files_missing`, `calls_cut_by_limit` and `producer_gap` with a name | a possible way into those functions | yes, by the question about the gap or about the item |
 | `callers_not_recorded` with only a path | a possible way into the functions of that file. The file itself is damaged, for example by a compile error, so an item in it is kept in. A row that also has a function or a name doesn't say this about its file: that is the file of the call, and it may be whole. | what they call: yes. An item in the file: no |
+| `caller_not_named_in_binary` | a possible way into that function | what it calls: yes. An item in the function: no, because there is no code of the caller to show |
 | `caller_files_missing`, `calls_cut_by_limit` and `producer_gap` without a name (with a function only if it may run), and a store without `complete` | anything may be called from code that nobody has seen | no: items that no certain path reaches pass unasked |
 | `source_file_not_compiled` | none, except for an item in that file | no: the item isn't in this build |
 | a function without a body | none for other functions. An item in it isn't in this build | no |
@@ -243,6 +252,12 @@ Ids are the rank of the key, or of the path, so the same facts give the same fil
 | `unresolved` | `function`, `short` (empty for `pointer` and `thread`), `target`, `file`, `line`, `kind` (`pointer`, `virtual`, `thread`, `template`; NULL for not known), `arguments` (-1 for not known) |
 | `roots` | `function`, `kind`, `basis`, `source`, `detail`, `file`, `line` |
 | `gaps` | `kind`, `function` (-1 for none), `file` (0 for none), `name`, `detail`, `line` (0 for not known) |
+| `evidence` | `id`, `binary`, `binary_sha256`, `symbols_sha256`, `tool`, `tool_version`, `file_sha256`; this table and the next five are for [evidence from binaries](#evidence-from-binaries) |
+| `target_sets` | `id`, `targets` (as in `calls`) |
+| `set_calls` | `function`, `target_set`, `file`, `line`, `via`: the function may call every function of the set |
+| `closed_calls` | the columns of `unresolved` without `short`, and `via` |
+| `lifted_gaps` | `function`, `via` |
+| `not_in_binary` | `function`, `inlined_at` (as `targets`; NULL for not known), `via` |
 
 The code reads only stores of its own `format`. It refuses any other one and says so, because the same rows can mean
 something else to another version. The export stays usable: load it again. A run whose published store has another format
@@ -260,7 +275,8 @@ limit. Two steps turn its results into a store:
 ```text
 python -m appsec_review.reachability export --results RESULTS --source-root SOURCE --database-sha256 SHA \
     --compile-list compile_commands.json --source-archive DATABASE/src.zip --output EXPORT
-python -m appsec_review.reachability load --export EXPORT --build NAME --output STORE [--declared ENTRIES.toml]
+python -m appsec_review.reachability load --export EXPORT --build NAME --output STORE [--declared ENTRIES.toml] \
+    [--evidence BINARY.jsonl ... --binary-of-build SHA256 ...]
 ```
 
 `RESULTS` holds one `QUERY.RESULTSET.csv` per result set and one `QUERY.json` with the `exit_code` per query. Add
@@ -311,6 +327,39 @@ in this build is `not_reachable`. `manifest.json` counts such code in `source_fi
 `functions_called_by_code_without_function`). The data-flow queries can't look into such a body. An input function that is
 called there still counts as input, but a value that it passes on may be missed. That leaves `unknown` instead of `reachable`.
 
+**Functions that the database has twice.** CodeQL joins a declaration in one file with the body in another by the mangled name.
+If the database has no complete mangled name for them, CodeQL keeps two functions: one has the body, and the calls from every
+file that only sees the declaration go to the other. The body then looks as if nothing calls it. `functions.same_function` names such pairs, and
+`export` writes one function with the body's key, which gets everything that any table says about the declaration. Two functions are
+one if they have the same qualified name, template arguments, parameter types (without the `const` or `volatile` of the
+parameter itself, which C++ ignores), qualifiers and kind of linkage, and only one key with this text has a body. Static functions
+outside a class and everything in an unnamed namespace stay as they are, because each file has its own. If several bodies fit, or
+the complete mangled names differ, nothing is joined. Then the calls stay with the declaration, so `export` gives
+`callers_not_recorded` to every function with a body that has the plain name (without template arguments) and the number of parameters of such
+a declaration with callers (`functions_with_a_declaration_not_joined` in the manifest). A virtual call of one of the two may run what overrides the other. `left_out.declarations_of_functions_with_a_body` counts the pairs. Results of a query pack without this table still convert,
+but the export isn't `complete`, so nothing is ruled out.
+
+**Classes with compile errors.** An error in a header can cost a class its base, and then the database doesn't show that a function of the
+class overrides another, also if the function's own file has no error. `gaps.faulty_classes` names the members of every class that a
+file with errors defines, and of every class derived from one, with the line of that class. Each gets `callers_not_recorded`
+(`functions_of_classes_with_errors` in the manifest), unless every error of the file has a place, and none is in the head or a function
+declaration of this class. If a compilation failed and no error has a place, every file that it includes counts as one with errors.
+Results without this table still convert, but the export isn't `complete`.
+
+**What a virtual call can run.** The rows of a virtual call are the function that it names, unless that is pure virtual, and every
+function that overrides it, with three limits that follow from C++:
+
+- The object has a class. A function stays only if some class of the program is, or is derived from, both the class of the object at the
+  call and the class of the function. An explicit cast around the object counts. If this leaves nothing, the limit isn't used.
+- If the object is a variable of a class type, not a pointer or reference, only the named function can run. The same is true for calls on
+  `this` in a constructor or destructor.
+- A function of a derived class with the same name and number of parameters, which the database links to no function that it
+  overrides, counts as an override. That happens if the database has a class or function more than once.
+
+If the program has no function for a call, for example for an interface of the operating system, the row names the declaration. It has
+no body, so it is `unknown`. Classes are compared by their qualified name, which can only join too many.
+A call with exactly one row has the kind `virtual_single` in `calls.jsonl` and is certain, also if other calls are on its line.
+
 **Functions without a row.** Every function with a body must have a row in `functions`. If a key with a place appears in another
 table only, the export isn't `complete`, and a `producer_gap` names one such function.
 
@@ -326,19 +375,176 @@ no list has, the lists aren't the whole build and count as "no compile list" in 
 | a header, while a listed file is missing or there is no compile list | the same |
 | assembler, Rust, Go, Swift, D | the same, but only for functions with C linkage and for C++ names in the linker's form |
 | in the compile list, but not in the source | `caller_files_missing`: nothing can be ruled out |
-| compiled with an error, also in a library | its own row, and `callers_not_recorded` for every function that its code names. The text comes from the source, or from the archive in the database (`--source-archive`) if the file is outside it. |
-| the same, but its text is in neither | `caller_files_missing`: nothing can be ruled out |
+| compiled with an error, also in a library | its own row, and `callers_not_recorded` for every function that the code around the errors can call, see below. If the errors have no such place: for every function that the file names. The text comes from the source, or from the archive in the database (`--source-archive`) if the file is outside it. |
+| with a type whose size the program computes, in `sizeof`, a cast or `va_arg`, such as `sizeof(int[count()])` | as after a compile error, because the database has no row for the call of `count` |
+| one of the last two, but its text is in neither | `caller_files_missing`: nothing can be ruled out |
+| any of these whose names have to be read, but nobody can: NUL bytes, or names in an unknown encoding | the same (`files_that_nobody_can_read`). UTF-8, and UTF-16 or UTF-32 with a byte order mark, are read. |
+
+**What a compile error can hide** (`damage.py`). An error costs the expression or declaration that has it, and every expression that uses
+the damaged type or variable. The compiler gives no message for such a use, which can be in any file, but the database has an
+error expression there, or an expression whose type is made from the error. `gaps.damage` lists all these places, each with the function, class or declaration around it. A function gets
+`callers_not_recorded` if that code can call it:
+
+- its name is in that code, or in a macro that the code uses (with every definition of the macro), and the lost code can use what
+  the function belongs to: its class, or its namespace. A virtual function also runs for a name of its base class
+- the code can call it without its name: constructors, destructors, conversions, operators whose sign is there, suffixes of
+  literals, default arguments and member initialisers of a class that it can use; also those of the members and bases. In a
+  coroutine also what `co_await`, `co_yield` and `co_return` call, and in `auto [a, b] = ...` the function `get`
+
+A macro or a second name for a namespace can be in any file, and the database doesn't have them. So if there are errors,
+every file must be read for them (`macros.py`). The reader only accepts what it knows. All else makes the file unread, and
+one unread file gives a `caller_files_missing` gap (`files_with_unknown_macros`), so **nothing in the program is
+`not_reachable`**. The gap has the reason. A file is unread if
+
+- its text isn't known, has a NUL byte, or has comments or literals about which compilers can disagree
+- it has a form feed, a vertical tab or another control character, a line that ends in a carriage return only, blanks after a
+  backslash at the end of a line, or a trigraph (`??/` and `??'` also in a comment)
+- it has an unknown directive, `#` or a backslash outside of directives, an unusual macro definition, or an `import`
+- it uses the word `namespace` in a way that isn't `namespace a::b {`, `using namespace a` or `namespace a = b::c;`, or a macro
+  gives one of the names in it. A macro may be the word itself, as in `#define SPACE inline namespace`, or have `namespace a {`,
+  but not `namespace a = b`. If the name is an argument, as in `#define OPEN(x) namespace x {`, every use must give only names
+- it is in an unknown code page, and has letters of it in a macro, in another name for a namespace, before a backslash, or in
+  any name if it also has templates. Such letters anywhere else change nothing
+
+The remedy is to fix the errors of the build, or these files. One thing isn't looked for: a macro that makes the word
+`namespace` from parts with `##`.
+
+Only the lost statement needs classes, operators and templates. The other statements around it are in the database with their
+calls, because the compiler goes on after the statement with the error; for these the names are enough. A statement ends at `;` or at
+a block. The head of an `if`, a loop or a constructor takes the whole code that belongs to it with it, and an error in a
+class takes one member. An error in the name of a declaration also takes the lines before it that belong to it.
+
+`gaps.named_types` says for each name which class a use of it can give, and what else the code needs for that. The search
+starts with the names in the lost statement and stops when nothing new comes in:
+
+- a member counts if the code can use its class, and an instance of a template if it can use the classes in its arguments
+- the code around a use can be in the class (`place_classes`). That makes the members usable, but an object of the class only
+  exists for `this`, for its name, and if the error is in a constructor's head or in the class itself
+- where the lost code is an instance of a template, the source has other names for the classes in its arguments, so these
+  always count
+- a lost `return` makes what the functions around it return
+- an operator or conversion that the code can call gives another class (`result_types`), and makes one for each parameter
+  (`parameter_types`). A value can be converted only once, so the constructor for that parameter adds no classes of its own
+  parameters, unless the lost code has a `{` with values
+- of a template with a name from the lost statement, the text counts as lost too, because the database has no instance that only lost
+  code would make: its default arguments (`template_heads`), its virtual functions, and its other functions if they are named
+- the names in a namespace (`gaps.namespaces`) count if one of its classes is usable, if its name or another name for it is in the
+  text, if the file declares it, or if the file or any header has `using namespace` for it. The namespaces around it, and inline
+  and unnamed ones in it, count with it. A `using` for a single name makes that name count everywhere
+
+Everything else in the file is as in a file without errors. Some errors can change code that isn't around them. Then the whole text
+of the file counts, and the file gets a row of its own, so everything in it is kept (`files_with_errors_that_count_whole`):
+
+- syntax errors, errors of the preprocessor, and a failed `static_assert`
+- an error without a place (not one that is only an argument of a class template without any code, like the
+  `Checked<sizeof(Failed<false>)>` of many assertion macros: there the declarations with that type are the places), 1,000 or more errors in one compilation (CodeQL stops there), or a compilation that ended early
+- a place whose code is not clear: brackets that don't match, `#include` in the middle, coroutines, a file whose text isn't known, or
+  a comment, a literal or a letter that isn't ASCII before the place in its line, because then its column can mean another character
+
+`places_of_errors`, `names_at_places_of_errors`, `functions_named_at_places_of_errors` and `functions_called_there_without_name` in the
+manifest count the rest. If there are errors and the results are from a query pack without one of these
+result sets, the export isn't `complete`, so nothing is `not_reachable`.
+
+One effect leaves no trace in the database: a class that lost a member has another size, so a template argument, constant or
+`static_assert` condition computed from `sizeof` of it can choose other code. So can a template that tests
+whether the class has the damaged member, and an instance that only lost code uses, if a name in it comes from a
+specialisation that nothing else uses. Dropped branches of `if constexpr` are found; another specialisation isn't.
+
+A failed `static_assert` counts whole, although the assertion itself loses no code. If the compiler
+accepted the assertion, CodeQL decided its condition differently, for example because it spells a type differently in
+`__PRETTY_FUNCTION__`. The same condition can choose a branch or a specialisation, and then the calls of the wrong one are
+recorded. Without an assertion nothing shows such a difference.
 
 Code that isn't in the database can also call these, whether or not a file names them: every function with C linkage, also one
 that has a caller in the database, because that caller may be unused; and an override whose base method a library calls and
 whose class has no known constructor. The database also has no call for some uses of a constructor, a destructor or an
 assignment that does nothing: `CItem aItems[4];` runs `CItem() = default` four times without one. So each of these that calls
-nothing counts as well (`special_members_that_call_nothing` in the manifest). Each gets
-`callers_not_recorded` with its key. Nobody has to call the start of a program, so roots never get this gap. Exports are
-roots, also those that only a `.def` file (Windows) or `#pragma comment(linker, "/EXPORT:...")` names.
+nothing, or only others that call nothing, counts as well (`special_members_that_call_nothing` in the manifest, and
+`special_members_that_call_only_such` of them call another one). And the database never says that a virtual destructor calls
+the `operator delete` of its class, or that a `new` whose constructor throws does. So every `operator delete` and
+`operator delete[]` of a class counts (`deallocation_functions`), also one with callers, because those may be unused. Each of these
+functions gets `callers_not_recorded` with its key. An `operator new` or `operator delete` of the whole program, also those for
+arrays, gets it as well, because every library uses the one that the program writes. Nobody has to call the start of a program, so roots never get this gap. Exports are roots, also those that only a `.def` file (Windows) or
+`#pragma comment(linker, "/EXPORT:...")` names.
+
+**Libraries that call their own inline functions** (`prebuilt.py`). A library that is linked prebuilt was compiled with its own
+headers and with those of other libraries, and the database doesn't have that code. So a function with a body in such a
+header, also a free one or a template, gets `callers_not_recorded` with its key, whatever the database says about its callers.
+
+*Is there such a library?* Yes, if the program calls a function that has no body, or takes the address of one that isn't
+virtual. A virtual call counts if it has no other target. Code that the database lost, or a listed file that it doesn't have,
+uses every such function that it can name or call. A destructor, an assignment, a comparison and a default, copy or move
+constructor don't count, because they may be `= default`. These are no body of the function:
+
+- one that only its own file knows (`static`, or in an unnamed namespace), and a C++ function for a C one, or the other way
+  round (`gaps.linkages`)
+- a C++ function whose types aren't the same in the whole signature: `init(int)` of the program for `init(net::Ctx *)`
+- the template, or another instance, for an explicit instance that is only declared
+
+A C function that an assembler file of the build's own compile list defines has its body there (`name PROC`, or a label
+with `.globl`). A file with conditions or macros proves nothing, and neither does a `.weak` name or what follows `END`.
+
+*Which headers can it have?* All of them, except those that provably are the program's: a compiled file lies in the same folder,
+or a compiled file has the body of a member function of one of the header's classes (`gaps.member_definitions`). That proof doesn't
+count for these headers:
+
+- each with a declaration of a function whose body the database doesn't have, used or not (`gaps.undefined`). A pure
+  virtual, defaulted or deleted function, and a private one that copies or moves its class, don't count, and an instance has
+  the body of its template. But a pure virtual destructor counts, because every derived object runs it, and an explicit
+  specialization needs a body of its own. A template that nothing instantiates has its body although the database has no
+  code for it. Only a member that is declared `inline` and never defined can't be told from one with a body, so it doesn't
+  count, and that can leave a function `not_reachable`. It is the same for an unused member of a class template that has
+  instances
+- every file that declares the used function (`gaps.declared_in`), and the other headers in its folder
+- all headers in the largest folder around it that has no compiled file, not even further down
+- what a header of the last two kinds includes, directly or not (`gaps.includes`)
+
+A source file that only headers include counts as a header. A member of the same class as the used function counts wherever its
+header is.
+
+*What can it call besides?* A function that the program writes for it: one with its body anywhere in the program that a header of
+the library declares (`gaps.declared_in`), such as a callback with a fixed name. Here a header is one of the library's if it is
+in that list. If the database didn't join the declaration with a body, every body with the same name and
+number of parameters counts. If the header only declares a template, that is every body the program writes for some arguments
+of it, matched by the name without template arguments. `functions_written_for_these_libraries` in the manifest counts these functions and the
+`operator new` and `operator delete` above.
+
+An instance of a template with a type of the program gets no gap, because the library can't have made it. The type has to be in
+the written-out template arguments, and every file that declares a class with its name has to be the program's
+(`gaps.class_declarations`). A function's own name has no namespaces in its arguments, so it proves nothing. The library can
+still have another instance of the same lines. So each template gets one more function without a body and with the gap, and
+the answer for a line of the template includes it. `functions_of_libraries_without_code`, `headers_of_these_libraries`,
+`functions_that_these_libraries_may_call` and `templates_that_these_libraries_may_use` in the manifest count all this. Without one
+of these six result sets the export isn't `complete`.
+
+A `no_other_callers` row for every binary lifts this gap like any other. If the library is a shared one, the list of binaries
+has to have it too, because it holds its own copy of the function.
+
+Nearly every program uses the C library, so nearly every program has such a library. A header of the program with only inline
+code, and no compiled file beside it, then leaves its functions `unknown`: nothing in the database tells it from a header
+of a library.
+
+What the program compiles counts as its own. So these can still be `not_reachable` although a library calls them: a function in a
+file that the program compiles from the source of a library, if a prebuilt library was built with the same file; one in a header
+of a library that was copied into a folder with compiled files of the program, if all that the header declares without a body is
+pure virtual (but no destructor), or private and copies or moves its class, or an `inline` member of a class template that
+nothing uses, or a free function template that is declared `inline` and never defined; and one in a header beside compiled files that only a header of the first kind in the list above includes.
 
 Left out, with the number in `left_out`: unresolved calls in a template that is never instantiated, and calls through a
 pointer that a library filled.
+
+**Code that never runs** (`CompileTime.qll`). The operands of `noexcept(...)`, `decltype`, `sizeof`, `alignof` and
+`static_assert`, those of `typeid` for a type without virtual functions, and `requires` have no rows in `calls`,
+`pointer_calls` and `gaps`. A function that is only named there has no caller. Where the language or the database leaves a
+doubt, the row stays: `sizeof` and `decltype` of an expression whose type has a size that the program computes, `typeid` of a
+class that has virtual functions or no definition, and the body of a lambda. Template arguments, conditions of
+`if constexpr` and the values of `constexpr` variables also stay.
+
+`compile_time` in the manifest counts the rows by what they are part of and by kind: `left_out`, `kept`, and
+`outside_functions` for expressions that no function has. A `null` there means that the results are from a version of the
+pack that didn't count. Results of such a version with the same version of the keys stay valid. Their extra rows only add
+callers. To lose those rows, only `calls` has to run again, then `export` and `load`. `gaps` has to run again only for the
+gap of `sizeof(int[count()])` above.
 
 `appsec_review.reachability.export.load_export(directory, store, build=...)` reads the export and is the only place that knows
 its format. The directory holds `manifest.json` and one JSON-lines file per table. The manifest has `database_sha256`, `key_version`, `complete` (see above; it covers the calls and functions, not the
@@ -348,8 +554,8 @@ and becomes a gap. A row is an object with the names below, or a list in this or
 
 | File | Columns | Becomes |
 |---|---|---|
-| `functions.jsonl` | `key`, `name`, `path`, `start_line`, `end_line`, `has_body`; optional `is_virtual`, `parameters`, `variadic`, `signature`, `generated` | functions |
-| `calls.jsonl` | `caller`, `callee`, `kind`, `path`, `line`, `target_text`; optional `arguments` | `direct`: `direct_call`; `virtual`: `virtual_call_by_site`; `function_pointer`: `pointer_call`; `lambda`, `address_taken`: `address_taken`; `thread_start`: `thread_start`; `callback`: `callback`; `shared_code`: `virtual_call` to the shared code and `input_returned_possible` back; `possible_call`: `virtual_call`; `unresolved_pointer`, `_virtual`, `_thread`, `_template`: unresolved call of that kind; `unresolved` or an empty callee: unresolved call |
+| `functions.jsonl` | `key`, `name`, `path`, `start_line`, `end_line`, `has_body`; optional `is_virtual`, `parameters`, `variadic`, `signature`, `generated`, `column`, `full_name` | functions. The store doesn't keep the last two. |
+| `calls.jsonl` | `caller`, `callee`, `kind`, `path`, `line`, `target_text`; optional `arguments` | `direct`: `direct_call`; `virtual`: `virtual_call_by_site`; `virtual_single`: `virtual_call_single`; `function_pointer`: `pointer_call`; `lambda`, `address_taken`: `address_taken`; `thread_start`: `thread_start`; `callback`: `callback`; `shared_code`: `virtual_call` to the shared code and `input_returned_possible` back; `possible_call`: `virtual_call`; `unresolved_pointer`, `_virtual`, `_thread`, `_template`: unresolved call of that kind; `unresolved` or an empty callee: unresolved call |
 | `roots.jsonl` | `function`, `kind`, `path`, `line` | roots; `winmain` is `main`, `dllmain` is `entry_point`, `static_initializer` is `static_initialiser` |
 | `inputs.jsonl` | `function`, `source`, `api`, `argument`, `path`, `line` | `untrusted_input` with `call_path` for network, pipe or IPC, and file; `local_input` for command line and environment. `untrusted_sources` changes that. |
 | `input_returned.jsonl` | `function`, `output`, `source`, `path`, `line` | outputs. `output` is `return`, a parameter index or a member name |
@@ -358,6 +564,12 @@ and becomes a gap. A row is an object with the names below, or a list in this or
 
 A row for a member gives the gap `input_facts_missing`, because the format doesn't say who reads the member. Any
 other missing file is an error.
+
+`column` and `full_name` are there for functions with a body, to compare them with a linked binary. `column` is where the
+function starts in `start_line`; for a lambda, that is its parameter list, or its body if it has none. It is empty if the row
+and the key are about different definitions of the function. `full_name` is the name with all template arguments, parameter
+types and enclosing functions, without the place. The linker's name of a function isn't in the export, because a finished
+database only has a number for it and no text.
 
 ### Functions that the operator listed
 
@@ -395,6 +607,187 @@ So an export should give names with their parameter types: `shop::PlaceOrder::Ex
 
 `load --declared FILE` does this for one build. `FILE` is a TOML file with the `[declared_entry_points]` table of the private
 list, and `declared_problems` in the output has the entries that didn't work out.
+
+### Evidence from binaries
+
+Another tool can read the linked binaries of a build with their debug symbols, and find calls and callers that the source
+analysis couldn't. `load` puts these facts into the same store, so every answer uses them.
+[`binary-evidence`](binary-evidence.md) writes such a file from the index of a Windows binary.
+
+```text
+python -m appsec_review.reachability load --export EXPORT --build server --output STORE \
+    --evidence server.jsonl --evidence plugin.jsonl \
+    --binary-of-build SHA256_OF_SERVER --binary-of-build SHA256_OF_PLUGIN
+```
+
+**What evidence may do.** It adds calls: a `proven` one is certain (`binary_direct_call`) like a call in the source, any other is
+possible (`binary_call`). So a function can become `reachable` by it. A certain call says that it happens, not that input comes back
+from it, and a binary doesn't show that. So the caller gets the input back only by assumption (`input_returned_assumed`), as with a call in the source. It closes an open call or lifts a function's
+`callers_not_recorded` only if every binary of the build proves it. If a binary has a caller of a function that nobody can name,
+the function gets a gap. Evidence never removes a call of the export. If two sources
+disagree, all their calls stay, the open call or the gap stays too, and the summary counts it.
+The tool is trusted to be honest about what it doesn't know: a row that says `complete` and isn't can't be detected in general.
+
+#### Format
+
+One file per binary, `appsec-review/program-evidence/1`, one JSON object per line. Function keys are those in the export's
+`functions`. An example for a small server:
+
+```jsonl
+{"schema": "appsec-review/program-evidence/1", "build": "server", "key_version": "k2", "database_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "tool": "example-reader", "tool_version": "1.0", "binary": "bin/server", "binary_sha256": "1111111111111111111111111111111111111111111111111111111111111111", "symbols_sha256": "2222222222222222222222222222222222222222222222222222222222222222"}
+{"kind": "target_set", "set": "void (Message *)", "targets": ["k2|src/chat.cpp:10:6:on_chat(Message *)", "k2|src/move.cpp:12:6:on_move(Message *)"]}
+{"kind": "call_targets", "caller": "k2|src/net.cpp:40:6:dispatch(Message *)", "path": "src/net.cpp", "line": 52, "target_set": "void (Message *)", "complete": true, "certainty": "candidate", "basis": "address-taken functions of this type"}
+{"kind": "call_targets", "caller": "k2|src/timer.cpp:8:6:tick()", "path": "src/timer.cpp", "line": 11, "targets": ["k2|src/timer.cpp:20:6:save()"], "complete": true, "certainty": "proven", "basis": "the pointer has one constant value"}
+{"kind": "call_targets", "caller": "k2|src/timer.cpp:8:6:tick()", "path": "src/timer.cpp", "line": 14, "targets": ["k2|src/timer.cpp:30:6:log()"], "complete": false, "certainty": "candidate", "basis": "values found in one caller"}
+{"kind": "no_other_callers", "function": "k2|src/admin.cpp:5:6:reset(int)", "references": ["k2|src/admin.cpp:30:6:admin_menu()"], "inlined_at": [], "without_key": 0, "image_gaps": 0, "basis": "all references to the function's address"}
+{"kind": "not_in_binary", "function": "k2|src/old.cpp:3:6:unused()", "inlined_at": null, "basis": "no symbol"}
+{"kind": "end", "rows": 6}
+```
+
+Every field is required, and no other field is allowed.
+
+| Row | Meaning |
+|---|---|
+| header, the first line | `build` as given to `load`; `key_version` and `database_sha256` as in the export's manifest; `binary_sha256` and `symbols_sha256` in lower case, `symbols_sha256` may be `null`. `shared_libraries` may be left out: the names of all shared libraries that the binary loads |
+| `target_set` | a list that several `call_targets` rows share. It must come before them. `set` is a text or a whole number. |
+| `call_targets` | the functions that calls through a pointer or virtual calls at this caller, `path` and `line` may run: `targets`, or `target_set` with the name of a set |
+| `no_other_callers` | `references`: every function in the binary that calls this function or takes its address. `without_key`: how many references belong to no function with a key, such as one in a table or a vtable. `image_gaps`: how many parts of the binary couldn't be read. `inlined_at`: the functions that hold a copy of its code, `null` if that isn't known |
+| `not_in_binary` | the binary has no code of its own for this function. The functions in `inlined_at` hold a copy of it, so they become possible callers. The row closes and lifts nothing. |
+| `end`, the last line | how many rows are between the header and this one, so that a file that was cut off is noticed |
+
+`complete: true` says that the list has every function that *any* call through a pointer on that line of that caller can run,
+in the whole process. If a target has no key, the row must say `complete: false`. `certainty` is `proven` if
+**each** of the targets is run from there: by a direct call, or because the pointer has this value on some path. It is
+`candidate` if they only fit, or if only one of several is right and the tool can't say which. **Candidates never close a call**, whatever `complete` says: a
+list by type leaves out a function of another type that a cast put into the pointer.
+
+`basis` names the method, not the place: at most 500 characters, and at most 1,000 different texts per file.
+
+#### The binaries of a build
+
+`--binary-of-build` names every binary that the build consists of, by its SHA-256. **Without this list nothing is
+closed or lifted**, because nobody knows whether another binary calls the function. With it:
+
+- each binary needs a file. If one is missing, nothing is closed or lifted, and a warning says which one. A file for a binary
+  that the list doesn't have is refused.
+- each binary needs its own row for the function or the call. A binary that doesn't have the function says so with
+  `"references": []` in a `no_other_callers` row, and one that doesn't have the call with `"targets": []` and `"complete": true`.
+  `not_in_binary` isn't enough: other code of that binary may still refer to the function.
+- a pointer can come from another binary. If two binaries give lists that differ, the call stays open with the targets of both.
+
+The list is the operator's statement. A plugin that isn't on it, or that is loaded later, isn't covered.
+
+#### What is refused and what is counted
+
+`load` stops with the file and line, and writes no store, if a file could be about something else or could hide a row:
+
+- another schema, build, key version (such as `k1`) or database; an export that doesn't say its key version
+- a line that isn't JSON; an unknown kind of row; a missing, unknown, repeated or wrongly typed field
+- a set that is used before it is defined, or defined twice; no `end` row or a wrong number in it
+- two files for one binary; a file for a binary that isn't on the list; the list without any file
+
+A store that an older version of the code loaded with evidence may lack the gap for callers without a name. Opening it is
+refused; load the export and the evidence again. Stores without evidence aren't affected.
+
+It counts the rest and goes on with less:
+
+| Case | Effect | Count |
+|---|---|---|
+| the function of a row isn't in the export | the row is ignored | `rows_ignored` |
+| the caller of a call isn't in the export | no call is added; each target gets the gap `caller_not_named_in_binary` | `rows_ignored` and `functions_with_unnamed_callers` |
+| a target, a reference or a function in `inlined_at` isn't in the export | the others are added; nothing is closed or lifted | `unknown_keys` |
+| the export has no open call at that place | the calls are added | `call_rows_without_open_call` |
+| the function has no such gap | the calls are added | `functions_without_that_gap` |
+| the binaries may have callers of the function without a name | the function gets that gap | `functions_with_unnamed_callers`, by what says so |
+| the row or the rows of all binaries don't prove enough | the calls are added; the call or gap stays | `open_calls_left_open` and `gaps_kept`, by the first reason that applies |
+
+| Reason for an open call | Meaning |
+|---|---|
+| `several_open_calls` | more than one open call on the line, so nobody knows which one the row is about |
+| `not_a_pointer_or_virtual_call` | the start of a thread, or a call in a template |
+| `complete_lists_differ` | two complete lists aren't the same. This is a disagreement. |
+| `not_complete`, `unknown_target`, `candidate` | see above |
+| `binaries_not_listed`, `binary_without_row` | see above |
+| `no_targets` | every list is empty |
+| `source_call_not_listed` | the export has a target for a pointer call on this line that isn't in the list. This is a disagreement. |
+| `other_calls_on_the_line` | the export has a virtual call on this line that it did resolve |
+
+| Reason for a gap | Meaning |
+|---|---|
+| `listed_twice` | a file has two rows for the function |
+| `without_key`, `image_gaps` | the number isn't 0 |
+| `unknown_reference`, `inlined_copies_unknown` | a key isn't in the export; `inlined_at` is `null` |
+| `binaries_not_listed`, `binary_without_row` | see above |
+| `inlined_copies_differ` | a `not_in_binary` row of the same file has other functions in `inlined_at`. This is a disagreement. |
+| `source_call_not_referenced` | the export has a function that calls this one or takes its address, and no binary has it in `references` or `inlined_at`. A `call_targets` row doesn't make up for that. This is a disagreement. Code that the optimizer removed looks the same, so the gap stays then too. |
+| `target_without_reference` | a `call_targets` row lists the function as a target, but nothing refers to it. This is a disagreement. |
+| `shared_libraries_not_listed` | only for a function in a header of a library: a header has no `shared_libraries`, or one of them has no evidence. The library has its own copies of such a function, and its own calls. |
+| `unknown_caller` | a `call_targets` row lists the function as a target, and its caller isn't in the export |
+
+#### Callers without a name
+
+A function can have a caller in a binary that nobody can name: the export doesn't have the caller, or the tool found no key for it.
+Such a function gets the gap `caller_not_named_in_binary`. It and what it calls become `unknown` instead of `not_reachable`, with
+or without `--binary-of-build`. These things give the gap:
+
+| What | From |
+|---|---|
+| `unknown_caller`, `unknown_caller_candidate` | a proven or candidate `call_targets` row whose caller isn't in the export; each target gets the gap |
+| `unknown_reference`, `unknown_copy` | a key in `references` or `inlined_at` that isn't in the export |
+| `without_key` | references without a key. Not for a virtual function, see below. |
+| `image_gaps`, `inlined_copies_unknown` | a `no_other_callers` row with unread parts, or with `inlined_at: null`. They show no caller but can't rule one out. Not for a virtual function. |
+
+A function has one such gap, however many rows and binaries say so. Its `detail` starts with the build and the number of references,
+calls and copies without a name, and then lists each binary with its counts. A call that a tool lists as a call and as a
+reference counts twice.
+
+The vtable refers to every virtual function, so `without_key` is rarely 0 for one. That is no caller, and the gap isn't needed: a
+virtual function that nothing leads to is `unknown` in the program anyway, because a library may call it. The format doesn't say
+whether a reference without a key is code or data. A tool that knows that it is code should put a key for that code in
+`references`, even if the export doesn't have it. That gives the gap for a virtual function too, which matters for
+[pairs](#pairs), where a virtual function isn't always open.
+
+#### In the store and in answers
+
+A closed call isn't in `unresolved` any more. It is in `closed_calls`, and its targets are the only functions that it may run.
+Other calls of the same function or type stay as they were. A target set is stored once, and each call that uses it is one row in
+`set_calls`, so calls and targets are never multiplied. Only a proven call with a set of at most 64 targets gets a row for each
+target, because it is certain; one with a larger set stays possible. The gaps stay in `gaps`, and `lifted_gaps` says which functions they no
+longer count for.
+
+Each of these has a `via` that names its source, such as
+`bin/server sha256 1111... (example-reader 1.0), candidate: address-taken functions of this type`. After the bracket comes
+`proven`, `candidate`, `reference`, `inlined copy` or `not in the binary`. The export's calls always stay. If the export
+has a call from the same function to the same target, the binary's isn't added when the export's is certain. A `binary_call`
+isn't added either when the export's is in the same place, or when the binary has only a reference and the export takes the
+address there. Otherwise both stay, and a question to a
+model about the pair names both.
+
+Both kinds are used last: a path has one only if no path of the same strength does
+without, and `binary_edges` in the answer counts them. `callers_known_from` cites the evidence that lifted the
+gap of the function itself. `not_reachable` can also rest on calls and gaps of other functions that evidence closed, so a report
+that cites it should add the store's `evidence` summary.
+
+`summary` prints that as `evidence`: the binaries with their hashes and tool, `binaries_of_build`, `rows_used`, `edges_added`
+(calls that the export doesn't have), `calls_with_target_set`, `open_calls_closed`, `gaps_lifted`, `disagreements`, the counts
+above, `by_source` (what each `via` changed) and `warnings`.
+
+#### What a binary can't prove
+
+- **Folded functions.** A linker may keep one copy of functions with the same code. A reference to that address may
+  mean any of them. The tool must list it for each of them, and for a call give all of their keys.
+- **Inlined copies.** They run without a call and leave no reference. Only debug symbols show them, and not always. Without them
+  `inlined_at` must be `null`.
+- **Tail calls.** A call at the end of a function can be a jump, and the caller is missing from a call stack. Jumps out of a
+  function count as references.
+- **Jump stubs.** Incremental linking, import tables and long branches put a jump in between. The tool must follow it: a
+  reference to the stub is one to the function.
+- **Patched and exported entries.** An exported function, a hook, a hot patch or a lookup by name at run time (`GetProcAddress`,
+  `dlsym`) needs no reference in any binary. An exported function counts in `without_key`. The rest can't be seen.
+- **Data.** An address in a table, a vtable or relocation belongs to no function, so it counts in `without_key`.
+- **Computed addresses and unread parts.** Code that couldn't be told from data, or that is unpacked or generated at run time,
+  counts in `image_gaps`.
+- **Another build.** Other options, versions or platforms can have other calls. The facts are about these files only.
 
 ## Answers: for consumers
 
@@ -434,7 +827,9 @@ per item, in the order of the input. No item is ever left out.
         {"key": "k3", "name": "parse", "path": "net/parse.cpp", "line": 40, "edge": "direct_call", "certain": true, "via": null, "call_path": "net/io.cpp", "call_line": 15}
       ],
       "possible_edges": 0,
-      "assumed_returns": 0
+      "assumed_returns": 0,
+      "binary_edges": 0,
+      "callers_known_from": []
     }
   ]
 }
@@ -442,6 +837,8 @@ per item, in the order of the input. No item is ever left out.
 
 - `path` runs from the root to the function. `edge`, `certain`, `via`, `call_path` and `call_line` describe the step into that
   function. For `input_returned_assumed` the line is where the function calls the one before it.
+- `binary_edges` counts the calls on the path that only a linked binary shows; if it is 0, the source shows every step.
+  `callers_known_from` cites the [evidence](#evidence-from-binaries) that every caller of the function is known.
 - **Every `unknown` has its best path** if one exists. For `input_path_not_shown` it starts at a program root, for
   `caller_not_covered` at the function with the gap (root kind `coverage_gap`). `path` and `root` are `null` if nothing leads
   to the function.
@@ -687,6 +1084,7 @@ This list is closed and stable. A name keeps its meaning; a new cause gets a new
 | `pointer_targets_missing` | the targets of calls through pointers are missing or partial, and such a call may call this function |
 | `caller_files_missing` | functions of this build that may call this function couldn't be exported |
 | `callers_not_recorded` | the producer says that calls to this function may be missing |
+| `caller_not_named_in_binary` | the binary shows a caller of this function that it can't name, or can't rule one out |
 | `calls_cut_by_limit` | the producer cut calls that may lead here |
 | `calls_incomplete` | the producer didn't state that the store is complete |
 | `no_program_roots` | no `main`, entry point or export of this build is known, so unused code can't be told apart |
@@ -700,6 +1098,39 @@ This list is closed and stable. A name keeps its meaning; a new cause gets a new
 | `path_ambiguous` | several files differ only in case |
 | `several_functions_match` | different functions hold this line, and their answers differ |
 | `item_has_no_location` | the item has neither a key nor a path and line |
+
+### What unknown functions wait for
+
+`unknown` covers two different situations. `summary` splits them in its field `unknown` (`unknowns.py`). The stored states, the
+answers and the reasons don't change. Counts are for functions with a body; `without_body` counts the others.
+
+- `possible`: a path from a place where the program starts exists on which every uncertain step has a list of targets. No fact is
+  missing; the code has several legal targets.
+- `missing_fact`: every path has a step where a fact is absent.
+
+What a complete path may use, from strongest to weakest. A function counts for the strongest level that reaches it:
+
+| Level | Steps |
+|---|---|
+| `certain_calls` | only certain calls. The function runs; whether untrusted input gets there isn't shown |
+| `virtual_calls` | also virtual calls, each with the overrides that the type of the object allows |
+| `taken_addresses` | also calls through pointers: such a call in reached code can run each function that takes as many arguments and whose address is in global data or is taken by reached code |
+
+The lists hold the program's own classes and functions. A class or function of a prebuilt library isn't in them.
+
+A program starts at `main`, exports, thread starts, static initialisers, local input and untrusted input. `possible_from_input` counts
+functions with a complete path from untrusted input, `possible_from_another_start` those that only have one from another start. A path
+from another start shows that the code can run, not that input gets there.
+
+`missing_facts` ranks what is absent, for functions without a complete path from any start. `missing_facts_from_input` does the same
+for paths from untrusted input only, so it also has the functions of `possible_from_another_start`.
+
+| Field | Meaning |
+|---|---|
+| `fact`, `tool` | the absent fact, and what could supply it (`FACTS` in `unknowns.py`) |
+| `functions` | each function counts once: for the first absent fact on a path with the fewest absent facts |
+| `each_path_needs_it` | functions where every path needs this fact. Without it they can't be settled; with it alone they may still need another one |
+| `sites` | different places in the source where the fact is absent on such a path. For a fact about a function: the functions. For compile errors: the places in the code that have them, or the source file if it counts whole |
 
 ## Cache
 
@@ -740,6 +1171,17 @@ unresolved calls (about 38,000 functions named `operator()`) and 2,500 gaps:
 | Pairs, 5 first functions with 20 pairs each | 22 | 210 MB |
 | `judge_reachability` with a stand-in for the model, 1,000 items, 1,004 questions asked and 451 not (no source, or not everything fits) | 73 | 270 MB |
 
+Loading evidence from a binary, measured once on a made-up program with 1.3 million functions, 3.5 million direct calls,
+200,000 open pointer calls and 600,000 functions with `callers_not_recorded`, also with a load of about 13:
+
+| Evidence | Load | Peak memory | Store | `summary`, no cache |
+|---|---|---|---|---|
+| none | 49 s | 731 MB | 548 MB | 41 s |
+| 803,000 rows with 3.3 million keys (509 MB), 3,000 target sets for the 200,000 calls | 117 s | 779 MB | 598 MB | 53 s |
+| 800,000 rows with 21.8 million keys (2.3 GB), 100 targets written out for each call | 320 s | 777 MB | 1,013 MB | 63 s |
+
+The peak for the evidence depends on functions, not on rows. No evidence from a real binary was measured.
+
 ## Command line
 
 ```bash
@@ -750,5 +1192,7 @@ python -m appsec_review.reachability pairs --store server.sqlite --items pairs.j
 ```
 
 They print the metrics as JSON: functions, edges and roots by kind, answers and reasons, functions without coverage,
-seconds and peak memory per phase, and whether the pass was reused. `summary` also has `functions_by_reason`: how many
-functions of the whole build have each reason, whether or not an item asks about them. One function can have several. The stores are opened read-only.
+seconds and peak memory per phase, and whether the pass was reused. For a store with
+[evidence from binaries](#evidence-from-binaries), `summary` also has its totals under `evidence`. `summary` also has `functions_by_reason`: how many
+functions of the whole build have each reason, whether or not an item asks about them. One function can have several. Its field `unknown`
+says [what the unknown functions wait for](#what-unknown-functions-wait-for). The stores are opened read-only.

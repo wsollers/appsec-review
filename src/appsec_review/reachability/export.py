@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .declared import declared_roots
+from .evidence import Evidence
 from .store import GAPS, UNRESOLVED, Builder, Edge, Function, Gap, Output, Progress, Root, Unresolved
 from .tables import KEY_VERSION
 
@@ -15,7 +16,7 @@ if TYPE_CHECKING:
 
 COLUMNS = {
     "functions": ("key", "name", "path", "start_line", "end_line", "has_body", "is_virtual", "parameters",
-                  "variadic", "signature", "generated"),
+                  "variadic", "signature", "generated", "column", "full_name"),
     "calls": ("caller", "callee", "kind", "path", "line", "target_text", "arguments"),
     "roots": ("function", "kind", "path", "line"),
     "inputs": ("function", "source", "api", "argument", "path", "line"),
@@ -27,7 +28,8 @@ COLUMNS = {
 OPTIONAL = {"inputs": "input_facts_missing", "input_returned": "input_facts_missing", "input_parameters": "input_facts_missing",
             "pointer_targets": "pointer_targets_missing"}
 CALLS = {"direct": "direct_call", "constructor": "constructor_call", "destructor": "destructor_call", "callback": "callback",
-         "virtual": "virtual_call_by_site", "possible_call": "virtual_call", "function_pointer": "pointer_call",
+         "virtual": "virtual_call_by_site", "virtual_single": "virtual_call_single", "possible_call": "virtual_call",
+         "function_pointer": "pointer_call",
          "lambda": "address_taken", "address_taken": "address_taken", "thread_start": "thread_start",
          "thread_start_possible": "thread_start_possible"}
 ROOTS = {"main": "main", "winmain": "main", "dllmain": "entry_point", "export": "export", "thread_start": "thread_start",
@@ -39,13 +41,19 @@ SOURCES = {"network": "network", "remote": "network", "pipe": "ipc", "ipc": "ipc
 
 def load_export(directory: Path | str, store: Path | str, *, build: str, windows_paths: bool = False,
                 untrusted_sources: Collection[str] = ("network", "ipc", "file"),
-                declared: Iterable[DeclaredEntryPoint] = (), progress: Progress | None = None) -> dict[str, Any]:
-    """``declared``: the functions that the operator listed as receivers of outside data."""
+                declared: Iterable[DeclaredEntryPoint] = (), evidence: Collection[Path | str] = (),
+                binaries: Collection[str] = (), progress: Progress | None = None) -> dict[str, Any]:
+    """``declared``: the functions that the operator listed as receivers of outside data. ``evidence``: files with facts from
+    the linked binaries. ``binaries``: the SHA-256 of every binary of the build, if they are all known."""
     folder = Path(directory)
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
     if "schema" in manifest and manifest.get("key_version") != KEY_VERSION:
         raise ValueError(f"the export has function keys of version {manifest.get('key_version')} and this version reads "
                          f"{KEY_VERSION}: run the queries and the export again")
+    if evidence and "schema" not in manifest:
+        raise ValueError("the export doesn't say which version its function keys have, so no evidence can be used with it: "
+                         "run the export again")
+    facts = Evidence(evidence, binaries, build=build, database_sha256=manifest["database_sha256"])
 
     def rows(table: str) -> Iterator[dict[str, Any]]:
         columns = COLUMNS[table]
@@ -99,6 +107,8 @@ def load_export(directory: Path | str, store: Path | str, *, build: str, windows
             builder.add_gaps(found.gaps())
             problems = [{"path": entry.path, "function": entry.function, "reason": reason, "matched": matched}
                         for entry, reason, matched in found.problems]
+        if facts.sources:
+            facts.add(builder)
         return {**builder.finish(complete=manifest.get("complete") is True), "declared_problems": problems}
 
 
