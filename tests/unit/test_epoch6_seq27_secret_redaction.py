@@ -381,7 +381,7 @@ def test_defect_27c_dossier_recovers_prebaked_redactions_only_from_verified_prov
     )
     assert "private-value" not in judge_out
     assert "shell's environment" in judge_out
-    assert "<redacted:" in judge_out
+    assert "[redacted]" in judge_out
 
     unverified_judge = build_dossier(
         **doc,
@@ -394,7 +394,7 @@ def test_defect_27c_dossier_recovers_prebaked_redactions_only_from_verified_prov
         for row in unverified_judge["decision_basis"]["decisions"]
         if row["stage"] == "judge_review"
     )
-    assert unverified_judge_out == "Judge confirmed shell'<redacted:54 chars>'s input."
+    assert unverified_judge_out == "Judge confirmed shell'[redacted]'s input."
 
     secret_ctx_doc = {
         **doc,
@@ -411,4 +411,4 @@ def test_defect_27c_dossier_recovers_prebaked_redactions_only_from_verified_prov
         adjudications=fixture.adjudications["adjudications"],
     )
     for row in secret_ctx_dossier["decision_basis"]["decisions"]:
-        assert "<redacted:" in row["explanation"]
+        assert "[redacted]" in row["explanation"]
