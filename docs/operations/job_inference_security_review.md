@@ -1337,7 +1337,7 @@ integer `hunt_max_units` leaves units out, as waiting with a coverage gap. A mis
    ([review scope](inference-security-review.md#review-scope-source-dispositions-and-stylistic-observations)).
 2. Bind bounded source slices, lead-family admission, operation questions and any admitted
    generated model context. Routing context does not replace original source/tool evidence.
-3. Rank lead packages by effective severity and hunt packages by unit position (`review-unit-rank/5`,
+3. Rank lead packages by effective severity and hunt packages by unit position (`review-unit-rank/6`,
    including `exposure:client-facing` and `trust:user-tainted` facet weights); retain caps,
    exclusions, missing strategy/specialist inputs and fallback scope.
 4. Bind package content, dependency shard identities, assembly/admissibility/predicate-policy

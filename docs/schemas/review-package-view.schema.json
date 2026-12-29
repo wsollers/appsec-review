@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://appsec-review.local/schemas/review-package-view.schema.json",
-  "title": "Review package view (package-view/8; reads /4 to /7)",
+  "title": "Review package view (package-view/9; reads /4 to /8)",
   "description": "The labelled, budgeted, model-facing view of a stored review package (review/package_view.py, review-protocol-v2.md section 4). Built at cell time and never stored as an identity; build_view validates every view against this schema. Persona and stack profile are routing fields the caller sets per cell.",
   "type": "object",
   "additionalProperties": false,
@@ -13,7 +13,7 @@
     "schema": {"const": "appsec-review/review-package-view/1"},
     "rule": {"enum": ["appsec-review/package-view/4", "appsec-review/package-view/5",
                       "appsec-review/package-view/6", "appsec-review/package-view/7",
-                      "appsec-review/package-view/8"]},
+                      "appsec-review/package-view/8", "appsec-review/package-view/9"]},
     "protocol": {"const": "review-protocol/2"},
     "kind": {"type": ["string", "null"]},
     "lane": {"type": ["string", "null"]},
@@ -28,6 +28,8 @@
         "component_id": {"type": ["string", "null"]},
         "build_unit_id": {"type": ["string", "null"]},
         "partition_key": {"type": "string"},
+        "trust_boundary_id": {"type": ["string", "null"]},
+        "trust_boundaries": {"$ref": "#/$defs/trust_boundaries"},
         "operation": {
           "type": "object", "additionalProperties": false,
           "required": ["authority", "path", "lines", "questions", "limitations", "model_context_count", "model_context"],
@@ -198,6 +200,33 @@
     "count": {"type": "integer", "minimum": 0},
     "line": {"type": "integer", "minimum": 1},
     "label_B": {"type": "string", "pattern": "^B[1-9][0-9]*$"},
+    "trust_boundaries": {
+      "description": "Where the accepted threat model puts the files of the package. unique: every file is in one boundary and in no other; ambiguous: they are in more than one; partial: one boundary holds only a part of them; none: no boundary lists them; unknown: no answer, reason says why. candidates lists at most 8 of total boundaries. basis says what the scope's trust_boundary_id rests on; reason says why there is none. Routing context, never evidence.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "package_files", "total", "candidates", "basis", "reason"],
+      "properties": {
+        "state": {"enum": ["unique", "ambiguous", "partial", "none", "unknown"]},
+        "package_files": {"type": "integer", "minimum": 0},
+        "total": {"type": "integer", "minimum": 0},
+        "candidates": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["boundary_id", "files", "evidence_files"],
+            "properties": {
+              "boundary_id": {"type": "string", "minLength": 1},
+              "files": {"type": "integer", "minimum": 1},
+              "evidence_files": {"type": "integer", "minimum": 0}
+            }
+          }
+        },
+        "basis": {"enum": ["member_files", "data_flow", null]},
+        "reason": {"type": ["string", "null"], "maxLength": 512}
+      }
+    },
     "lead": {
       "type": "object",
       "additionalProperties": false,
@@ -238,6 +267,8 @@
         "admission": {"type": "array", "items": {"type": "string"}},
         "advisory": {"type": ["object", "null"]},
         "artifacts": {"type": "array"},
+        "unlocated_disposition": {"description": "Whose code a scanner lead without a source file is in: undecided when its archive decides neither way. Absent on a lead with a source file.", "enum": ["first_party", "undecided"]},
+        "unlocated_detail": {"type": "string", "maxLength": 400},
         "control_assessment": {"type": "object"}
       }
     },

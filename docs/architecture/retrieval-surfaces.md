@@ -90,6 +90,12 @@ as `subject` for its modeled modules and inherited behaviors. Follow an inherite
 query subject to retrieve supporting citations and any modeled flow references. The dedicated
 `query_threat_boundaries` tool still returns only boundary records, not all rows in that set.
 
+A record shows at most 16 of a boundary's files and says how many it leaves out. A review cell may
+follow a boundary row if the row shows a file of its package or if the package itself carries the
+boundary. Since `assemble-review-packages/19` the packages of the paid lanes carry the boundaries
+of their files (context role `trust_boundary`), so a query by `boundary_id` or `trust_level` works for
+them even when the shown 16 files are others.
+
 For an identifiable-data search, use e.g.
 `{"indexes":["precomputed"],"name":"behavior data:potential-upload:photo","limit":5}` with `find`.
 Check `privacy_state_counts`, not just node size; search separately for `data:upload-flow:photo`
