@@ -24,6 +24,12 @@ if it is short, otherwise its head and the lines around the call.
 The calls of the asked function that no linked caller shows are listed with their statement only (``call_sites``): what
 they pass and what they do with the result often settles the question without the whole caller. A calling function that
 hands on its own parameter, or returns the result, decides nothing itself, so its calls are listed too.
+
+Calls through a base class or a pointer, and those only the linked program shows, come from the program stores of
+``job_program_reachability``. Which function such a call runs is only a possibility, also when a single one is known, so
+its link is never an established one. Callers that outside input is known to reach come first. A question whose answer
+depends on its callers also gets one known way from the outside input to the asked function, with the statements that make
+its calls, and the code of the functions further up: whether a permission was checked is often decided there.
 """
 from __future__ import annotations
 
@@ -36,6 +42,7 @@ import sqlite3
 from typing import Any
 
 from appsec_review.graph.contract import Dispatch, Family
+from appsec_review.reachability import callers as program
 from appsec_review.retrieval._query_work import read_packed
 from appsec_review.retrieval.cpg_callers import functions_at, incoming_calls, indirect_call, outgoing_calls
 from appsec_review.retrieval.cpg_index import alternate_cpg_shards
@@ -75,9 +82,20 @@ SITES = "call_sites"
 side_context.register(SITES, (
     " A `call_sites` entry lists calls of the function `name`, one a line: place, calling function, the statement with what "
     "it passes and does with the result. With `toward`, `name` is itself a caller that hands its own parameter or the "
-    "result on, in the direction of the asked function. A line that ends in `[possible]` is not an established call. "
-    "`recorded` counts the calls the code graph knows, those in linked functions included; there can be others. What the "
-    "calling function does before the call is not shown and can hold a check."))
+    "result on, in the direction of the asked function. A line with `possible` in its brackets is not an established call. "
+    "`recorded` counts the calls that are known, those in linked functions included, and `not_listed` those of them that "
+    "are neither listed nor in a linked function; there can be others. What the calling function does before the call is "
+    "not shown and can hold a check."))
+ROUTE = "input_route"
+_MAX_STEPS, _FIRST_STEPS = 8, 3  # functions of a route that are listed, and how many of them from its start
+_MAX_ABOVE, ROUTE_BYTES = 2, 6_000  # functions further up a route that are sent as plain lines, and their bytes
+side_context.register(ROUTE, (
+    " An `input_route` entry is one known way of outside input (`from`) to the function `name`, one function a line from "
+    "where the input comes in: place, function, the statement that calls the next one. A line with `possible` in its brackets "
+    "is not an established step. A check before one of these calls holds for this way only: there can be other ways, and "
+    "a question without such an entry says nothing about whether input gets there. What a function does before the "
+    "call is not shown here and can hold a check. A `caller` with `toward` is further up this way: it calls the function "
+    "named first, which calls the next, and the last of them calls the asked function."))
 _IN_PART = "in_part"  # a function sent as plain lines; its file can still be read
 RULE = ("The linked functions call the function a question asks about. They are context for its prerequisites and "
         "never the assessed subject: an answer needs evidence of the asked function itself. A link marked `possible` "
@@ -92,6 +110,23 @@ CHECK_RULE = ("The linked functions call the function a question asks about (`ca
               "that there is no check.")
 THROUGH = (" A link or entry with `through` is one or more calls further away: the asked function calls the function named "
            "first, which calls the next, and the last of them calls the linked one.")
+
+HOW_CALLED = (" `call`, or a word in the brackets of a listed call, says that a call isn't made by name: `virtual` goes through "
+              "a base class or interface and `pointer` through a function pointer, so other functions than the known one can "
+              "run; `binary only` is seen in the linked program and not in the source facts; `thread start` and `reference` "
+              "hand the function over there, for a new thread or to be called later. `builds`, or `in` and names in the "
+              "brackets, says that the call was seen in these builds only; that shows nothing about the others.")
+# Why a call from the program stores is only possible.
+_NOT_BY_NAME = {
+    program.DIRECT: "the program store does not establish this call",
+    program.VIRTUAL: "a call through a base class or interface; {known}, and the class of the object decides which one runs",
+    program.POINTER: "a call through a function pointer; {known}, and there can be others",
+    program.BINARY_ONLY: "that this call can run it is seen only in the linked program; {known}",
+    program.THREAD: "the function is handed to a new thread here",
+    program.REFERENCE: "the address of the function is taken or registered here; the call itself is somewhere else",
+}
+_FEW_TARGETS = 4  # as in ``cpg_callers``
+_MARKED = re.compile(r" \[(?:virtual|pointer|binary only|thread start|reference|(?:possible, )?in )[^\]\n]*\]$", re.MULTILINE)
 
 NEAR_RULE = ("The linked functions call the function a question asks about (`caller`) or are called by it (`callee`). They "
              "are context for its prerequisites and never the assessed subject: an answer needs evidence of the asked "
@@ -121,6 +156,8 @@ _CAUSES = {
     "no_caller": "the accepted code graph records no direct caller of {functions} asked function(s); it leaves out "
                  "calls that can mean too many functions, links a call through a base class only to that class, and "
                  "does not follow every pointer or macro, so callers are not excluded",
+    "no_known_caller": "neither the accepted code graph nor the program stores have a call of {functions} asked "
+                       "function(s); both leave out calls that they can't resolve, so callers are not excluded",
     "unfinished": "the lookup of the callers of {functions} asked function(s) did not finish; they were sent without "
                   "their callers",
     "bound": "{callers} caller(s) of {functions} asked function(s) are over the bound of "
@@ -159,6 +196,8 @@ _UNKNOWN = {
     "no_caller": "the code graph has this function but no call to it from another function; it leaves out calls that can "
                  "mean too many functions, links a call through a base class only to that class, and does not follow "
                  "every pointer or macro",
+    "no_known_caller": "neither the code graph nor the program stores have a call to it from another function; both "
+                       "leave out calls that they can't resolve",
     "unfinished": "the lookup did not finish",
     "calls": "the code graph has more calls of this function than were looked at",
     "component": "a caller is known but belongs to another component",
@@ -192,8 +231,12 @@ class CallContext:
 
     def __init__(self, open_resolver: Callable[[], Any], evidence: Iterable[Mapping[str, Any]], *,
                  not_in_builds: Iterable[str] = (), macros: Mapping[str, Any] | None = None,
-                 left_out: Mapping[str, Mapping[str, Any]] | None = None):
+                 left_out: Mapping[str, Mapping[str, Any]] | None = None, stores: program.ProgramCallers | None = None):
         self._left_out = left_out or {}
+        self._stores = stores
+        self._stored: dict[Any, program.Known | None] = {}  # what the program stores know about a function
+        self._hashes: dict[str, str | None] = {}
+        self._store_places: set[tuple[str, str]] = set()  # components and controls that asked them
         self._open, self._evidence, self._resolver = open_resolver, evidence, None
         self._not_in_builds, self._macros = tuple(not_in_builds), macros
         self._databases: list[sqlite3.Connection] = []  # call-site facts of the builds
@@ -231,12 +274,17 @@ class CallContext:
             missing: list[Any] = []
             parts: list[Any] = []
             sites: list[Any] = []
+            routes: list[Any] = []
+            if self._stores is not None and (
+                    not near or item.get("caller_dependence") == CALLERS or _decided_by_callers(primary, item)):
+                self._store_places.add((component_id, control))
             if not near or item.get("caller_dependence") == CALLERS:
                 found, missing, parts = self._linked("caller", primary, component_id, near=near)
                 self._count(self._causes, missing, primary, (component_id, control))
                 if not found and not parts:
                     unknown[primary["evidence_id"]] = "; ".join(_UNKNOWN[name] for name, _ in missing)
                 sites = self._call_sites(primary, found, parts)
+                routes = self._route(primary, [*found, *parts])
             elif _decided_by_callers(primary, item):
                 found, _, parts = self._linked("caller", primary, component_id, near=True)
                 sites = self._call_sites(primary, found, parts)
@@ -263,7 +311,7 @@ class CallContext:
             sent += [(entry["path"], entry["lines"]) for entry in (*more, *parts)]
             beside += [{**entry, "primary_evidence_ids": [primary["evidence_id"]]} for entry in (
                 *([self._left_out[primary["evidence_id"]]] if primary["evidence_id"] in self._left_out else ()),
-                *more, *parts, *sites, *(entry for entry in self._log_macros(primary, logs)
+                *more, *parts, *sites, *routes, *(entry for entry in self._log_macros(primary, logs)
                                  if (entry.get("path"), entry.get("lines")) not in sent))]
             for record, link in [*called, *found]:
                 links.setdefault(canonical_json(link).decode(), link)
@@ -279,6 +327,10 @@ class CallContext:
             link["relation"] == "callee" for link in links.values()) else RULE
         if any("through" in item for item in (*links.values(), *beside)):
             rule += THROUGH
+        if any("call" in item or "builds" in item or _MARKED.search(item.get("text") or "")
+               for item in (*links.values(), *(entry for entry in beside if entry["kind"] in {
+                   SITES, ROUTE, side_context.CALL}))):
+            rule += HOW_CALLED
         package["call_context"] = _context(rule, list(links.values()), unknown, side_context.once(beside))
         if not added:
             return
@@ -324,7 +376,10 @@ class CallContext:
         """One counted gap per cause, with the components and controls it concerns."""
         return {label + cause.text.format(functions=len(cause.functions), callers=len(cause.callers)): cause.places
                 for label, causes in (("caller context: ", self._causes), ("callee context: ", self._callee_causes))
-                for cause in causes.values() if cause.functions}
+                for cause in causes.values() if cause.functions} | ({
+                    "caller context: calls through a base class or a pointer, and calls only the linked program shows, are "
+                    f"missing or incomplete: {gap}": self._store_places
+                    for gap in self._stores.gaps} if self._stores is not None and self._store_places else {})
 
     @staticmethod
     def _count(causes: Mapping[str, _Cause], missing: Iterable[Any], primary: Mapping[str, Any],
@@ -341,6 +396,8 @@ class CallContext:
         for database in (*self._databases, *self._graphs):
             database.close()
         self._databases, self._graphs = [], []
+        if self._stores is not None:
+            self._stores.close()
         core = getattr(self._resolver, "core", None)
         if callable(getattr(core, "close", None)):
             core.close()
@@ -378,6 +435,8 @@ class CallContext:
         if key not in self._found:
             self._start()
             core = self._resolver.core
+            if relation == "caller":
+                self._known_to_stores(primary)  # Opening the stores takes longer than a lookup may.
             self._deadline = core.clock() + core.limits.timeout_ms / 1000
             try:
                 look_up = self._look_up if relation == "caller" else self._look_up_callees
@@ -389,7 +448,8 @@ class CallContext:
         return self._found[key]
 
     def _look_up(self, primary: Mapping[str, Any], component_id: str, *, near: bool, logs: bool):
-        if not self._databases and not self._graphs:
+        stored = self._known_to_stores(primary)
+        if not self._databases and not self._graphs and stored is None:
             return [], [("no_graph", ())], []
         known, ordered, complete = self._recorded(primary)
         if not known:
@@ -399,11 +459,12 @@ class CallContext:
         if not complete:
             gaps.append(("calls", ()))
         if not links and not gaps:
-            gaps.append(("no_caller", ()))
+            gaps.append(("no_caller" if stored is None else "no_known_caller", ()))
         return links, gaps, parts
 
     def _recorded(self, function: Mapping[str, Any]) -> tuple[bool, list[dict[str, Any]], bool]:
-        """If the code graph has this function, its calls with the established ones first, and if these are all."""
+        """If this function is known, its calls in the order in which they are worth reading, and if these are all: those on
+        a way of outside input first, then those in functions such input reaches, then the established ones."""
         locator = function["reference"]["locator"]
         key = locator["path"], locator["file_sha256"], *locator["lines"], function["source_subject"]["name"]
         if key not in self._incoming:
@@ -412,9 +473,106 @@ class CallContext:
             if symbols:
                 found, whole = self._calls(symbols)
                 calls, complete = _merged([*found, *calls]), complete and whole
-            self._incoming[key] = bool(known or symbols), sorted(calls, key=lambda item: (
-                item["rank"], item["path"] or "", item["line"] or 0, item["caller"])), complete
+            stored = self._known_to_stores(function)
+            if stored is not None:
+                calls = self._with_stored(calls, stored)
+            self._incoming[key] = bool(known or symbols or stored), sorted(calls, key=lambda item: (
+                item["rank"] >= _NAME_ONLY, not item.get("on_route"), not item.get("from_input"), item["rank"],
+                item.get("targets", 0), item["path"] or "", item["line"] or 0, item["caller"])), complete
         return self._incoming[key]
+
+    def _known_to_stores(self, function: Mapping[str, Any]) -> program.Known | None:
+        if self._stores is None:
+            return None
+        locator = function["reference"]["locator"]
+        key = locator["path"], *locator["lines"], _short(function["source_subject"]["name"])
+        if key not in self._stored:
+            self._stored[key] = self._stores.look_up(*key)
+        return self._stored[key]
+
+    def _with_stored(self, calls: Iterable[dict[str, Any]], stored: program.Known) -> list[dict[str, Any]]:
+        """The calls of the code graph and of the program stores, each place once. The better established word about a call
+        counts, except that a call through a base class stays a possible one."""
+        found = [self._from_store(call) for call in stored.calls]
+        places: dict[Any, dict[str, Any]] = {}
+        for call in found:
+            if call["sited"]:
+                place = _spelling(call["path"]), call["line"]
+                places[place] = _same_place(places[place], call) if place in places else call
+        named = {(_spelling(call["path"]), call["caller"]) for call in found}
+        merged = []
+        for call in calls:
+            place = _spelling(call["path"] or ""), call["line"]
+            if not call["sited"]:
+                if place[0] and (place[0], call["caller"]) not in named:
+                    merged.append(call)
+                continue
+            other = places.pop(place, None)
+            if other is None:
+                merged.append(call)
+            elif other["rank"] < call["rank"] or other["call"] == program.VIRTUAL:
+                merged.append({**other, "sha256": call["sha256"]})
+            else:
+                merged.append({**call, **{key: other[key] for key in ("call", "builds", "on_route", "from_input")}})
+        return [*merged, *places.values(), *(call for call in found if not call["sited"])]
+
+    def _from_store(self, call: program.Call) -> dict[str, Any]:
+        """A call as the program stores know it, in the form of those from the code graph."""
+        known = ("other functions can run too" if not call.targets else "one function is known that it can run"
+                 if call.targets == 1 else f"{call.targets} functions are known that it can run")
+        by_name = call.certain and call.how in {program.DIRECT, program.BINARY_ONLY}
+        file = self._files.get(_spelling(call.path))
+        return {"reason": None if by_name else _NOT_BY_NAME[call.how].format(known=known),
+                "rank": 0 if by_name else 1 if call.targets <= _FEW_TARGETS and call.how != program.REFERENCE else 2,
+                "path": file.path if file else call.path, "sha256": self._sha256(file),
+                "line": call.line or call.extent[0], "caller": call.caller, "sited": call.line is not None,
+                "approximate": False, "extent": call.extent, "call": call.how, "targets": call.targets,
+                "builds": () if set(call.builds) == set(self._stores.builds) else call.builds,
+                "on_route": call.on_route, "from_input": call.from_input}
+
+    def _sha256(self, file: Any | None) -> str | None:
+        """The accepted content of a file. The stores were made from the same source but don't record its hash, so the
+        function at the place of a call has to be the one they name."""
+        if file is None:
+            return None
+        if file.identity not in self._hashes:
+            self._hashes[file.identity] = (self._resolver._entity(file.identity).get("location") or {}).get("file_sha256")
+        return self._hashes[file.identity]
+
+    def _route(self, primary: Mapping[str, Any], linked: Iterable[Any]) -> list[dict[str, Any]]:
+        """One known way of outside input to the asked function, and the functions on it above the direct caller."""
+        stored = self._known_to_stores(primary)
+        if stored is None or stored.route is None:
+            return []
+        steps = stored.route.steps
+        made = [self._from_store(step.call) if step.call else None for step in steps[:-1]]
+        lines = []
+        for step, call in zip(steps, made):
+            if call is None:
+                lines.append(f"{step.name}: hands the input back to the next one" + ("" if step.certain else " [possible]"))
+            else:
+                call = {**call, "builds": ()}  # The entry names the build.
+                lines.append(self._statement(call)
+                             or f"{step.name}: calls the next one; its source can't be shown" + _marks(call))
+        if len(lines) > _MAX_STEPS:
+            lines[_FIRST_STEPS:len(lines) - (_MAX_STEPS - _FIRST_STEPS)] = [
+                f"[{len(lines) - _MAX_STEPS} function(s) not shown]"]
+        entries = [{"kind": ROUTE, "name": _short(primary["source_subject"]["name"]), "from": stored.route.source,
+                    "build": stored.route.build, "text": "\n".join(lines)}]
+        shown = {(place["path"], *place["lines"]) for item in linked for place in (
+            item[0]["reference"]["locator"] if isinstance(item, tuple) else item,)}
+        used = 0
+        for at in range(len(made) - 2, max(-1, len(made) - 2 - _MAX_ABOVE), -1):
+            if None in made[at:]:
+                break
+            entry = self._part("caller", {**made[at], "toward": [step.name for step in steps[at + 1:-1]]})
+            if entry is None or (entry["path"], *entry["lines"]) in shown:
+                continue
+            used += len(canonical_json(entry))
+            if used > ROUTE_BYTES:
+                break
+            entries.append(entry)
+        return entries
 
     def _call_sites(self, primary: Mapping[str, Any], found: Iterable[Any], parts: Iterable[Mapping[str, Any]]
                     ) -> list[dict[str, Any]]:
@@ -443,13 +601,16 @@ class CallContext:
                     if said is not None and used + len(said) <= SITE_BYTES:
                         used += len(said)
                         lines.append(said)
-            if lines:
+            rest = 0 if toward else sum((call["path"], call["line"]) not in shown for call in sure) - len(lines) + (
+                stored.left_out if (stored := self._known_to_stores(function)) else 0)
+            if lines or (rest and self._stores is not None):
                 entries.append({"kind": SITES, "name": _short(function["source_subject"]["name"]),
                                 **({"toward": toward} if toward else {}), "recorded": len(sure),
+                                **({"not_listed": rest} if rest else {}),
                                 **({} if complete else {"more_recorded": True}),
                                 **({"by_name_only": weak} if (weak := sum(
                                     call["rank"] >= _NAME_ONLY for call in calls)) else {}),
-                                "text": "\n".join(lines)})
+                                "text": "\n".join(lines) or "[no call can be shown]"})
             return sure
 
         try:
@@ -478,7 +639,7 @@ class CallContext:
             body["clean"] = side_context.hidden(source.lines[first - 1:place["lines"][1]], lambda text: redact(text)[0])
         said = _around(body["text"].split("\n"), body["clean"], call["line"] - first)
         return (f"{place['path']}:{call['line']} {_short(body['source_subject']['name'])}: {said}"
-                + (" [possible]" if call["reason"] else ""))
+                + _marks(call))
 
     def _look_up_callees(self, primary: Mapping[str, Any], component_id: str, *, near: bool, logs: bool):
         """What the asked function calls, best established first.
@@ -645,6 +806,7 @@ class CallContext:
                         "relation": relation, "match": "possible" if call["reason"] else "exact",
                         **({"reason": call["reason"]} if call["reason"] else {}),
                         **({"through": call["through"]} if call.get("through") else {}),
+                        **_call_kind(call),
                         **({"call_line": call["line"]} if call["sited"] else {})}))
                     continue
                 aside.setdefault(function or named, ("bound", call))
@@ -683,6 +845,8 @@ class CallContext:
                 "lines": [subject.first, subject.last], "match": "possible" if call["reason"] else "exact",
                 **({"reason": call["reason"]} if call["reason"] else {}),
                 **({"through": call["through"]} if call.get("through") else {}),
+                **({"toward": call["toward"]} if call.get("toward") else {}),
+                **_call_kind(call),
                 **({"call_line": call["line"]} if call["sited"] else {}),
                 **({"build_membership": membership} if membership else {}),
                 "text": side_context.excerpt(source.lines, subject.first, subject.last,
@@ -859,10 +1023,37 @@ class CallContext:
 
 
 def _enclosing(call: Mapping[str, Any], subjects: Iterable[Any]) -> Any | None:
-    """The smallest function around the place of a call; one without a place of its own is matched by name."""
+    """The smallest function around the place of a call; one without a place of its own is matched by name.
+
+    One from the program stores has to be in the function that they name, or in a lambda or local class of it."""
     around = [item for item in subjects if item.kind == "function" and item.first <= call["line"] <= item.last
               and (call["sited"] or _short(item.name) == call["caller"])]
-    return min(around, key=lambda item: (item.last - item.first, item.first), default=None)
+    found = min(around, key=lambda item: (item.last - item.first, item.first), default=None)
+    if found is None or "extent" not in call or _short(found.name) == call["caller"]:
+        return found
+    first, last = call["extent"]
+    return found if found.first <= first <= last <= found.last and last - first < found.last - found.first else None
+
+
+def _same_place(one: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
+    """Two callers for one line, such as a function and a lambda in it: the inner one, with the weaker word."""
+    inner, weaker = (min(one, other, key=lambda call: call["extent"][1] - call["extent"][0]),
+                     max(one, other, key=lambda call: call["rank"]))
+    return {**inner, **{key: weaker[key] for key in ("reason", "rank", "call", "targets")},
+            **{key: one[key] or other[key] for key in ("on_route", "from_input")}}
+
+
+def _call_kind(call: Mapping[str, Any]) -> dict[str, Any]:
+    """How a call from the program stores is made, unless by name, and its builds, unless all."""
+    return {**({"call": call["call"]} if call.get("call", program.DIRECT) != program.DIRECT else {}),
+            **({"builds": list(call["builds"])} if call.get("builds") else {})}
+
+
+def _marks(call: Mapping[str, Any]) -> str:
+    said = _call_kind(call)
+    words = [*([said["call"]] if "call" in said else []), *(["possible"] if call["reason"] else []),
+             *([f"in {' and '.join(said['builds'])}"] if "builds" in said else [])]
+    return f" [{', '.join(words)}]" if words else ""
 
 
 def _hands_on(body: Mapping[str, Any], line: int) -> bool:

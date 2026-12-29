@@ -110,10 +110,11 @@ def world(accepted, settings, tmp_path):
         core._database = connect
         evidence, _ = component_evidence(fixture.resolver, "api", fixture.files, settings)
 
-        def package(control_id="V16.5.1", *, callers=True, macros=None, **bounds):
+        def package(control_id="V16.5.1", *, callers=True, macros=None, stores=None, **bounds):
             parts.database.commit()
             merged.database.commit()
-            provider = CallContext(lambda: fixture.resolver, evidence, macros=macros and macros(evidence)) if callers else None
+            provider = CallContext(lambda: fixture.resolver, evidence, macros=macros and macros(evidence),
+                                   stores=stores) if callers else None
             rule = next(item for item in PROCEDURES if item.control == control_id)
             identity = f"ASVS:5.0.0:{control_id}"
             row = {"row_id": "r", "target_id": fixture.scope.target_snapshot, "project_id": "project",
