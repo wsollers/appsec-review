@@ -24,9 +24,9 @@ python = "Parameters must be passed to the driver, not formatted into the text."
 [[items]]
 id = "values-bound"
 owner = "inference"
-question = "Is every value passed as a parameter, never joined into the text?"
-problem = "Text from outside, even indirectly, is joined or formatted into the query."
-ruled_out = "All values are bound; the text consists of constants."
+question = "Is every value passed as a parameter, or for a directory (LDAP) search escaped for its place?"
+problem = "Text from outside, even indirectly, is joined or formatted into the query as it is."
+ruled_out = "All values are bound and the text consists of constants. In a directory (LDAP) search, a value escaped by a function made for that place counts too."
 attacker = "Put a quote and a further condition into the value."
 facts = ["function", "callers", "value_source"]
 controls = ["V1.2.4", "V1.2.6", "V1.2.7"]

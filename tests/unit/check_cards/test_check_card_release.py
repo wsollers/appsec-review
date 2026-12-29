@@ -27,13 +27,16 @@ def test_no_card_text_claims_that_something_is_free_of_problems():
     # The notes name language keywords such as "unsafe".
     texts = [(card.id, text) for card in book.cards for text in (card.title, card.intent)]
     texts += [(item.id, text) for item in book.items.values()
-              for text in (item.question, item.problem, item.ruled_out, item.attacker)]
+              for text in (item.question, item.problem, item.ruled_out, item.attacker, *item.partial.values(),
+                           *item.level3.values(), *item.partial_cwes.values())]
     assert [(where, text) for where, text in texts if CLAIMS.search(text)] == []
 
 
-def test_every_cwe_of_a_card_is_asked_by_one_of_its_items():
+def test_every_cwe_of_a_card_is_asked_at_least_in_part_by_one_of_its_items():
     assert {card.id: missing for card in load_library().cards
-            if (missing := set(card.cwes) - {cwe for item in card.items for cwe in item.cwes})} == {}
+            if (missing := set(card.cwes) - {cwe for item in card.items
+                                                for cwe in (*item.cwes, *item.partial_cwes)})} == {}
+    assert set(load_library().partial_cwes) == {"CWE-451", "CWE-668"}
 
 
 @pytest.mark.parametrize("procedure", [rule for rule in PROCEDURES if rule.recognizer != "unsupported_runtime_adapter/1"],

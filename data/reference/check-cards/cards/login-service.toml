@@ -88,6 +88,8 @@ ruled_out = "It is refused and the rest are withdrawn, or each token is bound to
 attacker = "Copy a refresh token and use it after its owner has used it."
 facts = ["function", "callees"]
 controls = ["V10.4.5"]
+[items.level3]
+"V10.4.5" = "Whether each refresh token is bound to a key of the client. Replacing it at every use is not enough."
 
 [[items]]
 id = "refresh-end"
@@ -136,4 +138,5 @@ problem = "The rights, the time or the program are missing, or the program appea
 ruled_out = "The page names the registered program, each right and how long it lasts."
 facts = ["function", "configuration"]
 controls = ["V10.7.2"]
-cwes = ["CWE-451"]
+[items.partial_cwes]
+"CWE-451" = "Other screens where a user can be misled about who or what is shown."

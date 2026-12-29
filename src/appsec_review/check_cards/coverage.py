@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, replace
 from typing import Any
 
-from .answers import BY_CHOICE, CITED, OUTCOMES, REJECTED, Answer
+from .answers import (
+    BY_CHOICE, CITED, OUTCOMES, REJECTED, Answer, Shown, cites_too_much, resolves, settle_tools, unused_tool_rows,
+)
 from .library import Library, require
 from .selection import Due, Finding, Location, Selection
 
-SCHEMA = "appsec-review/check-coverage/2"
+SCHEMA = "appsec-review/check-coverage/3"
 STATEMENT = (
     "This is the minimum that was looked at and what the answers were. It is not proof that a problem is absent. "
     "Every count is limited to the places that were found. An item with a raised problem is an issue only once the "
@@ -44,8 +46,12 @@ class _Tally:
                 "unfinished": sum(count for reason, count in self.reasons.items() if reason not in BY_CHOICE)}
 
 
-def _check(library: Library, selection: Selection, due: Due, location: Location | None, answer: Answer) -> None:
-    """Refuse an answer that did not come through ``settle``, ``settle_tools`` or ``reuse`` for this selection."""
+def _check(library: Library, selection: Selection, due: Due, location: Location | None, answer: Answer,
+           shown: Sequence[Shown], tool: Answer | None) -> None:
+    """Refuse an answer that did not come through ``settle``, ``settle_tools`` or ``reuse`` for this selection.
+
+    What it cites must be in the receipts: ``shown`` for the place, or ``tool``, the answer the tool's rows give.
+    """
     where = f"{answer.subject} {answer.item}"
     require(answer.release == library.sha256, f"{where}: answered with another card release")
     require(not due.left_out, f"{where}: answered although it was left out ({due.left_out})")
@@ -53,14 +59,19 @@ def _check(library: Library, selection: Selection, due: Due, location: Location 
     require(answer.source_sha256 == selection.sources[due.subject], f"{where}: the answer is about another source")
     if location is None:
         require(answer.outcome not in CITED or answer.evidence, f"{where}: {answer.outcome} without a tool result")
+        require(answer == tool or (tool and answer.outcome == tool.outcome == "not_checked"),
+                f"{where}: this is not what the accepted tool result says")
         return
     require(answer.outcome not in CITED or answer.citations, f"{where}: {answer.outcome} without a citation")
-    require(all(citation.belongs(location) for citation in answer.citations),
-            f"{where}: a citation is neither at the place nor in a named function")
+    require(not answer.citations or shown, f"{where}: no receipt of the source that was shown")
+    require(all(resolves(citation, location, shown) for citation in answer.citations),
+            f"{where}: a citation is not in the shown source, or neither at the place nor in the function it names")
     if answer.source == "reused":
         item = library.items[due.item]
         require(answer.control in item.controls or answer.control in item.partial,
                 f"{where}: reused for {answer.control!r}, which the item does not ask")
+    else:
+        require(not cites_too_much(answer.citations, shown, selection.settings), f"{where}: it cites most of what was shown")
 
 
 def _split(rows: Mapping[str, _Tally], where: str) -> dict[str, Any]:
@@ -68,11 +79,16 @@ def _split(rows: Mapping[str, _Tally], where: str) -> dict[str, Any]:
 
 
 def build_coverage(library: Library, selection: Selection, answers: Iterable[Answer], *,
+                   shown: Mapping[str, Sequence[Shown]] | None = None,
+                   tool_rows: Mapping[str, Iterable[Mapping[str, Any]]] | None = None,
                    findings: Iterable[Finding] = (), confirmations: Mapping[tuple[str, str], str] | None = None,
                    how_found: Mapping[str, str] | None = None,
                    anything_else_missing: Iterable[str] = ()) -> dict[str, Any]:
     """The coverage record.
 
+    ``shown`` holds, per location, the source every reader of it was given, and ``tool_rows``, per component, the
+    accepted tool result. Both come from sealed receipts: whether they are the real ones cannot be seen here. A
+    cited answer is refused without its receipt.
     ``confirmations`` maps (subject, item) of a ``problem_found`` to the result of verifying its finding; without
     one the claim stays raised, not confirmed. ``how_found`` says for each kind of fact how its places are found
     and what that misses.
@@ -83,11 +99,14 @@ def build_coverage(library: Library, selection: Selection, answers: Iterable[Ans
     settled: dict[tuple[str, str], Answer] = {}
     due_rows = {(row.subject, row.item): row for row in selection.due}
     located = {entry.id: entry for entry in selection.locations}
+    rows = {name: list(found) for name, found in (tool_rows or {}).items()}
+    by_tool = {(answer.subject, answer.item): answer for answer in settle_tools(library, selection, rows)}
     for answer in answers:
         key = answer.subject, answer.item
         require(key in due_rows, f"{key}: answered but never due")
         require(key not in settled, f"{key}: settled twice")
-        _check(library, selection, due_rows[key], located.get(answer.subject), answer)
+        _check(library, selection, due_rows[key], located.get(answer.subject), answer,
+               (shown or {}).get(answer.subject, ()), by_tool.get(key))
         settled[key] = answer
     raised = {key for key, answer in settled.items() if answer.outcome == "problem_found"}
     require(set(confirmed) <= raised, "a confirmation without a raised problem")
@@ -116,8 +135,8 @@ def build_coverage(library: Library, selection: Selection, answers: Iterable[Ans
     leads = sorted(findings, key=lambda entry: entry.id)
     all_gaps = {gap for reasons in selection.count_gaps.values() for gap in reasons}
     with_places = {group.card for group in selection.groups if group.places}
-    asked_controls = {control for card in library.cards for control in card.controls}
-    partly = library.partial
+    partly = library.partial(selection.settings.review_level)
+    asked_controls = {control for card in library.cards for control in card.controls} - set(partly)
 
     def control_rows(names: Iterable[str], asking: Any) -> dict[str, Any]:
         return {control: {**controls[control].row(control), "items": asking(control),
@@ -146,6 +165,8 @@ def build_coverage(library: Library, selection: Selection, answers: Iterable[Ans
         "controls": control_rows(asked_controls, lambda control: sorted(
             item.id for item in known.values() if control in item.controls)),
         "controls_partly": control_rows(partly, partly.__getitem__),
+        "controls_asked_but_not_for_level_3": {
+            control: rest for control, rest in library.level3.items() if control in asked_controls},
         "groups": [{**asdict(group), "reasons": list(group.reasons), "count_gaps": list(group.count_gaps),
                     "count_complete": group.count_complete} for group in selection.groups],
         "not_covered": {
@@ -153,6 +174,7 @@ def build_coverage(library: Library, selection: Selection, answers: Iterable[Ans
             "cards_without_a_place": [card.id for card in library.cards if card.id not in with_places],
             "cards_without_a_place_count_complete": not all_gaps,
             "weaknesses_without_a_card": dict(library.left_out),
+            "weaknesses_asked_only_in_part": library.partial_cwes,
             "controls_without_an_item": sorted(library.reference.controls - asked_controls - set(partly)),
             "controls_without_a_place": sorted(name for name in asked_controls | set(partly) if not controls[name].due)},
         "rejected_answers": [
@@ -160,6 +182,8 @@ def build_coverage(library: Library, selection: Selection, answers: Iterable[Ans
              "reason": final[due.subject, due.item].reason, "detail": final[due.subject, due.item].detail}
             for due in selection.due if final[due.subject, due.item].reason in REJECTED],
         "anything_else_not_answered": sorted(set(anything_else_missing)),
+        "tool_rows_without_an_item": unused_tool_rows(library, rows),
+        "findings_without_a_place": list(selection.unmatched_findings),
         "findings": _findings(library, selection, leads, final),
         "look_again": _look_again(library, selection, leads, final),
     }
@@ -181,27 +205,37 @@ def _unfinished(selection: Selection, final: Mapping[tuple[str, str], Answer]) -
                            for key, found in sorted(reasons.items())]}
 
 
+_WHERE = ("place_and_weakness_answered", "weakness_answered_only_in_part", "weakness_has_card_place_not_answered",
+          "no_card_for_weakness")
+
+
 def _findings(library: Library, selection: Selection, findings: list[Finding],
               final: Mapping[tuple[str, str], Answer]) -> dict[str, Any]:
-    """Where the findings lie relative to the cards: the measure of what the cards miss."""
+    """Where the findings lie relative to the cards: the measure of what the cards miss.
+
+    A finding is covered only when an item that carries its weakness was answered at its place.
+    """
+    known = library.items
     carded = frozenset().union(*(card.all_cwes for card in library.cards))
-    answered = {(subject, item.split(".")[0]) for (subject, item), answer in final.items()
-                if answer.outcome != "not_checked"}
+    whole, part = defaultdict(set), defaultdict(set)
+    for (subject, item), answer in final.items():
+        if answer.outcome != "not_checked":
+            whole[subject].update(known[item].cwes)
+            part[subject].update(known[item].partial_cwes)
 
     def lies(finding: Finding) -> str:
-        cards = {card.id for card in library.cards if finding.cwes & card.all_cwes}
-        if any((entry.id, card) in answered for entry in selection.locations if finding.at(entry) for card in cards):
-            return "place_and_weakness_answered"
-        if finding.cwes & carded:
-            return "weakness_has_card_place_not_answered"
-        return "no_card_for_weakness"
+        here = [entry.id for entry in selection.locations if finding.at(entry)]
+        if any(finding.cwes & whole[name] for name in here):
+            return _WHERE[0]
+        if any(finding.cwes & part[name] for name in here):
+            return _WHERE[1]
+        return _WHERE[2] if finding.cwes & carded else _WHERE[3]
 
     rows = [(finding, lies(finding)) for finding in findings]
 
     def count(chosen: Iterable[tuple[Finding, str]]) -> dict[str, int]:
         found = Counter(where for _, where in chosen)
-        return {"total": sum(found.values()), **{name: found[name] for name in (
-            "place_and_weakness_answered", "weakness_has_card_place_not_answered", "no_card_for_weakness")}}
+        return {"total": sum(found.values()), **{name: found[name] for name in _WHERE}}
 
     return {"all": count(rows), "verified": count(row for row in rows if row[0].verified),
             "not_verified": count(row for row in rows if not row[0].verified),
@@ -225,7 +259,7 @@ def _look_again(library: Library, selection: Selection, findings: list[Finding],
             out += [{"finding": finding.id, "verified": finding.verified, "location": location.id, "item": item,
                      "outcome": outcome}
                     for item, outcome in unproblematic[location.id]
-                    if finding.cwes & (set(known[item].cwes) or set(homes[item].cwes))]
+                    if finding.cwes & ({*known[item].cwes, *known[item].partial_cwes} or set(homes[item].cwes))]
     return out
 
 
@@ -293,6 +327,11 @@ def render(record: Mapping[str, Any]) -> str:
         ["Control", "Not asked", *heads], (
             [name, " ".join(dict.fromkeys(row["items"].values())), *_cells(row)]
             for name, row in record["controls_partly"].items() if row["due"]))]
+    more = record["controls_asked_but_not_for_level_3"]
+    if record["settings"]["review_level"] < 3 and more:
+        out += ["## What level 3 also requires of the controls above", "",
+                f"This is a review of level {record['settings']['review_level']}. No question asks for these parts.", "",
+                *_table(["Control", "Not asked"], more.items())]
     out += ["## Left out because of size or sampling", "", *_table(
         ["Card", "Component", "Places", "In the target", "Places not asked", "Of these with reachability unknown",
          "Setting", "Count"], (
@@ -315,12 +354,19 @@ def render(record: Mapping[str, Any]) -> str:
             f"- OWASP controls without a question: {len(missing['controls_without_an_item'])}.",
             f"- OWASP controls with a question but no place where they apply: {len(missing['controls_without_a_place'])}.",
             f"- Locations without a card: {sum(missing['locations_without_card'].values())}.",
-            f"- Checklists without a reply to 'anything else': {len(record['anything_else_not_answered'])}.", "",
-            *_table(["Weakness without a card", "Why"], missing["weaknesses_without_a_card"].items())]
+            f"- Checklists without a reply to 'anything else': {len(record['anything_else_not_answered'])}.",
+            f"- Tool results that no question uses: {sum(record['tool_rows_without_an_item'].values())}"
+            + "".join(f"; {check} {count}" for check, count in record["tool_rows_without_an_item"].items()) + ".",
+            f"- Findings of an unknown component in no file with a place: {len(record['findings_without_a_place'])}"
+            + "".join(f"; {name}" for name in record["findings_without_a_place"]) + ".", "",
+            *_table(["Weakness without a card", "Why"], missing["weaknesses_without_a_card"].items()),
+            *_table(["Weakness asked only in part", "Not asked"], (
+                [cwe, " ".join(dict.fromkeys(rest.values()))]
+                for cwe, rest in missing["weaknesses_asked_only_in_part"].items()))]
     out += ["## Findings and the questions", "", "How findings from every source lie relative to the questions. "
             "Findings that no card covers show what the questions miss.", "", *_table(
-                ["Findings", "Total", "Place and weakness answered", "Weakness has a card, place not answered",
-                 "No card for the weakness"], ([name.replace("_", " "), *found[name].values()] for name in (
+                ["Findings", "Total", "Place and weakness answered", "Weakness answered only in part",
+                 "Weakness has a card, not answered at the place", "No card for the weakness"], ([name.replace("_", " "), *found[name].values()] for name in (
                      "all", "verified", "not_verified", "reviewer_saw_cards", "reviewer_saw_no_cards")))]
     out += ["## Answers to look at again", "", "A finding lies where the question was answered without a problem. "
             "Neither was changed.", "", *_table(["Finding", "State", "Location", "Item"], (

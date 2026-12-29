@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -11,7 +11,7 @@ from typing import Any
 from appsec_review.guidance.fragments import estimate_tokens
 
 from .library import Library, require
-from .selection import BuiltFile, Due, Location, Selection
+from .selection import BuiltFile, Due, Location, Selection, Settings, same_path
 
 ANSWERS_SCHEMA = "appsec-review/check-answers/2"
 OUTCOMES = ("no_problem_found", "problem_found", "could_not_tell", "does_not_apply", "not_checked")
@@ -42,7 +42,7 @@ outcome is one of:
 - does_not_apply: cite the lines that show why.
 - could_not_tell: add "missing_fact": what you would need to see.
 Every row needs a reason. Cite the few lines that decide it, at the place or in a named function you were shown;
-one wrong citation voids the row, and so does citing everything you were shown. Never skip an item.
+one wrong citation voids the row, and so does citing most of what you were shown. Never skip an item.
 "anything_else" has one row for every place: {{"place": "P1", "concerns": [...]}}, with every other concern there that
 no item covers, each with "summary" and "citations"; [] if none.
 """
@@ -62,7 +62,10 @@ class FirstReading:
 
 @dataclass(frozen=True, slots=True)
 class Shown:
-    """Source the reviewer has seen for a place. ``function`` names it when it is a related function."""
+    """One piece of source that was seen for a place: a row of the sealed receipt of the call that showed it.
+
+    ``function`` names it when it is a related function.
+    """
     path: str
     lines: tuple[int, int]
     function: str = ""
@@ -99,8 +102,36 @@ class Citation:
     lines: tuple[int, int]
     function: str = ""  # the related function, when the lines are not at the place
 
-    def belongs(self, location: Location) -> bool:
-        return bool(self.function) or location.touches(self.path, self.lines)
+
+def _holding(citation: Citation, shown: Iterable[Shown]) -> list[Shown]:
+    first, last = citation.lines
+    return [piece for piece in shown if same_path(piece.path) == same_path(citation.path)
+            and piece.lines[0] <= first <= last <= piece.lines[1]]
+
+
+def resolves(citation: Citation, location: Location, shown: Iterable[Shown]) -> bool:
+    """Whether the cited lines were shown, and lie at the place or in the shown function the citation names."""
+    pieces = _holding(citation, shown)
+    if citation.function:
+        return any(piece.function == citation.function for piece in pieces)
+    return bool(pieces) and location.touches(citation.path, citation.lines)
+
+
+def cites_too_much(citations: Iterable[Citation], shown: Sequence[Shown], settings: Settings) -> bool:
+    """Whether citations that resolve point at nothing in particular.
+
+    Together they may not hold a whole piece of shown source, nor more than ``max_cited_share`` of a piece longer
+    than ``cited_share_above`` lines. A citation counts for the longest piece it lies in.
+    """
+    cited: dict[tuple[str, tuple[int, int]], set[int]] = defaultdict(set)
+    for citation in citations:
+        piece = max(_holding(citation, shown), key=lambda entry: (entry.lines[1] - entry.lines[0], entry.lines))
+        cited[same_path(piece.path), piece.lines].update(range(citation.lines[0], citation.lines[1] + 1))
+    for (_, (first, last)), lines in cited.items():
+        size = last - first + 1
+        if len(lines) == size > 1 or (size > settings.cited_share_above and len(lines) > settings.max_cited_share * size):
+            return True
+    return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +171,7 @@ class Question:
     release: str
     parts: Mapping[str, Part]  # by the name the place has in the question
     text: str
+    settings: Settings = Settings()
 
     @property
     def input_tokens(self) -> int:
@@ -239,7 +271,7 @@ def build_questions(library: Library, selection: Selection, evidence: Mapping[st
             if text:
                 questions.append(Question(library.sha256, {
                     f"P{number}": Part(place, items, evidence[place.id])
-                    for number, (place, items) in enumerate(batch, 1)}, text))
+                    for number, (place, items) in enumerate(batch, 1)}, text, selection.settings))
             else:
                 not_asked += [Answer(library.sha256, place.id, item, "not_checked", "inference", "limit",
                                      f"max_input_tokens={limits.max_input_tokens}", source_sha256=place.source_sha256)
@@ -253,18 +285,14 @@ def _citation(part: Part, row: Any) -> Citation | None:
     if not (isinstance(path, str) and isinstance(lines, list) and len(lines) == 2
             and all(type(line) is int for line in lines) and lines[0] <= lines[1]):
         return None
-    cited, shown = (lines[0], lines[1]), [entry for entry in part.evidence.shown if entry.path == path]
-    if any(entry.lines == cited and cited[0] < cited[1] for entry in shown):
-        return None
-    inside = [entry for entry in shown if entry.lines[0] <= cited[0] and cited[1] <= entry.lines[1]]
-    if inside and part.location.touches(path, cited):
-        return Citation(path, cited)
-    return next((Citation(path, cited, entry.function) for entry in inside if entry.function), None)
+    names = ("", *(piece.function for piece in part.evidence.shown if piece.function))
+    return next((cited for name in names
+                 if resolves(cited := Citation(path, (lines[0], lines[1]), name), part.location, part.evidence.shown)), None)
 
 
-def _one(release: str, part: Part, item: str, entry: Mapping[str, Any]) -> Answer:
+def _one(question: Question, part: Part, item: str, entry: Mapping[str, Any]) -> Answer:
     def answer(outcome: str, reason: str = "", detail: str = "", **rest: Any) -> Answer:
-        return Answer(release, part.location.id, item, outcome, "inference", reason, detail,
+        return Answer(question.release, part.location.id, item, outcome, "inference", reason, detail,
                       source_sha256=part.location.source_sha256, **rest)
 
     def text(key: str) -> str:
@@ -279,7 +307,7 @@ def _one(release: str, part: Part, item: str, entry: Mapping[str, Any]) -> Answe
         return answer(claimed, "missing_fact" if missing else "missing_fact_not_named", missing or said)
     rows = entry.get("citations")
     cited = [_citation(part, row) for row in rows] if isinstance(rows, list) else []
-    if not cited or None in cited:
+    if not cited or None in cited or cites_too_much(cited, part.evidence.shown, question.settings):
         return answer("not_checked", "citation_rejected", said, claimed=claimed)
     return answer(claimed, detail=said, citations=tuple(cited))
 
@@ -317,7 +345,7 @@ def settle(question: Question, response: Any, state: str = "complete") -> Settle
     answers = []
     for name, part in question.parts.items():
         for item in part.items:
-            found = [_one(question.release, part, item, row) for row in entries[name, item]]
+            found = [_one(question, part, item, row) for row in entries[name, item]]
             if len(found) > 1:
                 # A cited problem must not disappear because the same item was also answered otherwise.
                 said = [answer.claimed or answer.outcome for answer in found]
@@ -334,13 +362,26 @@ def settle(question: Question, response: Any, state: str = "complete") -> Settle
                    tuple(unmatched))
 
 
+def _used_checks(library: Library) -> set[str]:
+    return {check for item in library.items.values() for check in item.tool_checks}
+
+
+def unused_tool_rows(library: Library, rows: Mapping[str, Iterable[Mapping[str, Any]]]) -> dict[str, int]:
+    """Check -> how many rows were ignored because no item uses it."""
+    used = _used_checks(library)
+    return dict(sorted(Counter(row["check_id"] for found in rows.values() for row in found
+                               if row["check_id"] not in used).items()))
+
+
 def settle_tools(library: Library, selection: Selection,
                  rows: Mapping[str, Iterable[Mapping[str, Any]]]) -> tuple[Answer, ...]:
     """Answer the tool items from the check rows (``check_id``, ``status``, ``scope``) of each component.
 
-    Every built file needs a row for each check of its format. One missing row leaves the item open.
+    Every built file needs a row for each check of its format. One missing row leaves the item open. Rows of checks
+    that no item uses are ignored; ``unused_tool_rows`` counts them.
     """
-    by_component = {name: list(found) for name, found in rows.items()}
+    used = _used_checks(library)
+    by_component = {name: [row for row in found if row["check_id"] in used] for name, found in rows.items()}
     known = {(file.component, file.name) for file in selection.built}
     for component, found in by_component.items():
         for row in found:

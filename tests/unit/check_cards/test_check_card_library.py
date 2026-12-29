@@ -87,3 +87,14 @@ def test_tool_checks_are_those_of_the_hardening_job():
     from appsec_review.jobs.job_post_build_security_assessment import hardening
 
     assert TOOL_CHECKS == {*hardening.ELF_CHECKS, *hardening.PE_CHECKS}
+
+
+@pytest.mark.parametrize(("items", "message"), [
+    ([item(level3={"V1.4.3": "More."})], "level3"),
+    ([item(level3={"V1.4.1": ""})], "V1.4.1"),
+    ([item(partial_cwes={"CWE-121": "More."})], "has no home here"),
+    ([item(partial_cwes={"CWE-787": "More."}), item("lifetime", cwes=["CWE-787"])], "both asked and partly asked"),
+], ids=["control-not-asked", "no-text", "weakness-of-another-card", "asked-and-partly"])
+def test_what_is_not_asked_must_belong_to_the_item(tmp_path, items, message):
+    with pytest.raises(CheckCardError, match=message):
+        library(tmp_path, card(items=items))

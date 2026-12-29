@@ -96,3 +96,5 @@ ruled_out = "A record is written on the refusing path."
 facts = ["function", "callees"]
 controls = ["V16.3.2"]
 cwes = ["CWE-778"]
+[items.level3]
+"V16.3.2" = "Whether every decision is recorded, also the granted ones, and every access to sensitive data, without the data itself."

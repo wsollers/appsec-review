@@ -66,6 +66,8 @@ ruled_out = "The session gets its rights only after both proofs were checked for
 facts = ["function", "callers"]
 controls = ["V6.3.3"]
 cwes = ["CWE-304", "CWE-308"]
+[items.level3]
+"V6.3.3" = "Whether one factor is a hardware device that resists phishing and needs an action of the user."
 
 [[items]]
 id = "code-bound"
@@ -91,18 +93,38 @@ cwes = ["CWE-294"]
 id = "default-accounts"
 owner = "inference"
 question = "Are there built-in accounts or passwords?"
-problem = "A known name and password work."
-ruled_out = "None exist, or they are disabled until a password is set."
+problem = "A known name and password work, or an account such as root or admin exists from the start and can sign in."
+ruled_out = "None exist, or they are disabled as shipped."
 facts = ["value_source", "configuration"]
 controls = ["V6.3.2"]
 cwes = ["CWE-1392", "CWE-798"]
 
 [[items]]
-id = "existence"
+id = "existence-at-sign-in"
 owner = "inference"
-question = "Do answers and their timing hide whether an account exists, at sign-in, registration and recovery?"
-problem = "Text, code or time differ for unknown accounts."
-ruled_out = "The same answer and similar work are seen for both."
+question = "Can a failed sign-in show whether the account exists?"
+problem = "Text, code or time differ between an unknown account and a wrong password."
+ruled_out = "The same answer is given and similar work is done for both."
+facts = ["function", "callees"]
+controls = ["V6.3.8"]
+cwes = ["CWE-203", "CWE-208"]
+
+[[items]]
+id = "existence-at-registration"
+owner = "inference"
+question = "Can registration show whether an account exists?"
+problem = "The answer on the page, its code or its time differs for a name or address that is already in use."
+ruled_out = "The page gives the same answer for both, and only a message to the address itself says more."
+facts = ["function", "callees"]
+controls = ["V6.3.8"]
+cwes = ["CWE-203", "CWE-208"]
+
+[[items]]
+id = "existence-at-recovery"
+owner = "inference"
+question = "Can a request to recover an account show whether it exists?"
+problem = "Text, code or time differ for an unknown account."
+ruled_out = "The same answer is given for both, after similar work or before any message is prepared."
 facts = ["function", "callees"]
 controls = ["V6.3.8"]
 cwes = ["CWE-203", "CWE-208"]

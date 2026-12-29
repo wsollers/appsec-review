@@ -17,6 +17,8 @@ ruled_out = "Every response has one that forbids objects and a foreign base and 
 facts = ["function", "callers", "configuration"]
 controls = ["V3.4.3"]
 cwes = ["CWE-79", "CWE-830"]
+[items.level3]
+"V3.4.3" = "Whether each response gets a policy of its own that names scripts by nonce or hash."
 
 [[items]]
 id = "framing"

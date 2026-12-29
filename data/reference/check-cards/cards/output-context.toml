@@ -82,9 +82,9 @@ cwes = ["CWE-79"]
 [[items]]
 id = "table-cells"
 owner = "inference"
-question = "Can a value become a formula in an exported table?"
-problem = "It may start with a sign that a spreadsheet runs."
-ruled_out = "Such signs are escaped."
+question = "Can a value become a formula or move into another cell of an exported table?"
+problem = "It may start with a sign that a spreadsheet runs, or hold a quote, separator or line break that ends the cell."
+ruled_out = "Values are quoted with inner quotes doubled, and one that starts with such a sign gets a leading single quote."
 facts = ["function"]
 controls = ["V1.2.10"]
 cwes = ["CWE-1236"]

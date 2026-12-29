@@ -36,7 +36,8 @@ problem = "Other hosts of the domain receive or can replace it though nothing sh
 ruled_out = "Its name starts with __Host-, or it is made to be shared."
 facts = ["function", "configuration"]
 controls = ["V3.3.3"]
-cwes = ["CWE-668"]
+[items.partial_cwes]
+"CWE-668" = "Resources other than cookies that reach a place where they do not belong."
 
 [[items]]
 id = "hidden-from-scripts"

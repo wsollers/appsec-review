@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import json
 import random
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+from appsec_review.application_paths import application_root
 from appsec_review.check_cards.library import CheckCardError, reference
 from appsec_review.check_cards.selection import (
-    ALL_COMPONENTS, OUTSIDE_FACTS, BuiltFile, Finding, Settings, locations_from_tags, select,
+    ALL_COMPONENTS, NOT_OUTSIDE_FACTS, OUTSIDE_FACTS, BuiltFile, Finding, Settings, locations_from_tags, select,
 )
 from tests.unit.check_cards.cards import COPY, LOG, LOG_CARD, card, item, library, place, tool
 
@@ -87,13 +90,12 @@ def test_a_small_group_without_a_reason_is_left_out_with_its_size_and_setting(tm
 @pytest.mark.parametrize(("spot", "findings", "reason"), [
     ({}, [Finding("f", "secrets", path="src/a.cpp", lines=(12, 12))], "finding_at_place"),
     ({}, [Finding("f", "sast", frozenset({"CWE-532"}), "server")], "finding_of_this_weakness_in_component"),
-    ({}, [Finding("f", "review_club", frozenset({"CWE-532"}))], "finding_of_this_weakness_in_component"),
     ({"facts": ["cwe:CWE-532"]}, [], "finding_at_place"),
     ({"reach": "outside_input"}, [], "takes_outside_input"),
     ({"reach": "reachable"}, [], "reachable_from_outside"),
     ({"reach": "possibly_reachable"}, [], "possibly_reachable_from_outside"),
     ({"reach": "unknown"}, [], "reachability_unknown"),
-], ids=["finding-here", "weakness-in-component", "weakness-owner-unknown", "lead-is-the-place", "input", "reachable",
+], ids=["finding-here", "weakness-in-component", "lead-is-the-place", "input", "reachable",
         "possibly", "unknown"])
 def test_a_reason_keeps_a_place_of_a_small_group(tmp_path, spot, findings, reason):
     chosen = select(library(tmp_path), [place("a", LOG, **spot), place("b", LOG)], findings=findings)
@@ -232,11 +234,42 @@ def test_a_finding_is_matched_by_file_however_its_path_is_written(tmp_path, path
     assert left_out(chosen) == {"a": {"" if hit else "below_minimum_size"}}
 
 
-def test_a_limit_takes_the_places_with_a_reason_first(tmp_path):
-    spots = [place("a"), place("b", reach="unknown"), place("c", reach="reachable", rank=9)]
-    for limit, asked in ((1, {"c"}), (2, {"b", "c"})):
-        chosen = select(library(tmp_path), spots, settings=Settings(min_places_per_component=1, max_locations=limit))
-        assert set(chosen.questions) == asked
+def test_a_limit_takes_verified_findings_then_reasons_then_always_ask_then_the_rest(tmp_path):
+    book = library(tmp_path, card(always_ask={"area": "memory safety on received data", "reason": "One is enough."}), LOG_CARD)
+    spots = [place("none", LOG), place("unknown", LOG, reach="unknown", rank=1), place("always", rank=2),
+             place("lead", LOG, rank=3), place("reachable", LOG, reach="reachable", rank=4), place("verified", LOG, rank=5)]
+    findings = [Finding("1", "sast", path="src/lead.cpp"), Finding("2", "sast", path="src/verified.cpp", verified=True)]
+    order = ["verified", "lead", "reachable", "always", "unknown", "none"]
+    for limit in range(1, 7):
+        chosen = select(book, spots, findings=findings,
+                        settings=Settings(min_places_per_component=1, max_locations=limit))
+        assert set(chosen.questions) == set(order[:limit])
+
+
+def test_a_finding_of_an_unknown_component_counts_only_for_the_owners_of_its_file(tmp_path):
+    spots = [place("a", LOG), place("w", LOG, component="web"), place("c")]
+    weakness = frozenset({"CWE-532"})
+    beside = Finding("beside", "review_club", weakness, path="src\\c.cpp", lines=(90, 90))
+    lost = [Finding("z", "review_club", weakness), Finding("y", "review_club", weakness, path="src/other.cpp")]
+    chosen = select(library(tmp_path), spots, findings=[*lost, beside])
+    assert left_out(chosen)["a"] == {""} and left_out(chosen)["w"] == {"below_minimum_size"}
+    assert chosen.unmatched_findings == ("y", "z")
+    assert left_out(select(library(tmp_path / "2"), spots, findings=lost))["a"] == {"below_minimum_size"}
+
+
+def test_every_fact_that_marks_received_input_counts_as_outside_input():
+    def data(name):
+        path = Path("data/reference") / name
+        return json.loads((application_root(path) / path).read_text(encoding="utf-8"))
+
+    terms = [f"tag:{term}" for term in data("taxonomy/vocabulary.json")["namespaces"]["func"]["terms"]
+             if term.startswith("func:net:")]
+    assert len(terms) > 10
+    assert [term for term in terms if (term in OUTSIDE_FACTS) == (term in NOT_OUTSIDE_FACTS)] == []
+    assert set(NOT_OUTSIDE_FACTS) <= set(terms) and all(NOT_OUTSIDE_FACTS.values())
+    received = {f"interaction:{name}" for name, row in data("threat-model/interaction-catalog.json")["boundary_for"].items()
+                if row and row["boundary_kind"] == "network" and row["direction"] == "inbound"}
+    assert received and received <= OUTSIDE_FACTS
 
 
 def test_sampling_is_off_by_default_and_ignores_smaller_groups(tmp_path):
@@ -247,9 +280,9 @@ def test_sampling_is_off_by_default_and_ignores_smaller_groups(tmp_path):
 
 
 @pytest.mark.parametrize("changes", [{"min_places": 0}, {"sample_share": {"log": 0}}, {"sample_share": {"log": 1.5}},
-                                     {"max_locations": -1}, {"sample_keeps_unknown": "no"},
+                                     {"max_locations": -1}, {"max_cited_share": 1}, {"review_level": 4}, {"sample_keeps_unknown": "no"},
                                      {"reviewers_without_cards": ()}, {"reviewers_without_cards": ("another",)}],
-                         ids=["minimum", "zero-share", "large-share", "limit", "switch", "no-free-reader", "other-reader"])
+                         ids=["minimum", "zero-share", "large-share", "limit", "cited-share", "level", "switch", "no-free-reader", "other-reader"])
 def test_settings_are_checked(changes):
     with pytest.raises(CheckCardError):
         Settings(**changes)
@@ -272,3 +305,40 @@ def test_places_come_from_tag_spans_and_not_from_component_tags(tmp_path):
     assert [(entry.component, entry.lines[0], entry.language) for entry in found] == [
         ("tool", 9, "cpp"), ("unowned", 20, "cpp"), ("web", 4, "cpp"), ("web", 9, "cpp")]
     assert found[2].facts == {"tag:func:telemetry:app-log", "tag:func:telemetry:audit-log"}
+
+
+def tagged(names, evidence=lambda name: {"graph_result": {"enclosing_function": {"display": name}}}, step=10):
+    return [{"tag": "func:telemetry:app-log", "subject": {"component_id": "web"}, "evidence": [
+        {"location": {"path": "src/a.cpp", "start_line": number * step + 3, "end_line": number * step + 3}, **evidence(name)}]}
+        for number, name in enumerate(names)]
+
+
+def sampled(book, rows, **rest):
+    spots = locations_from_tags(rows, book, {"src/a.cpp": "abc"}, **rest)
+    assert len({entry.id for entry in spots}) == len(rows)
+    chosen = select(book, spots, settings=Settings(sample_share={"log": 0.1}))
+    return [entry for entry in chosen.locations if entry.id in chosen.questions]
+
+
+@pytest.mark.parametrize("known_from", ["graph", "operator", "function-list"])
+def test_adding_a_place_earlier_in_a_file_keeps_the_sampled_places(tmp_path, known_from):
+    book = library(tmp_path, {**LOG_CARD, "applies_to": ["tag:func:telemetry:app-log"]})
+
+    def run(names):
+        if known_from == "function-list":
+            spans = [("Whole", (1, 9000)), *((name, (n * 10 + 1, n * 10 + 9)) for n, name in enumerate(names))]
+            return {entry.anchor for entry in sampled(book, tagged(names, lambda name: {}), functions={"src/a.cpp": spans})}
+        evidence = {"operator": lambda name: {"function": name}}.get(known_from)
+        return {entry.anchor for entry in sampled(book, tagged(names, *([evidence] if evidence else [])))}
+
+    names = [f"Server::handle{number}" for number in range(300)]
+    before = run(names)
+    assert 10 <= len(before) <= 60 and before <= set(names)
+    assert run(["Server::added", *names]) - {"Server::added"} == before
+
+
+def test_places_with_the_same_anchor_are_sampled_one_by_one(tmp_path):
+    book = library(tmp_path, {**LOG_CARD, "applies_to": ["tag:func:telemetry:app-log"]})
+    lines = {entry.lines for entry in sampled(book, tagged(["Server::run"] * 300))}
+    assert 10 <= len(lines) <= 60
+    assert {entry.lines for entry in sampled(book, tagged(["Server::run"] * 301))} >= lines

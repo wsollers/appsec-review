@@ -11,7 +11,7 @@ from typing import Any
 
 from appsec_review.application_paths import application_root
 
-from .answers import Answer, Citation
+from .answers import Answer, Citation, Shown, resolves
 from .library import DIRECTORY, Library, require
 from .selection import Selection
 
@@ -31,10 +31,12 @@ class ProcedureResult:
     """What an existing procedure concluded at a place.
 
     ``citations`` are those its own resolver accepted for this place; one in a caller or callee names the function.
+    ``shown`` is the source it was given there, from its sealed receipt.
     """
     outcome: str
     citations: tuple[Citation, ...]
     source_sha256: str
+    shown: tuple[Shown, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,8 +102,8 @@ def reuse(library: Library, mapping: CardMapping, selection: Selection, location
           results: Mapping[str, ProcedureResult]) -> tuple[Answer, ...]:
     """Item answers that the accepted procedure results of this place already give.
 
-    A result counts only where its recogniser found the place, for the same source, and with a citation at the
-    place or in a named function. It judged one control, so an item that settles another control here is asked.
+    A result counts only where its recogniser found the place, for the same source, and when every citation resolves
+    in the source it was shown. It judged one control, so an item that settles another control here is asked.
     Every other item is asked too. A problem is never hidden by another procedure.
     """
     require(library.sha256 == selection.library_sha256, "the selection was made with another card release")
@@ -112,7 +114,7 @@ def reuse(library: Library, mapping: CardMapping, selection: Selection, location
         result, entry, (control, recognizer) = results[key], mapping.procedures[key], key.split(" ")
         if (result.outcome not in ("satisfied", "not_satisfied") or f"recognizer:{recognizer}" not in place.facts
                 or result.source_sha256 != place.source_sha256 or not result.citations
-                or not all(citation.belongs(place) for citation in result.citations)):
+                or not all(resolves(citation, place, result.shown) for citation in result.citations)):
             continue
         problem = result.outcome == "not_satisfied"
         for item in entry.failed if problem else entry.satisfied:
@@ -126,27 +128,29 @@ def reuse(library: Library, mapping: CardMapping, selection: Selection, location
     return tuple(found[item] for item in asked if item in found)
 
 
-def control_report(library: Library) -> dict[str, Any]:
-    """Every ASVS control: asked by items, partly asked, only linked to a card through a CWE, or without a card."""
+def control_report(library: Library, level: int = 2) -> dict[str, Any]:
+    """Every ASVS control in a review of this level: asked by items, partly asked, only linked to a card through a
+    CWE, or without a card."""
     from appsec_review.owasp_workbench.crosswalk import DIRECTORY as CROSSWALK, load_mode_release
 
     release = load_mode_release(application_root(CROSSWALK / "release.toml"))
     root = application_root(Path("data/reference/owasp/catalogs/asvs-5.0.0.json"))
     catalog = json.loads((root / "data/reference/owasp/catalogs/asvs-5.0.0.json").read_text(encoding="utf-8"))
-    homes, partly, rows = library.homes, library.partial, []
+    homes, partly, beyond, rows = library.homes, library.partial(level), library.level3, []
     for record in catalog["records"]:
         control = record["id"]
         weaknesses = sorted({mode.cwe for mode in release.modes.values() if control in mode.controls})
-        items = [item.id for item in library.items.values() if control in item.controls]
+        items = [item.id for item in library.items.values() if control in item.controls and control not in partly]
         cards = sorted({homes[cwe] for cwe in weaknesses if cwe in homes})
         reasons = [f"{cwe}: {library.left_out[cwe]}" for cwe in weaknesses if cwe in library.left_out]
         rows.append({"control": control, "level": min(record["levels"]), "text": record["text"],
                      "state": "asked" if items else "partial" if control in partly else "linked" if cards else "no_card",
                      "items": items or sorted(partly.get(control, ())), "cards": cards,
                      "not_asked": partly.get(control, {}),
+                     "not_asked_at_level_3": beyond.get(control, ""),
                      "reason": "" if items or cards or control in partly else " ".join(reasons) or "The crosswalk links no weakness to it."})
     states = ("asked", "partial", "linked", "no_card")
-    return {"schema": "appsec-review/check-card-controls/2", "release": library.release_id,
+    return {"schema": "appsec-review/check-card-controls/3", "release": library.release_id, "review_level": level,
             "library_sha256": library.sha256, "catalog": f"ASVS {catalog['version']}",
             "counts": {state: sum(row["state"] == state for row in rows) for state in states},
             "controls": rows}
@@ -154,15 +158,18 @@ def control_report(library: Library) -> dict[str, Any]:
 
 def render_controls(report: Mapping[str, Any]) -> str:
     counts = report["counts"]
+    more = [f"{row['control']}: {row['not_asked_at_level_3']}" for row in report["controls"] if row["not_asked_at_level_3"]]
     lines = [f"# {report['catalog']} controls and check cards ({report['release']})", "",
-             f"The items ask the core of {counts['asked']} controls and a part of {counts['partial']}. "
+             f"In a review of level {report['review_level']} the items ask the core of {counts['asked']} controls and a part of {counts['partial']}. "
              f"{counts['linked']} are only linked to a card through a weakness, and {counts['no_card']} have no card.", ""]
+    if report["review_level"] < 3 and more:
+        lines += ["## Asked, but level 3 requires more", "", *(f"- {row}" for row in more), ""]
     for state, title, last in (("no_card", "Without a card", "Why"),
                                ("linked", "Linked, but no item asks about it", "Cards"),
                                ("partial", "Partly asked", "Not asked")):
         lines += [f"## {title}", "", f"| Control | Level | Requirement | {last} |", "| --- | --- | --- | --- |"]
         lines += [f"| {row['control']} | {row['level']} | {row['text'].replace('|', '/')} | "
-                  + (row["reason"] or "; ".join(f"{item}: {rest}" for item, rest in row["not_asked"].items())
+                  + (row["reason"] or "; ".join(dict.fromkeys(row["not_asked"].values()))
                      or ", ".join(row["cards"])).replace("|", "/") + " |"
                   for row in report["controls"] if row["state"] == state]
         lines.append("")

@@ -14,9 +14,9 @@ applies_to = [
 [[items]]
 id = "target-listed"
 owner = "inference"
-question = "Can outside data choose host, port or scheme of a request?"
+question = "Can outside data choose scheme, host, port or path of a request?"
 problem = "An address from outside is used without a list."
-ruled_out = "The final address is compared with a fixed list."
+ruled_out = "The scheme, host, port and path of the final address are compared with a fixed list."
 attacker = "Name an address inside the network."
 facts = ["function", "value_source", "configuration"]
 controls = ["V1.3.6"]

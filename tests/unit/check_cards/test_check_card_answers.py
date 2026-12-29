@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from appsec_review.check_cards.answers import (
     ANSWERS_SCHEMA, OUTPUT_TOKENS_PER_ROW, BatchLimits, FirstReading, PlaceEvidence, Shown, build_questions, estimate,
-    settle, settle_tools,
+    settle, settle_tools, unused_tool_rows,
 )
 from appsec_review.check_cards.library import CheckCardError
 from appsec_review.check_cards.selection import BuiltFile, Settings, select
@@ -281,3 +283,24 @@ def test_the_estimate_counts_the_questions_as_built(tmp_path):
     assert (left["items"], left["reread_tokens"]) == (6 - 2, 0)
     twice = estimate(book, chosen, source_tokens=500, reviewers=2, reasoning_tokens=1000)
     assert (twice["output_tokens"], twice["reasoning_tokens"]) == (2 * whole["output_tokens"], 2000)
+
+
+@pytest.mark.parametrize(("lines", "settings", "accepted"), [
+    ([[5, 24]], {}, True), ([[5, 25]], {}, False), ([[2, 39]], {}, False), ([[1, 12], [13, 24]], {}, False),
+    ([[5, 24], [6, 20]], {}, True), ([[2, 39]], {"cited_share_above": 40}, True), ([[1, 40]], {"cited_share_above": 40}, False),
+    ([[2, 30]], {"max_cited_share": 0.8}, True)],
+    ids=["half", "over-half", "nearly-all", "in-two-parts", "overlap", "short-source", "short-source-whole", "higher-share"])
+def test_citing_most_of_the_shown_source_is_no_citation(tmp_path, lines, settings, accepted):
+    book = library(tmp_path)
+    chosen = select(book, [replace(place("a", reach="reachable"), lines=(1, 40))], settings=Settings(**settings))
+    given = first(ask(book, chosen, "a")[0], entry("no_problem_found", citations=[
+        {"path": "src/a.cpp", "lines": pair} for pair in lines]))
+    assert (given.outcome, given.reason) == (("no_problem_found", "") if accepted else ("not_checked", "citation_rejected"))
+
+
+def test_tool_rows_that_no_item_uses_are_ignored_and_counted(tmp_path):
+    book = library(tmp_path, card(items=[tool()]))
+    chosen, extra = select(book, [place("a")], built=PE), {"check_id": "pe.checksum", "status": "ODD", "scope": "elsewhere"}
+    rows = {"server": [*results("PASS", "PASS"), extra, extra]}
+    assert settle_tools(book, chosen, rows) == settle_tools(book, chosen, {"server": results("PASS", "PASS")})
+    assert unused_tool_rows(book, rows) == {"pe.checksum": 2}

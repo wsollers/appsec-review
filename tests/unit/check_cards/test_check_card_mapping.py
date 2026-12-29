@@ -31,8 +31,11 @@ def chosen(book, *recognisers):
                                   source_sha256="now")])
 
 
-def result(outcome, citations=LINES, source="now"):
-    return ProcedureResult(outcome, citations, source)
+SHOWN = (Shown("a.cpp", (1, 60)),)
+
+
+def result(outcome, citations=LINES, source="now", shown=SHOWN):
+    return ProcedureResult(outcome, citations, source, shown)
 
 
 def outcomes(answers):
@@ -52,8 +55,11 @@ def test_a_satisfied_procedure_answers_its_items_and_only_the_rest_is_asked(book
 
 @pytest.mark.parametrize("given", [
     result("not_satisfied"), result("cannot_verify"), result("satisfied", ()), result("satisfied", source="older"),
-    result("satisfied", (Citation("a.cpp", (40, 41)),)), result("satisfied", (*LINES, Citation("b.cpp", (3, 5))))],
-    ids=["failure-of-one-of-two", "undecided", "uncited", "older-source", "elsewhere", "one-elsewhere"])
+    result("satisfied", (Citation("a.cpp", (40, 41)),)), result("satisfied", (*LINES, Citation("b.cpp", (3, 5)))),
+    result("satisfied", shown=()), result("satisfied", (Citation("a.cpp", (3, 5), "made_up"),)),
+    result("satisfied", (Citation("a.cpp", (3, 90)),))],
+    ids=["failure-of-one-of-two", "undecided", "uncited", "older-source", "elsewhere", "one-elsewhere",
+         "no-receipt", "made-up-function", "past-what-was-shown"])
 def test_a_result_that_does_not_settle_an_item_leaves_it_to_be_asked(book, mapping, given):
     assert reuse(book, mapping, chosen(book, "c_memory_release/1"), "a", {RELEASE_OF_MEMORY: given}) == ()
 
@@ -69,7 +75,7 @@ def test_a_result_counts_only_where_its_recogniser_found_the_place(book, mapping
 def test_one_accepted_result_is_no_answer_for_another_control(book, mapping, procedure, untouched):
     selection = chosen(book, procedure.split()[1])
     reused = reuse(book, mapping, selection, "a", {procedure: result("satisfied")})
-    record = build_coverage(book, selection, reused)
+    record = build_coverage(book, selection, reused, shown={"a": SHOWN})
     credited = {name for part in ("controls", "controls_partly") for name, row in record[part].items()
                 if row["outcomes"]["no_problem_found"]}
     assert credited == {procedure.split()[0]}
@@ -81,7 +87,7 @@ def test_an_item_that_asks_for_a_second_control_here_is_still_asked(book, mappin
     both = Location("a", "server", "a.py", (1, 9), frozenset({"recognizer:python_sql_call/1", "tag:func:data:ldap-query"}),
                     "python", source_sha256="now")
     reused = outcomes(reuse(book, mapping, select(book, [both]), "a", {
-        key: ProcedureResult(value.outcome, (Citation("a.py", (3, 5)),), "now") for key, value in entry.items()}))
+        key: ProcedureResult(value.outcome, (Citation("a.py", (3, 5)),), "now", (Shown("a.py", (1, 60)),)) for key, value in entry.items()}))
     assert "query-injection.values-bound" not in reused
 
 
@@ -123,3 +129,12 @@ def test_the_control_report_places_every_control_once_and_gives_a_reason_for_no_
     assert rows["V11.1.1"]["state"] == "no_card" and rows["V11.1.1"]["reason"].startswith("CWE-1059")
     assert all(row["reason"] for row in report["controls"] if row["state"] == "no_card")
     assert "| V11.1.1 | 2 |" in render_controls(report)
+
+
+@pytest.mark.parametrize(("level", "state"), [(1, "asked"), (2, "asked"), (3, "partial")])
+def test_what_level_3_adds_is_shown_and_makes_the_control_partial_there(book, level, state):
+    report = control_report(book, level)
+    rows = {row["control"]: row for row in report["controls"] if row["not_asked_at_level_3"]}
+    assert set(rows) == {"V3.4.3", "V6.3.3", "V13.3.1", "V16.3.2", "V10.4.5"}
+    assert {row["state"] for row in rows.values()} == {state}
+    assert "hardware device that resists phishing" in render_controls(report)

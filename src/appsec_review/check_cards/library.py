@@ -57,7 +57,9 @@ class Item:
     attacker: str = ""
     controls: tuple[str, ...] = ()  # a correct answer settles the core of each (with the other items that name it)
     partial: Mapping[str, str] = field(default_factory=dict)  # control -> what this item does not ask
+    level3: Mapping[str, str] = field(default_factory=dict)  # asked control -> what level 3 also requires, not asked
     cwes: tuple[str, ...] = ()
+    partial_cwes: Mapping[str, str] = field(default_factory=dict)  # weakness -> what this item does not ask of it
     tool_checks: tuple[str, ...] = ()
 
 
@@ -129,12 +131,33 @@ class Library:
         return {cwe: card.id for card in self.cards for cwe in card.cwes}
 
     @property
-    def partial(self) -> dict[str, dict[str, str]]:
-        """Control -> item -> what the item does not ask of it. No item asks the core of these controls."""
-        out: dict[str, dict[str, str]] = {}
+    def level3(self) -> dict[str, str]:
+        """Control that the items ask at levels 1 and 2 -> what it also requires at level 3 and no item asks."""
+        out: dict[str, list[str]] = {}
         for item in self.items.values():
+            for control, rest in item.level3.items():
+                out.setdefault(control, []).append(rest)
+        return {control: " ".join(out[control]) for control in sorted(out)}
+
+    def partial(self, level: int) -> dict[str, dict[str, str]]:
+        """Control -> item -> what is not asked of it. No item asks the core of these in a review of this level."""
+        out: dict[str, dict[str, str]] = {}
+        beyond = self.level3 if level >= 3 else {}
+        for item in self.items.values():
+            for control in item.controls:
+                if control in beyond:
+                    out.setdefault(control, {})[item.id] = beyond[control]
             for control, rest in item.partial.items():
                 out.setdefault(control, {})[item.id] = rest
+        return dict(sorted(out.items()))
+
+    @property
+    def partial_cwes(self) -> dict[str, dict[str, str]]:
+        """Weakness that is wider than what the items ask -> item -> what the item does not ask of it."""
+        out: dict[str, dict[str, str]] = {}
+        for item in self.items.values():
+            for cwe, rest in item.partial_cwes.items():
+                out.setdefault(cwe, {})[item.id] = rest
         return dict(sorted(out.items()))
 
     def control_applies(self, control: str, facts: Collection[str], language: str) -> bool:
@@ -216,6 +239,10 @@ def parse_card(row: Mapping[str, Any], known: Reference, extra_cwes: Collection[
     require(isinstance(row["items"], list) and row["items"], f"{where}: no items")
     items = tuple(_item(entry, row["id"], known, cwes) for entry in row["items"])
     require(len({item.id for item in items}) == len(items), f"{where}: duplicate item id")
+    partly = {cwe for item in items for cwe in item.partial_cwes}
+    require(partly <= set(row["cwes"]), f"{where}: a partly asked weakness has no home here {sorted(partly)}")
+    both = sorted(partly & {cwe for item in items for cwe in item.cwes})
+    require(not both, f"{where}: weaknesses both asked and partly asked {both}")
     return Card(
         id=row["id"], version=row["version"], title=_text(row, "title", where), intent=_text(row, "intent", where),
         cwes=_list(row, "cwes", cwes, where), capecs=_list(row, "capecs", known.capecs, where), languages=languages,
@@ -227,7 +254,7 @@ def parse_card(row: Mapping[str, Any], known: Reference, extra_cwes: Collection[
 def _item(row: Mapping[str, Any], card_id: str, known: Reference, cwes: Collection[str]) -> Item:
     where = f"item {card_id}.{row.get('id') if isinstance(row, Mapping) else row}"
     _keys(row, {"id", "owner", "question", "problem", "ruled_out"},
-          {"facts", "attacker", "controls", "partial", "cwes", "tool_checks"}, where)
+          {"facts", "attacker", "controls", "partial", "level3", "cwes", "partial_cwes", "tool_checks"}, where)
     require(isinstance(row["id"], str) and _ID.match(row["id"]), f"{where}: invalid id")
     require(row["owner"] in OWNERS, f"{where}: unknown owner {row['owner']!r}")
     checks = _list(row, "tool_checks", TOOL_CHECKS, where)
@@ -237,12 +264,19 @@ def _item(row: Mapping[str, Any], card_id: str, known: Reference, cwes: Collecti
     controls, partial = _list(row, "controls", known.controls, where), row.get("partial", {})
     _keys(partial, (), known.controls, f"{where} partial")
     require(not set(partial) & set(controls), f"{where}: a control is both asked and partly asked")
+    level3, partial_cwes = row.get("level3", {}), row.get("partial_cwes", {})
+    _keys(level3, (), controls, f"{where} level3")
+    _keys(partial_cwes, (), cwes, f"{where} partial_cwes")
+
+    def texts(rows: Mapping[str, Any], name: str) -> dict[str, str]:
+        return {key: _text(rows, key, f"{where} {name}") for key in sorted(rows)}
+
     return Item(
         id=f"{card_id}.{row['id']}", owner=row["owner"], question=_text(row, "question", where),
         problem=_text(row, "problem", where), ruled_out=_text(row, "ruled_out", where), facts=facts,
         attacker=_text(row, "attacker", where) if "attacker" in row else "",
-        controls=controls, partial={key: _text(partial, key, f"{where} partial") for key in sorted(partial)},
-        cwes=_list(row, "cwes", cwes, where), tool_checks=checks)
+        controls=controls, partial=texts(partial, "partial"), level3=texts(level3, "level3"),
+        cwes=_list(row, "cwes", cwes, where), partial_cwes=texts(partial_cwes, "partial_cwes"), tool_checks=checks)
 
 
 def _control_facts(rows: Mapping[str, Any], cards: Collection[Card], known: Reference) -> dict[str, frozenset[str]]:

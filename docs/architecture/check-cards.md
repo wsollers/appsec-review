@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: []
-last reconciled: "e84959b26747251682bffa04a316ef1b3b5d53a4"
+last reconciled: "a840e1eb67cf108f8b9de00c703c0aa004e54495"
 ---
 # Check cards: the minimum a review looks at
 
@@ -67,6 +67,11 @@ deriving would report them all as checked after one question. An item stands to 
 - `partial`: the item asks a piece of it, and a short text says what is not asked. A control is never both. The record
   counts the two apart.
 
+ASVS adds a stricter demand for level 3 to some controls. Where the items do not ask it, `level3` on the item says what is
+missing. In a review of level 3 (`review_level`) the control is then partly asked; at levels 1 and 2 it is asked, and the
+view still names the missing part. `partial_cwes` does the same for weaknesses that are wider than the questions: CWE-451
+and CWE-668 are asked only in part.
+
 A control counts only at places where it applies. For most controls these are the places of the card. Where a card is
 wider than the control, `[control_facts]` in `release.toml` names the facts that make it apply: the control about SQL
 does not count at a directory query, although one item asks about both.
@@ -101,19 +106,32 @@ coverage record lists every such checklist with its reasons, and the view says s
    the answer fits the output limit with a margin. See [Batches](#batches).
 5. **Settling.** `settle` starts from the items that were due, never from the answer. An item that is absent becomes
    `not_checked`. A row needs a reason and, except for `could_not_tell`, citations. Each citation must name lines that
-   were shown, at the place or in a related function that the caller named. One wrong citation voids the row, and
-   citing a whole shown range is not a citation. A void row is `not_checked`; what the reviewer claimed is kept beside
+   were shown, at the place or in a related function that the citation names and that was shown under that name. One
+   wrong citation voids the row, and so does [citing most of what was shown](#citing-too-much). A void row is `not_checked`; what the reviewer claimed is kept beside
    it, and a claimed problem is listed for a person. For two answers to one item, a cited problem is kept; otherwise the
    item is `not_checked`. A call that failed, was refused or was off answers nothing, whatever text came with it.
 6. **Tool results.** `settle_tools` expects every check of the item for every built file of the component. A missing row is
-   `tool_result_missing`, unless another row already shows a problem.
+   `tool_result_missing`, unless another row already shows a problem. Rows of a check that no item uses are ignored and
+   counted.
 7. **Reuse.** `mapping.reuse` takes a procedure result only where its recogniser found the place, for the same source, and
-   with a citation there or in a named function. The result credits its own control only. An item that also settles
-   another control at the place is asked. The caller passes only citations that the resolver of the workbench accepted.
+   when every citation resolves in the source that the procedure was shown. The result credits its own control only. An item that also settles
+   another control at the place is asked.
 8. **Counting.** Every location has the hash of its source, and every built file its own. `build_coverage` refuses an answer
    from another card release or another source, an answer to an item that was left out, a tool answer to a reviewer's
    item or the reverse, and an outcome without its citation or tool row. It fails when the outcomes of an item do not
    add up to its denominator.
+9. **Receipts.** `build_coverage` checks citations and tool answers again and does not trust the answer object. The caller
+   passes `shown`, the source that each place's calls showed, and `tool_rows`, the accepted tool result. A cited answer that
+   does not resolve in `shown` is refused, and so is a tool answer that differs from what the rows give. Without the
+   receipt such answers are refused as well. The library cannot tell whether a receipt is genuine: the job must take it
+   from its sealed files.
+
+### Citing too much
+
+A row that cites nearly everything points at nothing. The citations of one row together may not hold a whole piece of
+shown source of more than one line. In a piece longer than `cited_share_above` lines (20) they may not hold more than
+`max_cited_share` of it (half). A citation counts for the longest shown piece it lies in. The rule does not apply to reused
+results, whose own resolver has already accepted them.
 
 A tool item is counted once per component, not once per code location. The protections of a program are one fact;
 counting them again at every copy would make the list look larger than the work.
@@ -154,16 +172,19 @@ the node. `locations_from_tags` reads the places from the tag assignments.
 | `sample_above` | 50 | A group is large above this number of places |
 | `sample_keeps_unknown` | false | Keep every place of a large group whose reachability is unknown |
 | `sample_always_ask` | false | Let `sample_share` apply to `always_ask` cards as well |
-| `max_locations`, `max_items` | none, 80 | Hard limits, reported as `limit`. Places with a reason are taken first |
+| `max_locations`, `max_items` | none, 80 | Hard limits, reported as `limit`. See below for the order |
+| `max_cited_share`, `cited_share_above` | 0.5, 20 | [Citing too much](#citing-too-much) |
+| `review_level` | 2 | The ASVS level; 3 turns some asked controls into partly asked ones |
 | `reviewers_without_cards` | `club_outside_in_reviewer` | Role ids that never get a checklist. That reader is always in the list |
 
 In a small group only the places that have a reason are asked. The reasons are recorded:
 
 - a finding or lead of any source at the place. One with a weakness of the card anywhere in the component is a reason for
   every place of the small group;
-- the place takes outside input, or is reachable or possibly reachable from it. Entry points and network, message and
-  local receive facts count as taking outside input, whatever the reachability analysis knows. Unknown reachability
-  counts as a reason;
+- the place takes outside input, or is reachable or possibly reachable from it. The facts in `OUTSIDE_FACTS` (entry points,
+  network, message, upload and local receive) count as taking outside input, whatever the reachability analysis knows.
+  `NOT_OUTSIDE_FACTS` lists the other network tags of the catalog, each with its reason. A test fails when the catalog gets
+  a network tag that is in neither. Unknown reachability counts as a reason;
 - the card is `always_ask`: authentication, authorisation, cryptography, secrets, injection, command execution,
   deserialisation, or memory safety on received data. These controls often have fewer than ten places, so a plain
   minimum would drop the important questions and save almost nothing. Integer arithmetic and object lifetime are not
@@ -172,14 +193,21 @@ In a small group only the places that have a reason are asked. The reasons are r
 **The minimum rarely acts by default.** Without an analysis of reachability every place is `unknown`, and that is a
 reason. The minimum leaves out only places that are known not to be reachable from outside input.
 
+When a limit is reached, places with a verified finding are taken first, then those with another reason, then the places of
+an `always_ask` card, then the rest. Unknown reachability alone ranks behind `always_ask`.
+
 A finding is matched by its path, whatever the spelling of separators, `./` or case. One without lines concerns the
-whole file. Places in a language the card does not cover belong neither to the size nor to the sample; they are listed
+whole file. One without a component counts for the components that own a place in its file. When there is none, it counts for
+nothing and the record lists it as a finding without a place. Places in a language the card does not cover belong neither to the size nor to the sample; they are listed
 as `not_checked: language_unsupported`.
 
 Most of the volume is in large groups such as logging and error handling. There a sample share can be set. The
-sample is decided for each place on its own, by a hash of card, file and function name that does not contain line numbers.
-The same input gives the same places, and new code elsewhere does not change them. The share is therefore met only
-roughly; at least one place is always kept. In a large group a reason keeps its own place, never the whole group:
+sample is decided for each place on its own, by a hash of card, file and `anchor` that does not contain line numbers.
+`locations_from_tags` takes the anchor from the evidence, or from the function around the place when the caller passes the
+functions of the file. Places with the same anchor get a number in line order. So new code earlier in the file does not
+change the sample; a new place in the same function can change it only for the later places of that function. **Without
+a function name** the anchor is empty, and a place added earlier in the file can change the sample there. The share is met
+only roughly; at least one place is always kept. In a large group a reason keeps its own place, never the whole group:
 
 - always kept: a place with a finding or lead, one that takes outside input, and one that is reachable or possibly
   reachable from it;
@@ -198,12 +226,14 @@ not touch the first reading, the reviewers without cards, or tool items, which c
 The report lists verified findings only. The coverage record is a separate document. It holds counts and answers, and
 never presents an unverified problem as an issue.
 
-`appsec-review/check-coverage/2`, built from recorded answers only. It holds, per card and item, the denominator and
+`appsec-review/check-coverage/3`, built from recorded answers only. It holds, per card and item, the denominator and
 the count of each outcome, split by component; the same counts per OWASP control, with the partly asked controls in a
 table of their own; how locations were found and the limits of that; the unfinished checklists; the answers that could not
 be used; the groups that were too small or sampled, with the setting; the locations, CWEs and controls no card covers; the
-controls that have a question but no place; the findings outside any card; and places where a finding and a checklist answer
-disagree. Where a reused result answered an item for one control, the others show `answered_for_another_control`. `render` gives the readable view. Both start with the sentence that
+controls that have a question but no place; what level 3 asks beyond the items; the findings outside any card or without a
+place; the tool rows no item uses; and places where a finding and a checklist answer
+disagree. A finding counts as covered only when an item that names its weakness has an answer at its place. A card for the
+weakness, or an answered item about something else, is not enough. Where a reused result answered an item for one control, the others show `answered_for_another_control`. `render` gives the readable view. Both start with the sentence that
 this is a minimum and not a proof of absence.
 
 ## Not narrowing the review
@@ -219,14 +249,14 @@ this is a minimum and not a proof of absence.
 
 ## Where it plugs in
 
-Line numbers are of commit `e84959b26`.
+Line numbers are of commit `a840e1eb6`.
 
 | User | Free reading | Checklist | Notes |
 | --- | --- | --- | --- |
-| OWASP control assessment | the assessor's `final` answer, checked by `validate_final`, `owasp_workbench/assessment.py:329` | one optional follow-up after it, built like the request in `_request`, `assessment.py:607`; locations are the subjects of `obligations.py:576` | A setting turns it on. Without it the items are settled with state `off` and read `not_checked: turned_off`. `mapping.reuse` turns procedure results into item answers, with the citations accepted at `assessment.py:2486-2556` |
+| OWASP control assessment | the assessor's `final` answer, checked by `validate_final`, `owasp_workbench/assessment.py:329` | one optional follow-up after it, built like the request in `_request`, `assessment.py:607`; locations are the subjects of `obligations.py:576` | A setting turns it on. Without it the items are settled with state `off` and read `not_checked: turned_off`. `mapping.reuse` turns procedure results into item answers, with the citations accepted at `assessment.py:2486-2556` and the source each subject was shown |
 | Scanner findings and inference review | the discovery cells, `jobs/job_inference_security_review/teams.py:7455` | questions for the locations after the last discovery cell and before the slot is released, `teams.py:7482` | Leads that the first check ends (`job.py:767`) get no checklist; their items are `not_checked: limit` |
 | Review Club | the two sealed observations, `jobs/job_independent_review_club/manager.py:8576` | between sealing and `manager.py:8640` | Not for a role in `reviewers_without_cards`. See below for the inside-out reader |
-| Tool items | | `deterministic_checks`, `jobs/job_post_build_security_assessment/assessment.py:1351` | Once per component. The list of built files comes from the job's artifacts, not from its result rows |
+| Tool items | | `deterministic_checks`, `jobs/job_post_build_security_assessment/assessment.py:1351` | Once per component. The list of built files comes from the job's artifacts, not from its result rows; the accepted rows also go to `build_coverage` as `tool_rows` |
 
 Three requirements for the wiring:
 
@@ -271,6 +301,8 @@ missing, so a new procedure needs a decision.
 | linked | 68 | a card is near the subject through a weakness, but no item asks for the control |
 | none | 36 | no card |
 
+This is for levels 1 and 2. With `--level 3`, 214 are asked and 27 partly.
+
 Of the 36, 30 require documentation, 2 are answered by the dependency jobs, and code cannot honestly answer the other 4:
 
 - V3.7.5 compares behaviour with a document, V6.4.5 is about reminders that people send, and V11.1.3 is about how the
@@ -281,15 +313,38 @@ Of the 36, 30 require documentation, 2 are answered by the dependency jobs, and 
 The 5 controls of level 1 among the 36 are V2.1.1, V6.1.1, V8.1.1 and V15.1.1 (documentation) and V15.2.1 (dependency
 jobs).
 
-"Asked" means the core. Some controls add a stricter demand for level 3 that no item asks: fresh values per response in a
-content policy (V3.4.3), a hardware factor (V6.3.3), a hardware store for keys (V13.3.1), and logging every decision and
-every access to private data (V16.3.2).
+"Asked" means the core. For five controls no item asks the stricter demand of level 3: fresh values per response in a
+content policy (V3.4.3), a hardware factor (V6.3.3), refresh tokens bound to a key of the client (V10.4.5), a
+hardware store for keys (V13.3.1), and logging every decision and every access to private data (V16.3.2). The view names
+them, and at level 3 they are partly asked.
 
 ## Cost
 
 `estimate` gives the numbers for a selection. It counts 89 output tokens for each row of an answer, "anything else"
-included, and the source of each place that is read again with the checklist. **Reasoning tokens and a second reviewer are
-not included** unless the caller passes them; `reasoning_tokens` is then `None` in the result and not zero.
+included, and the source of each place that is read again with the checklist. What it leaves out:
+
+- **reasoning tokens and a second reviewer**, unless the caller passes them. `reasoning_tokens` is then `None` in the
+  result and not zero;
+- **retries**: a call that is repeated after an error, a refusal or a cut-off is paid again;
+- **rows longer than 89 tokens**: 89 is an average. Long reasons and several citations cost more, and the free margin of the
+  output limit is there for them.
+
+The cost of the settings can be reproduced:
+
+```console
+python -m appsec_review.check_cards settings places.json --source-tokens 800
+```
+
+`places.json` holds `{"places": [...]}` with the fields of `Location`, or counted places per fact:
+
+```json
+{"components": 17, "counts": {"recognizer:c_log_sink/1": 500, "recognizer:c_sql_execution/1": 10}}
+```
+
+The command prints the items asked and skipped and the tokens for: ask everything, a minimum of 3, 5, 10 and 20 places, and
+a share of 50%, 20% and 10%. `--only recognizer:c_log_sink/1` prints them for the places with that fact. For counted places
+the spread over components (a few hold most) and the reachability (`reach`, a weight per state) are assumptions, averaged
+over `seeds` runs.
 
 One place asked alone, without the source that is read again. About 230 input tokens are the fixed rules. The last column is
 the least that is left when every OWASP procedure at the place was satisfied and `mapping.reuse` settled its items.
@@ -297,19 +352,19 @@ the least that is left when every OWASP procedure at the place was satisfied and
 | Place | Items | Input tokens | Output tokens | Least after reuse: items, input, output |
 | --- | --- | --- | --- | --- |
 | Format string call | 3 | 590 | 360 | 2, 490, 270 |
-| Log call | 5 | 750 | 530 | 2, 490, 270 |
-| File path | 6 | 850 | 620 | 5, 740, 530 |
-| SQL call | 6 | 830 | 620 | 4, 650, 440 |
-| Error path | 7 | 900 | 710 | 4, 680, 440 |
+| Log call | 5 | 770 | 530 | 2, 480, 270 |
+| File path | 6 | 840 | 620 | 5, 740, 530 |
+| SQL call | 6 | 860 | 620 | 4, 650, 450 |
+| Error path | 7 | 900 | 710 | 4, 670, 450 |
 | Memory release | 9 | 1,260 | 890 | 7, 1,080, 710 |
 | Buffer copy | 11 | 1,390 | 1,070 | 10, 1,290, 980 |
-| Allocation size | 12 | 1,390 | 1,160 | 12, 1,390, 1,160 |
-| Session state | 13 | 1,320 | 1,250 | 12, 1,240, 1,160 |
-| Input entry | 19 | 2,050 | 1,780 | 18, 1,960, 1,690 |
-| Cryptography | 29 | 2,820 | 2,670 | 25, 2,520, 2,310 |
-| Network receive | 31 | 3,260 | 2,850 | no procedure |
-| Remote request handler | 34 | 3,400 | 3,120 | 32, 3,210, 2,940 |
-| Login check | 44 | 3,920 | 4,000 | 42, 3,770, 3,830 |
+| Allocation size | 12 | 1,420 | 1,160 | 12, 1,420, 1,160 |
+| Session state | 13 | 1,340 | 1,250 | 12, 1,250, 1,160 |
+| Input entry | 19 | 2,080 | 1,780 | 18, 1,990, 1,690 |
+| Cryptography | 29 | 2,890 | 2,670 | 25, 2,580, 2,310 |
+| Network receive | 31 | 3,290 | 2,850 | no procedure |
+| Remote request handler | 34 | 3,470 | 3,120 | 32, 3,280, 2,940 |
+| Login check | 46 | 4,130 | 4,180 | 44, 3,970, 4,010 |
 
 Places of one kind in one question share the text of the items, so in a large target the text is about 50 input tokens per
 item. The source is the larger part of the input. In a follow-up turn it is already in the conversation and is read again at
@@ -322,13 +377,14 @@ places. Without the follow-up the cost is zero and every item reads `not_checked
 
 - That an answer is right. The record proves that the question was asked and what was cited.
 - That a citation supports the answer. Code checks where it points, not what it means.
+- That a receipt is genuine. The library checks answers against the receipt it is given.
 - That every place was found. Recognition is by name and pattern: macros, generated code, unusual wrappers and
   excluded files can be missed. The denominator is what the recognisers found.
 - Some kinds of place have no fact of their own: signal handlers, calls that change page protection, mail, cache servers and
   media packets. Their items are asked only where another fact of the card holds, for example the item on signal handlers
   at places marked for concurrency. A control without a place is listed as such.
-- That a wide weakness is asked in full width. CWE-345, 451, 668 and 672 are classes; the items ask the forms that their
-  cards name.
+- That a wide weakness is asked in full width. CWE-345 and 672 are classes; the items ask the forms that their cards name.
+  CWE-451 and 668 are marked as asked only in part.
 - That the wording has no influence. More than half of the questions are phrased so that "yes" means no problem. The
   answer is an outcome and not yes or no, and each item shows what proves a problem beside what rules it out.
 - That a model followed the order of thought. Code guarantees only that the reading was recorded first.
