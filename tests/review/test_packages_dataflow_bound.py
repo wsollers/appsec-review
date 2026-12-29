@@ -308,12 +308,13 @@ def test_the_view_and_manifest_schemas_pin_the_emitted_versions() -> None:
     view, manifest = validator(VIEW_SCHEMA_FILE).schema, validator(MANIFEST_SCHEMA_FILE).schema
     assert view["properties"]["schema"]["const"] == VIEW_SCHEMA
     assert set(view["properties"]["rule"]["enum"]) == {"appsec-review/package-view/4", "appsec-review/package-view/5", "appsec-review/package-view/6",
-                                                      "appsec-review/package-view/7", "appsec-review/package-view/8", VIEW_RULE}
+                                                      "appsec-review/package-view/7", "appsec-review/package-view/8", "appsec-review/package-view/9", VIEW_RULE}
     assert manifest["properties"]["schema"]["const"] == MANIFEST_SCHEMA
     assert set(manifest["properties"]["assembly_rule"]["enum"]) == {
         "appsec-review/assemble-review-packages/12", "appsec-review/assemble-review-packages/13",
         "appsec-review/assemble-review-packages/15", "appsec-review/assemble-review-packages/16",
-        "appsec-review/assemble-review-packages/17", "appsec-review/assemble-review-packages/18", ASSEMBLY_RULE}
+        "appsec-review/assemble-review-packages/17", "appsec-review/assemble-review-packages/18",
+        "appsec-review/assemble-review-packages/19", ASSEMBLY_RULE}
     assert manifest["properties"]["package_schema"]["const"] == PACKAGE_SCHEMA
     rules = manifest["properties"]["rules"]["properties"]
     assert rules["neighborhood"]["const"] == NEIGHBORHOOD_RULE and rules["slice"]["const"] == SLICE_RULE
