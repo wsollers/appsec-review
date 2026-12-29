@@ -945,7 +945,7 @@ asked (`source_unreadable`) and its items stay in scope.
 | `unknown` | `goes_on` | not settled; `reasons` and `open` say why |
 | `set_aside_by_model` | `set_aside` | confirmed noes closed every way in, or the item's own question got one. Never for an item that an incomplete export keeps in, or that no answer is about. An item that no build has, or that is outside every function, can only get it from its question in "Issues outside functions". |
 | `no_route_found` | `held` | the core's `not_reachable`, for a line that a second parser puts in the same function, while `[vetting] not_reachable_is_proof` is `false` |
-| `missing_fact` | `held` | with the same setting: the core's `unknown` whose every path lacks a named fact; `reasons` has the names |
+| `missing_fact` | `held` | with the same setting: the core's `unknown` whose every path lacks a named fact; `reasons` has the names. Not for the types in "Items that no answer is about" |
 | `file_not_built` | `held` | the item's C or C++ file is in no analysed build: every store says `source_file_not_compiled` or `file_not_in_program`. With either value of the setting, but not with `[vetting] allow_files_not_built = true` |
 | `file_not_parsed` | `held` | tree-sitter has no usable output for the item's file (`line_check_file_not_parsed`), and no path to it is proven. With either value of the setting, and also if questions are switched off |
 | `not_reachable` | `set_aside` | the same as `no_route_found`, with `not_reachable_is_proof = true` |
@@ -994,8 +994,12 @@ item gets no question, and a no about its function, also a stored one, never set
 the check's reason. A proved path or a yes still makes it `reachable` or `model_judged`.
 
 The second check, the one of the line, also covers items that the core calls `not_reachable` and those that lack a named
-fact, even with `enabled = false`: these go on as `unknown` as well, and the row's `answer` keeps the core's result. The type
-of weakness changes nothing about either of them, because nothing shows that their code runs.
+fact, even with `enabled = false`: these go on as `unknown` as well, and the row's `answer` keeps the core's result.
+
+The type of weakness changes nothing about `not_reachable`, because then nothing shows that the code runs. An item that lacks
+a named fact isn't held if it has one of the types, also with `enabled = false`. It goes on as `unknown`, with
+`missing_fact_kept_for_type` beside the type's reason, and `kept_in_by_reason` counts these items. With a doubt about the
+line it goes on for that alone and doesn't have this reason.
 
 **The type of weakness.** `review/without_input.py` has one table of CWE types that do harm without any input. An item's
 `weaknesses` are looked up there; one match is enough.

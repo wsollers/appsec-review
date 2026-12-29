@@ -278,6 +278,31 @@ def test_issues_that_the_real_core_holds_do_not_go_on(tmp_path) -> None:
     assert set(outcomes(records).values()) == {"passed"}
 
 
+def test_an_issue_that_does_harm_without_input_goes_on_without_a_question_when_only_a_fact_is_missing(tmp_path) -> None:
+    gap = Gap("callers_not_recorded", function="lone", detail="the database also has a declaration of lone")
+    store = build(tmp_path / "s.sqlite", [("main", "startup"), ("reader", "parse"), ("dead", "dead2"), ("lone", "lost")], gaps=[gap])
+
+    def judge(stores, items, output):
+        summary = judge_reachability(stores, items, output, settings=ReachJudgmentSettings(enabled=True), profile=PROFILE,
+                                     infer=_no_call, guidance=load_reach_judgment_guidance(ROOT), schemas=None, sources=SAME_FUNCTIONS)
+        return {**summary, "items_without_a_function": 0, "outside": {}}
+
+    def issues() -> list[ScoredIssue]:
+        return [ScoredIssue(name, ("CWE-295",), name, tuple({"path": f"{file}.cpp", "start_line": 3} for file in files), HIGH)
+                for name, files in {"no-route": ["dead2"], "no-fact": ["lost"], "one-live": ["lost", "parse"]}.items()]
+
+    kept = "a named fact is missing, kept for its weakness type"
+    stores = PublishedStores((store,), ({"build": "server"},))
+    records = gate(tmp_path / "attempt", judge, stores=stores).settle("hunt", "p", issues())
+    assert outcomes(records) == {"no-route": "no_route_found", "no-fact": "passed", "one-live": "passed"}
+    assert {name: kept in record.marks for name, record in records.items()} == {"no-route": False, "no-fact": True, "one-live": False}
+
+    # With a store missing, that is the reason, not the type.
+    stores = replace(stores, gaps=("reachability: no program store for the C++ database b",))
+    records = gate(tmp_path / "partial", judge, stores=stores, vetting=WITHOUT_REACHABILITY).settle("hunt", "p", issues())
+    assert records["no-fact"].reachability.reasons == (STORE_MISSING,) and kept not in records["no-fact"].marks
+
+
 def _no_call(*args, **options):
     raise AssertionError("no model is needed")
 

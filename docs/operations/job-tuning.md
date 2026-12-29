@@ -233,13 +233,15 @@ An issue gets there in two steps:
    also goes on if its weakness type is usually critical. All others stay in the report as "not vetted".
 2. **Reachability.** An issue that untrusted input can reach goes on. So does one for which this can't be decided,
    unless the analysis can name the fact that it lacks, no analysed build has the C or C++ file, or tree-sitter has no usable
-   output for it. All others stay in the report as "no route found, not ruled out", with the missing fact if there is one, as "route not checked", or as "no input path found (model-judged)" (a model ruled out every way in).
+   output for it. A missing fact doesn't stop an issue whose weakness type does harm without any input, such as a certificate that
+   isn't checked, weak encryption or missing authentication. All others stay in the report as "no route found, not ruled out",
+   with the missing fact if there is one, as "route not checked", or as "no input path found (model-judged)" (a model ruled out every way in).
 
 | Setting under `[vetting]` | Default | Meaning |
 | --- | --- | --- |
 | `severities` | `["critical", "high"]` | the severities that are vetted |
 | `reachable_only` | `true` | `false` switches the second step off: then severity alone decides |
-| `not_reachable_is_proof` | `false` | whether the reachability analysis is trusted when it finds no route. With `false`, an issue without a route, or with a missing fact, is [held](../architecture/filtered-issue-stream.md#held-issues). With `true`, no route means "not reachable", and a model is asked about what a missing fact leaves open |
+| `not_reachable_is_proof` | `false` | whether the reachability analysis is trusted when it finds no route. With `false`, an issue without a route, or with a missing fact, is [held](../architecture/filtered-issue-stream.md#held-issues); only for a missing fact, weakness types that do harm without any input are an exception. With `true`, no route means "not reachable", and a model is asked about what a missing fact leaves open |
 | `allow_missing_reachability` | `false` | what happens when reachability can't be decided because a C++ database of the run has no usable program store, or the run has no tree-sitter output. With `false`, the review [stops after the scoring](../architecture/filtered-issue-stream.md#when-reachability-cant-be-decided), before it pays for vetting. With `true`, it vets every C++ issue that is severe enough |
 | `allow_files_not_built` | `false` | what happens to issues in C and C++ files, sources and headers, that no analysed build has. With `false`, they are [held](../architecture/filtered-issue-stream.md#held-issues) with that reason, and no model is asked about them. With `true`, each gets one question and goes on unless a model rules every way in out. Files in other languages aren't affected |
 

@@ -36,7 +36,7 @@ from .lead_first_check import (
 from .lead_triage import BUSY
 from .line_owners import C_FAMILY
 from .reach_outside_evidence import NOT_INPUT
-from .without_input import is_secret, types_without_input
+from .without_input import MISSING_FACT_KEPT, is_secret, types_without_input
 
 #: ``judge(stores, items, output)`` decides one line per item in ``output`` and returns the step's summary.
 Judge = Callable[[Sequence[Path], Sequence[Mapping[str, Any]], Path], Mapping[str, Any]]
@@ -50,7 +50,8 @@ STORE_MISSING = "program_store_missing"
 #: The run has no tree-sitter output at all, so no line's function can be confirmed.
 NOTHING_PARSED = "no_tree_sitter_output"
 SWITCHED_OFF = "reachability_not_required"
-#: An issue with several places is as reachable as the best of them.
+#: An issue with several places is as reachable as the best of them. A place that is unknown and goes on only for its weakness
+#: type comes after the other unknown ones.
 BEST = ("reachable", "model_judged", "unknown", "file_not_parsed", "file_not_built", "missing_fact", "no_route_found",
         "set_aside_by_model", "not_reachable")
 #: Seconds to wait before a pass that got no answer at all is tried again.
@@ -238,7 +239,7 @@ class IssueGate:
         asked = {issue.issue_id: _asked(issue) for issue in issues if not _is_secret(issue)}
         found = self._ask({key: item for group in asked.values() for key, item in group.items()})
         return {issue.issue_id: Reachability("unknown", reasons=(NOT_INPUT,)) if issue.issue_id not in asked else
-                min((found[key] for key in asked[issue.issue_id]), key=lambda item: BEST.index(item.state)) for issue in issues}
+                min((found[key] for key in asked[issue.issue_id]), key=_best_first) for issue in issues}
 
     def _ask(self, asked: Mapping[Key, Asked]) -> Mapping[Key, Reachability]:
         ticket, leader = _Ticket(asked), False
@@ -300,7 +301,7 @@ class IssueGate:
 
     def _sure(self, found: Reachability, asked: Asked, row: Mapping[str, Any]) -> Reachability:
         reason = STORE_MISSING if self.stores.gaps else NOTHING_PARSED if not self._parsed else None
-        if reason is None or REACHABILITY_STATES[found.state] == "goes_on":
+        if reason is None or REACHABILITY_STATES[found.state] == "goes_on" and MISSING_FACT_KEPT not in found.reasons:
             return found
         if reason == NOTHING_PARSED and found.state == "file_not_built":
             return found                    # the builds say so, whatever tree-sitter knows
@@ -351,6 +352,10 @@ def _silent(summary: Mapping[str, Any]) -> int:
 
 def _is_secret(issue: ScoredIssue) -> bool:
     return is_secret(issue.weaknesses, issue.facts.get("family"))
+
+
+def _best_first(found: Reachability) -> tuple[int, bool]:
+    return BEST.index(found.state), MISSING_FACT_KEPT in found.reasons
 
 
 def _asked(issue: ScoredIssue) -> dict[Key, Asked]:

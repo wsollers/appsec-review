@@ -21,12 +21,13 @@ from appsec_review.config.vetting import SEVERITY_LEVELS
 from appsec_review.jobs.artifacts import ATTACK_CHAINS, ISSUE_GATE, OWASP_DOCUMENTS, REVIEW_SCOPE
 from appsec_review.jobs.bound_artifacts import read_bound_json
 from appsec_review.review.issue_stream import (
-    GATE_NO_RECORD, GATE_NOT_IN_THIS_RUN, GATE_PASSED, GATE_SET_ASIDE, KEPT_FOR_TYPE, LABELS, LANES,
+    GATE_NO_RECORD, GATE_NOT_IN_THIS_RUN, GATE_PASSED, GATE_SET_ASIDE, KEPT_FOR_TYPE, KEPT_WITHOUT_FACT, LABELS, LANES,
     REACHABILITY_UNKNOWN, REACHABLE_BY_MODEL, RECORDS_FILE, SAST_LANES, SEVERITY_NOT_RATED, SUMMARY_FILE,
     FilteredIssue, IssueRecord, Outcome, Rating, artifact_files, read_records, vetted_issues,
 )
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.secret_redaction import redact_message
+from appsec_review.review.without_input import MISSING_FACT_KEPT
 from appsec_review.storage.rows import read_document
 
 SCHEMA = REVIEW_SCOPE.schema
@@ -39,7 +40,7 @@ COLUMNS = (("lead", "SAST leads"), ("hunt", "SAST hunt"), ("sast", "SAST togethe
 
 FROM_CVSS, NO_RECORD, FINAL_BELOW = "from_cvss", "no_record", "final_severity_below"
 USUALLY_CRITICAL = "usually_critical"
-GATE_MARKS = (SEVERITY_NOT_RATED, KEPT_FOR_TYPE, REACHABLE_BY_MODEL, REACHABILITY_UNKNOWN)
+GATE_MARKS = (SEVERITY_NOT_RATED, KEPT_FOR_TYPE, REACHABLE_BY_MODEL, REACHABILITY_UNKNOWN, KEPT_WITHOUT_FACT)
 MEASURES = (
     ("in", "Potential issues"),
     (FROM_CVSS, "– severity taken from a CVSS score, not from a model"),
@@ -62,6 +63,7 @@ MEASURES = (
     (KEPT_FOR_TYPE, "– rated below the setting, kept for its weakness type"),
     (REACHABLE_BY_MODEL, "– reachable by model judgement"),
     (REACHABILITY_UNKNOWN, "– reachability unknown"),
+    (KEPT_WITHOUT_FACT, "– – a named fact is missing, kept for its weakness type"),
     ("not_vetted_yet", "Went on, but has no vetting result"),
     (NO_RECORD, "Vetted without a record of this filter"),
     ("vetted", "Vetted"),
@@ -70,7 +72,8 @@ MEASURES = (
 )
 ONLY_IF_ANY = (FROM_CVSS, USUALLY_CRITICAL, Outcome.NOT_SCORED.value, f"{Outcome.NOT_SCORED}_severe",
                Outcome.FILE_NOT_BUILT.value, f"{Outcome.FILE_NOT_BUILT}_severe",
-               Outcome.FILE_NOT_PARSED.value, f"{Outcome.FILE_NOT_PARSED}_severe", KEPT_FOR_TYPE, "not_vetted_yet", NO_RECORD)
+               Outcome.FILE_NOT_PARSED.value, f"{Outcome.FILE_NOT_PARSED}_severe", KEPT_FOR_TYPE, KEPT_WITHOUT_FACT,
+               "not_vetted_yet", NO_RECORD)
 #: The lists: what is in each one, and why.
 GROUPS: Mapping[str, tuple[str, str]] = {
     Outcome.BELOW_SEVERITY.value: (
@@ -110,6 +113,10 @@ GROUPS: Mapping[str, tuple[str, str]] = {
     REACHABILITY_UNKNOWN: (
         "Vetted with reachability unknown",
         "A path from untrusted input was not shown and not ruled out, so they went on."),
+    KEPT_WITHOUT_FACT: (
+        "Vetted although a named fact is missing",
+        "The program data lacks a fact that every route to them needs. Other issues wait for it, but the weakness type of these "
+        "does harm without any input. So they went on."),
     NO_RECORD: (
         "Vetted without a record of this filter", "The review has no earlier score or reachability decision for them."),
     FINAL_BELOW: (
@@ -254,7 +261,8 @@ def _notes(summary: Mapping[str, Any] | None, chains: int, records: str | None) 
     exceptions = " or ".join(text for outcome, text in (
         (Outcome.FILE_NOT_BUILT, "its C or C++ file is in no analysed build"),
         (Outcome.FILE_NOT_PARSED, "tree-sitter has no usable output for its file"),
-        (Outcome.MISSING_FACT, "the program data lacks a named fact about it")) if outcome.value in held)
+        (Outcome.MISSING_FACT, "the program data lacks a named fact about it and its weakness type needs input"))
+        if outcome.value in held)
     lines = [f"This review vets issues of severity {' or '.join(summary['severities'])} that untrusted input can reach. "
              + ("A claim without a severity is vetted too, and so is an issue with unknown reachability"
                 + (f", unless {exceptions}." if exceptions else ".")), NOTE]
@@ -324,7 +332,10 @@ def _why(group: str, record: IssueRecord) -> str:
     if group in (SEVERITY_NOT_RATED, Outcome.NOT_SCORED.value):
         return "no valid severity" + (f": {_words((rating.cause,))}" if rating.cause else "") + (
             f"; the tool reported {rating.reported}" if rating.reported else "")
-    return record.label or _words(record.reachability.reasons if record.reachability else ())
+    if record.label:
+        return record.label
+    reasons = record.reachability.reasons if record.reachability else ()
+    return _words(reason for reason in reasons if reason != MISSING_FACT_KEPT)      # the list's title says that one
 
 
 def _record_row(group: str, record: IssueRecord, titles: Mapping[str, str]) -> dict[str, Any]:

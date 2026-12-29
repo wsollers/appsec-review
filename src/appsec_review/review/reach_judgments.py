@@ -15,8 +15,9 @@ An item neither goes on nor is ruled out (decision ``held``) if tree-sitter has 
 confirms its line: ``file_not_parsed``. Only a proven path lets it go on. One in a C or C++ file that no analysed build has is
 ``file_not_built``, unless ``allow_files_not_built`` is set. Unless ``not_reachable_is_proof`` is set, two more kinds are held.
 One to which nothing leads is ``no_route_found``. One whose functions all lack a named fact (``reachability.unknowns``) is
-``missing_fact``, its reasons are the facts. No question is asked for a held item, and its type of weakness makes no
-difference. A line that the output contradicts lets it go on.
+``missing_fact``, its reasons are the facts. No question is asked for a held item. A line that the output contradicts lets it
+go on. So does a weakness that does harm without any input, but only if nothing but a named fact is missing: the item then has
+the reason ``missing_fact_kept_for_type``.
 
 A yes keeps an item in scope with the basis ``model_judged``. A no counts only when the evidence was shown whole, a second
 request that doesn't mention the first answer says no as well, and both cite lines that were shown. Everything else, also
@@ -61,7 +62,7 @@ from appsec_review.review.lead_triage import (ROLE, UNTRUSTED_NOTICE, TriageGuid
 from appsec_review.review.line_owners import C_FAMILY, FILE_NOT_PARSED, Function, ParsedFile
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.reach_missing_facts import GOES_ON, MissingFacts
-from appsec_review.review.without_input import reason_without_input
+from appsec_review.review.without_input import MISSING_FACT_KEPT, reason_without_input
 from appsec_review.runtime.capacity import Slots, model_slots
 from appsec_review.storage.shared import SharedArtifacts
 
@@ -528,12 +529,14 @@ class _Step:
             names = self._named_facts(number, facts) if facts is not None else ()
             doubts = self._line_doubts(number) if result in ("unknown", "not_reachable") else set()
             unparsed = FILE_NOT_PARSED in doubts
-            own = self._own_reasons(number, doubts, bool(names)) if not unparsed and (result in checked or names) else set()
+            own = self._own_reasons(number, doubts) if not unparsed and (result in checked or names) else set()
             self.own.append(own)
             if unparsed:
                 self.held[number] = _Held(UNPARSED, tuple(sorted(doubts)))
             elif names and not own:
                 self.held[number] = _Held(MISSING_FACT, names)
+            elif names and not doubts:
+                own.add(MISSING_FACT_KEPT)
 
     def _named_facts(self, number: int, facts: MissingFacts) -> tuple[str, ...]:
         """The missing facts of an unknown item. None if a path without one leads to a function of it, or if a build
@@ -733,11 +736,11 @@ class _Step:
                     first <= line <= last for function in numbers for line in program.call_lines(function))))
         return found - {None}
 
-    def _own_reasons(self, number: int, doubts: set[str], lacks_facts: bool) -> set[str]:
+    def _own_reasons(self, number: int, doubts: set[str]) -> set[str]:
         """Why a no about the item's functions says nothing about the item. Found before any question, so no stored answer
-        gets past it. The type of weakness only answers a model: code that nothing is known to run does no known harm of
-        any type."""
-        if not self.places[number] or self.results[number] != "unknown" or lacks_facts and not doubts:
+        gets past it. The type of weakness says nothing against the core's own no: code that nothing calls does no known
+        harm of any type."""
+        if not self.places[number] or self.results[number] != "unknown":
             return doubts
         return (doubts | {reason_without_input(self.items[number].get("weaknesses") or ())}) - {None}
 
@@ -1180,6 +1183,8 @@ class _Step:
                 subjects.update(*filter(None, noes))
             elif self.own[number]:
                 reasons = sorted(self.own[number]) + [reason for reason in reasons if reason != "ruled_out_by_model"]
+        elif state == "unknown" and self.own[number]:       # no question is asked about any item
+            reasons = [*sorted(self.own[number]), *reasons]
         for at, build in enumerate(answer["builds"]):
             for before, after in pairwise(build["path"] or ()):
                 if after.get("judged") is not None:

@@ -183,6 +183,7 @@ reachability step let through, set aside and held. It has the numbers of the rev
 - Each entry has `in` = `passed` + `below_severity` + `not_scored` + `set_aside_by_model` + `no_route_found` + `missing_fact` +
   `file_not_built` + `file_not_parsed`, and
   `marks` for issues that went on although something about them isn't known, or only because of their weakness type.
+  `a named fact is missing, kept for its weakness type` counts those that would be `missing_fact` if their type needed input.
   With `not_reachable_is_proof = true`, `not_reachable` takes the place of `no_route_found` and `missing_fact`.
   With `allow_files_not_built = true`, there is no `file_not_built`.
 - `steps.severity`: issues per level (`by_severity`, with `not_rated`), and `from_cvss`, the number whose level is a

@@ -7,7 +7,8 @@ on is set aside: it keeps its score and place in the reports, and nothing says t
 tool that has no valid score after all tries is held, because nobody knows whether it is worth its price. The
 reachability step only holds an issue whose file tree-sitter has no usable output for, one in a C or C++ file that no
 analysed build has and, while ``[vetting] not_reachable_is_proof`` is off, one to which it found no route or for which it
-lacks a named fact: that issue doesn't go on either, and nothing says that input can't get there.
+lacks a named fact: that issue doesn't go on either, and nothing says that input can't get there. A missing fact doesn't hold
+an issue whose weakness type does harm without any input; ``KEPT_WITHOUT_FACT`` marks it.
 ``docs/architecture/filtered-issue-stream.md`` describes the whole path.
 """
 
@@ -35,6 +36,7 @@ from appsec_review.storage.rows import read_document
 from .issue_scores import BASES, SCORED, PreVettingScore
 from .models import IntegrityError
 from .ship_block import SEVERITY_PROVIDER
+from .without_input import MISSING_FACT_KEPT
 
 RECORD_SCHEMA = "appsec-review/issue-gate-record/1"
 SUMMARY_SCHEMA = "appsec-review/issue-gate/1"
@@ -47,6 +49,7 @@ SEVERITY_NOT_RATED = "severity not rated"
 KEPT_FOR_TYPE = "rated below the setting, kept for its weakness type"
 REACHABILITY_UNKNOWN = "reachability unknown"
 REACHABLE_BY_MODEL = "reachable by model judgement"
+KEPT_WITHOUT_FACT = "a named fact is missing, kept for its weakness type"
 #: Where the records of leads without a package are written.
 LEAD_SCOPE = "lead-triage"
 #: The states of a reachability decision, and what each one decides.
@@ -355,6 +358,7 @@ def decide(*, issue_id: str, lane: str, package_id: str, weaknesses: Iterable[st
         marks += [KEPT_FOR_TYPE] if rating.kept_for_type(vetting) else []
         marks += [mark for of, mark in (("model_judged", REACHABLE_BY_MODEL), ("unknown", REACHABILITY_UNKNOWN))
                   if of == state]
+        marks += [KEPT_WITHOUT_FACT] if state == "unknown" and reachability and MISSING_FACT_KEPT in reachability.reasons else []
     return IssueRecord(
         issue_id=issue_id, lane=lane, package_id=package_id, weaknesses=tuple(weaknesses), statement=statement,
         locations=tuple({"path": item.get("path"), "start_line": item.get("start_line"),
@@ -412,7 +416,8 @@ def _merged(issue_id: str, group: list[IssueRecord]) -> IssueRecord:
         upper = record.rating.upper
         return (record.is_lead, -PROGRESS[record.outcome], upper is None,
                 SEVERITY_LEVELS.index(upper) if upper else 0, REACHABILITY_UNKNOWN in record.marks,
-                REACHABLE_BY_MODEL in record.marks, LANES.index(record.lane), record.package_id)
+                KEPT_WITHOUT_FACT in record.marks, REACHABLE_BY_MODEL in record.marks, LANES.index(record.lane),
+                record.package_id)
     named = {lead for item in group for lead in item.leads} | {item.issue_id for item in group if item.is_lead}
     best = min(group, key=order)
     if best.outcome is Outcome.BELOW_SEVERITY:
@@ -478,8 +483,8 @@ class _Counts:
                 for name, counts in self.held.items() if name not in unused}
         return {
             "in": total, **{outcome.value: self.outcomes[outcome] for outcome in Outcome if outcome.value not in unused},
-            "marks": {mark: self.marks[mark]
-                      for mark in (SEVERITY_NOT_RATED, KEPT_FOR_TYPE, REACHABLE_BY_MODEL, REACHABILITY_UNKNOWN)},
+            "marks": {mark: self.marks[mark] for mark in (
+                SEVERITY_NOT_RATED, KEPT_FOR_TYPE, REACHABLE_BY_MODEL, REACHABILITY_UNKNOWN, KEPT_WITHOUT_FACT)},
             "steps": {
                 "severity": {"in": total, "passed": rated, Outcome.BELOW_SEVERITY.value: below, **not_scored,
                              "by_severity": {level: self.severity[level]

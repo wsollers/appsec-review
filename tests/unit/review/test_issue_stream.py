@@ -14,7 +14,7 @@ import pytest
 from appsec_review.config import VettingSettings, parse_vetting
 from appsec_review.config.vetting import SEVERITY_LEVELS
 from appsec_review.review.issue_stream import (
-    KEPT_FOR_TYPE, LEAD_SCOPE, REACHABILITY_STATES, REACHABILITY_UNKNOWN, REACHABLE_BY_MODEL, SEVERITY_NOT_RATED,
+    KEPT_FOR_TYPE, KEPT_WITHOUT_FACT, LEAD_SCOPE, REACHABILITY_STATES, REACHABILITY_UNKNOWN, REACHABLE_BY_MODEL, SEVERITY_NOT_RATED,
     IssueGateWriter, IssueRecord, Outcome, Rating, Reachability, filtered_by_id, filtered_issues, frozen_vetting, gate_decisions,
     gate_records, merge_records, set_aside_issues, start_records, stream_totals, vetted_issues,
 )
@@ -27,6 +27,8 @@ from tests.issue_stream_support import (
 )
 
 LOW, MEDIUM_TO_HIGH, UNRATED = Rating("low", "medium"), Rating("medium", "high"), Rating("serious", None)
+#: A fact is missing on every route, but its weakness type does harm without any input.
+WITHOUT_FACT = Reachability("unknown", reasons=("missing_fact_kept_for_type", "wrong_whatever_the_input_is"))
 
 
 @pytest.mark.parametrize(("rating", "reachability", "outcome", "marks"), [
@@ -45,6 +47,7 @@ LOW, MEDIUM_TO_HIGH, UNRATED = Rating("low", "medium"), Rating("medium", "high")
     (Rating("medium", "high", critical_type="CWE-787", goes_on=True), REACHABLE, "passed", ()),
     (USUALLY_CRITICAL, REACHABLE, "below_severity", ()),
     (UNRATED, None, "passed", (SEVERITY_NOT_RATED, REACHABILITY_UNKNOWN)),
+    (Rating("high"), WITHOUT_FACT, "passed", (REACHABILITY_UNKNOWN, KEPT_WITHOUT_FACT)),
 ])
 def test_the_rule(rating, reachability, outcome, marks) -> None:
     record = gate_record("a", rating=rating, reachability=reachability)
@@ -212,9 +215,19 @@ def test_every_total_adds_up_and_names_its_reasons(tmp_path) -> None:
     assert reached["basis"] == {"call_path": 1, "model_judged": 2}
     assert reached["unknown_because"] == {"unresolved_calls": 1}
     assert total["marks"] == {
-        SEVERITY_NOT_RATED: 1, KEPT_FOR_TYPE: 0, REACHABLE_BY_MODEL: 1, REACHABILITY_UNKNOWN: 1}
+        SEVERITY_NOT_RATED: 1, KEPT_FOR_TYPE: 0, REACHABLE_BY_MODEL: 1, REACHABILITY_UNKNOWN: 1, KEPT_WITHOUT_FACT: 0}
     assert total["steps"]["severity"]["usually_critical"] == {}
     assert summary["sast"]["in"] == 8
+
+
+def test_an_issue_that_a_missing_fact_does_not_hold_is_counted_apart_for_the_tools_and_the_club(tmp_path) -> None:
+    summary, _ = _merge(
+        tmp_path, gate_record("a", reachability=WITHOUT_FACT), gate_record("b", lane="club", reachability=WITHOUT_FACT),
+        gate_record("c", lane="club", reachability=WITHOUT_FACT), gate_record("d", reachability=MISSING_FACT),
+        # Passed in one package because input reaches it: that says more than its weakness type.
+        gate_record("e", reachability=WITHOUT_FACT), gate_record("e", lane="hunt", package_id="package-2"))
+    assert [_counts(summary, name)["marks"][KEPT_WITHOUT_FACT] for name in ("sast", "club", "total")] == [1, 2, 3]
+    assert (summary["total"]["passed"], summary["total"]["missing_fact"]) == (4, 1)
 
 
 def test_held_issues_are_counted_by_reason_severity_and_step(tmp_path) -> None:

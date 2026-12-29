@@ -30,7 +30,7 @@ from appsec_review.review.line_owners import Node, ParsedFile
 from appsec_review.review.reach_judgment_settings import ReachJudgmentSettings
 from appsec_review.review.reach_judgment_sources import AcceptedFunctionSources
 from appsec_review.review.reach_judgments import UNPROVED, _Step, judge_reachability, load_reach_judgment_guidance, proved
-from appsec_review.review.without_input import WHO_CAN_RUN_IT, WRONG_ANYWAY
+from appsec_review.review.without_input import MISSING_FACT_KEPT, WHO_CAN_RUN_IT, WRONG_ANYWAY
 from appsec_review.storage.shared import SharedArtifacts, publication_scope_for_owner
 
 ROOT = Path(__file__).parents[3]
@@ -463,21 +463,41 @@ def test_an_item_that_lacks_a_named_fact_is_held_with_the_fact_and_no_question_i
     gaps = [Gap("callers_not_recorded", function="hidden", path="macro.cpp", line=40,
                 detail="the database also has a declaration of hidden")]
     store = build(tmp_path / "a.sqlite", [*HIDDEN, ("main", "parse0", "direct_call")], gaps=gaps)
-    # The type of weakness doesn't matter: nothing shows that the code of "cert" runs. "parse0" has a complete path.
+    # "cert" does harm with any input, so a missing fact doesn't hold it. "parse0" has a complete path.
     items = [*LATE, {"item": "cert", "function": "late0", "weaknesses": ["CWE-295"]}, "parse0", "absent"]
     model = Model(lambda *_: "no", line=40)
     decisions, summary = judge(store, model, *items, not_reachable_is_proof=False)
     held = ("held", "missing_fact", None)
-    assert states(decisions) == {**dict.fromkeys([*LATE, "cert"], held), "parse0": KEPT, "absent": KEPT}
+    assert states(decisions) == {**dict.fromkeys(LATE, held), "cert": KEPT, "parse0": KEPT, "absent": KEPT}
     assert decisions["late0"]["reasons"] == ["declaration_not_joined"] and decisions["late0"]["judgments"] == []
-    assert summary["missing_facts"] == {"declaration_not_joined": 4} and summary["states"]["missing_fact"] == 4
-    assert summary["kept_in_by_reason"].keys() == {"function_not_in_program"}
-    assert {name for _, name in model.asked} == {"reader", "parse0"}       # nothing about the held ones
+    assert decisions["cert"]["reasons"][:2] == [MISSING_FACT_KEPT, WRONG_ANYWAY]
+    assert summary["missing_facts"] == {"declaration_not_joined": 3} and summary["states"]["missing_fact"] == 3
+    assert summary["kept_in_by_reason"].keys() >= {"function_not_in_program", MISSING_FACT_KEPT, WRONG_ANYWAY}
+    assert {name for _, name in model.asked} == {"reader", "parse0"}       # nothing about the others
 
     model = Model(lambda *_: "no", line=40)
     decisions, summary = judge(store, model, *items)
     assert {item: decisions[item]["state"] for item in LATE} == dict.fromkeys(LATE, "set_aside_by_model")
     assert states(decisions)["cert"] == KEPT and ("gap", "hidden") in model.asked and summary["missing_facts"] == {}
+    assert MISSING_FACT_KEPT not in decisions["cert"]["reasons"]            # there was no missing fact to pass over
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_missing_fact_holds_only_an_item_whose_weakness_needs_input(tmp_path, enabled):
+    """No type gets past the core's own no: nothing calls ``dead`` and ``deader``."""
+    gaps = [Gap("callers_not_recorded", function="hidden", detail="the database also has a declaration of hidden")]
+    store = build(tmp_path / "a.sqlite", [*HIDDEN, ("dead", "deader", "direct_call")], gaps=gaps)
+    items = [{"item": f"{kind} {function}", "function": function, "weaknesses": [weakness]}
+             for kind, weakness in (("input", "CWE-787"), ("login", "CWE-306"), ("cert", "CWE-295"))
+             for function in ("late0", "deader")]
+    model = Model(lambda *_: "no")
+    decisions, summary = judge(store, model, *items, settings=ReachJudgmentSettings(enabled=enabled), not_reachable_is_proof=False)
+    assert states(decisions) == {
+        "input late0": ("held", "missing_fact", None), "login late0": KEPT, "cert late0": KEPT,
+        **{f"{kind} deader": ("held", "no_route_found", None) for kind in ("input", "login", "cert")}}
+    assert [decisions[name]["reasons"][:2] for name in ("login late0", "cert late0")] == [
+        [WHO_CAN_RUN_IT, MISSING_FACT_KEPT], [MISSING_FACT_KEPT, WRONG_ANYWAY]]
+    assert summary["kept_in_by_reason"][MISSING_FACT_KEPT] == 2 and not model.asked
 
 
 def test_an_item_that_lacks_a_named_fact_goes_on_if_its_line_is_not_confirmed(tmp_path):
@@ -488,6 +508,7 @@ def test_an_item_that_lacks_a_named_fact_goes_on_if_its_line_is_not_confirmed(tm
     decisions, summary = judge(store, Model(lambda *_: "no"), item, sources=sources, not_reachable_is_proof=False)
     assert states(decisions) == {"late": KEPT} and summary["states"]["missing_fact"] == 0
     assert set(decisions["late"]["reasons"]) >= {"line_check_other_function", WRONG_ANYWAY}
+    assert MISSING_FACT_KEPT not in decisions["late"]["reasons"]            # its line lets it go on, not its type
 
 
 def test_an_item_with_a_way_that_lacks_no_fact_in_one_of_two_builds_goes_on(tmp_path):

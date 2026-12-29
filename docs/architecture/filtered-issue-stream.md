@@ -48,6 +48,7 @@ doesn't know.
 | Reachability is neither shown nor ruled out | Yes | "reachability unknown" |
 | The analysis found no route from untrusted input to the issue | No, it is held | "no route found, not ruled out" |
 | Reachability isn't known, and a named fact is missing on every path to the issue | No, it is held | "no route found, not ruled out (missing fact: class of the object)", for example |
+| The same, but the issue's weakness type does harm without any input, such as a certificate that isn't checked | Yes, without a question | "reachability unknown" and "a named fact is missing, kept for its weakness type" |
 | The issue is in a C or C++ file that no analysed build has | No, it is held | "route not checked, the file is in no analysed build" |
 | A model closed every way in, each with cited source lines and twice independently | No | "no input path found (model-judged)" |
 
@@ -98,7 +99,7 @@ are counted separately.
 | `unknown` | goes on | Nothing decided it. `reasons` and `open` say why |
 | `set_aside_by_model` | set aside | A model answered no for every way in, twice and with cited lines |
 | `no_route_found` | held | The analysis found nothing in the analysed builds that leads to the function |
-| `missing_fact` | held | Every path to the function lacks a fact that the analysis can name. `reasons` has the names |
+| `missing_fact` | held | Every path to the function lacks a fact that the analysis can name, and the weakness needs input to do harm. `reasons` has the names |
 | `file_not_built` | held | No analysed build has the issue's C or C++ file, so nothing shows whether a program contains its code |
 | `file_not_parsed` | held | tree-sitter has no usable output for the file, so nothing confirms which function the line is in |
 | `not_reachable` | set aside | The same as `no_route_found`, but only with `not_reachable_is_proof = true` |
@@ -150,7 +151,7 @@ of an object whose virtual function is called (`class_of_the_object`). `FACTS` i
 | | `false` (default) | `true` |
 | --- | --- | --- |
 | No route found | held as `no_route_found` | set aside as `not_reachable` |
-| Every path lacks a named fact | held as `missing_fact`; no model is asked about it | a model is asked about the steps that aren't known; without a clear answer the issue goes on |
+| Every path lacks a named fact | held as `missing_fact`, unless its weakness type does harm without any input; no model is asked about it | a model is asked about the steps that aren't known; without a clear answer the issue goes on |
 
 With either value, an issue is held as `file_not_parsed` if tree-sitter's output has nothing for its file, or was made from
 another version of it. Nothing confirms its line then, so no model is asked about it. `reachability_limits` in the summary
@@ -174,9 +175,16 @@ A held issue is scored and listed, isn't vetted, and reaches no later stage. The
 each reason, how many of them are critical or high, and how often each fact is missing. So the reports show what a better
 analysis could still bring into vetting.
 
-The type of weakness makes no difference to a held issue: nothing shows that its code runs. The exception are
-passwords and keys that lie open, hard-coded or stored or sent in the clear (`SECRET_TYPES`), and claims about a finding of
-a secret scanner: they skip the reachability step and always go on.
+The type of weakness decides only one thing here. Some types do harm without any input: a certificate that isn't checked, weak
+encryption, missing authentication
+([the whole list](reachability-core.md#items-that-no-answer-is-about)). An issue of such a type isn't held for a missing
+fact, because its code may well run, and no route from untrusted input is needed. It goes on as `unknown` with the reason
+`missing_fact_kept_for_type`, and no model is asked about it. The mark "a named fact is missing, kept for its weakness type"
+counts these issues, for SAST and the club separately. An issue has it only if nothing else lets it go on. All other
+reasons hold issues of every type: if the analysis finds no route at all, nothing shows that the code runs.
+
+Passwords and keys that lie open, hard-coded or stored or sent in the clear (`SECRET_TYPES`), and claims about a finding of
+a secret scanner are never held here: they skip the reachability step and always go on.
 
 An issue is only held as `missing_fact` if the program store itself is complete enough to say so. These issues go on as
 `unknown`, as they do with `true`, if tree-sitter parsed their file:
@@ -283,7 +291,8 @@ columns don't add up to the total.
 - `steps.reachability` has the number per state, the reasons for `unknown` and the questions still open. `held` has the
   held issues by severity for each reason. `missing_facts` counts the missing facts by name. An issue with two of them
   counts twice there.
-- `marks` counts the marks of the issues that went on.
+- `marks` counts the marks of the issues that went on. The ones with "a named fact is missing, kept for its weakness type"
+  are also in the number for "reachability unknown".
 - `lead_scoring` counts all leads that were scored without a package, including those that went on.
 
 The [run metrics](../operations/metrics.md#filter-before-vetting) have the same numbers in the section
@@ -301,7 +310,8 @@ The view has:
 - the totals for SAST leads, SAST hunt, SAST together, the club, and all issues once;
 - a list for each group: not vetted, not scored, no input path found (model-judged), no route found (not ruled out), a fact is
   missing, file in no build, file not parsed, severity not rated, rated below the setting but kept for its weakness type, reachable by model judgement,
-  reachability unknown, vetted without a record of the filter, and severity after vetting below the setting;
+  reachability unknown, a named fact missing but kept for its weakness type, vetted without a record of the filter, and
+  severity after vetting below the setting;
 - for each reason to hold an issue, how many are held and how many of them are critical or high;
 - how many issues were not vetted although their weakness type is usually critical, by type, for the SAST leads and
   the club;

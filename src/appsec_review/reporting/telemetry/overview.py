@@ -593,13 +593,16 @@ _GATE_ROWS = (
     ("– – file not parsed, critical", ("steps", "reachability", "held", "file_not_parsed", "critical")),
     ("– – file not parsed, high", ("steps", "reachability", "held", "file_not_parsed", "high")),
     ("Went on to vetting", ("passed",)),
+    ("– a named fact is missing, kept for its weakness type",
+     ("marks", "a named fact is missing, kept for its weakness type")),
     ("– rated below the setting, kept for its weakness type",
      ("marks", "rated below the setting, kept for its weakness type")),
 )
 #: Reachability states that the setting of a run may rule out. Its numbers don't name those.
 _GATE_BY_SETTING = {"not_reachable", "no_route_found", "missing_fact"}
-#: Outcomes that few runs have.
-_GATE_IF_ANY = {"not_scored", "not_scored_by_reported", "file_not_built", "file_not_parsed"}
+#: Outcomes and marks that few runs have.
+_GATE_IF_ANY = {"not_scored", "not_scored_by_reported", "file_not_built", "file_not_parsed",
+                "a named fact is missing, kept for its weakness type"}
 CLUB_TITLE = "Independent Review Club"
 _CLUB_LIFECYCLE_ORDER = (
     "unstarted",
