@@ -124,9 +124,10 @@ def test_tool_has_granted_index_matches_capability_authorize_semantics() -> None
     assert tool_has_granted_index("resolve_evidence", ("observations",), scanner_blind=False) is True
     assert tool_has_granted_index("resolve_evidence", (), scanner_blind=False) is False
 
-    assert TOOL_INDEXES["query_doc_drift"] == frozenset({"observations"})
+    assert TOOL_INDEXES["query_doc_drift"] == frozenset({"precomputed", "observations"})
     assert tool_has_granted_index("query_doc_drift", ("source", "observations"), scanner_blind=True) is False
     assert tool_has_granted_index("query_doc_drift", ("observations",), scanner_blind=False) is True
+    assert tool_has_granted_index("query_doc_drift", ("precomputed",), scanner_blind=False) is True
     assert tool_has_granted_index("query_doc_drift", ("source",), scanner_blind=False) is False
 
     assert tool_has_granted_index("query_ci_configuration", ("source", "graph"), scanner_blind=True) is False

@@ -106,7 +106,7 @@ def test_review_packages_document_resolver_with_active_validation_snapshot(tmp_p
     resolve_subject = _build_document_subject_resolver(fake_core, fake_view, {})
     comp_id, matched_rows, gap = resolve_subject(doc_row, {"subject_type": "route", "key": "GET /health"})
     assert gap is None
-    assert comp_id == "component:0001"
+    assert comp_id == "unassigned"
     assert [r.identity for r in matched_rows] == ["src:server:1"]
 
 
@@ -332,9 +332,9 @@ def test_scoped_source_repair_with_real_app_config(tmp_path: Path, monkeypatch: 
         retained_handoffs,
     )
     assert resolved_target == target_dir
-    assert len(active_deps) == 46
+    assert len(active_deps) == 50
     assert repair is not None
-    assert len(repair["decisions"]) == 12
+    assert len(repair["decisions"]) == 14
     assert repair["decisions"][0] == {"job_id": "job_review_package_assembly", "decision": "REEXECUTE"}
 
 

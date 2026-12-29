@@ -22,6 +22,11 @@ from tests.fixtures.inference_review.acceptance import JOB, ROOT, write_config
 from tests.fixtures.inference_review.builder import build_accepted_index_set
 from tests.fixtures.inference_review.fake_infer import ScriptedInfer
 
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.time_budget(60, reason="two real review attempts, the first killed"),
+]
+
 builtin_registry()  # the index fixture needs every job module; importing them takes longer than the test
 OFF = ("hunting", "triage", "decision_audit", "result_cache")
 TRIAGE_UNIT = "triage.lead_severity"

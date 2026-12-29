@@ -110,7 +110,7 @@ def test_review_backoff_consumes_deadline_without_resetting_usage_or_receipts(tm
     assert second["turns"][0]["execution"]["retry_reason"] == "provider"
     assert first["counts"]["input_tokens"] is None
     assert second["counts"]["input_tokens"] == 100
-    assert outcome.counts["input_tokens"] is None
+    assert outcome.counts["input_tokens"] == 100       # what is known; the first receipt says its use is not
 
 
 def test_retry_backoff_cannot_extend_cell_deadline(tmp_path):
@@ -208,7 +208,7 @@ def test_cancel_during_call_and_backoff_preserves_prior_attempts(tmp_path):
     with pytest.raises(ModelCancelled):
         run(tmp_path / "wait", ScriptedInfer(ProviderError("temporary", retryable=True)),
             max_attempts=3, backoff_seconds=(1,), clock=clock, sleep=cancel_wait)
-    paths = list((tmp_path / "wait" / "cells").glob("*/attempt-*.json"))
+    paths = sorted((tmp_path / "wait" / "cells").glob("*/attempt-*.json"))
     assert len(paths) == 2
     assert json.loads(paths[-1].read_text())["reason"] == "run_stopped"
 

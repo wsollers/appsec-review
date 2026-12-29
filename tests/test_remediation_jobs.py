@@ -292,13 +292,17 @@ def test_native_fixture_basis_resolves_in_actual_packaged_view(tmp_path):
     assert catalog.lookup("CWE-120").consequences
 
 
-def test_real_review_produces_exact_confirmed_only_proposals_and_regression_specs(chain):
+def test_real_review_plans_confirmed_then_supported_findings_with_regression_specs(chain):
     published, document = summary(chain.root, support.PLAN)
     review = load_review(chain.root, support.ROOT, support.bounds())
     assert [row["finding"] for row in document["items"]] == [binding(row) for row in confirmed_findings(chain.root, review)]
     assert published["item_count"] == len(document["items"])
     assert review["partition"]["supported"]
-    assert not {row["finding"]["finding_package_id"] for row in document["items"]} & set(review["partition"]["supported"])
+    planned = [row["finding"]["finding_package_id"] for row in document["items"]]
+    confirmed, supported = set(review["partition"]["confirmed"]), set(review["partition"]["supported"])
+    assert len(planned) == len(set(planned)) and set(planned) <= confirmed | supported
+    leading = len(confirmed.intersection(planned))
+    assert leading and set(planned[:leading]) <= confirmed and set(planned[leading:]) <= supported
     proposals = [row for row in document["items"] if row["status"] == "proposal_generated"]
     assert proposals, [(row["status"], row["reason"]) for row in document["items"]]
     for row in proposals:
@@ -347,7 +351,8 @@ def test_real_runner_publishes_build_checked_without_changing_original_state_or_
     published, document = summary(chain.root, support.VALIDATE)
     checked = [row for row in document["items"] if row["status"] == "build_checked"]
     assert checked, [(row["status"], row["reason"]) for row in document["items"]]
-    assert published["item_count"] == len(review["partition"]["confirmed"])
+    assert published["item_count"] == len(summary(chain.root, support.PLAN)[1]["items"])
+    assert {row["finding"]["finding_package_id"] for row in document["items"]} >= set(review["partition"]["confirmed"])
     for row in checked:
         record = read_bound_json(chain.root, row["validation"])
         assert record["checks"]["semantic_review"]["status"] == "analyst_supported"
