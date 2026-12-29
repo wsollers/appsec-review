@@ -636,8 +636,8 @@ How elements are established:
   more operations than it may cite, it keeps one of each function judged for a requirement that its
   threats expect, in a component of the flow: failures first, satisfied answers in at most half of the
   citations. Results about other requirements or components take no place.
-  The choice only changes which operations are shown: a program is assigned to its pieces from the
-  citations it would have without control results.
+  The choice only changes which operations are shown: a program and its peer are assigned to their
+  pieces from the citations they would have without control results.
 
   Evidence of a protection lowers no threat. It shows one place, and a threat is about every operation
   of its flow; nothing recorded today shows that all of them were reviewed.
@@ -746,9 +746,13 @@ The job sets `strict_gaps=True`. Every gap is built with `interchange.producer_g
 | A bounded query, the element count or the render reached its limit | `truncated` | the query or bound name | no |
 | A citation did not resolve | `location_unresolved` | the element id | no |
 | Code-graph records, or files whose calls could not be read, left out for one reason | `producer_reported_gap` | the record, or `graph.not_established.<hash>` or `syntax.call_language.<hash>` for several | no |
+| `--restart-from-step` makes threats from an assembly or control facts that older code wrote | `producer_reported_gap` | `assembly.older_working_file` | no |
 | Reference data or an input record failed validation | `parser_error` | file or record | no |
 | Model call failed, timed out or returned invalid output after retries | `producer_failed` | the partition | yes |
 | Model call budget exhausted before every partition was sent | `truncated` | `elaboration.model_review` | no |
+
+After a code change only a restart without a step is complete. A restart at the validation or
+publication step refuses threats that older code made without the control results.
 
 A reason that repeats is one gap. It gives the number of sites and files, and lists files with their counts up to a limit.
 

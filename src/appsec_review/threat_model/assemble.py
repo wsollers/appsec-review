@@ -94,6 +94,7 @@ UNSETTLED_SCOPE = "assembly.interactions_with_unsettled_build"
 PARTLY_SETTLED_SCOPE = "assembly.interactions_with_partly_settled_build"
 NOT_COMPILED_SCOPE = "assembly.interactions_no_build_compiled"
 BUILD_STATE_SCOPE = "assembly.programs_with_unknown_build_state"
+OLDER_ASSEMBLY_SCOPE = "assembly.older_working_file"
 MAX_GAP_FILES = 50  # files one of these gaps names
 SOURCE_FILES_BOUND = "assembly.source_files"
 FILES_WITHOUT_PROGRAM_SCOPE = "assembly.files_without_program"
@@ -412,6 +413,10 @@ class Assembly:
     # The locations a flow would cite without control results, when those changed its citations: they
     # decide which operations are shown, never which piece a program belongs to.
     unweighted_locations: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+
+
+# Every new working file has them; a file that older code left in a continued attempt may not.
+OPTIONAL_ASSEMBLY_FIELDS = frozenset({"flow_operations", "unweighted_locations"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -2605,9 +2610,11 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
 
     store_candidates: dict[str, Element] = {eid: p.element for eid, p in named_stores.items()}
     ext_candidates: dict[str, Element] = {eid: p.element for eid, p in named_exts.items()}
+    # Control results decide what a flow cites, never what its peer cites: the peer's citations choose its pieces.
+    unweighted = {key: bounded_evidence(_site_evidence(crossing), limit) for key, (_, crossing) in by_flow.items()}
     for peer, touching in sorted(peers_raw.items()):
         crossing = by_flow[touching[0].id][1]
-        evidence = bounded_evidence((item for flow in touching for item in flow.evidence), limit)
+        evidence = bounded_evidence((item for flow in touching for item in unweighted[flow.id]), limit)
         touching_comps = sorted({
             comp for flow in touching
             for pid in (by_flow[flow.id][1].process,)
@@ -2877,8 +2884,6 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
                         if files[item.id] - evidence_files(item.evidence)},
         flow_operations={flow.id: tuple(f"{path}:{line}" for path, line in sorted(operations[flow.id]))
                          for flow in sorted_flows if operations[flow.id] - set(map(cited_operation, flow.evidence))},
-        unweighted_locations={flow.id: tuple(item.locator for item in unweighted if item.locator)
-                              for flow in sorted_flows if (unweighted := bounded_evidence(
-                                  _site_evidence(by_flow[flow.id][1]), limits.max_evidence_refs_per_element))
-                              != flow.evidence},
+        unweighted_locations={flow.id: tuple(item.locator for item in unweighted[flow.id] if item.locator)
+                              for flow in sorted_flows if unweighted[flow.id] != flow.evidence},
     )
