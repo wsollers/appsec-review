@@ -13,22 +13,25 @@ import pytest
 from appsec_review.codeql.macro_facts import Asked, Build, TABLES, entry, main, places_csv, read_asked, row, seal
 
 SOURCE = 'int a;\r\n\tLOG(x); LOG(y);\r\n  f("\u00e4\u00f6"); LOG(z);\r\n'.encode()
+HEADER = b"\n\n#define LOG(x) write(x)\n"
 FILES = [("src/a.cpp", 1, 1, 0, 0)]
 
 
-def _write(folder: Path, name: str = "app", source: bytes = SOURCE, asked: tuple[Asked, ...] = (), **tables: list[tuple[Any, ...]],
-           ) -> tuple[str, Path, Path]:
-    """A database with one source file, and the sealed results of the query."""
+def _write(folder: Path, name: str = "app", source: bytes = SOURCE, asked: tuple[Asked, ...] = (),
+           others: dict[str, bytes] | None = None, **tables: list[tuple[Any, ...]]) -> tuple[str, Path, Path]:
+    """A database with one source file and its header, and the sealed results of the query."""
     database, results = folder / name / "db", folder / name / "results"
     database.mkdir(parents=True)
     results.mkdir()
     (database / "codeql-database.yml").write_text("---\nsourceLocationPrefix: D:\\work\\tree\ncolumnKind: utf8\n", encoding="utf-8")
     with zipfile.ZipFile(database / "src.zip", "w") as archive:
-        archive.writestr("D_/work/tree/src/a.cpp", source)
+        for path, text in ({"src/a.cpp": source, "src/log.h": HEADER} | (others or {})).items():
+            archive.writestr(f"D_/work/tree/{path}", text)
     places = folder / name / "places.csv"
     places.write_bytes(places_csv(asked))
     tables = {
         "files": FILES, "compilations": [(1, 0, 0)], "compiled_files": [("src/a.cpp",)],
+        "starts": [("src/a.cpp", "src/a.cpp")], "includes": [("src/a.cpp", "src/log.h")],
         "asked_places": sorted({(each.path.lower(), each.line, each.macro) for each in asked}),
     } | tables
     tables["row_counts"] = [(table, len(tables.get(table, []))) for table in TABLES if table != "row_counts"]
@@ -41,12 +44,17 @@ def _write(folder: Path, name: str = "app", source: bytes = SOURCE, asked: tuple
     return name, database, results
 
 
+def _review(folder: Path, files: dict[str, bytes]) -> Path:
+    """The reviewed source."""
+    for path, text in files.items():
+        (folder / "tree" / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / "tree" / path).write_bytes(text)
+    return folder / "tree"
+
+
 def _build(folder: Path, **options: Any) -> Build:
-    """The build, with a reviewed source that has the same file."""
-    reviewed = folder / "tree/src/a.cpp"
-    reviewed.parent.mkdir(parents=True)
-    reviewed.write_bytes(options.get("source", SOURCE))
-    return Build(*_write(folder, **options), folder / "tree")
+    """The build, with a reviewed source that has the same files."""
+    return Build(*_write(folder, **options), _review(folder, {"src/a.cpp": options.get("source", SOURCE), "src/log.h": HEADER}))
 
 
 def _use(number: int, definition: str, *, line: int = 2, column: int = 2, told: str = "yes") -> tuple[Any, ...]:
@@ -99,7 +107,7 @@ def test_each_different_expansion_of_a_place_is_listed(tmp_path: Path) -> None:
                    expansions=[_use(number, each[0]) for number, each in enumerate((CALLS, EMPTY, *outside), 1)])
     found = entry(_ask(), build)
     assert _bodies(found) == ["write(x)", "((void)0)", None, None]
-    assert found["not_settled_because"] == ["several_expansions", "units_unknown"]
+    assert found["not_settled_because"] == ["several_expansions", "header", "units_unknown"]
 
 
 @pytest.mark.parametrize("recorded", [12, 14])
@@ -193,23 +201,24 @@ def test_errors_are_told_apart_and_keep_the_expansions(
     assert (found["state"], found["settled"]) == (("incomplete", False) if reasons else ("expanded", True))
 
 
-@pytest.mark.parametrize(("files", "hidden", "units"), [
-    ((1, 1, 0, 0), 1, {"compiled": 1, "expanded": 1}),
-    ((0, 1, 0, 0), 0, {"compiled": 1, "expanded": 1}),
-    # An option that isn't known can include a header in more units.
-    ((0, 1, 0, 0), 1, None),
-    ((2, 2, 0, 0), 0, None),
+@pytest.mark.parametrize(("files", "hidden", "because"), [
+    ((1, 1, 0, 0), 1, []),
+    # One known reader, but another unit can have read a header without a trace of it: some have errors.
+    ((0, 1, 0, 0), 0, ["header", "units_unknown"]),
+    ((0, 1, 0, 3), 0, ["header", "units_unknown"]),
+    ((0, 1, 0, 0), 1, ["header", "units_unknown"]),
+    ((2, 2, 0, 0), 0, ["units_unknown"]),
     # Compiled once, and included by another unit.
-    ((1, 2, 0, 0), 0, None),
+    ((1, 2, 0, 0), 0, ["units_unknown"]),
 ])
 def test_units_are_only_told_if_one_can_have_read_the_file(
-    tmp_path: Path, files: tuple[int, ...], hidden: int, units: dict[str, int] | None,
+    tmp_path: Path, files: tuple[int, ...], hidden: int, because: list[str],
 ) -> None:
     build = _build(tmp_path, files=[("src/a.cpp", *files)], compilations=[(3, 0, hidden)], definitions=[CALLS],
                    expansions=[_use(1, CALLS[0])])
     found = entry(_ask(), build)
-    assert (found["units"], found["settled"]) == (units, units is not None)
-    assert found["not_settled_because"] == ([] if units else ["units_unknown"])
+    assert (found["units"], found["settled"]) == (None if because else {"compiled": 1, "expanded": 1}, not because)
+    assert found["not_settled_because"] == because
 
 
 def test_other_limits_keep_the_expansions(tmp_path: Path) -> None:
@@ -226,12 +235,51 @@ def test_other_limits_keep_the_expansions(tmp_path: Path) -> None:
 def test_a_place_is_only_settled_for_the_reviewed_source(
     tmp_path: Path, reviewed: bytes | None, matches: bool | None, because: list[str],
 ) -> None:
-    tree = tmp_path / "tree"
-    (tree / "src").mkdir(parents=True)
-    if reviewed is not None:
-        (tree / "src/a.cpp").write_bytes(reviewed)
+    tree = _review(tmp_path, {"src/log.h": HEADER} | ({} if reviewed is None else {"src/a.cpp": reviewed}))
     found = entry(_ask(), Build(*_write(tmp_path, definitions=[CALLS], expansions=[_use(1, CALLS[0])]), tree))
     assert (found["source_matches"], found["not_settled_because"], found["settled"]) == (matches, because, not because)
+
+
+# What the source archive has besides the two files. The unit reads config.h by an option and deep.h through it.
+OTHERS = {"src/config.h": b"#define LEVEL 1\n", "inc/Deep.h": b"#define SINK 1\n", "src/b.cpp": b"int b;\n"}
+
+
+@pytest.mark.parametrize(("changed", "because"), [
+    ({}, []),
+    ({"src/log.h": b"\n\n#define LOG(x) ((void)0)\n"}, ["definition_source_differs"]),
+    ({"src/log.h": None}, ["definition_source_not_compared"]),
+    ({"inc/Deep.h": b"#define SINK 2\n"}, ["definition_source_differs"]),  # of the nested macro
+    ({"inc/Deep.h": None}, ["definition_source_not_compared"]),
+    ({"src/config.h": b"#define LEVEL 0\n"}, ["included_source_differs"]),
+    ({"src/config.h": None}, ["included_source_missing"]),
+    ({"src/b.cpp": b"int c;\n"}, ["source_differs_elsewhere"]),
+    ({"src/b.cpp": None}, []),  # another unit reads it, and this one doesn't
+    ({"inc/Deep.h": None, "inc/deep.h": OTHERS["inc/Deep.h"]}, []),
+])
+def test_a_place_is_only_settled_if_the_other_files_are_the_reviewed_ones(
+    tmp_path: Path, changed: dict[str, bytes | None], because: list[str],
+) -> None:
+    sink = ("inc/deep.h:1:1:SINK", "SINK", "file", "inc/deep.h", 1, "SINK", "1")
+    results = _write(tmp_path, others=OTHERS, definitions=[CALLS, sink], expansions=[_use(1, CALLS[0])],
+                     nested_expansions=[(1, sink[0], 1)],
+                     starts=[("src/a.cpp", "src/a.cpp"), ("src/a.cpp", "src/config.h"), ("src/b.cpp", "src/b.cpp")],
+                     includes=[("src/a.cpp", "src/log.h"), ("src/config.h", "inc/deep.h"), ("inc/deep.h", "src/config.h"),
+                               ("inc/deep.h", "D:/sdk/stdio.h")])
+    reviewed = {"src/a.cpp": SOURCE, "src/log.h": HEADER} | OTHERS | changed
+    build = Build(*results, _review(tmp_path, {path: text for path, text in reviewed.items() if text is not None}))
+    found = entry(_ask(), build)
+    assert (found["not_settled_because"], found["settled"], found["reasons"]) == (because, not because, [])
+    assert build.compared is not None and len(build.compared) == 5
+    assert sum(state != "same" for state in build.compared.values()) == (0 if "inc/deep.h" in changed else len(changed))
+
+
+@pytest.mark.parametrize("tables", [
+    {"includes": []},  # nothing tells how the unit read the definition
+    {"others": {"src/hidden.h": b""}},  # nothing tells which unit read this file, and the reviewed source doesn't have it
+])
+def test_a_file_that_no_include_explains_is_a_reason(tmp_path: Path, tables: dict[str, Any]) -> None:
+    found = entry(_ask(), _build(tmp_path, definitions=[CALLS], expansions=[_use(1, CALLS[0])], **tables))
+    assert (found["not_settled_because"], found["settled"]) == (["unknown_includes"], False)
 
 
 def _change(path: Path, old: str, new: str) -> None:
@@ -246,10 +294,18 @@ def _change(path: Path, old: str, new: str) -> None:
     ("expansions", ",1,4,1\r\n", ",1", "row 1 has 8 columns"),
     ("expansions", "1,src", '1,"src', "expansions"),
     ("plain_uses", "src/a.cpp,2,LOG\r\n", "", "another number of rows for plain_uses"),
-    ("row_counts", "calls,0\r\n", "", "another number of rows for calls"),
+    ("row_counts", "calls,1\r\n", "", "another number of rows for calls"),
+    ("plain_uses", "LOG\r\n", "LOG", "the last row has no end"),
+    ("switched_off", "sometimes", "some", "compiled can't be 'some'"),
+    ("expansions", "yes", "ye", "told can't be 'ye'"),
+    ("calls", "macro", "", "kind can't be ''"),
+    ("calls", ",1\r\n", ",2\r\n", "virtual can't be '2'"),
+    ("definitions", ",file,", ",disk,", "origin can't be 'disk'"),
 ])
 def test_a_cut_table_is_an_error(tmp_path: Path, table: str, old: str, new: str, message: str) -> None:
-    _, database, results = _write(tmp_path, definitions=[CALLS], expansions=[_use(1, CALLS[0])], plain_uses=[("src/a.cpp", 2, "LOG")])
+    _, database, results = _write(tmp_path, definitions=[CALLS], expansions=[_use(1, CALLS[0])],
+                                  plain_uses=[("src/a.cpp", 2, "LOG")],
+                                  calls=[(1, "write", "macro", 1)], switched_off=[("src/a.cpp", 2, 1, "sometimes")])
     _change(results / f"{table}.csv", old, new)
     with pytest.raises(ValueError, match=message):
         seal(tmp_path / "app/places.csv", database, results)

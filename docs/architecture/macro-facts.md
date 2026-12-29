@@ -32,9 +32,15 @@ python -m appsec_review.codeql.macro_facts join --asked asked.jsonl --source-roo
 `--build` is given once for each build, and all builds use the same list. CodeQL writes into the database folder, so use a copy of a
 database that a run owns.
 
-`seal` writes `manifest.json` with the hashes of the list, the database and the tables; call it right after the query. `seal` and
-`join` refuse a table with another header, a cut row or another number of rows than the query counted. `join` also refuses changed
-tables, another database and another list. Without `--source-root`, nothing is settled.
+`seal` writes `manifest.json` with the hashes of the list, the database and the tables. `seal` and `join` refuse a table with another
+header, a cut row, an unknown value or another number of rows than the query counted. `join` also refuses changed tables, another
+database and another list.
+
+**Run the query, the decoding and `seal` in one step, for one build.** The query has nothing that tells two builds of the same source
+apart, so `seal` can't notice tables that are from the other build.
+
+`--source-root` is the reviewed source. `join` compares each file under the source root that the database archived with it, and prints for
+each build how many are the `same`, `differ` or are `missing` there. Without it, nothing is settled.
 
 ## Rows
 
@@ -44,7 +50,7 @@ A row has `schema`, `path`, `line`, `column`, `macro` and one entry in `builds` 
 | --- | --- |
 | `state` | `expanded`; `no_invocation`: the file is in the database, without a use at this place; `not_in_database`; `incomplete`: errors that can affect the place, or a place that can't be told. `incomplete` comes first and keeps the expansions |
 | `settled` | True if the entry proves one definition for all units of this build and the reviewed source |
-| `not_settled_because` | Everything that prevents that: the state, `several_expansions`, `units_unknown`, `units_differ`, `source_not_compared`, `source_differs`, and all `reasons` |
+| `not_settled_because` | Everything that prevents that: the state, `several_expansions`, `units_unknown`, `units_differ`, all `reasons`, and those of [the reviewed source](#the-reviewed-source) and of [headers](#headers) |
 | `source_sha256`, `source_matches` | The file in the source archive of the database, and whether the reviewed source has the same. Null if there is nothing to compare |
 | `extraction_errors` | Lines with compile errors in this file. Null if unknown |
 | `errors` | `in_file` is the same number. `in_units` counts the compilations that can have read this file and have an error in another one, such as an included header. `elsewhere` counts the other compilations with errors: they don't change the state. `other_files` names the files with the errors of `in_units` |
@@ -66,6 +72,8 @@ definition is `file`, `command_line`, `compiler`, or `outside_source` for a syst
 | `never_run_calls` | Only in `sizeof` and the like, or behind a constant condition such as `if (0)`, `for (;0;)` or `0 && x` |
 | `calls_virtual` | Those of the calls above where the object decides which function it is |
 | `calls_through_pointer` | True if there is a call without a known function |
+
+The destructor of a variable that a macro declares runs at the end of the block. It is only listed if that is in the macro too.
 
 Code after a `return` and conditions that only a data flow analysis finds constant aren't looked at, so such a call is in `calls`.
 `generated` is null if it can't be told.
@@ -109,8 +117,9 @@ For a place with a use:
 | `partly_recorded` | Only some of the equal records have code. The others can be a unit that drops it, or only the text of a template |
 | `calls_differ` | Units or instances of a template disagree on which calls there are, or on which of them run |
 | `label_in_dead_code` | A call is behind a constant condition, but a jump to a label or a `case` can go around that |
+| `part_of_call` | The macro declares a variable, but its constructor call or its `for (x : range)` isn't only from the macro, or isn't recorded |
 
-The last seven, from `in_text_of_another_macro`, make `generated` null. They don't put the definition in doubt.
+The last eight, from `in_text_of_another_macro`, make `generated` null. They don't put the definition in doubt.
 
 For a place without a use:
 
@@ -123,12 +132,33 @@ For a place without a use:
 | `macro_not_defined` | No unit processed a definition of the name. `#if` may have skipped it |
 | `unexplained` | None of the reasons for the place applies. Often the units that read this file have no such macro, but others do |
 
+## The reviewed source
+
+The facts are those of the files that the build read. A place is only settled if the reviewed source has the same text in the asked
+file and in every other file under the source root that its unit can have read, by `#include`, by a known option or in a precompiled
+header. These are only in `not_settled_because`:
+
+| Reason | Meaning |
+| --- | --- |
+| `source_not_compared`, `source_differs` | The reviewed source doesn't have the asked file, or has another text |
+| `definition_source_not_compared`, `definition_source_differs` | The same, for a file with one of the definitions, also of a nested macro |
+| `included_source_missing`, `included_source_differs` | The same, for another file that the unit can have read. It can define a name that an `#if` tests |
+| `source_differs_elsewhere` | Another file of the build differs, and an option that isn't known can include it |
+| `unknown_includes` | A file was read, but no known option and no `#include` explains that |
+
+A review that leaves out third-party headers gets `included_source_missing` for most places. The definition is then still the one that the
+build used, and nothing shows that the reviewed source has another one.
+
+Not noticed: files that only the reviewed source has, which `__has_include` or the order of the include folders can find; system headers
+outside the source root; and a missing header that a hidden option includes in this unit, while another unit includes it normally.
+
 ## Headers
 
-`units` is null for nearly every header, so its places aren't settled. Equal records of several units are merged in the database, and
-a header with one known reader can have more: a precompiled header, or an option such as `-include` or `/FI`. The query counts those,
-but when the extractor got the options from a response file it recorded only a pipe or that file. As long as one compilation of the build
-hides its options, `units` is known only for a file that is compiled itself. That assumes that no option includes such a file.
+A place in a header is never settled: it has the reason `header`, and `units` is null. Equal records of several units are merged in the
+database, and a header with one known reader can have more: a precompiled header, or an option such as `-include` or `/FI`. The query
+counts those, but not `-includefile.h` in one word or the options in the variable `CL`, and when the extractor got the options from a
+response file it recorded only a pipe or that file. `units` is known for a file that is compiled itself and that no other unit reads. That
+assumes that no hidden option includes such a file.
 
 For the same reason, `compiler` and `command_line` can be mixed up in such a build.
 

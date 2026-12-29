@@ -31,17 +31,26 @@ TABLES = {
     "errors": "path,error_path,line,compilations",
     "expansions": "expansion,path,line,column,name,definition,told,statements,expressions,records",
     "files": "path,compiled,units,failed,elsewhere",
+    "includes": "path,included",
     "lookups": "path,line,name",
     "nested_expansions": "expansion,definition,depth",
     "plain_uses": "path,line,name",
     "row_counts": "result_set,rows",
+    "starts": "path,start",
     "switched_off": "path,line,directive,compiled",
     "unexpanded_arguments": "path,line,name,start_line,start_column,end_line,end_column,expanded",
 }
 MANIFEST = "manifest.json"
 # The reasons why `generated` is null, from the column `told`.
 UNTOLD = ("in_text_of_another_macro", "uninstantiated_template", "part_of_code", "nothing_recorded", "partly_recorded",
-          "calls_differ", "label_in_dead_code")
+          "calls_differ", "label_in_dead_code", "part_of_call")
+VALUES = {
+    ("calls", "kind"): {"macro", "argument", "never_runs", "unsure"},
+    ("calls", "virtual"): {"0", "1"},
+    ("definitions", "origin"): {"file", "command_line", "compiler", "outside_source"},
+    ("expansions", "told"): {"yes", *UNTOLD},
+    ("switched_off", "compiled"): {"never", "sometimes"},
+}
 NAME = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 Row = dict[str, str]
 
@@ -97,7 +106,7 @@ def seal(places: Path, database: Path, results: Path) -> None:
 
 
 def read_tables(results: Path) -> dict[str, list[Row]]:
-    """All result tables. A table without its header, with a cut row or without some of its rows is an error."""
+    """All result tables. A table without its header, with a cut row, an unknown value or without some of its rows is an error."""
     csv.field_size_limit(2**31 - 1)
     tables: dict[str, list[Row]] = {}
     for table, header in TABLES.items():
@@ -111,7 +120,12 @@ def read_tables(results: Path) -> dict[str, list[Row]]:
             raise ValueError(f"{path}: the header isn't {header}")
         if short := next((number for number, row in enumerate(rows, 1) if len(row) != len(names)), None):
             raise ValueError(f"{path}: row {short} has {len(rows[short - 1])} columns, not {len(names)}")
+        if not path.read_bytes().endswith(b"\n"):
+            raise ValueError(f"{path}: the last row has no end")
         tables[table] = [dict(zip(names, row)) for row in rows]
+    for (table, column), values in VALUES.items():
+        if strange := {row[column] for row in tables[table]} - values:
+            raise ValueError(f"{results / table}.csv: {column} can't be {min(strange)!r}")
     counts = {row["result_set"]: int(row["rows"]) for row in tables["row_counts"]}
     if counts != {table: len(rows) for table, rows in tables.items() if table != "row_counts"}:
         wrong = [table for table in TABLES if table != "row_counts" and counts.get(table) != len(tables[table])]
@@ -127,11 +141,12 @@ class Archive:
         self.prefix = prefix.replace("\\", "/").replace(":", "_").strip("/") + "/"
         self.zip = zipfile.ZipFile(database / "src.zip")
         self.names = {name.lower(): name for name in self.zip.namelist()}
+        self.in_source = {name[len(self.prefix):]: name for name in self.zip.namelist()
+                          if name.lower().startswith(self.prefix.lower()) and not name.endswith("/")}
 
     def name(self, path: str) -> str | None:
         """The entry of a file that is given relative to the source root, or with its absolute path."""
-        absolute = path.startswith("/") or path[1:2] == ":"
-        return self.names.get((path.replace(":", "_").strip("/") if absolute else self.prefix + path).lower())
+        return self.names.get((path.replace(":", "_").strip("/") if _absolute(path) else self.prefix + path).lower())
 
     def read(self, path: str) -> bytes | None:
         name = self.name(path)
@@ -170,14 +185,32 @@ class Source:
         return asked.column > 1 and re.match(r"\w", text[asked.column - 2]) is not None
 
 
+def _absolute(path: str) -> bool:
+    return path.startswith("/") or path[1:2] == ":"
+
+
+def _compare(archive: Archive, source_root: Path) -> dict[str, str]:
+    """For each archived file under the source root: ``same`` as in the reviewed source, ``differs``, or ``missing`` there."""
+    reviewed: dict[str, list[Path]] = defaultdict(list)
+    for file in source_root.rglob("*"):
+        reviewed[file.relative_to(source_root).as_posix().lower()].append(file)
+    states: dict[str, str] = {}
+    for path, name in archive.in_source.items():
+        # The case of a path can be another one: the compiler of Windows doesn't look at it.
+        files = [file for file in reviewed.get(path.lower(), []) if file.is_file()]
+        content = archive.zip.read(name)
+        state = "missing" if not files else "same" if all(file.read_bytes() == content for file in files) else "differs"
+        states[path.lower()] = min(state, states.get(path.lower(), state))
+    return states
+
+
 class Build:
     """One database, and the folder with the decoded result tables of the query."""
 
     def __init__(self, name: str, database: Path, results: Path, source_root: Path | None = None) -> None:
-        self.name, self.source_root = name, source_root
+        self.name = name
         self.archive = Archive(database)
         self.sources: dict[str, Source | None] = {}
-        self.reviewed: dict[str, str | None] = {}
         tables = read_tables(results)
         manifest = json.loads((results / MANIFEST).read_text(encoding="utf-8"))
         for file, sha256 in [(database / file, sha256) for file, sha256 in manifest["database"].items()] + [
@@ -186,6 +219,15 @@ class Build:
                 raise ValueError(f"{file}: not the file that {results / MANIFEST} names")
         if strange := [row["path"] for row in tables["compiled_files"] if self.archive.name(row["path"]) is None]:
             raise ValueError(f"{results}: from another database, as this one doesn't have {strange[0]}")
+        self.compared = _compare(self.archive, source_root) if source_root else None
+        self.starts: dict[str, set[str]] = defaultdict(set)
+        for row in tables["starts"]:
+            self.starts[row["path"].lower()].add(row["start"].lower())
+        self.includes: dict[str, set[str]] = defaultdict(set)
+        for row in tables["includes"]:
+            self.includes[row["path"].lower()].add(row["included"].lower())
+        self.known_files = self._included(start for starts in self.starts.values() for start in starts)
+        self.used: dict[str, set[str]] = {}
         self.places_sha256: str = manifest["places"]
         self.asked = {(row["path"], int(row["line"]), row["name"]) for row in tables["asked_places"]}
         (self.compilations,) = [{key: int(value) for key, value in row.items()} for row in tables["compilations"]]
@@ -226,12 +268,48 @@ class Build:
         if hashlib.sha256(content).hexdigest() != self.places_sha256 or rows != self.asked:
             raise ValueError(f"{self.name}: these are the results of another list of places")
 
-    def reviewed_sha256(self, path: str) -> str | None:
-        """The hash of the file in the reviewed source, if that is given and has the file."""
-        if path not in self.reviewed:
-            file = self.source_root / path if self.source_root else None
-            self.reviewed[path] = _sha256(file) if file and file.is_file() else None
-        return self.reviewed[path]
+    def compared_as(self, path: str) -> str:
+        """``same``, ``differs`` or ``missing``: the file in the reviewed source."""
+        return (self.compared or {}).get(path.lower(), "missing")
+
+    def _included(self, starts: Iterable[str]) -> set[str]:
+        """These files and all that they include."""
+        found, todo = set(), list(starts)
+        while todo:
+            if (path := todo.pop()) not in found:
+                found.add(path)
+                todo += self.includes.get(path, ())
+        return found
+
+    def used_files(self, path: str) -> set[str]:
+        """The files that the compilations of this file can have read."""
+        if path not in self.used:
+            self.used[path] = self._included(self.starts.get(path, ()))
+        return self.used[path]
+
+    def other_source(self, path: str, expansions: list[dict[str, Any]]) -> list[str]:
+        """How the reviewed source isn't known to have the other files that the expansions in this one rest on."""
+        path = path.lower()
+        definitions = [each["definition"] for use in expansions for each in (use, *use["nested"])]
+        defined = {each["path"].lower() for each in definitions if each["origin"] == "file"} - {path}
+        if self.compared is None:
+            return ["definition_source_not_compared"] if defined else []
+        used = self.used_files(path)
+        defining = {self.compared_as(each) for each in defined}
+        included = {self.compared_as(each) for each in used - defined - {path, ""} if not _absolute(each)}
+        others = self.compared.keys() - used - defined - {path}
+        limits = {
+            "definition_source_differs": "differs" in defining,
+            "definition_source_not_compared": "missing" in defining,
+            "included_source_differs": "differs" in included,
+            "included_source_missing": "missing" in included,
+            # An option that isn't known can include any file.
+            "source_differs_elsewhere": any(self.compared[each] == "differs" for each in others),
+            # Such an option is the only explanation for these files.
+            "unknown_includes": bool(used and defined - used) or any(
+                self.compared[each] == "missing" for each in others - self.known_files),
+        }
+        return [name for name, holds in limits.items() if holds]
 
     def column_unit(self, path: str, source: Source) -> str | None:
         """What the front end counts in this file, as its records show: ``characters``, or ``bytes`` if it can't decode the file."""
@@ -289,24 +367,25 @@ def _dropped(arguments: list[Row], line: int, columns: list[int]) -> bool:
     return False
 
 
-def _not_settled(found: dict[str, Any]) -> list[str]:
+def _not_settled(path: str, found: dict[str, Any], build: Build) -> list[str]:
     """Why the entry doesn't prove one definition for all units of the reviewed source."""
-    units = found["units"]
+    units, compiled = found["units"], {int(file["compiled"]) for file in build.files.get(path.lower(), [])}
     limits = {
         found["state"]: found["state"] != "expanded",
         "several_expansions": len(found["expansions"]) > 1,
+        "header": compiled == {0},
         "units_unknown": units is None,
         "units_differ": units is not None and units["expanded"] < units["compiled"],
         "source_not_compared": found["source_matches"] is None,
         "source_differs": found["source_matches"] is False,
     }
-    return [name for name, holds in limits.items() if holds] + found["reasons"]
+    return [name for name, holds in limits.items() if holds] + build.other_source(path, found["expansions"]) + found["reasons"]
 
 
 def entry(asked: Asked, build: Build) -> dict[str, Any]:
     """What one database says about the place. ``reasons`` names each known limit; it is empty if there is none."""
     found = _facts(asked, build)
-    because = _not_settled(found)
+    because = _not_settled(asked.path, found, build)
     return found | {"settled": not because, "not_settled_because": because}
 
 
@@ -316,8 +395,8 @@ def _facts(asked: Asked, build: Build) -> dict[str, Any]:
                              "extraction_errors": None, "errors": None, "units": None, "reasons": stopped, "expansions": []}
     files, source = build.files.get(asked.path.lower(), []), build.source(asked.path)
     if source:
-        reviewed = build.reviewed_sha256(asked.path)
-        found |= {"source_sha256": source.sha256, "source_matches": None if reviewed is None else reviewed == source.sha256}
+        matches = {"same": True, "differs": False}.get(build.compared_as(asked.path))
+        found |= {"source_sha256": source.sha256, "source_matches": matches}
     if not files:
         return found | ({"state": "incomplete", "reasons": ["only_in_archive", *stopped]} if source else {})
     if len(files) > 1:
@@ -367,10 +446,9 @@ def _facts(asked: Asked, build: Build) -> dict[str, Any]:
         state = "incomplete"
     else:
         state = "expanded" if uses else "no_invocation"
-    # The database doesn't tell which unit a record is from, so only a file that one unit reads has known numbers. An option can
-    # include a header, but isn't expected to include a file that is compiled itself.
-    readers = int(file["units"])
-    known = readers == 1 and (int(file["compiled"]) == 1 or not build.compilations["hidden"]) and state != "incomplete"
+    # The database doesn't tell which unit a record is from, so only a file that one unit reads has known numbers. More units than
+    # those that are known can read a header, but not a file that is compiled itself.
+    known = int(file["units"]) == int(file["compiled"]) == 1 and state != "incomplete"
     return found | {
         "state": state, "units": {"compiled": 1, "expanded": int(bool(uses))} if known else None,
         "reasons": [reason for reason, holds in limits.items() if holds],
@@ -429,7 +507,8 @@ def main(arguments: list[str] | None = None) -> int:
             found = row(place, builds)
             counts.update(_summary(each) for each in found["builds"])
             stream.write(json.dumps(found, ensure_ascii=False) + "\n")
-    print(json.dumps(dict(sorted(counts.items())), indent=1))
+    compared = {name: dict(sorted(Counter(build.compared.values()).items())) for name, build in builds.items() if build.compared}
+    print(json.dumps({"places": dict(sorted(counts.items())), "archived files in the reviewed source": compared}, indent=1))
     return 0
 
 

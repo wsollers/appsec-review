@@ -170,6 +170,14 @@ struct Temporary { Temporary(const char *); ~Temporary(); Temporary &add(int); }
 #define FIELD(x) int field = give(x);
 #define DEFAULT(x) int value = give(x)
 #define HANDLER(x) auto handler = [] { out(x); };
+#define CAST(x) if ((int)0.5) {} else { out(x); }
+#define NARROW(x) if ((unsigned char)256) {} else { out(x); }
+struct Stream { Stream(int); Stream &operator<<(const char *); };
+#define START Stream(1) <<
+#define END << "24"
+#define DECLARE Logger logger
+struct Range { int *begin(); int *end(); };
+#define EACH for (int each :
 GLOBAL("17") // ask: GLOBAL
 struct Fields { FIELD("18") }; // ask: FIELD
 Fields fields;
@@ -192,6 +200,12 @@ void size() { SIZE("14"); } // ask: SIZE
 void skipped() { SKIPPED("15") } // ask: SKIPPED
 void added() { ADDED("16") } // ask: ADDED
 void generic() { GENERIC("13") } // ask: GENERIC
+void cast() { CAST("21") } // ask: CAST
+void narrow() { NARROW("22") } // ask: NARROW
+void started() { START "23"; } // ask: START
+void ended() { Stream(2) END; } // ask: END
+void declared() { DECLARE("25"); } // ask: DECLARE
+void ranged(Range r) { EACH r) {} } // ask: EACH
 """,
     "either.h": 'const int on = ON;\n#define EITHER(x) if (on) { out(x); }\ninline void either() { EITHER("either") } // ask: EITHER\n',
     "zero.cpp": 'void out(const char *);\n#define ON 0\n#include "either.h"\n',
@@ -205,7 +219,7 @@ void generic() { GENERIC("13") } // ask: GENERIC
     "only.h": '#define ONLY(x) out(x)\nvoid out(const char *);\ninline void only() { ONLY("only"); } // ask: ONLY\n',
     "cached.h": '#define CACHED(x) out(x)\nvoid out(const char *);\ninline void cached() { CACHED("cached"); } // ask: CACHED\n',
     "pch.h": '#include "cached.h"\n',
-    "cached.cpp": '#include "pch.h"\nvoid uses() { cached(); }\n',
+    "cached.cpp": '#include "pch.h"\n#define OWN(x) out(x)\nvoid uses() { cached(); CACHED("1"); OWN("2"); } // ask: CACHED OWN\n',
     "absent.cpp": "void absent() { SAY(1); } // ask: SAY\n",
     "lines.cpp": """\
 void out(const char *);
@@ -318,7 +332,13 @@ def _results(folder: Path, image: str) -> dict[str, dict[str, Any]]:
         main(["seal", "--places", str(work / program / "places.csv"), *folders])
     builds = {program: Build(program, work / program / "db", work / program / "results", work / program / "source")
               for program in PROGRAMS}
-    return {key: entry(question, builds[question.builds[0]]) for key, question in _questions().items()}
+    questions = _questions()
+    found = {key: entry(question, builds[question.builds[0]]) for key, question in questions.items()}
+    source = folder / "work/app/source"
+    (source / "forced.h").write_text(FILES["forced.h"].replace("forced(x)\n", "((void)0)\n"), encoding="utf-8")
+    (source / "cached.h").unlink()
+    changed = Build("app", folder / "work/app/db", folder / "work/app/results", source)
+    return found | {f"changed {key}": entry(question, changed) for key, question in questions.items() if "app" in question.builds}
 
 
 def _line(file: str, text: str) -> int:
@@ -433,7 +453,7 @@ def test_live_a_directive_expands_without_code(found: dict[str, dict[str, Any]])
 def test_live_units_without_the_expansion(found: dict[str, dict[str, Any]], place: str, bodies: list[str], reasons: list[str]) -> None:
     one = found[place]
     assert ([use["definition"]["body"] for use in one["expansions"]], one["reasons"]) == (bodies, reasons)
-    assert one["settled"] == (bodies == ["out(x)"] and not reasons)
+    assert one["settled"] == (bodies == ["out(x)"] and not reasons and ".cpp:" in place)
 
 
 @pytest.mark.parametrize(("macro", "calls"), [
@@ -452,6 +472,11 @@ def test_live_units_without_the_expansion(found: dict[str, dict[str, Any]], plac
     ("CALLED", {"calls": ["operator()", "out"]}),
     ("SIZE", {"never_run_calls": ["give"]}),
     ("SKIPPED", {"never_run_calls": ["Temporary::Temporary", "Temporary::add", "Temporary::~Temporary"]}),
+    ("CAST", {"calls": ["out"]}),
+    ("NARROW", {"calls": ["out"]}),
+    # Not a condition, but only a part of the call is from the macro.
+    ("START", {"calls": ["Stream::Stream", "Stream::operator<<"]}),
+    ("END", {"calls": ["Stream::operator<<"]}),
     ("ADDED", {"calls": ["Temporary::Temporary", "Temporary::add", "Temporary::~Temporary", "number"]}),
 ])
 def test_live_calls_behind_a_constant_condition(found: dict[str, dict[str, Any]], macro: str, calls: dict[str, list[str]]) -> None:
@@ -466,6 +491,8 @@ def test_live_calls_behind_a_constant_condition(found: dict[str, dict[str, Any]]
     ("dead.cpp", "CASE", ["label_in_dead_code"]),
     ("dead.cpp", "EITHER", ["calls_differ"]),
     ("dead.cpp", "GENERIC", ["calls_differ"]),
+    ("dead.cpp", "DECLARE", ["part_of_call"]),
+    ("dead.cpp", "EACH", ["part_of_call"]),
     ("either.h", "EITHER", ["partly_recorded"]),
     ("some.h", "SOME", ["partly_recorded"]),
 ])
@@ -474,15 +501,29 @@ def test_live_generated_is_unknown_if_it_can_differ(found: dict[str, dict[str, A
     assert (one["reasons"], [use["generated"] for use in one["expansions"]]) == (reasons, [None])
 
 
-@pytest.mark.parametrize(("place", "units"), [
-    ("both.h:3:BOTH", None),  # by `#include` in one unit, and by an option in another one
-    ("only.h:3:ONLY", {"compiled": 1, "expanded": 1}),  # by an option only
-    ("cached.h:3:CACHED", None),  # by the unit that makes the precompiled header, and by its reader
+@pytest.mark.parametrize("place", [
+    "both.h:3:BOTH",  # by `#include` in one unit, and by an option in another one
+    "only.h:3:ONLY",  # by an option only
+    "cached.h:3:CACHED",  # by the unit that makes the precompiled header, and by its reader
 ])
-def test_live_units_that_read_a_header_without_an_include(
-    found: dict[str, dict[str, Any]], place: str, units: dict[str, int] | None,
+def test_live_a_header_is_never_settled(found: dict[str, dict[str, Any]], place: str) -> None:
+    assert (found[place]["units"], found[place]["not_settled_because"]) == (None, ["header", "units_unknown"])
+
+
+@pytest.mark.parametrize(("place", "because"), [
+    # In the reviewed source, forced.h is another one and cached.h is missing. An option includes the first in one.cpp.
+    ('one.cpp:FORCED("9"):FORCED', ["definition_source_differs"]),
+    ('one.cpp:AGAIN("1"):AGAIN', ["included_source_differs"]),
+    ('cached.cpp:CACHED("1"):CACHED', ["definition_source_not_compared", "source_differs_elsewhere"]),
+    ('cached.cpp:OWN("2"):OWN', ["included_source_missing", "source_differs_elsewhere"]),
+    ('lines.cpp:SAY("2"):SAY', ["source_differs_elsewhere"]),
+])
+def test_live_the_unit_read_another_file_than_the_reviewed_one(
+    found: dict[str, dict[str, Any]], place: str, because: list[str],
 ) -> None:
-    assert (found[place]["units"], found[place]["reasons"]) == (units, [])
+    file, text, macro = place.split(":")
+    key = f"{file}:{_line(file, text)}:{macro}"
+    assert (found[key]["not_settled_because"], found[f"changed {key}"]["not_settled_because"]) == ([], because)
 
 
 def test_live_virtual_call(found: dict[str, dict[str, Any]]) -> None:

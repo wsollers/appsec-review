@@ -175,11 +175,15 @@ private predicate inExpansion(AskedInvocation m, Locatable e) {
   not e instanceof MacroAccess
 }
 
-/** The macro is at least a part of what is at `l`: `BEGIN` for `if (x) {` leaves half a statement. */
+/**
+ * The macro is at least a part of what is at `l`: `BEGIN` for `if (x) {` leaves half a statement. Line 0 is the unknown place that
+ * the compiler's own elements of the whole program share.
+ */
 pragma[nomagic]
 private predicate boundTo(AskedInvocation m, Location l) {
   not m.inDefinition() and
-  macrolocationbind(underlyingElement(m), l)
+  macrolocationbind(underlyingElement(m), l) and
+  l.getStartLine() > 0
 }
 
 pragma[nomagic]
@@ -197,6 +201,18 @@ private predicate leavesSomething(AskedInvocation m) {
   inExpansion(m, _)
   or
   exists(Location l | boundTo(m, l) and partlyFromMacro(l, _))
+}
+
+/** A call of what the macro declares is missing in the expansion: `Logger logger` for `DECLARE(1);`, or `for (int x :`. */
+private predicate partOfCall(int expansion) {
+  exists(AskedInvocation m, Variable v |
+    expansionOf(m) = expansion and
+    inExpansion(m, [v.(Locatable), v.getADeclarationEntry()])
+  |
+    exists(ConstructorCall call | call = v.getInitializer().getExpr() and not inExpansion(m, call))
+    or
+    exists(RangeBasedForStmt loop | loop.getVariable() = v and not inExpansion(m, loop) and not madeStatement(m, loop))
+  )
 }
 
 private Function functionOf(Locatable e) {
@@ -372,7 +388,10 @@ private string told(int expansion) {
           else
             if callsDiffer(expansion)
             then result = "calls_differ"
-            else result = "yes"
+            else
+              if partOfCall(expansion)
+              then result = "part_of_call"
+              else result = "yes"
       else (
         numbered(_, expansion) and
         if exists(AskedInvocation m | expansionOf(m) = expansion and leavesSomething(m))
@@ -495,12 +514,12 @@ private predicate tested(Expr e) {
   exists(Expr o | tested(o) | e = o.(BinaryLogicalOperation).getAnOperand() or e = o.(NotExpr).getOperand())
 }
 
-/** The number that the condition always is. A text, and a pointer to one, has a value that isn't its truth. */
+/** The number that the condition always is, after its casts: `(int)0.5` is 0. The value of a text isn't its truth. */
 private float constant(Expr e) {
   tested(e) and
   not e instanceof StringLiteral and
   (e.getUnspecifiedType() instanceof ArithmeticType or e.getUnspecifiedType() instanceof Enum) and
-  result = e.getValue().toFloat()
+  result = e.getFullyConverted().getValue().toFloat()
 }
 
 private predicate isFalse(Expr e) {
@@ -805,14 +824,17 @@ private string forcedInclude(Compilation c) {
 /** The extractor recorded only that the options come from a file or a pipe, so an option can include files that nothing shows. */
 private predicate hiddenOptions(Compilation c) { c.getExpandedArgument(_).matches("@%") }
 
-/** The compilation can have read the file: as its text, by `#include`, by an option, or in a precompiled header. */
-private predicate reads(Compilation c, File f) {
-  c.getAFileCompiled() = includer(f)
+/** The files that a compilation starts from: its text, those of its options, and those of its precompiled header. */
+private File startOf(Compilation c) {
+  result = c.getAFileCompiled()
   or
-  exists(File first | first = includer(f) and forcedInclude(c) = baseName(first))
+  forcedInclude(c) = baseName(result)
   or
-  exists(@pch p, Compilation creator | reads(creator, f) and pch_creations(p, creator, _) and pch_uses(p, c, _))
+  exists(@pch p, Compilation creator | pch_creations(p, creator, _) and pch_uses(p, c, _) and result = startOf(creator))
 }
+
+/** The compilation can have read the file. */
+private predicate reads(Compilation c, File f) { startOf(c) = includer(f) }
 
 private predicate error(Diagnostic d, Compilation c) { d.getSeverity() >= 3 and c = d.getCompilation() }
 
@@ -872,6 +894,16 @@ query predicate compilations(int compilations, int stopped, int hidden) {
 
 /** All files that the build compiled, which tell this database from another one. */
 query predicate compiled_files(string path) { path = pathOf(any(Compilation c).getAFileCompiled()) }
+
+/** The files that the compilations of `path` start from. With `includes`, that gives all files that they can have read. */
+query predicate starts(string path, string start) {
+  exists(Compilation c | path = pathOf(c.getAFileCompiled()) and start = pathOf(startOf(c)))
+}
+
+/** Which file includes which one, in at least one compilation. */
+query predicate includes(string path, string included) {
+  exists(Include i | path = pathOf(i.getFile()) and included = pathOf(i.getIncludedFile()))
+}
 
 /** The asked places as the query read them. */
 query predicate asked_places(string path, int line, string name) { askedPlaces(path, line, name) }
@@ -961,6 +993,9 @@ query predicate row_counts(string result_set, int rows) {
   result_set = "files" and
   rows = count(string a, int b, int c, int d, int e | files(a, b, c, d, e))
   or
+  result_set = "includes" and
+  rows = count(string a, string b | includes(a, b))
+  or
   result_set = "lookups" and
   rows = count(string a, int b, string c | lookups(a, b, c))
   or
@@ -969,6 +1004,9 @@ query predicate row_counts(string result_set, int rows) {
   or
   result_set = "plain_uses" and
   rows = count(string a, int b, string c | plain_uses(a, b, c))
+  or
+  result_set = "starts" and
+  rows = count(string a, string b | starts(a, b))
   or
   result_set = "switched_off" and
   rows = count(string a, int b, int c, string d | switched_off(a, b, c, d))
