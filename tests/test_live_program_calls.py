@@ -214,7 +214,7 @@ OWNERS_BUILD += " && g++ -std=c++20 -c never.cpp -o /tmp/never.o && gcc -c never
 QUERIES = {"functions": ["functions", "same_function"], "calls": ["calls", "compile_time"], "roots": ["roots"], "gaps": [
                "gaps", "files", "compile_time", "faulty_classes", "damage", "place_classes", "named_types", "class_parts",
                "class_functions", "result_types", "parameter_types", "template_heads", "default_calls", "command_macros", "namespaces",
-               "includes", "declared_in", "linkages", "class_declarations", "member_definitions"],
+               "includes", "declared_in", "linkages", "class_declarations", "member_definitions", "undefined"],
            "inputs": ["inputs"], "input_returned": ["input_returned"]}
 
 
@@ -585,6 +585,8 @@ PREBUILT = {
 #include "detail.h"
 extern "C" int kit_start(int);
 inline int in_api() { return 1; }
+int on_data(int);
+struct App { int handle(int); };
 """,
     "vendor/kit/detail.h": """\
 inline int in_detail() { return 2; }
@@ -602,13 +604,22 @@ int broken( ;
 struct Made { Made(int); };
 struct Maker { typedef Made Out; Out give(); };
 """,
+    "include/mixed.h": """\
+struct Mixed { int go(); };
+inline int in_mixed() { return 8; }
+template <class T> struct Bag { int used() { return 1; } int idle() { return 2; } operator T() { return T(); } static int lost(T); };
+struct Solid { Solid() = default; Solid(int) = delete; Solid(const Solid &); ~Solid(); virtual int later(); };
+int nowhere(int);
+""",
     "src/item.cpp": """\
 #include "../include/item.h"
 #include "../include/made.h"
+#include "../include/mixed.h"
 static int kit_start(int value) { return value; }
 int Item::run() { return kit_start(6); }
 Made::Made(int) {}
-int unused() { return 7; }
+int unused() { return 7 + Bag<int>().used(); }
+int Mixed::go() { return 9; }
 """,
     "src/main.cpp": """\
 #include "../include/item.h"
@@ -617,6 +628,8 @@ int unused() { return 7; }
 extern "C" int kit_start(int);
 int never() { return Keep<Item>().hold() + Keep<int>().hold(); }
 int main() { return kit_start(1) + Item().run(); }
+int on_data(int value) { return value; }
+int App::handle(int value) { return value; }
 """,
     "src/wide.cpp": """\
 #include "../include/made.h"
@@ -640,7 +653,13 @@ def test_live_a_library_may_call_what_is_in_headers_that_nothing_shows_to_be_the
     assert {path for key, path in pairs("declared_in") if "kit_start" in key} == {"src/main.cpp", "vendor/kit/api.h"}
     assert sorted(kind for key, kind in pairs("linkages") if "kit_start" in key) == ["c", "internal"]
     assert {("Item", "include/item.h"), ("Keep", "vendor/kit/detail.h")} <= pairs("class_declarations")
-    assert {path for path, source in pairs("member_definitions") if source == "src/item.cpp"} == {"include/item.h", "include/made.h"}
+    assert {path for path, source in pairs("member_definitions") if source == "src/item.cpp"} == {
+        "include/item.h", "include/made.h", "include/mixed.h"}
+    # A template has its body, also for a member that no code uses, and nobody has to write a defaulted or deleted function.
+    undefined = {(path, signature.partition("(")[0].rpartition("::")[2]) for path, signature in pairs("undefined")}
+    assert {name for path, name in undefined if path == "include/mixed.h"} == {"lost", "~Solid", "nowhere"}
+    assert {name for path, name in undefined if path in ("vendor/kit/api.h", "vendor/kit/detail.h", "include/item.h")} == {"kit_start"}
+    assert {path for key, path in pairs("declared_in") if key.endswith((":on_data(int)", ":App::handle(int)"))} == {"vendor/kit/api.h"}
     # The file has no error of its own, and nothing in it names the class that this `return` makes.
     assert "src/wide.cpp" in {row["path"] for row in results.rows("gaps", "place_classes")}
     export, store, answers = tmp_path / "export", tmp_path / "store", tmp_path / "answers"
@@ -650,11 +669,12 @@ def test_live_a_library_may_call_what_is_in_headers_that_nothing_shows_to_be_the
     assert manifest["complete"]
     load_export(export, store, build="live")
     places = {"in_api": ("vendor/kit/api.h", 3), "in_detail": ("vendor/kit/detail.h", 1), "in_json": ("vendor/only/json.h", 1),
-              "in_item": ("include/item.h", 2), "Made": ("src/item.cpp", 5), "unused": ("src/item.cpp", 6)}
+              "in_item": ("include/item.h", 2), "in_mixed": ("include/mixed.h", 2), "Made": ("src/item.cpp", 6), "unused": ("src/item.cpp", 7),
+              "on_data": ("src/main.cpp", 7), "handle": ("src/main.cpp", 8)}
     query([store], [{"item": item, "path": path, "line": line} for item, (path, line) in places.items()], answers)
     assert {row["item"]: row["result"] for row in map(json.loads, answers.read_text().splitlines())} == {
-        "in_api": "unknown", "in_detail": "unknown", "in_json": "unknown", "in_item": "not_reachable", "Made": "unknown",
-        "unused": "not_reachable"}
+        "in_api": "unknown", "in_detail": "unknown", "in_json": "unknown", "in_item": "not_reachable", "in_mixed": "unknown",
+        "Made": "unknown", "unused": "not_reachable", "on_data": "unknown", "handle": "unknown"}
     # The library can't have made the instance for `Item`.
     with_gap = {row[4] for row in map(json.loads, (export / "gaps.jsonl").read_text().splitlines())}
     instances = {row[9]: row[0] in with_gap for row in map(json.loads, (export / "functions.jsonl").read_text().splitlines())

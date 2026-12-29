@@ -1,12 +1,13 @@
-"""Functions with a body that a library can call, because the body is in a header of the library.
+"""Functions with a body that a library can call, because the body or a declaration is in a header of the library.
 
 The library was compiled with its own headers, and the database doesn't have that code. So it says nothing about whether the
-library calls an inline function or a template of its own.
+library calls an inline function or a template of its own, or a function that the program writes for it.
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import PurePosixPath
 import re
 
@@ -15,6 +16,8 @@ from .outside import COMPILED, HEADERS, LINKED, MANAGED, PROBE
 
 Row = Mapping[str, str]
 CALLED_BY_LIBRARY = "its body is in a header, and a library that the database doesn't have the code of may have been compiled with it and call it"
+WRITTEN_FOR_LIBRARY = "the program has the body, and a library that the database doesn't have the code of may call it: a header of the library declares " \
+    "it, or it replaces an operator that every library uses"
 _NAMED, CALLED = 1, 2               # what the program does with a function that it has no body of
 # Only these need code of exactly this function. What else a call can run is not known here.
 USES = {**dict.fromkeys(("direct", "constructor", "destructor", "thread_start", "virtual_single"), CALLED), "address_taken": _NAMED,
@@ -31,6 +34,7 @@ _LONG = 1000                        # CodeQL's own names of longer types leave t
 @dataclass(slots=True)
 class Prebuilt:
     functions: list[str] = field(default_factory=list)                  # their keys
+    written: set[str] = field(default_factory=set)                      # those that the program writes for a library
     templates: set[tuple[str, int, int, str]] = field(default_factory=set)      # path, first and last line, and name without arguments
     headers: set[str] = field(default_factory=set)                      # those with such a function
     declared: int = 0                                                   # functions of libraries that the program uses
@@ -41,12 +45,13 @@ class Known:
     """What the database says about its files. ``SETS`` are the result sets of ``gaps`` that this needs."""
     files: list[tuple[str, bool]]                                       # and whether the database compiled them
     includes: dict[str, set[str]] = field(default_factory=dict)
-    declared_in: dict[str, set[str]] = field(default_factory=dict)      # the files with a declaration, for functions with several
+    declared_in: dict[str, set[str]] = field(default_factory=dict)      # the files with a declaration, that ``functions`` doesn't tell
     classes: dict[str, set[str]] = field(default_factory=dict)          # the files that declare a class or enum with this name
     definitions: dict[str, set[str]] = field(default_factory=dict)      # by header: the files with the bodies of its member functions
+    undefined: dict[str, set[str]] = field(default_factory=dict)        # by file: the signatures of the functions whose body is missing
 
 
-SETS = ("includes", "declared_in", "linkages", "class_declarations", "member_definitions")
+SETS = ("includes", "declared_in", "linkages", "class_declarations", "member_definitions", "undefined")
 
 
 class _Files:
@@ -57,6 +62,7 @@ class _Files:
         self._files = {same(path) for path, _ in known.files if path and not PROBE.search(path)}
         self._includes = _by_file(known.includes, same)
         self._definitions = _by_file(known.definitions, same)
+        self._undefined = set(map(same, known.undefined))
         # Some builds also compile each header on its own. A source file that another one includes is a part of that one.
         self._sources = {same(path) for path, compiled in known.files if compiled and _suffix(path) not in HEADERS} & self._files
         self._sources |= _reached(self._sources, lambda path: {each for each in self._includes.get(path, ()) if _suffix(each) in COMPILED})
@@ -101,8 +107,13 @@ class _Files:
         return known
 
     def is_programs_own(self, path: str) -> bool:
-        """Whether code that the program compiles belongs to this header: beside it, or the bodies of its member functions."""
+        """Whether code that the program compiles belongs to this header: beside it, or the bodies of its member functions.
+
+        Not if the body of a function that it declares is missing: then a part of its code is elsewhere, used or not.
+        """
         name = self._same(path)
+        if name in self._undefined:
+            return False
         return _folder(name) in self._beside - self._detected or not self._sources.isdisjoint(self._definitions.get(name, ()))
 
     def can_be_called(self, path: str) -> bool:
@@ -111,12 +122,13 @@ class _Files:
 
 
 def find(rows: Callable[[], Iterator[Row]], identity: Callable[[str], str], key: Callable[[str], str | None], used: Mapping[str, int],
-         has_a_body: Callable[[str], bool], known: Known, same: Callable[[str], str]) -> Prebuilt:
+         has_a_body: Callable[[str], bool], bodies: Callable[[str, bool], Iterable[str]], known: Known, same: Callable[[str], str]) -> Prebuilt:
     """The functions that a library can call, although no code of the database does.
 
     ``rows``: all of ``functions``, also the declarations of functions whose body has a row of its own. ``identity`` and ``key``:
     the signature in the key of such a row, and its short key, None for a build probe. ``used``: what the program does with the
-    functions that it has no body of. ``has_a_body``: whether a body can be the one of this declaration.
+    functions that it has no body of. ``has_a_body``: whether the program has the body of this declaration. ``bodies``: the body
+    of the declaration with this key, or if there is none and the second argument is true, those that can be the one.
     """
     where = _Files(known, same)
     classes, unfinished = set(), set()
@@ -139,22 +151,37 @@ def find(rows: Callable[[], Iterator[Row]], identity: Callable[[str], str], key:
                 unfinished.add(scope)
     where.include()
     unfinished &= classes
+    of_library = cache(where.of_library)
 
-    for row in rows():
+    def of_program(row: Row) -> bool:
+        return row["kind"] == "template_instance" and _has_type_of_program(identity(row["function_key"]), row["name"], known.classes, where)
+
+    for row in rows() if where.library else ():
         path = row["path"]
-        if row["has_body"] != "true" or PROBE.search(path):
+        if not path or PROBE.search(path):
             continue
-        name = plain_name(row["name"])
-        if not where.can_be_called(path) and not (_scope(name) in unfinished and where.is_header(path)):
+        name, short = plain_name(row["name"]), key(row["function_key"])
+        declared = any(map(of_library, known.declared_in.get(short or "", ())))
+        if row["has_body"] != "true":
+            if (declared or of_library(path)) and row["kind"] in _WITH_CODE and not of_program(row):
+                # A template has its body even if an instance doesn't. Then no other function can be that body.
+                missing = row["is_virtual"] == "true" or special_member(row["name"]) or row["signature"] in known.undefined.get(path, ())
+                found.written.update(bodies(row["function_key"], missing))
             continue
-        if row["kind"] == "template_instance":
+        inline = where.can_be_called(path) or _scope(name) in unfinished and where.is_header(path)
+        if not inline and not declared:
+            continue
+        if row["kind"] == "template_instance" and inline:
             # The library can also have an instance that the database doesn't have. It has the same lines.
             found.templates.add((path, int(row["start_line"] or 0), int(row["end_line"] or 0), name))
-            if _has_type_of_program(identity(row["function_key"]), row["name"], known.classes, where):
-                continue
-        if (short := key(row["function_key"])) is not None:
+        if short is None or of_program(row):
+            continue
+        if inline:
             found.headers.add(same(path))
             found.functions.append(short)
+        else:
+            found.written.add(short)
+    found.written.difference_update(found.functions)
     return found
 
 

@@ -277,14 +277,55 @@ query predicate includes(string path, string included) {
   exists(Include i | path = Program::path(i.getFile()) and included = Program::path(i.getIncludedFile()))
 }
 
-/** The files with a declaration of a function that has no body, if there are several: `functions` has only one of them. */
+/**
+ * Files with a declaration that `functions` doesn't tell. For a function without a body, all files if there are several:
+ * `functions` has only one of them. For one with a body, all but the file with the body.
+ */
 query predicate declared_in(string function_key, string path) {
-  exists(Function f |
+  exists(Function f, File file |
     Program::inProgram(f) and
-    not exists(f.getBlock()) and
-    strictcount(File each | each = f.getADeclarationLocation().getFile()) > 1 and
+    file = f.getADeclarationLocation().getFile() and
     function_key = Program::key(f) and
-    path = Program::path(f.getADeclarationLocation().getFile())
+    path = Program::path(file)
+  |
+    if exists(f.getBlock())
+    then file != f.getDefinitionLocation().getFile()
+    else strictcount(File each | each = f.getADeclarationLocation().getFile()) > 1
+  )
+}
+
+/** The name of `f` without template arguments, and a place of it. An instance has the places of its template. */
+private predicate placed(Function f, string name, Location l) {
+  l = [f.getADeclarationLocation(), f.getDefinitionLocation()] and
+  if f instanceof ConversionOperator
+  then name = "operator"
+  else name = f.getName().regexpReplaceAll("(?<!<)<[^<=>].*$", "")
+}
+
+private predicate placeOfBody(string name, Location l) {
+  exists(Function f | placed(f, name, l) and exists(f.getBlock()))
+}
+
+/**
+ * Every file with a declaration of a function that isn't virtual and whose body the database doesn't have, also if nothing
+ * uses it. A template has its body even if an instance doesn't. Copying is left out: a class that forbids it can declare it only.
+ */
+query predicate undefined(string path, string signature) {
+  exists(Function f |
+    not exists(f.getBlock()) and
+    not exists(Program::defined(f)) and
+    not f.isCompilerGenerated() and
+    not f.isDefaulted() and
+    not f.isDeleted() and
+    not f.(MemberFunction).isVirtual() and
+    not exists(f.(MemberFunction).getAnOverriddenFunction()) and
+    not f instanceof CopyConstructor and
+    not f instanceof MoveConstructor and
+    not f instanceof CopyAssignmentOperator and
+    not f instanceof MoveAssignmentOperator and
+    not exists(string name, Location l | placed(f, name, l) and placeOfBody(name, l)) and
+    path = Program::path(f.getADeclarationLocation().getFile()) and
+    signature = Program::signature(f)
   )
 }
 

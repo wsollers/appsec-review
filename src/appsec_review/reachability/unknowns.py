@@ -31,6 +31,7 @@ FACTS = {
     "caller_with_c_linkage": "linker symbols of the other linked code",
     "class_is_created": "CodeQL query: whether any code creates the class",
     "library_calls_its_inline_function": "peelf-index on every binary with the library: direct calls and inlined copies",
+    "library_calls_a_function_of_the_program": "peelf-index on every binary with the library: direct calls",
     "library_calls_the_override": "peelf-index on the library, or CodeQL: which classes are created and given to a library",
     "other_recorded_gap": "see functions_by_reason",
     "input_path": "CodeQL data flow: whether input gets here through stored data",
@@ -52,6 +53,7 @@ _CAUSES = (
     ("it has C linkage", "caller_with_c_linkage"),
     ("a library may call it through its base class", "class_is_created"),
     ("its body is in a header, and a library", "library_calls_its_inline_function"),
+    ("the program has the body, and a library", "library_calls_a_function_of_the_program"),
 )
 _SKIP = 255
 _ADDRESS = 254              # an edge from the code that takes an address

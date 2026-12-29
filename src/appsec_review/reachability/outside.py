@@ -52,6 +52,8 @@ _ASSEMBLY_CONDITION = re.compile(rb"^[ \t]*(?:[#%.]?[ \t]*(?:if|comment\b|macro\
 _ASSEMBLY_PROCEDURE = re.compile(rb"^[ \t]*([A-Za-z_$][\w$]*)[ \t]+proc\b(?![^\n;]*\bprivate\b)", re.MULTILINE | re.IGNORECASE)
 _ASSEMBLY_LABEL = re.compile(rb"^[ \t]*([A-Za-z_$][\w$]*):", re.MULTILINE)
 _ASSEMBLY_SHARED = re.compile(rb"^[ \t]*(?:\.globa?l|global)[ \t]+([\w$, \t]+)", re.MULTILINE | re.IGNORECASE)
+_ASSEMBLY_WEAK = re.compile(rb"^[^\n]*\bweak[^\n]*", re.MULTILINE | re.IGNORECASE)    # another file can have the one that counts
+_ASSEMBLY_END = re.compile(rb"^[ \t]*\.?end\b(?![ \t]*:)", re.MULTILINE | re.IGNORECASE)     # what follows isn't assembled
 _LENGTH = re.compile(r"\d+")
 _SECTION = re.compile(r"(NAME|LIBRARY|EXPORTS|IMPORTS|SECTIONS|SEGMENTS|STUB|HEAPSIZE|STACKSIZE|VERSION|DESCRIPTION|CODE|DATA)\b(.*)")
 _PRAGMA = re.compile(r"[/-]export:([^\s\")]+)", re.IGNORECASE)
@@ -119,9 +121,12 @@ def assembly_names(data: bytes) -> set[str]:
     text = re.sub(rb"/\*.*?(\*/|\Z)", b" ", text, flags=re.DOTALL)
     if _ASSEMBLY_CONDITION.search(text):
         return set()
+    if end := _ASSEMBLY_END.search(text):
+        text = text[:end.start()]
+    weak = {name for found in _ASSEMBLY_WEAK.finditer(text) for name in re.findall(rb"[\w$]+", found[0])}
     shared = {name for found in _ASSEMBLY_SHARED.finditer(text) for name in re.split(rb"[\s,]+", found[1])}
     names = {found[1] for found in _ASSEMBLY_PROCEDURE.finditer(text)} | {found[1] for found in _ASSEMBLY_LABEL.finditer(text)} & shared
-    return {name.decode() for name in names}
+    return {name.decode() for name in names - weak}
 
 
 def is_compiled(path: str) -> bool:

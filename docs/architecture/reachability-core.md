@@ -443,8 +443,9 @@ assignment that does nothing: `CItem aItems[4];` runs `CItem() = default` four t
 nothing, or only others that call nothing, counts as well (`special_members_that_call_nothing` in the manifest, and
 `special_members_that_call_only_such` of them call another one). And the database never says that a virtual destructor calls
 the `operator delete` of its class, or that a `new` whose constructor throws does. So every `operator delete` and
-`operator delete[]` counts (`deallocation_functions`), also one with callers, because those may be unused. Each of these
-functions gets `callers_not_recorded` with its key. Nobody has to call the start of a program, so roots never get this gap. Exports are roots, also those that only a `.def` file (Windows) or
+`operator delete[]` of a class counts (`deallocation_functions`), also one with callers, because those may be unused. Each of these
+functions gets `callers_not_recorded` with its key. An `operator new` or `operator delete` of the whole program, also those for
+arrays, gets it as well, because every library uses the one that the program writes. Nobody has to call the start of a program, so roots never get this gap. Exports are roots, also those that only a `.def` file (Windows) or
 `#pragma comment(linker, "/EXPORT:...")` names.
 
 **Libraries that call their own inline functions** (`prebuilt.py`). A library that is linked prebuilt was compiled with its own
@@ -458,15 +459,19 @@ constructor don't count, because they may be `= default`. These are no body of t
 
 - one that only its own file knows (`static`, or in an unnamed namespace), and a C++ function for a C one, or the other way
   round (`gaps.linkages`)
+- a C++ function whose types aren't the same in the whole signature: `init(int)` of the program for `init(net::Ctx *)`
 - the template, or another instance, for an explicit instance that is only declared
 
 A C function that an assembler file of the build's own compile list defines has its body there (`name PROC`, or a label
-with `.globl`). A file with conditions or macros proves nothing.
+with `.globl`). A file with conditions or macros proves nothing, and neither does a `.weak` name or what follows `END`.
 
 *Which headers can it have?* All of them, except those that provably are the program's: a compiled file lies in the same folder,
 or a compiled file has the body of a member function of one of the header's classes (`gaps.member_definitions`). That proof doesn't
 count for these headers:
 
+- each with a declaration of a function whose body the database doesn't have, used or not (`gaps.undefined`). A virtual,
+  defaulted or deleted function, and one that copies or moves its class, don't count, and an instance has the body of its
+  template
 - every file that declares the used function (`gaps.declared_in`), and the other headers in its folder
 - all headers in the largest folder around it that has no compiled file, not even further down
 - what one of these headers includes, directly or not (`gaps.includes`)
@@ -474,13 +479,19 @@ count for these headers:
 A source file that only headers include counts as a header. A member of the same class as the used function counts wherever its
 header is.
 
+*What can it call besides?* A function that the program writes for it: one with its body anywhere in the program that a header of
+the library declares (`gaps.declared_in`), such as a callback with a fixed name. Here a header is one of the library's only if it is
+in the last three groups of that list. If the database didn't join the declaration with a body, every body with the same name and
+number of parameters counts. `functions_written_for_these_libraries` in the manifest counts these functions and the
+`operator new` and `operator delete` above.
+
 An instance of a template with a type of the program gets no gap, because the library can't have made it. The type has to be in
 the written-out template arguments, and every file that declares a class with its name has to be the program's
 (`gaps.class_declarations`). A function's own name has no namespaces in its arguments, so it proves nothing. The library can
 still have another instance of the same lines. So each template gets one more function without a body and with the gap, and
 the answer for a line of the template includes it. `functions_of_libraries_without_code`, `headers_of_these_libraries`,
 `functions_that_these_libraries_may_call` and `templates_that_these_libraries_may_use` in the manifest count all this. Without one
-of these five result sets the export isn't `complete`.
+of these six result sets the export isn't `complete`.
 
 A `no_other_callers` row for every binary lifts this gap like any other. If the library is a shared one, the list of binaries
 has to have it too, because it holds its own copy of the function.
@@ -491,8 +502,7 @@ of a library.
 
 What the program compiles counts as its own. So these can still be wrong: a function in a file that the program compiles from
 the source of a library, if a prebuilt library was built with the same file; a header of a library copied into a folder with
-compiled files of the program, if nothing without a body is declared there; and a class of a library
-whose member functions the program defines.
+compiled files of the program, if nothing without a body is declared there.
 
 Left out, with the number in `left_out`: unresolved calls in a template that is never instantiated, and calls through a
 pointer that a library filled.

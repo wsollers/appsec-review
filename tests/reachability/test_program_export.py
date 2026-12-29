@@ -57,6 +57,7 @@ HEADER_SETS = {   # which headers belong to the program
     "gaps.linkages": "function_key,kind",
     "gaps.class_declarations": "class_name,path",
     "gaps.member_definitions": "path,source",
+    "gaps.undefined": "path,signature",
 }
 MAIN, RUN, PARSE, PLUGIN = "k2|src/main.cpp:1:5:main()", "k2|src/main.cpp:9:6:Server::Run()", \
     "k2|src/parse.cpp:3:6:parse(char*)", "k2|src/parse.cpp:20:16:plugin_init()"
@@ -302,7 +303,7 @@ def test_code_that_the_database_does_not_have_can_be_what_uses_the_library(tmp_p
 
 
 def test_a_declaration_whose_body_the_program_has_shows_no_library(tmp_path):
-    joined, unjoined, other = OPEN, "k2|net::Conn::send(Kind)", "k2|net::Conn::send(int, int)"
+    joined, unjoined, other = OPEN, "k2|net::Conn::send(int)", "k2|net::Conn::send(int, int)"
     bodies = [named("k2|src/parse.cpp:50:3:net::Conn::open()"), named("k2|src/parse.cpp:60:3:net::Conn::send(int)")]
     case = library_case(tmp_path, *(declaration(key, f"{LIB}/conn.h") for key in (joined, unjoined, other)), *bodies,
                         functions__same_function=[[joined, bodies[0][0]]],
@@ -349,6 +350,53 @@ def test_a_library_can_have_every_header_that_nothing_shows_to_be_the_programs(t
         assert case.states(*places) == {place: LIBRARY_GAP if library and place in (places[0], places[4]) else ("not_reachable",) for place in places}
 
 
+@pytest.mark.parametrize("how", ["joined", "listed", "not joined", "virtual"])
+def test_a_library_may_call_what_the_program_writes_for_it(tmp_path, how):
+    kit, own = "deps/kit/kit.h", "src/own.h"
+    names = ("kit::App::on_data(char *)", "kit::filter(char *)", "own::run(char *)", "kit::App::other(char *, int)", "kit::hidden(char *)")
+    keys = [f"k2|src/parse.cpp:{line}:3:{name}" for line, name in zip(range(50, 100, 10), names, strict=True)]
+    # The program has the last one in a file of its own, and the library's is another function.
+    declared = [declaration(f"k2|{name}", path, virtual=how == "virtual") for name, path in zip(names, (kit, kit, own, own, kit), strict=True)]
+    tables = {"gaps__linkages": [[keys[4], "internal"]], "gaps__undefined": [[kit, name] for name in (*names[:2], names[4])] * (how == "not joined")}
+    if how in ("joined", "listed"):
+        tables |= {"functions__same_function": [[f"k2|{name}", key] for name, key in list(zip(names, keys, strict=True))[:4]]}
+    if how == "listed":         # as declarations of the function with the body
+        declared = [declared[4]]
+        tables |= {"functions__same_function": [], "gaps__declared_in": [[keys[0], kit], [keys[1], own], [keys[1], kit], [keys[2], own]]}
+    for library in (True, False):
+        start = declaration("k2|kit::start()", kit)
+        case = library_case(tmp_path / str(library), start, *map(named, keys), *declared, calls=[call(MAIN, start[0])] * library, **tables)
+        places = [f"src/parse.cpp:{line}" for line in range(52, 100, 10)]
+        found = case.states(*places)
+        assert found == {place: LIBRARY_GAP if library and place in places[:2] else ("not_reachable",) for place in places}
+        counts = json.loads((case.output / "manifest.json").read_text())["source_files"]
+        assert counts["functions_written_for_these_libraries"] == 2 * library
+        assert case.missing_facts().get("library_calls_a_function_of_the_program", 0) == 2 * library
+
+
+def test_a_template_whose_body_the_database_has_is_not_written_for_a_library(tmp_path):
+    """No code uses this member of the instance, so the instance has no body. The program has a namesake."""
+    kit, own = "deps/kit/kit.h", "k2|src/parse.cpp:50:3:kit::Keep<char>::hold(int)"
+    start, lone = declaration("k2|kit::start()", kit), declaration("k2|kit::Keep<long>::hold(int)", kit)
+    lone[1], lone[7] = "kit::Keep<long>::hold", "template_instance"
+    for undefined in (False, True):
+        case = library_case(tmp_path / str(undefined), start, named(own, "template_instance"), lone, calls=[call(MAIN, start[0])],
+                            gaps__undefined=[[kit, lone[9]]] * undefined)
+        assert case.states("src/parse.cpp:52") == {"src/parse.cpp:52": LIBRARY_GAP if undefined else ("not_reachable",)}
+
+
+@pytest.mark.parametrize("proof", ["beside", "member"])
+def test_a_header_with_a_function_that_nothing_has_the_body_of_is_not_provably_the_programs(tmp_path, proof):
+    """No code uses that function. Another library is what shows that there is one."""
+    path = "src/kit.h" if proof == "beside" else "include/kit.h"
+    row = named(f"k2|{path}:10:3:kit::helper()")
+    for undefined in (True, False):
+        case = library_case(tmp_path / str(undefined), declaration(OPEN, f"{LIB}/conn.h"), row, calls=[call(MAIN, OPEN)],
+                            gaps__member_definitions=[[path, "src/parse.cpp"]] * (proof == "member"),
+                            gaps__undefined=[[path, "kit::start()"]] * undefined)
+        assert case.states(f"{path}:12") == {f"{path}:12": LIBRARY_GAP if undefined else ("not_reachable",)}
+
+
 @pytest.mark.parametrize("through", ["include", "source", "folder"])
 def test_a_library_has_what_its_headers_include_also_beside_compiled_files(tmp_path, through):
     ring, conn, impl = f"{LIB}/detail/ring.h", f"{LIB}/conn.h", f"{LIB}/detail/conn_impl.cpp"
@@ -377,6 +425,7 @@ def test_a_function_shows_its_library_although_another_one_looks_like_its_body(t
         "of C": ([declaration(plain, header), named(own)], plain, {"gaps__linkages": [[plain, "c"]]}, True),
         "in several files": ([declaration(hidden, "src/a.cpp")], hidden, {"gaps__declared_in": [[hidden, "src/a.cpp"], [hidden, header]]}, True),
         "in a source file": ([declaration(hidden, "src/main.cpp")], hidden, {}, True),
+        "other types": ([declaration("k2|init(net::Ctx *)", header), named("k2|src/parse.cpp:50:3:init(int)")], "k2|init(net::Ctx *)", {}, True),
         "same function": ([declaration(plain, header), named(own)], plain, {}, False),
         "same C function": ([declaration(plain, header), named(own)], plain,
                             {"gaps__linkages": [[plain, "c"]], "shapes__shapes": [[plain, 0, "false", ""], [own, 0, "false", "extern_c"]]}, False)}
@@ -389,6 +438,12 @@ def test_a_function_shows_its_library_although_another_one_looks_like_its_body(t
     ("fast_sum PROC\n  ret\nfast_sum ENDP\n", True, True, True), (".globl fast_sum\nfast_sum:\n  ret\n", True, True, True),
     ("fast_sum PROC\n  ret\n", False, True, False), ("fast_sum PROC\n  ret\n", True, False, False),
     ("IFDEF AVX\nfast_sum PROC\n  ret\nENDIF\n", True, True, False), ("fast_sum PROC PRIVATE\n  ret\n", True, True, False),
+    ("END_MARK EQU 1\nfast_sum PROC\n  ret\nfast_sum ENDP\nEND\n", True, True, True), ("END\nfast_sum PROC\n  ret\n", True, True, False),
+    ("  .end\n.globl fast_sum\nfast_sum:\n  ret\n", True, True, False),
+    (".weak fast_sum\n.globl fast_sum\nfast_sum:\n  ret\n", True, True, False),
+    (".globl fast_sum\nfast_sum:\n  ret\n.weak other, fast_sum\n", True, True, False),
+    ("global fast_sum:function weak\nfast_sum:\n  ret\n", True, True, False),
+    (".weak other\n.globl fast_sum\nfast_sum:\n  ret\n", True, True, True),
     ("fast_sum:\n  ret\n", True, True, False), ("EXTERN fast_sum:PROC\n", True, True, False),
     ("/*\nfast_sum PROC\n*/\n", True, True, False), ("sum MACRO\nfast_sum PROC\n  ret\nENDM\n", True, True, False)])
 def test_the_assembly_code_that_the_build_lists_is_no_library(tmp_path, text, listed, in_c, defined):
@@ -870,7 +925,8 @@ def test_a_constructor_that_calls_nothing_may_run_without_a_recorded_call(tmp_pa
 
 def test_a_deallocation_function_may_run_without_a_recorded_call(tmp_path):
     # A virtual destructor and a "new" whose constructor throws call it, and the database has neither call.
-    freeing = ["Item::operator delete", "Item::operator delete[]", "List<int>::operator delete", "operator delete"]
+    replaced = ["operator new", "operator new[]", "operator delete", "operator delete[]"]
+    freeing = ["Item::operator delete", "Item::operator delete[]", "List<int>::operator delete", *replaced]
     others = ["Item::operator new", "Item::operator deleter", "Item::operator_delete", "Item::unused"]
     keys = {name: f"k2|src/w.h:{10 * at}:3:{name}()" for at, name in enumerate([*freeing, *others], 1)}
     case = Case(tmp_path, functions__functions=[function(MAIN), *([key, name, *function(key)[2:]] for name, key in keys.items())],
@@ -879,6 +935,10 @@ def test_a_deallocation_function_may_run_without_a_recorded_call(tmp_path):
     states = case.states(*(f"src/w.h:{10 * at}" for at in range(1, len(keys) + 1)))
     assert dict(zip(keys, states.values())) == {
         **dict.fromkeys(freeing, ("unknown", "callers_not_recorded")), **dict.fromkeys(others, ("not_reachable",))}
+    counts = json.loads((case.output / "manifest.json").read_text())["source_files"]
+    assert (counts["deallocation_functions"], counts["functions_written_for_these_libraries"]) == (3, 4)
+    # Every library uses those of the whole program.
+    assert case.missing_facts()["library_calls_a_function_of_the_program"] == 4
 
 
 def test_a_constructor_that_calls_only_constructors_that_call_nothing_counts_as_one(tmp_path):

@@ -36,7 +36,7 @@ from .outside import (
     pragma_exports,
     read_compile_list,
 )
-from .prebuilt import CALLED_BY_LIBRARY, SETS, USES, Known, Prebuilt, find
+from .prebuilt import CALLED_BY_LIBRARY, SETS, USES, WRITTEN_FOR_LIBRARY, Known, Prebuilt, find
 from .store import Progress, short_name
 
 SCHEMA = "appsec-review/program-export/1"
@@ -111,11 +111,13 @@ class _Tables:
         self.unconstructed: dict[str, str] = {}     # overrides for a library, of a class without a known constructor
         # Constructors, destructors and assignments, and what each calls, unless it calls something else than such functions.
         self.trivial: dict[str, set[str]] = {}
-        self.deallocators: set[str] = set()
-        # Plain name, number of parameters and linkage of the functions that the database only has a declaration of.
-        self.declarations: dict[str, tuple[str, int, str]] = {}
+        self.deallocators: set[str] = set()         # of a class
+        self.replaced: set[str] = set()             # `operator new` and `operator delete` of the whole program
+        # Plain name, number of parameters, linkage and a hash of the whole signature of those that the database only has a declaration of.
+        self.declarations: dict[str, tuple[str, int, str, bytes]] = {}
         self.declared: dict[str, list[str]] = {}    # their keys, by the words that code which uses them can contain
-        self.bodies: dict[str, list[tuple[int, str, str]]] = {}         # number of parameters, key and linkage, by plain name
+        # Number of parameters, key, linkage and the same hash of those with a body, by plain name.
+        self.bodies: dict[str, list[tuple[int, str, str, bytes]]] = {}
         self.used: dict[str, int] = {}              # those that something calls or names, and how, see prebuilt.USES
         self.templates: Templates | None = None     # only needed if there are compile errors
         self.unchecked: list[str] = []              # result sets about lost code that are missing although code was lost
@@ -390,9 +392,12 @@ def _words(row: dict[str, str]) -> set[str]:
     return {_short(row).removeprefix("~"), *(names[-2:-1] if _OPERATOR.search(row["name"]) else ())}
 
 
-def _deallocator(name: str) -> bool:
-    """Whether this is ``operator delete`` or ``operator delete[]``, of a class or of the program."""
-    return re.search(r"(^|::)operator delete\s*(\[\])?(<.*>)?$", name) is not None
+def _allocation(name: str) -> str:
+    """``operator new`` or ``operator delete``, also those for arrays: ``replaced`` for one of the whole program, ``deallocators`` for
+    ``operator delete`` of a class, otherwise empty."""
+    if (found := re.search(r"(^|::)operator (new|delete)\s*(\[\])?(<.*>)?$", name)) is None:
+        return ""
+    return "replaced" if not found[1] else "deallocators" if found[2] == "delete" else ""
 
 
 def _program_roots(tables: _Tables) -> list[tuple[str, str, str, int]]:
@@ -464,16 +469,22 @@ def _functions(tables: _Tables, has_shapes: bool) -> None:
                     tables.linked.setdefault(short, set()).add(key)
                 if special_member(row["name"]):
                     tables.trivial[key] = set()
-                if _deallocator(row["name"]):
-                    tables.deallocators.add(key)
-                tables.bodies.setdefault(plain_name(row["name"]), []).append((parameters, key, linkage))
+                if kind := _allocation(row["name"]):
+                    getattr(tables, kind).add(key)
+                tables.bodies.setdefault(plain_name(row["name"]), []).append((parameters, key, linkage, _whole(tables, row)))
             elif row["kind"] != "shared_code":
-                tables.declarations[key] = plain_name(row["name"]), parameters, linkage
+                tables.declarations[key] = plain_name(row["name"]), parameters, linkage, _whole(tables, row)
                 for word in _words(row):
                     tables.declared.setdefault(word, []).append(key)
             tables.write(stream, "functions", key, row["name"], row["path"], int(row["start_line"] or 0),
                          int(row["end_line"] or 0), has_body, row["is_virtual"] == "true", parameters, variadic, signature,
                          row["kind"] == "compiler_generated", *(_column_and_full_name(tables, row) if has_body else ()))
+
+
+def _whole(tables: _Tables, row: dict[str, str]) -> bytes:
+    """The signature in the key, as a hash. That one also has the template arguments of the classes around the function."""
+    key = row["function_key"]
+    return _digest(place[4] if (place := tables.place(key)) else key.partition("|")[2])
 
 
 def _column_and_full_name(tables: _Tables, row: dict[str, str]) -> tuple[int | None, str | None]:
@@ -579,6 +590,10 @@ def _calling_nothing(calls: dict[str, set[str]]) -> tuple[set[str], int]:
     return found, sum(bool(calls[key]) for key in found)
 
 
+def _namesakes(tables: _Tables, name: str, parameters: int) -> list[str]:
+    return [key for number, key, *_ in tables.bodies.get(name, ()) if number == parameters or -1 in (number, parameters)]
+
+
 def _not_joined(tables: _Tables) -> dict[str, str]:
     """The bodies that may be the one of a declaration with callers, and the name of that declaration.
 
@@ -587,10 +602,9 @@ def _not_joined(tables: _Tables) -> dict[str, str]:
     """
     found = {}
     for declaration in sorted(tables.used):
-        name, parameters, _ = tables.declarations[declaration]
-        for number, key, _ in tables.bodies.get(name, ()):
-            if number == parameters or -1 in (number, parameters):
-                found[key] = name
+        name, parameters, *_ = tables.declarations[declaration]
+        for key in _namesakes(tables, name, parameters):
+            found[key] = name
     return found
 
 
@@ -609,18 +623,27 @@ def _prebuilt(tables: _Tables, files: list[tuple[str, bool]], assembled: Collect
     linkages = {(tables.key(row["function_key"]), row["kind"]) for row in rows("linkages")}
 
     def has_a_body(declaration: str) -> bool:
-        name, parameters, _ = tables.declarations[declaration]
+        """In C++, another function can have the same name, so the types of the parameters have to be the same too."""
+        name, parameters, _, whole = tables.declarations[declaration]
         in_c = (declaration, "c") in linkages
         return in_c and name in assembled or any(
-            (number == parameters or -1 in (number, parameters)) and in_c == (linkage != "") and (key, "internal") not in linkages
-            for number, key, linkage in tables.bodies.get(name, ()))
+            (linkage != "" and (number == parameters or -1 in (number, parameters)) if in_c else linkage == "" and other == whole)
+            and (key, "internal") not in linkages for number, key, linkage, other in tables.bodies.get(name, ()))
+
+    def bodies(declaration: str, missing: bool) -> list[str]:
+        if (joined := tables.same.get(declaration)) is not None:
+            return [key] if (key := tables.key(joined)) is not None else []
+        if not missing or (found := tables.declarations.get(tables.key(declaration) or "")) is None:
+            return []
+        return [key for key in _namesakes(tables, *found[:2]) if (key, "internal") not in linkages]
 
     def identity(key: str) -> str:
-        return place[4] if (place := tables.place(key)) else ""
+        return place[4] if (place := tables.place(tables.same.get(key, key))) else ""
 
     known = Known(files, pairs("includes", "path", "included"), pairs("declared_in", "function_key", "path", tables.key),
-                  pairs("class_declarations", "class_name", "path"), pairs("member_definitions", "path", "source"))
-    return find(lambda: tables._read_rows("functions", "functions"), identity, tables.key, tables.used, has_a_body, known, same)
+                  pairs("class_declarations", "class_name", "path"), pairs("member_definitions", "path", "source"),
+                  pairs("undefined", "path", "signature"))
+    return find(lambda: tables._read_rows("functions", "functions"), identity, tables.key, tables.used, has_a_body, bodies, known, same)
 
 
 def _without_library_sets(tables: _Tables) -> list[str]:
@@ -813,6 +836,9 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
         inline = sorted(set(prebuilt.functions) - tables.program_roots)
         for key in (*inline, *_more_instances(tables, prebuilt.templates)):
             gap("callers_not_recorded", "", CALLED_BY_LIBRARY, function=key)
+        written = sorted((prebuilt.written | tables.replaced) - tables.program_roots)
+        for key in written:
+            gap("callers_not_recorded", "", WRITTEN_FOR_LIBRARY, function=key)
         for key, (path, line) in sorted(named.items()):
             gap("callers_not_recorded", path, "named where a compile error can have cost code", function=key, line=line)
         for key, (path, line) in unnamed:
@@ -840,7 +866,8 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
                   special_members_that_call_nothing=len(trivial), special_members_that_call_only_such=calling_others,
                   deallocation_functions=len(deallocators),
                   functions_of_libraries_without_code=prebuilt.declared, headers_of_these_libraries=len(prebuilt.headers),
-                  functions_that_these_libraries_may_call=len(inline), templates_that_these_libraries_may_use=len(prebuilt.templates),
+                  functions_that_these_libraries_may_call=len(inline),
+                  functions_written_for_these_libraries=len(written), templates_that_these_libraries_may_use=len(prebuilt.templates),
                   functions_with_a_declaration_not_joined=len(not_joined), functions_of_classes_with_errors=len(faulty_classes),
                   functions_called_by_code_without_function=len({key for key, _, _ in called}),
                   functions_without_a_row=len(tables.without_row), places_of_lost_code=len(tables.lost))

@@ -18,7 +18,7 @@ import re
 import sqlite3
 from typing import Any
 
-from .prebuilt import CALLED_BY_LIBRARY
+from .prebuilt import CALLED_BY_LIBRARY, WRITTEN_FOR_LIBRARY
 from .store import _RAW as RAW, BINARY, BINARY_DIRECT, BY_SITE, CODES, Builder, FromBinaries, Gap, clean_path, packed, short_name
 from .tables import KEY_VERSION
 
@@ -650,7 +650,8 @@ def _callers_not_recorded(store: sqlite3.Connection, count: int) -> bytearray:
         elif file:
             for number, in store.execute("SELECT id FROM functions WHERE file=?", (file,)):
                 found[number] = 1
-    for function, in store.execute("SELECT function FROM gaps WHERE kind='callers_not_recorded' AND detail=?", (CALLED_BY_LIBRARY,)):
+    for function, in store.execute("SELECT function FROM gaps WHERE kind='callers_not_recorded' AND detail IN (?,?)",
+                                   (CALLED_BY_LIBRARY, WRITTEN_FOR_LIBRARY)):
         found[function] = _OF_LIBRARY
     return found
 
