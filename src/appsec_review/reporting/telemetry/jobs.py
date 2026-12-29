@@ -24,6 +24,7 @@ MAX_GAPS = 12
 LABEL_CHARS = 96
 ERROR_CHARS = 120
 STILL_RUNNING = "still running"
+END_UNKNOWN = "end unknown"
 _SUCCESS = {"SUCCEEDED", "SUCCESS", "COMPLETED", "REUSED", "BUILT", "ACCEPTED"}
 _TERMINAL_SUFFIXES = ("SUCCEEDED", "FAILED", "COMPLETED_WITH_GAPS", "COMPLETED", "CANCELED", "CANCELLED",
                       "TIMED_OUT", "REUSED", "SKIPPED")
@@ -76,7 +77,7 @@ def _terminal(event_type: str, prefix: str) -> str | None:
     return _ALIASES.get(suffix, suffix) if suffix.endswith(_TERMINAL_SUFFIXES) else None
 
 
-def _steps(events: list[Event]) -> list[tuple[Cell, ...]]:
+def _steps(events: list[Event], unended: str = "RUNNING") -> list[tuple[Cell, ...]]:
     order: dict[tuple[str, str], dict[str, Any]] = {}
     for event in events:
         kind = str(event.get("event_type"))
@@ -84,13 +85,13 @@ def _steps(events: list[Event]) -> list[tuple[Cell, ...]]:
         if family is None:
             continue
         task = str(event.get("task_id") or "-") if family == "TASK_" else "-"
-        state = order.setdefault((str(event.get("step_id") or "-"), task), {"status": "RUNNING", "duration": None})
+        state = order.setdefault((str(event.get("step_id") or "-"), task), {"status": unended, "duration": None})
         terminal = _terminal(kind, family)
         if terminal:
             state["status"] = terminal
             state["duration"] = _int(_details(event).get("duration_ms"))
         elif kind.endswith("STARTED"):
-            state["status"] = "RUNNING"
+            state["status"] = unended
     return [(Cell(_label(task), mono=True), Cell(_label(step), mono=True), _status_cell(state["status"]),
              Cell(duration(state["duration"]) if state["status"] != "RUNNING" else STILL_RUNNING))
             for (step, task), state in order.items()]
@@ -122,7 +123,7 @@ def _model_rows(calls: list[Mapping[str, Any]]) -> list[tuple[Cell, ...]]:
     return rows
 
 
-def _tools(events: list[Event]) -> list[dict[str, Any]]:
+def _tools(events: list[Event], unended: str = "RUNNING") -> list[dict[str, Any]]:
     tools: dict[str, dict[str, Any]] = {}
     for event in events:
         kind = str(event.get("event_type"))
@@ -130,7 +131,7 @@ def _tools(events: list[Event]) -> list[dict[str, Any]]:
             continue
         details = _details(event)
         key = str(details.get("tool_invocation_id") or event.get("task_id") or f"#{event.get('sequence')}")
-        state = tools.setdefault(key, {"id": key, "tool": None, "status": "RUNNING", "duration": None,
+        state = tools.setdefault(key, {"id": key, "tool": None, "status": unended, "duration": None,
                                        "results": None})
         state["tool"] = state["tool"] or details.get("tool_id")
         terminal = _terminal(kind, "TOOL_INVOCATION_")
@@ -156,7 +157,7 @@ def _image_outcome(kind: str) -> str:
     return "FAILED" if kind.endswith("FAILED") else _status(kind.removeprefix("PROJECT_IMAGE_"))
 
 
-def _subsystems(events: list[Event]) -> list[Box]:
+def _subsystems(events: list[Event], unended: str = "RUNNING") -> list[Box]:
     builds: dict[str, dict[str, Any]] = {}
     transitions: list[tuple[Cell, ...]] = []
     for event in events:
@@ -164,7 +165,7 @@ def _subsystems(events: list[Event]) -> list[Box]:
         details = _details(event)
         if kind.startswith("PROJECT_IMAGE_"):
             state = builds.setdefault(str(details.get("build_unit_id") or "-"),
-                                      {"family": None, "status": "RUNNING", "duration": None})
+                                      {"family": None, "status": unended, "duration": None})
             state["family"] = state["family"] or details.get("family")
             if kind != "PROJECT_IMAGE_BUILD_STARTED":
                 state["status"] = _image_outcome(kind)
@@ -193,6 +194,9 @@ def _gaps(inputs: TelemetryInputs, span: JobSpan) -> list[str]:
     gaps = []
     if span.status == "RUNNING":
         gaps.append("Attempt has no terminal job event: it is still running or its end was not recorded.")
+    elif span.status == "UNKNOWN":
+        gaps.append("Attempt has no readable terminal job event, and event log records after its start are damaged "
+                    "or missing: how it ended is unknown.")
     elif span.status in {"FAILED", "TIMED_OUT", "CANCELLED"}:
         gaps.append(f"Attempt ended {span.status}; its work is incomplete.")
     for section, prefix in (("lifecycle_gaps", "Lifecycle gap"), ("genuinely_running", "Still running")):
@@ -218,10 +222,12 @@ def _tokens(calls: list[Mapping[str, Any]]) -> str:
 
 def _attempt(inputs: TelemetryInputs, span: JobSpan, events: list[Event], level: int) -> list[Block]:
     calls = _model_calls(inputs, span, events)
-    tools = _tools(events)
+    unended = "UNKNOWN" if span.status == "UNKNOWN" else "RUNNING"
+    tools = _tools(events, unended)
     delays = [delay for delay in (_int(_details(event).get("queue_delay_ms")) for event in events
                                   if event.get("event_type") == "DAGSTER_QUEUE_DELAY") if delay is not None]
-    wall = STILL_RUNNING if span.end_ms is None else duration(span.end_ms - span.start_ms)
+    no_end = END_UNKNOWN if span.status == "UNKNOWN" else STILL_RUNNING
+    wall = no_end if span.end_ms is None else duration(span.end_ms - span.start_ms)
     tone = STATUS_TONE.get(span.status, "unresolved")
     gaps = _gaps(inputs, span)
     blocks: list[Block] = []
@@ -242,10 +248,10 @@ def _attempt(inputs: TelemetryInputs, span: JobSpan, events: list[Event], level:
         Field("Attempt id", _label(span.attempt_id), mono=True),
         Field("Status", span.status, badge=tone, badge_label=_status_words(span.status)),
         Field("Started at", _label(span.started_at, 40), mono=True),
-        Field("Ended at", _label(span.ended_at, 40) if span.ended_at else STILL_RUNNING,
+        Field("Ended at", _label(span.ended_at, 40) if span.ended_at else no_end,
               mono=span.ended_at is not None),
         Field("Events", count(span.event_count)))),)))
-    steps = _steps(events)
+    steps = _steps(events, unended)
     if steps:
         blocks.append(Box(kind=BoxKind.PROVENANCE, chip="TASKS", title="Steps and tasks",
                           meta=plural(len(steps), "step or task", "steps and tasks"),
@@ -262,7 +268,7 @@ def _attempt(inputs: TelemetryInputs, span: JobSpan, events: list[Event], level:
                           meta=plural(len(tools), "invocation"),
                           items=(_rows_table(("Tool", "Invocation", "Duration", "Status", "Results"),
                                              (.32, .24, .15, .15, .14), _tool_rows(tools)),)))
-    blocks.extend(_subsystems(events))
+    blocks.extend(_subsystems(events, unended))
     if gaps:
         omitted = None
         if len(gaps) > MAX_GAPS:
