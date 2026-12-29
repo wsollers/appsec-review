@@ -4811,11 +4811,13 @@ class RetrievalCore:
 
         def pred(_payload: Mapping[str, Any], res: Mapping[str, Any]) -> bool:
             evidence = res.get("evidence") or ()
-            # A row with a confirmed failure is marked as such although a dispute about another function gave it its status.
             confirmed = res.get("verified_gap") is True
+            # A row that lists its failures is marked as confirmed although a dispute about another function gave it its
+            # status. A record of one function has no such excuse: its own status counts.
             is_verified = (
                 verified_control_gap_candidate(
-                    {**res, "verification_status": "independently_assessed"} if confirmed else res)
+                    {**res, "verification_status": "independently_assessed"}
+                    if confirmed and res.get("failures") else res)
                 and res.get("unresolved_evidence") == 0
                 and bool(evidence)
                 and all(isinstance(item, Mapping) and item.get("resolved") is True
