@@ -32,7 +32,7 @@ from appsec_review.storage.shared import consume_named, immutable_bytes, publish
 
 
 SCHEMA = "appsec-review/review-package/3"
-ASSEMBLY_RULE = "appsec-review/assemble-review-packages/3"
+ASSEMBLY_RULE = "appsec-review/assemble-review-packages/4"
 MANIFEST_SCHEMA = "appsec-review/review-package-manifest/2"
 _MENU_SEVERITIES = {"high_critical": {"critical", "high"}, "unknown": {"unknown"}}
 
@@ -48,6 +48,13 @@ _MAX_GAP_REASON = 512
 _MAX_VERBATIM_SHARD_GAPS = 3
 _MAX_METRICS_PER_PACKAGE = 10_000
 _MAX_ROUTE_SOURCE_BYTES = 2 * 1024 * 1024
+_MAX_CODEQL_FUNCTIONS_PER_PACKAGE = 64
+_MAX_BOUNDARIES_PER_PACKAGE = 8
+_MAX_ORIGIN_ARCHIVES = 3
+_MAX_COMPILED_REASONS = 3
+_UNASSIGNED = "unassigned"
+_CODEQL_FUNCTIONS_NOTE = ("; the functions listed instead come from the accepted CodeQL database of the build, which "
+                          "exports only functions near a recorded call, so a missing function proves nothing")
 _UNMAPPED_DOC_REASON = "route or boundary has not been mapped to a unique implementation component"
 _AMBIGUOUS_ROUTE_REASON = (
     "route or boundary matches multiple implementation handlers; unique component mapping is ambiguous"
@@ -862,7 +869,14 @@ def _build_document_subject_resolver(
                     # The boundary names the same file's folder or co-owners; that is not a second component.
                     same_file.update((folder_component(path), *tagged_components(path)))
                 if local_impl or tb_res.get("origin") != "target_document":
+                    # The files above already name their owners; only a declared component adds to them.
+                    # Declared components come first, so a cut list that ends in files' owners holds all of them.
+                    links = tb_res.get("component_links", ())
+                    declared = {item["component_id"] for item in links if item["basis"] == "declared"}
+                    by_files = any(item["basis"] == "member_files" for item in links)
                     for cid in boundary_members(tb_res, "component_ids"):
+                        if by_files and cid not in declared:
+                            continue
                         if cid and cid != "document-corpus" and cid not in same_file:
                             comp_ids.add(cid)
             if len(comp_ids) > 1:
@@ -912,7 +926,81 @@ def _lead(value: Mapping[str, Any]) -> dict[str, Any]:
             "location_exact": bool(location["exact"]),
             "location": {key: location[key] for key in ("mapping_method", "source_path", "file_sha256",
                                                       "start_line", "end_line") if key in location},
+            **({"origin": _lead_origin(value)} if isinstance(value.get("origin"), Mapping) else {}),
             "flow_ids": sorted(value["flow_ids"])}
+
+
+def _lead_origin(value: Mapping[str, Any]) -> dict[str, Any]:
+    """Whose code a lead without a source path is in; ``undecided`` must be visible where the lead is read."""
+    origin = value["origin"]
+    archives = [str(item)[:400] for item in origin.get("archives") or ()]
+    return {"state": str(value.get("source_disposition") or "undecided"), "basis": str(origin["basis"]),
+            **({"class_name": origin["class_name"]} if origin.get("class_name") else {}),
+            "archives": archives[:_MAX_ORIGIN_ARCHIVES],
+            "archives_total": int(origin.get("archives_total", len(archives)))}
+
+
+def _model_check_groups(view: AcceptedShards, max_page_size: int,
+                        bounds: ReviewPackageBounds) -> list[tuple[str, int, list[tuple[Mapping[str, Any], Any]], bool]]:
+    """Checks that the threat model names, as (component, partition, facts, whether more follow)."""
+    by_component: dict[str, list[tuple[Mapping[str, Any], Any]]] = defaultdict(list)
+    for payload, row in _facts(view, "threat_boundaries"):
+        if payload.get("fact_type") == "model_check":
+            by_component[(payload["result"].get("component_ids") or [_UNASSIGNED])[0]].append((payload, row))
+    size = min(max_page_size, bounds.max_findings_per_package, bounds.max_entry_points_per_package)
+    groups = []
+    for component, checks in sorted(by_component.items()):
+        checks.sort(key=lambda pair: pair[1].identity)
+        for number, start in enumerate(range(0, len(checks), size)):
+            groups.append((component, number, checks[start:start + size], start + size < len(checks)))
+    return groups
+
+
+def _package_counts(leads: Mapping[str, Any], menus: Sequence[Any], documents: Sequence[Any],
+                    check_groups: Sequence[Any], expected: Mapping[str, set[str]]) -> dict[str, int]:
+    return {"finding_lead": len(leads), "hunt": len(menus), "document_hunt": len(documents),
+            **({"threat_model_hunt": len(check_groups)} if check_groups else {}),
+            "high_critical": len(expected["high_critical"]), "unknown": len(expected["unknown"])}
+
+
+def _boundary_files(view: AcceptedShards) -> dict[str, dict[str, bool]]:
+    """For each file, the trust boundaries that hold it and whether evidence about the boundary itself names it."""
+    found: dict[str, dict[str, bool]] = {}
+    for payload, _row in _facts(view, "threat_boundaries"):
+        result = payload.get("result")
+        if payload.get("fact_type") != "threat_boundary" or not isinstance(result, Mapping):
+            continue
+        cited = set(boundary_members(result, "evidence_paths"))
+        for path in boundary_members(result, "source_paths"):
+            held = found.setdefault(path, {})
+            held[result["boundary_id"]] = held.get(result["boundary_id"], False) or path in cited
+    return found
+
+
+def _trust_boundaries(selected: Sequence[Mapping[str, Any]],
+                      boundary_files: Mapping[str, Mapping[str, bool]]) -> tuple[str | None, dict[str, Any]]:
+    """The boundary of a package if all its files are in one and in no other, and every candidate otherwise."""
+    located = [item["location"].get("source_path") for item in selected]
+    paths = sorted({path for path in located if path})
+    files: Counter[str] = Counter()
+    cited: Counter[str] = Counter()
+    for path in paths:
+        for boundary_id, is_cited in boundary_files.get(path, {}).items():
+            files[boundary_id] += 1
+            cited[boundary_id] += is_cited
+    if not paths:
+        state = "unknown"
+    elif not files:
+        state = "none"
+    elif len(files) > 1:
+        state = "ambiguous"
+    else:
+        state = "unique" if files.total() == len(paths) and all(located) else "partial"
+    ordered = sorted(files, key=lambda item: (-files[item], -cited[item], item))
+    return (ordered[0] if state == "unique" else None), {
+        "state": state, "package_files": len(paths), "total": len(ordered),
+        "candidates": [{"boundary_id": item, "files": files[item], "evidence_files": cited[item]}
+                       for item in ordered[:_MAX_BOUNDARIES_PER_PACKAGE]]}
 
 
 def _document_hunt(
@@ -969,8 +1057,18 @@ def _package(core: RetrievalCore, *, kind: str, partition: str, leads: list[dict
              max_page_size: int, metrics: list[dict[str, Any]], build_context: dict[str, Any],
              source_ids: list[str], context_ids: list[str], tag_context: dict[str, Any],
              compiled_context: list[dict[str, Any]], inputs: list[tuple[str, str, str]],
-             omitted_context: int = 0) -> dict[str, Any]:
-    component = leads[0]["component_id"]
+             omitted_context: int = 0, trust_boundaries: tuple[str | None, dict[str, Any]] | None = None,
+             component_id: str | None = None, model_checks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    component = component_id if component_id is not None else leads[0]["component_id"]
+    indexes = ["observations", "precomputed", "source", "priority", "build", "artifacts", "tags", "analysis"]
+    if any(item.get("source") == "codeql_database" for item in compiled_context):
+        indexes.append("graph")
+    query_sets = ["scanner_correlation", "history_context", "build_provenance"]
+    obligations = ["resolve affected construct", "establish input control",
+                   "establish reachability", "evaluate guards and configuration", "establish impact"]
+    if model_checks is not None:
+        query_sets.append("threat_boundaries")
+        obligations.insert(0, "establish what the check proves about the caller")
     entity_ids = sorted({item["observation_id"] for item in leads} |
                         {item["entity_id"] for item in evidence} |
                         set(source_ids) | set(context_ids) | set(build_context["action_ids"]) |
@@ -985,16 +1083,19 @@ def _package(core: RetrievalCore, *, kind: str, partition: str, leads: list[dict
                "target_snapshot": core.manifest["target_snapshot"],
                "input_fingerprint": _digest([core.manifest_sha256, inputs, partition, entity_ids, ASSEMBLY_RULE]),
                "assembly_rule": ASSEMBLY_RULE,
-               "scope": {"component_id": component, "trust_boundary_id": None, "build_unit_id": None,
+               "scope": {"component_id": component,
+                         "trust_boundary_id": trust_boundaries[0] if trust_boundaries is not None else None,
+                         **({"trust_boundaries": trust_boundaries[1]} if trust_boundaries is not None else {}),
+                         "build_unit_id": None,
                          "partition_key": partition, "source_ids": source_ids,
                          "artifact_ids": build_context["artifact_ids"]},
+               **({"model_checks": model_checks} if model_checks is not None else {}),
                "lead_menu": leads, "evidence": evidence,
                "context_ids": context_ids, "metrics": metrics, "build_context": build_context,
                "tag_context": tag_context, "compiled_context": compiled_context,
-               "proof_obligations": ["resolve affected construct", "establish input control",
-                                     "establish reachability", "evaluate guards and configuration", "establish impact"],
-               "retrieval": {"indexes": [name for name in ("observations", "precomputed", "source", "priority", "build", "artifacts", "tags", "analysis") if name in core.indexes],
-                             "query_sets": ["scanner_correlation", "history_context", "build_provenance"],
+               "proof_obligations": obligations,
+               "retrieval": {"indexes": [name for name in indexes if name in core.indexes],
+                             "query_sets": query_sets,
                              "entity_ids": entity_ids,
                              "max_page_size": max_page_size, "max_pages": 5, "max_depth": 2,
                              "max_response_bytes": 131072},
@@ -1023,6 +1124,7 @@ class _PackageStreamValidator:
         self.ids: set[str] = set()
         self.finding: Counter[str] = Counter()
         self.document_hunts: list[str] = []
+        self.model_checks: list[str] = []
         self.hunt: dict[str, set[str]] = {key: set() for key in _MENU_SEVERITIES}
         self.allowed_shards = {item["sha256"] for item in core.manifest["indexes"]}
         self.kind_counts: Counter[str] = Counter()
@@ -1044,8 +1146,9 @@ class _PackageStreamValidator:
         kind = str(package["kind"])
         self.kind_counts[kind] += 1
         leads = package["lead_menu"]
-        if ((kind == "document_hunt" and leads) or
-                (kind != "document_hunt" and
+        without_leads = kind in {"document_hunt", "threat_model_hunt"}
+        if ((without_leads and leads) or
+                (not without_leads and
                  (not leads or (kind == "finding_lead" and len(leads) != 1)))):
             raise ValueError("review package lead bounds failed")
         if kind == "document_hunt":
@@ -1054,6 +1157,14 @@ class _PackageStreamValidator:
                     nominations[0] not in package["context_ids"]):
                 raise ValueError("document hunt nomination mismatch")
             self.document_hunts.append(nominations[0])
+        checks = [item["entity_id"] for item in package.get("model_checks", ())]
+        if checks or kind == "threat_model_hunt":
+            nominations = [item["entity_id"] for item in package["evidence"] if item["relation"] == "nominates"]
+            if (kind != "threat_model_hunt" or not checks or sorted(checks) != sorted(nominations)
+                    or not set(checks) <= self.expected.get("model_checks", set())
+                    or not set(checks) <= set(package["context_ids"])):
+                raise ValueError("threat model hunt nomination mismatch")
+            self.model_checks.extend(checks)
         if any(item["component_id"] != package["scope"]["component_id"] for item in leads):
             raise ValueError("review package component mismatch")
         if [item["observation_id"] for item in leads] != sorted({item["observation_id"] for item in leads}):
@@ -1093,13 +1204,16 @@ class _PackageStreamValidator:
     def finish(self) -> None:
         if len(self.document_hunts) != len(set(self.document_hunts)) or set(self.document_hunts) != self.expected["documents"]:
             raise ValueError("document hunt membership mismatch")
+        if (len(self.model_checks) != len(set(self.model_checks))
+                or set(self.model_checks) != self.expected.get("model_checks", set())):
+            raise ValueError("threat model hunt membership mismatch")
         if any(count != 1 for count in self.finding.values()) or set(self.finding) != self.expected["all"]:
             raise ValueError("finding-lead membership mismatch")
         for menu in _MENU_SEVERITIES:
             if self.hunt[menu] != self.expected[menu]:
                 raise ValueError(f"{menu} hunt membership mismatch")
         if self.audit is None:
-            if self.expected["all"] or not self.expected["documents"]:
+            if self.expected["all"] or not (self.expected["documents"] or self.expected.get("model_checks")):
                 raise ValueError("scanner-correlation audit is unavailable")
         else:
             counts = self.audit.get("counts", {})
@@ -1138,7 +1252,8 @@ def _membership(core: RetrievalCore, max_page_size: int, *, bounds: ReviewPackag
     facts = _facts(view, "scanner_correlation")
     document_facts = [(payload, row) for payload, row in _facts(view, "document_context")
                       if payload.get("fact_type") in {"route_context", "boundary_context"}]
-    if not facts and not document_facts:
+    check_groups = _model_check_groups(view, max_page_size, resolved_bounds)
+    if not facts and not document_facts and not check_groups:
         raise ValueError("accepted scanner or document review facts are unavailable")
     leads: dict[str, tuple[dict[str, Any], Any]] = {}
     menus: list[Mapping[str, Any]] = []
@@ -1165,6 +1280,10 @@ def _membership(core: RetrievalCore, max_page_size: int, *, bounds: ReviewPackag
     if len(document_facts) > doc_bound:
         raise ValueError("document review subjects exceed the package bound")
     expected["documents"] = {row.identity for _payload, row in document_facts}
+    if len({component for component, *_rest in check_groups}) > resolved_bounds.max_scopes:
+        raise ValueError("threat model check scopes exceed the package bound")
+    expected["model_checks"] = {row.identity for _component, _number, checks, _more in check_groups
+                                for _payload, row in checks}
     listed: dict[str, list[str]] = {menu: [] for menu in _MENU_SEVERITIES}
     units_by_scope: Counter[tuple[str, str]] = Counter()
     member_limit = min(max_page_size, resolved_bounds.max_findings_per_package)
@@ -1454,6 +1573,50 @@ def _load_analysis_scopes_and_compiled(
     return ts_functions_by_path, symbol_functions_by_path, compiled_by_path, ast_complete_files
 
 
+def _codeql_functions(view: AcceptedShards, lead_paths: set[str]) -> dict[str, list[tuple[int, int, Any]]]:
+    """C and C++ functions that CodeQL's database of a build places exactly, by file; the span is the name's line.
+
+    The code graph holds only functions near an exported call, so what is missing here says nothing.
+    """
+    found: dict[str, dict[str, tuple[int, int, Any]]] = {}
+    columns = ", ".join(f"l.{col}" for col in _SHARD_LOCATION_COLUMNS)
+    sql = (f"SELECT e.identity, e.native_id, e.name, e.payload_json, {columns} "
+           "FROM entities e CROSS JOIN locations l ON l.entity_id = e.identity "
+           "WHERE e.kind = 'symbol' AND l.ambiguous = 0 AND l.mapping_method = 'codeql-location-exact' "
+           "AND l.path IN (SELECT value FROM json_each(?)) ORDER BY e.identity")
+    shards = sorted(view.select("graph", job="job_code_graph_index"), key=shard_key)
+    for shard, rows in _shard_query_rows(view, shards, sql, (json.dumps(sorted(lead_paths)),)):
+        name, shard_id = str(shard["name"]), str(shard.get("shard_id", "default"))
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            scope = payload.get("scope")
+            if (payload.get("kind") != "function" or payload.get("producer") != "codeql-export"
+                    or not isinstance(scope, Mapping) or scope.get("language") not in {"c", "cpp"}):
+                continue
+            location = {col: row[col] for col in _SHARD_LOCATION_COLUMNS}
+            found.setdefault(str(row["path"]), {}).setdefault(str(row["identity"]), (
+                int(row["start_line"]), int(row["end_line"]),
+                Row(name, shard_id, view._sha[(name, shard_id)], str(row["identity"]), "symbol",
+                    str(row["native_id"]), str(row["name"]), {"kind": "function", "unit_id": scope.get("scope_id")},
+                    location)))
+    return {path: [rows[identity] for identity in sorted(rows)] for path, rows in found.items()}
+
+
+def _compiled_unavailable(view: AcceptedShards, coverage_rows: Iterable[Mapping[str, Any]]) -> str | None:
+    """Why the compiled analysis has no Clang declarations, in its own words, without the build unit each names."""
+    shards = {str(item.get("shard_id", "default")) for item in view.select("analysis", job="job_cpp_compiled_analysis")}
+    reasons = sorted({
+        re.sub(r"^\S{1,200} \([^()]*\): ", "", str(row["gap"]))
+        for row in coverage_rows
+        if row["index"] == "analysis" and str(row["shard_id"]) in shards and row["status"] in {"unavailable", "failed"}
+        and str(row["area"]).split(":", 1)[0] in {"ast", "compiled"} and row["gap"]
+    })
+    if not reasons:
+        return None
+    more = len(reasons) - _MAX_COMPILED_REASONS
+    return "; ".join(reasons[:_MAX_COMPILED_REASONS]) + (f"; and {more} more reason(s)" if more > 0 else "")
+
+
 def _select_enclosing_function(
     candidates_for_path: Iterable[tuple[int, int, Any]],
     *,
@@ -1622,6 +1785,10 @@ def assemble_review_packages(
         for lead, _ in leads.values()
         if isinstance(lead["location"].get("source_path"), str)
     }
+    check_groups = _model_check_groups(view, max_page_size, resolved_bounds)
+    lead_paths.update(str(payload["result"]["path"]) for _component, _number, checks, _more in check_groups
+                      for payload, _row in checks)
+    boundary_files = _boundary_files(view)
     path_coverage_gaps = _path_coverage_lookup(
         coverage_rows, set(source_by_path) | doc_paths | lead_paths
     )
@@ -1652,6 +1819,12 @@ def assemble_review_packages(
     ts_functions_by_path, symbol_functions_by_path, compiled_by_path, ast_complete_files = (
         _load_analysis_scopes_and_compiled(view, coverage_rows, priority_by_path, lead_paths)
     )
+    codeql_by_path = _codeql_functions(view, lead_paths)
+    compiled_unavailable = _compiled_unavailable(view, coverage_rows)
+
+    def boundaries_for(selected: Sequence[Mapping[str, Any]]) -> tuple[str | None, dict[str, Any]] | None:
+        return _trust_boundaries(selected, boundary_files) if boundary_files else None
+
     build_by_path: dict[str, list[tuple[Mapping[str, Any], Any]]] = {}
     for payload, row in _facts(view, "build_provenance"):
         if payload.get("fact_type") in BUILD_FACT_TYPES:
@@ -1783,11 +1956,27 @@ def assemble_review_packages(
                  sorted(Counter(item["tag"] for item in assignments).items())]
         tag_context = {"assignments": assignments, "cloud": cloud}
         compiled_rows = _match_compiled_rows(selected, scopes, scope_spans, compiled_by_path)
+        # A build that Clang cannot replay still has the functions that CodeQL recorded while it ran.
+        from_codeql = not compiled_rows
+        if from_codeql:
+            lead_lines: dict[str, list[int]] = defaultdict(list)
+            for lead in selected:
+                if type(lead["location"].get("start_line")) is int and lead["location"].get("source_path"):
+                    lead_lines[lead["location"]["source_path"]].append(lead["location"]["start_line"])
+            nearest = sorted(
+                _match_compiled_rows(selected, scopes, scope_spans, codeql_by_path).items(),
+                key=lambda pair: (min((abs(line - pair[1].location["start_line"])
+                                       for line in lead_lines[str(pair[1].location["path"])]), default=0), pair[0]))
+            compiled_rows = dict(within("codeql_functions", nearest, min(
+                _MAX_CODEQL_FUNCTIONS_PER_PACKAGE, resolved_bounds.max_sinks_per_package)))
+            from_codeql = bool(compiled_rows)
         compiled_rows = dict(within("compiled_analysis", list(compiled_rows.items()),
                                     resolved_bounds.max_sinks_per_package))
         compiled_context = [{"entity_id": row.identity, "kind": row.payload["kind"],
                              "name": row.name, "compile_unit_id": row.payload.get("compile_unit_id"),
-                             "source_path": row.location["path"], "line": row.location["start_line"]}
+                             "source_path": row.location["path"], "line": row.location["start_line"],
+                             **({"source": "codeql_database", "unit_id": row.payload.get("unit_id")}
+                                if from_codeql else {})}
                             for row in sorted(compiled_rows.values(), key=lambda row: row.identity)]
         references = sorted({*metric_rows, *build_rows, *tag_rows, *compiled_rows,
                              *(scope.identity for scope in scopes.values())})
@@ -1813,7 +2002,17 @@ def assemble_review_packages(
             path for path in paths
             if Path(path).suffix.lower() in {".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh"}
         ]
-        if not compiled_rows and c_cpp_paths:
+        if (compiled_unavailable is not None and c_cpp_paths and (from_codeql or not compiled_rows)
+                and not any(compiled_by_path.get(path) for path in c_cpp_paths)):
+            # One gap for each kind of file: the cause is the build and not the file.
+            local_gaps.append(_gap(
+                "compiled_analysis", _build_file_kind(c_cpp_paths), "partial" if from_codeql else "unavailable",
+                _bound_reason(f"no Clang facts for these files: {compiled_unavailable}"
+                              + (_CODEQL_FUNCTIONS_NOTE if from_codeql else ""))))
+        elif from_codeql:
+            local_gaps.append(_gap("compiled_analysis", _build_file_kind(c_cpp_paths), "partial", _bound_reason(
+                "no accepted Clang function declaration matches a resolved function span" + _CODEQL_FUNCTIONS_NOTE)))
+        elif not compiled_rows and c_cpp_paths:
             module_only_compiled = (
                 not scopes
                 and not has_function_scope_gap
@@ -1847,7 +2046,8 @@ def assemble_review_packages(
                                  next_partition=None, max_page_size=max_page_size,
                                  metrics=metrics, build_context=build, source_ids=sources,
                                  context_ids=sorted({row.identity, *refs}), tag_context=tags,
-                                 compiled_context=compiled, inputs=inputs, omitted_context=omitted))
+                                 compiled_context=compiled, inputs=inputs, omitted_context=omitted,
+                                 trust_boundaries=boundaries_for([lead])))
     for menu in sorted(menus, key=lambda item: (item["menu"], item["component_id"], item["partition"])):
         chunk = sorted((leads[item["observation_id"]] for item in menu["members"]),
                        key=lambda pair: pair[0]["observation_id"])
@@ -1863,7 +2063,30 @@ def assemble_review_packages(
                                  next_partition=menu["next_partition"], max_page_size=max_page_size,
                                  metrics=metrics, build_context=build, source_ids=sources,
                                  context_ids=sorted({*(row.identity for _, row in chunk), *refs}),
-                                 tag_context=tags, compiled_context=compiled, inputs=inputs, omitted_context=omitted))
+                                 tag_context=tags, compiled_context=compiled, inputs=inputs, omitted_context=omitted,
+                                 trust_boundaries=boundaries_for([lead for lead, _ in chunk])))
+    for component, number, checks, more in check_groups:
+        sites = [{"observation_id": row.identity, "location": {
+            "source_path": payload["result"]["path"], **{key: payload["result"][key] for key in (
+                "file_sha256", "start_line", "end_line")}}} for payload, row in checks]
+        metrics, build, sources, refs, evidence, local_gaps, tags, compiled, omitted = context_for(sites)
+        local_gaps.extend(_gap("threat_boundaries", row.identity, "partial", _bound_reason(reason))
+                          for payload, row in checks for reason in payload.get("gaps", ()))
+        evidence.extend({"entity_id": row.identity, "relation": "nominates", "shard_id": row.shard_id,
+                         "shard_sha256": row.shard_sha256, "resolution": "source_line"} for _payload, row in checks)
+        prefix = f"threat_model:{component}"
+        packages.append(_package(
+            core, kind="threat_model_hunt", partition=f"{prefix}:{number:05d}", leads=[],
+            evidence=sorted(evidence, key=lambda item: item["entity_id"]), gaps=local_gaps,
+            next_partition=f"{prefix}:{number + 1:05d}" if more else None, max_page_size=max_page_size,
+            metrics=metrics, build_context=build, source_ids=sources,
+            context_ids=sorted({*(row.identity for _payload, row in checks), *refs}), tag_context=tags,
+            compiled_context=compiled, inputs=inputs, omitted_context=omitted,
+            trust_boundaries=boundaries_for(sites), component_id=component,
+            model_checks=[{"entity_id": row.identity, "source_path": payload["result"]["path"], **{
+                key: payload["result"][key] for key in (
+                    "file_sha256", "start_line", "end_line", "interactions", "proves", "flow_ids", "entry_point_ids",
+                    "boundary_ids", "enclosing_symbols")}} for payload, row in checks]))
     resolve_doc_subject = (
         _build_document_subject_resolver(core, view, priority_by_path, accepted_component_owners(view).lookup)
         if document_facts
@@ -1909,9 +2132,7 @@ def assemble_review_packages(
                 "assembly_rule": ASSEMBLY_RULE, "max_page_size": max_page_size,
                 "packages": [{"package_id": item["package_id"],
                     "sha256": _digest(item), "kind": item["kind"]} for item in packages],
-                "counts": {"finding_lead": len(leads), "hunt": len(menus),
-                           "document_hunt": len(document_facts),
-                           "high_critical": len(expected["high_critical"]), "unknown": len(expected["unknown"])},
+                "counts": _package_counts(leads, menus, document_facts, check_groups, expected),
                 "coverage_gaps": sorted({gap["gap_id"]: gap for gap in
                                          [*run_gaps, *(gap for item in packages for gap in item["coverage_gaps"])]}.values(),
                                         key=lambda item: item["gap_id"])}
@@ -2079,8 +2300,8 @@ def verify_review_packages(
         file_digests[name] = hashlib.sha256(raw).hexdigest()
         stream.add(package)
     stream.finish()
-    counts = {"finding_lead": len(leads), "hunt": len(menus), "document_hunt": len(documents),
-              "high_critical": len(expected["high_critical"]), "unknown": len(expected["unknown"])}
+    counts = _package_counts(leads, menus, documents, _model_check_groups(
+        view, manifest["max_page_size"], resolved_bounds), expected)
     gaps = sorted({
         **{gap["gap_id"]: gap for gap in _input_gaps(view, scanner_available=bool(facts))},
         **stream.package_gaps,
@@ -2092,7 +2313,8 @@ def verify_review_packages(
     if (manifest["counts"] != counts
             or manifest["coverage_gaps"] != gaps
             or stream.kind_counts != Counter(
-                {key: counts[key] for key in ("finding_lead", "hunt", "document_hunt") if counts[key]})
+                {key: counts[key] for key in ("finding_lead", "hunt", "document_hunt", "threat_model_hunt")
+                 if counts.get(key)})
             or stream.actual_menus != expected_menus):
         raise ValueError("review package membership or accepted input integrity mismatch")
     if stream.lead_mismatch:

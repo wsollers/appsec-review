@@ -56,6 +56,7 @@ def _build_run(
     extra_shards: list[dict[str, Any]] | None = None,
     extra_history_entities: list[EntityRecord] | None = None,
     skip_default_history_paths: set[str] | None = None,
+    lead_values: dict[int, dict[str, Any]] | None = None,
 ) -> tuple[Path, Path, str, Path, str]:
     """Create a self-contained accepted run with configurable files, leads, coverage rows, and doc subjects."""
     run_id = "2026-12-05-0916"
@@ -279,6 +280,7 @@ def _build_run(
                                 "end_line": line_no,
                             },
                             "flow_ids": [],
+                            **(lead_values or {}).get(idx, {}),
                         },
                     },
                     None,
@@ -1228,3 +1230,148 @@ def test_compiled_context_matches_without_priority_item_and_supports_all_clang_c
         "FunctionTemplateDecl",
         "FunctionDecl",
     }
+
+
+_SNAPSHOT = "target-sha256:" + "a" * 64
+_CPP = b"int decode(char* in) {\n  return use(in);\n}\nint other() {\n  return 1;\n}\n"
+
+
+def _fact_shard(query_set: str, facts: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
+    return {"name": "precomputed", "shard_id": f"qs-{query_set}", "producer_extra": {"query_set": query_set}, "entities": [
+        EntityRecord(LogicalIdentity.derive(EntityKind.PRECOMPUTED_FACT, _SNAPSHOT, {"qs": query_set, "n": number}),
+                     f"{query_set}-{number}", fact_type, fact_type,
+                     {"schema": FACT_SCHEMA, "query_set": query_set, "fact_type": fact_type, "result": result}, None)
+        for number, (fact_type, result) in enumerate(facts)]}
+
+
+def _boundary(boundary_id: str, paths: list[str], cited: tuple[str, ...] = (), **result: Any) -> tuple[str, dict[str, Any]]:
+    return "threat_boundary", {"boundary_id": boundary_id, **member_pages("source_paths", paths),
+                               **member_pages("evidence_paths", list(cited)), **result}
+
+
+def _packages(run: tuple[Path, Path, str, Path, str], **settings: Any) -> list[dict[str, Any]]:
+    run_root, target, _snapshot, manifest_path, manifest_sha = run
+    core = RetrievalCore(run_root.parent, run_root.name, manifest_path=manifest_path, manifest_sha256=manifest_sha)
+    core.target_root = target
+    directory, manifest = publish_review_packages_with_manifest(core, max_page_size=20, **settings)
+    assert verify_review_packages(core, directory)["counts"] == manifest["counts"]
+    packages = [json.loads((directory / f"{item['package_id']}.json").read_text()) for item in manifest["packages"]]
+    kinds = [item["kind"] for item in packages]
+    assert {kind: kinds.count(kind) for kind in set(kinds)} == {
+        key: value for key, value in manifest["counts"].items() if value and key not in {"high_critical", "unknown"}}
+    return packages
+
+
+def test_packages_name_the_trust_boundary_only_when_there_is_exactly_one(tmp_path: Path) -> None:
+    files = {f"src/{name}.cpp": (_CPP, "C++", f"comp-{name}") for name in ("only", "two", "none", "half", "rest")}
+    packages = _packages(_build_run(
+        tmp_path, files=files, leads_spec=[
+            ("src/only.cpp", "comp-only", 2), ("src/two.cpp", "comp-two", 2), ("src/none.cpp", "comp-none", 2),
+            ("src/half.cpp", "comp-half", 2), ("src/rest.cpp", "comp-half", 2)],
+        extra_shards=[_fact_shard("threat_boundaries", [
+            _boundary("network", ["src/only.cpp", "src/two.cpp", "src/half.cpp"]),
+            _boundary("save_files", ["src/two.cpp"], ("src/two.cpp",)),
+            ("behavior", {"boundary_id": "not-a-boundary"})])]))
+    hunts = {item["scope"]["component_id"]: item["scope"] for item in packages if item["kind"] == "hunt"}
+    network = {"boundary_id": "network", "files": 1, "evidence_files": 0}
+    assert {name: (scope["trust_boundary_id"], scope["trust_boundaries"]) for name, scope in hunts.items()} == {
+        "comp-only": ("network", {"state": "unique", "package_files": 1, "total": 1, "candidates": [network]}),
+        "comp-two": (None, {"state": "ambiguous", "package_files": 1, "total": 2, "candidates": [
+            {"boundary_id": "save_files", "files": 1, "evidence_files": 1}, network]}),
+        "comp-none": (None, {"state": "none", "package_files": 1, "total": 0, "candidates": []}),
+        "comp-half": (None, {"state": "partial", "package_files": 2, "total": 1, "candidates": [network]})}
+
+
+def test_a_check_that_the_threat_model_names_gets_a_hunt_without_a_scanner_lead(tmp_path: Path) -> None:
+    def check(path: str, line: int, components: list[str]) -> tuple[str, dict[str, Any]]:
+        return "model_check", {
+            "path": path, "file_sha256": hashlib.sha256(_CPP).hexdigest(), "start_line": line, "end_line": line,
+            "interactions": ["auth_verify"], "proves": ["shared_key"], "flow_ids": ["flow-1"], "entry_point_ids": [],
+            "boundary_ids": ["network"], "enclosing_symbols": ["decode"], "evidence_refs": [],
+            "component_ids": components, "component_basis": "security_tagging", "authority": "routing_context"}
+
+    packages = _packages(_build_run(
+        tmp_path, files={"src/net.cpp": (_CPP, "C++", "comp-net"), "src/app.py": (b"eval(x)\n", "Python", "comp-app")},
+        leads_spec=[("src/app.py", "comp-app", 1)],
+        extra_shards=[_fact_shard("threat_boundaries", [
+            _boundary("network", ["src/net.cpp"]), check("src/net.cpp", 2, ["comp-net", "comp-app"]),
+            check("src/net.cpp", 5, ["comp-net", "comp-app"]), check("src/net.cpp", 4, ["comp-net"]),
+            check("src/net.cpp", 1, [])])]),
+        bounds=review_packages.ReviewPackageBounds(max_findings_per_package=2))
+    hunts = {item["scope"]["partition_key"]: item for item in packages if item["kind"] == "threat_model_hunt"}
+    assert {key: (len(item["model_checks"]), item["truncation"]["next_partition"]) for key, item in hunts.items()} == {
+        "threat_model:comp-net:00000": (2, "threat_model:comp-net:00001"),
+        "threat_model:comp-net:00001": (1, None), "threat_model:unassigned:00000": (1, None)}
+    assert sorted(site["start_line"] for item in hunts.values() for site in item["model_checks"]) == [1, 2, 4, 5]
+    first = hunts["threat_model:comp-net:00000"]
+    assert first["lead_menu"] == [] and first["scope"]["trust_boundary_id"] == "network"
+    assert first["scope"]["source_ids"] and first["build_context"]["command_facts"]
+    assert first["model_checks"][0]["proves"] == ["shared_key"]
+    assert "threat_boundaries" in first["retrieval"]["query_sets"]
+    assert all("model_checks" not in item for item in packages if item["kind"] != "threat_model_hunt")
+
+
+def test_a_lead_without_a_path_says_whose_code_its_archive_is(tmp_path: Path) -> None:
+    unlocated = {"exact": False, "mapping_method": "unresolved"}
+    packages = _packages(_build_run(
+        tmp_path, files={"src/app.py": (b"eval(x)\n", "Python", "comp-app")},
+        leads_spec=[("src/app.py", "comp-app", 1), ("src/app.py", "comp-app", 1)],
+        lead_values={0: {"location": unlocated, "source_disposition": "undecided", "origin": {
+            "rule": "r/1", "basis": "no_decisive_evidence", "detail": "long text", "class_name": "a.B",
+            "source_file": None, "archives": [f"libs/{n}.jar" for n in range(5)], "archives_total": 9}}}))
+    menu = next(item for item in packages if item["kind"] == "hunt")["lead_menu"]
+    assert {item["location"].get("source_path"): item.get("origin") for item in menu} == {
+        "src/app.py": None,
+        None: {"state": "undecided", "basis": "no_decisive_evidence", "class_name": "a.B",
+               "archives": ["libs/0.jar", "libs/1.jar", "libs/2.jar"], "archives_total": 9}}
+
+
+def _codeql_function(name: str, line: int, **payload: Any) -> EntityRecord:
+    return EntityRecord(
+        LogicalIdentity.derive(EntityKind.SYMBOL, _SNAPSHOT, {"name": name}), name, name, name,
+        {"kind": "function", "producer": "codeql-export", "mapping_method": "codeql-location-exact",
+         "scope": {"scope_id": "codeql-unit-1", "language": "cpp"}, **payload},
+        SourceLocation(_SNAPSHOT, "src/packet.cpp", hashlib.sha256(_CPP).hexdigest(), 0, 9, line, line, 1, 9, {},
+                       "codeql-location-exact", 1.0))
+
+
+@pytest.mark.parametrize("exported", [True, False])
+def test_a_build_that_clang_cannot_replay_is_named_and_codeql_functions_are_labelled(
+    tmp_path: Path, exported: bool,
+) -> None:
+    replay = "Linux compiled analysis cannot replay a Windows build"
+    functions = [_codeql_function("ns::decode", 1), _codeql_function("Type", 1, kind="class"),
+                 _codeql_function("other_tool", 1, producer="tree-sitter")] if exported else []
+    packages = _packages(_build_run(
+        tmp_path, files={"src/packet.cpp": (_CPP, "C++", "comp-cpp")}, leads_spec=[("src/packet.cpp", "comp-cpp", 2)],
+        extra_shards=[
+            {"name": "analysis", "shard_id": "cpp-ast", "job": "job_cpp_compiled_analysis", "coverage": [
+                ("ast", "unavailable", f"game-{n} (.): {replay}") for n in range(3)]},
+            {"name": "graph", "shard_id": "graph-codeql-unit-1", "job": "job_code_graph_index", "entities": functions}]))
+    for package in packages:
+        gaps = [item for item in package["coverage_gaps"] if item["producer"] == "compiled_analysis"]
+        assert len(gaps) == 1
+        assert gaps[0]["reason"].startswith(f"no Clang facts for these files: {replay}")
+        assert "game-" not in gaps[0]["reason"]
+        assert gaps[0]["state"] == ("partial" if exported else "unavailable")
+        assert ("proves nothing" in gaps[0]["reason"]) == exported
+        assert ("graph" in package["retrieval"]["indexes"]) == exported
+        assert [(item["name"], item["source"], item["unit_id"], item["compile_unit_id"], item["line"])
+                for item in package["compiled_context"]] == (
+            [("ns::decode", "codeql_database", "codeql-unit-1", None, 1)] if exported else [])
+
+
+def test_components_that_only_member_files_name_do_not_move_a_document_hunt(tmp_path: Path) -> None:
+    route = b"def handler():\n    return {}\n"
+    run = _build_run(
+        tmp_path, files={"svc_a/app.py": (route, "Python", "comp-a"), "svc_b/app.py": (route, "Python", "comp-b")},
+        leads_spec=[("svc_a/app.py", "comp-a", 1)],
+        document_subjects=[{"fact_type": "boundary_context", "key": "ingress", "summary": "Ingress"}],
+        extra_shards=[_fact_shard("threat_boundaries", [_boundary(
+            "ingress", ["svc_a/app.py"], **member_pages("component_ids", ["comp-a", "comp-b"]),
+            component_links=[{"component_id": "comp-a", "basis": "declared", "files": 1, "shared_files": 1},
+                             {"component_id": "comp-b", "basis": "member_files", "files": 1, "shared_files": 1}],
+            component_links_omitted=0)])])
+    hunt = next(item for item in _packages(run) if item["kind"] == "document_hunt")
+    assert hunt["scope"]["component_id"] == "comp-a"
+    assert hunt["coverage_gaps"] == []
