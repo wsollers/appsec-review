@@ -230,6 +230,16 @@ def test_no_free_memory_for_a_required_query_fails_the_job_with_the_reason(tmp_p
     assert len(run.containers.runs) == 1
 
 
+def test_a_container_that_was_killed_used_up_the_time_to_wait_for_memory(tmp_path, monkeypatch):
+    run = Run(tmp_path, monkeypatch, windows=True, memory_wait_seconds=1)
+    free = iter([60_000])
+    run.containers.memory = lambda: (65_536, next(free, 10_000))
+    run.containers.kill.add(ORDER[0])
+    with pytest.raises(Exception, match=f"the query {ORDER[0]} failed"):
+        run.go()
+    assert len(run.containers.waits) > 1 and run.containers.waits == [1, *[0] * (len(run.containers.waits) - 1)]
+
+
 def test_a_run_keeps_its_own_store_when_another_run_declares_other_entry_points(tmp_path, monkeypatch):
     place, metadata = "src/parse.cpp:22", tmp_path / "metadata"
     first = Run(tmp_path / "first", monkeypatch, metadata=metadata, declared="src/parse.cpp:plugin_init")

@@ -178,7 +178,8 @@ class Database:
             records = [json.loads(path.read_text(encoding="utf-8")) for query in queries
                        if (path := output / f"{query.name}.json").is_file()]
             memory = [record.get("host_memory", {}) for record in records]
-            self.waited_seconds += sum(row.get("waited_seconds", 0) for row in memory)
+            # Nobody knows how long a container waited that was killed before it could say so.
+            self.waited_seconds += (sum(row.get("waited_seconds", 0) for row in memory) if len(records) == len(queries) else waiting)
             if (unknown := next((row["unknown"] for row in memory if row.get("unknown")), "")) and not self.memory_unknown:
                 self.memory_unknown = unknown
                 job.events.write("PROGRAM_HOST_MEMORY_UNKNOWN", unit_id=self.unit.unit_id, scope_id=self.scope.scope_id,

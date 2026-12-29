@@ -293,6 +293,7 @@ before each query the container looks at the free memory of the host. It keeps `
   the total isn't what `docker info` says, or more is free than there is. A container with Hyper-V isolation has a memory of its own,
   so this always applies to it. The job then writes the event `PROGRAM_HOST_MEMORY_UNKNOWN` and a gap with the reason. A query
   that needs more runs in parts, or has no result.
+- A container that is killed before it could say how long it waited has used up its whole waiting time.
 
 The event `PROGRAM_QUERY_FINISHED` says under `host_memory` what was free, what the query got and how long it waited. Work that
 starts after a query did can still take the memory away from it.
