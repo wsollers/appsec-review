@@ -51017,7 +51017,7 @@
     "src/appsec_review/review/scope.py": "bab97616862f5fb0a34e6749c8fe2998507e1731d441f1033b9988fa0de0f4a6",
     "src/appsec_review/review/scoring/__init__.py": "bccf41ad8a2d110a7712dd1329a2d8a4e4576f6b7b884dadc561b82d1aeee1bf",
     "src/appsec_review/review/scoring/application_matrix.py": "ed620dd1e47410ac0eacc4baaa1db20223473e7087a95d8899b45de1d5600e37",
-    "src/appsec_review/review/scoring/application_matrix_v3.py": "80a133de3dd7934712fd83ab572d53e0bcc7605bc8cc20156da0533f6101d5e5",
+    "src/appsec_review/review/scoring/application_matrix_v3.py": "9319abe4fab89e6f2d540081eb9df8e8027dc8720ae5f7f72bfb640896ea1bb7",
     "src/appsec_review/review/scoring/cwe_impact.py": "2b111d11b0bb1cc6adfd87db8769815ff883502ff27ee060072dcdfd2321bd2b",
     "src/appsec_review/review/scoring/evidence_source.py": "8c2eb8a70681353e6518d605696408e17fb1fe17ede32aea88f8d0cd2a8e7684",
     "src/appsec_review/review/scoring/factors.py": "16b80a10b450ea377d063d81796ae5d652a7ef7b96da9ceac14deb8db10c8bee",
