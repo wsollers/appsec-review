@@ -812,8 +812,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
     def triage_leads(unit: UnitContext) -> Mapping[str, Any]:
         """Audited severity for leads the scanner left unknown (``review/lead_triage.py``), then the first check and
         rating of every lead before it can get a package (``review/lead_first_check.py``). A lead rated severe enough
-        also has to pass reachability (``review/lead_gate.py``); without the first check no lead is filtered here,
-        only the claims about it later. For the leads that ``check_admitted`` names the answers decide although
+        also has to pass reachability (``review/lead_gate.py``). The configuration refuses to switch the first check off
+        while ``[vetting]`` filters anything. For the leads that ``check_admitted`` names the answers decide although
         admission would take them.
 
         An undecided lead stays unknown, a lead without an answer is recorded as such and held as not scored, each with a

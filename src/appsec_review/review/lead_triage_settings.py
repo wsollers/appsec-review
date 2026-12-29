@@ -171,7 +171,8 @@ CHECK_ADMITTED = ("none", "assessed", "all")
 
 @dataclass(frozen=True, slots=True)
 class FirstCheckSettings:
-    """``settings.first_check``. Absent from a configuration means the first check is off.
+    """``settings.first_check``. Absent from a configuration means the first check is off, which the configuration
+    refuses while ``[vetting]`` filters anything.
 
     There is deliberately no lead limit: the batches run until every lead has an answer or a named cause why it has
     none. The line bounds limit one lead's evidence, and a shortened excerpt is recorded.

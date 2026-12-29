@@ -10,6 +10,7 @@ import pytest
 
 from appsec_review.config import load_config, parse_vetting
 from appsec_review.config.operational import MaterialConfigurationChange, operational_changes
+from appsec_review.config.vetting import SEVERITY_LEVELS
 from appsec_review.runtime.resume import job_config_sha256
 from tests.fixtures.inference_review.acceptance import write_config
 
@@ -96,6 +97,24 @@ def test_only_a_configuration_with_the_table_is_configured(tmp_path) -> None:
     source.write_text(source.read_text().replace("[vetting]\nallow_missing_reachability = true\n", ""))
     without = load_config(source).job("job_inference_security_review").vetting
     assert not without.configured and "configured" not in without.view()
+
+
+def test_the_first_check_can_only_be_off_while_nothing_is_filtered(tmp_path) -> None:
+    source = write_config(tmp_path, tmp_path / "runs")
+    table, off = "[jobs.job_inference_security_review.settings.first_check]\nenabled = ", "allow_missing_reachability = true"
+    text = source.read_text()
+    assert (text.count(table + "true"), text.count(off)) == (1, 1)
+    text = text.replace(table + "true", table + "false")
+    every_level = f'severities = {json.dumps(SEVERITY_LEVELS)}'
+
+    for vetting in (off, every_level, "reachable_only = false"):
+        source.write_text(text.replace(off, vetting))
+        with pytest.raises(ValueError, match="first_check.enabled must be true while"):
+            load_config(source)
+    # Without the table the file still loads: the review itself stops (VettingNotConfiguredError).
+    for allowed in (text.replace(off, every_level + "\nreachable_only = false"), text.replace(f"[vetting]\n{off}\n", "")):
+        source.write_text(allowed)
+        assert not load_config(source).job("job_inference_security_review").typed_settings.first_check.enabled
 
 
 def test_a_run_frozen_before_the_table_existed_vetted_everything() -> None:

@@ -335,8 +335,10 @@ A profile can override each of them, for example with
 depend on the switches, so changing one asks no model again about a lead it already answered; a wider
 `check_admitted` asks only about the added leads. A changed vetting setting reuses the answers too; it asks
 only about the leads that now need a second answer or a cited line. Without the table the check is off, as in runs frozen
-before it existed; a table without a switch means its default. All its settings and the profile's provider, model and
-reasoning are operational: a continued run can switch the check on, change its model or change what it admits.
+before it existed; a table without a switch means its default. While `[vetting]` filters by severity or reachability,
+a configuration with the check off is refused: its leads would be vetted without a rating. All its settings and the
+profile's provider, model and reasoning are operational: a continued run can switch the check on, change its model or
+change what it admits.
 
 When `unresolved` is nonzero, inspect the lead rows and batch gaps in `lead-triage.json`:
 
@@ -362,7 +364,8 @@ For the first check, look at the rows of `first_check.leads` and these gaps:
 - `first_check_no_source`: the lead points at no source text, and its record did not settle it;
 - `first_check_undecided:not_admitted`: undecided and left out by `admit_undecided = false`; a person decides.
 
-Except for the last, these leads go to the full review; the gap says that nobody judged them before.
+Undecided leads that have a rating are treated by it. Leads without one are held as `not_scored`, or go to the full review
+when all five severities are vetted. The gap says that nobody judged them before.
 
 Cache entries are content-addressed by the lead input, rule table, model binding, prompt, and pinned
 reference context. A changed input is never silently reused.

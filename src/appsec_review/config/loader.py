@@ -2896,6 +2896,12 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
             from .inference_review import parse_frozen_inference_review_settings, parse_inference_review_settings
             typed_settings = (parse_frozen_inference_review_settings(settings)
                               if _snapshot is not None else parse_inference_review_settings(settings))
+            if (_snapshot is None and settings.get("enabled", True) and vetting.configured and vetting.filters
+                    and not typed_settings.first_check.enabled):
+                raise ValueError(
+                    "jobs.job_inference_security_review.settings.first_check.enabled must be true while [vetting] filters "
+                    "issues: without the first check, leads are vetted without a rating and without the reachability step. "
+                    "To vet everything, list all five severities in [vetting] and set its reachable_only to false")
         elif job_id == "job_dossier_publication":
             from appsec_review.jobs.job_dossier_publication.settings import DossierPublicationSettings
             typed_settings = DossierPublicationSettings.from_mapping(settings)

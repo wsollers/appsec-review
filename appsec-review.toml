@@ -3729,7 +3729,7 @@ max_leads = 60
 # admit_undecided = false keeps out the undecided leads whose own code was shown whole; undecided leads without
 # source, or with only a part of it, are always admitted. admit_not_real = true treats the does_not_look_real leads
 # like the others, with the reason first_check_does_not_look_real. enabled = false: no look and no rating, so
-# lead_admission alone decides, and reachability is only checked later, for the claims that come out of the packages.
+# lead_admission alone decides. The configuration refuses that while [vetting] filters by severity or reachability.
 # check_admitted names the leads that admission takes and whose answer decides as for the left-out ones: "assessed" =
 # those admitted only by their assessed severity (a rule table or CWE class) although their scanner reported a known,
 # lower one; "all" = every admitted lead that is not KEV-listed; "none" = none of them, their rating alone can keep them

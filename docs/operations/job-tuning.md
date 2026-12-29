@@ -264,6 +264,7 @@ The score comes from a cheap model before the vetting starts:
 
 | Setting under `jobs.job_inference_security_review.settings` | Default | Meaning |
 | --- | --- | --- |
+| `first_check.enabled` | `true` | scores the leads of the tools. Must be `true` while `[vetting]` filters anything, otherwise the configuration doesn't load |
 | `pre_vetting.model_profile` | `first_check` | which entry of `settings.models` scores the candidate issues |
 | `pre_vetting.batch_size` | 20 | how many issues of one package go into one question; more are split, none is dropped |
 | `models.first_check.*` | Haiku; `gemini-4-hydrogen` in `copilot-dev` | provider, model, reasoning and limits, shared with the first check of the leads |

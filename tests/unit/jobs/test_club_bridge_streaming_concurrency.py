@@ -571,7 +571,6 @@ def test_club_verification_runs_concurrently_with_lane_teams_in_job_execution(tm
         .replace(f"[jobs.{JOB_ID}.settings.result_cache]\nenabled = true", f"[jobs.{JOB_ID}.settings.result_cache]\nenabled = false", 1)
         .replace(f"[jobs.{JOB_ID}.settings.hunting]\nenabled = true", f"[jobs.{JOB_ID}.settings.hunting]\nenabled = false", 1)
         .replace(f"[jobs.{JOB_ID}.settings.triage]\nenabled = true", f"[jobs.{JOB_ID}.settings.triage]\nenabled = false", 1)
-        .replace(f"[jobs.{JOB_ID}.settings.first_check]\nenabled = true", f"[jobs.{JOB_ID}.settings.first_check]\nenabled = false", 1)
     )
     config_path.write_text(raw_cfg, encoding="utf-8")
     built = build_accepted_index_set(work, config=config_path, publish_v1_packages=False)
