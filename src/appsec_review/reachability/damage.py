@@ -35,6 +35,8 @@ _ARGUMENTS = re.compile(r"[<>]")
 _BRACKET_OR_SCOPE = re.compile(r"::|[<>()\[\]]")
 _SPACE = "namespace "
 _ALIAS = re.compile(rb"\bnamespace\s+([\w$\x80-\xff]+)\s*=\s*([\w$:\s\x80-\xff]+)")
+# In a code page of East Asia, a backslash can be the second half of a letter. It doesn't join two lines or end a literal then.
+_HALF_A_LETTER = re.compile(rb"[\x80-\xff]\\[\s\"'\\]")
 _SUFFIX = re.compile(rb'""([\w$\x80-\xff]+)')
 _NUMBER = re.compile(rb"\b\d[\w.'\x80-\xff]*")
 _PIECE = re.compile(rb"[\w$\x80-\xff]+")
@@ -71,6 +73,18 @@ class Region(NamedTuple):
     first: int
     column: int
     last: int                           # 0: the database doesn't know it
+
+
+def _shared_text(data: bytes) -> bytes | None:
+    """The text of a file in an unknown code page, if its macros and its names for namespaces don't have letters of it.
+
+    Lost code in other files can only use these, so no other name in this file matters for it.
+    """
+    if _HALF_A_LETTER.search(data) or (text := source_text(data, linked=True)) is None:
+        return None
+    structure = without_comments(_SPLICE.sub(b" ", text))[1]
+    shared = (*_DEFINE.findall(structure), *_ALIAS.findall(structure))
+    return text if all(part.isascii() for parts in shared for part in parts) else None
 
 
 @dataclass(slots=True)
@@ -387,8 +401,11 @@ class _Assessment:
         """Every text that a macro has anywhere, by name."""
         found: dict[str, set[bytes]] = defaultdict(set)
         self.aliases: set[tuple[str, str]] = set()      # another name for a namespace, and the last part of its own name
+        templates = self.source.templates
+        with_templates = {lines[0] for held in (templates.by_key.values(), *templates.by_word.values()) for _, lines in held}
+        with_templates.update(lines[0] for held in templates.virtual.values() for lines in held)
         for path in self.source.files:
-            texts = list(map(source_text, self.source.texts(path)))
+            texts = [source_text(text) or (None if path in with_templates else _shared_text(text)) for text in self.source.texts(path)]
             if not texts or None in texts:
                 self._wide(f"the text of {path} is not known, and it can define macros",
                            *(row[column] for row in rows for column in ("path", "compiled")))
@@ -526,7 +543,7 @@ class _Assessment:
                     for name in by_general.get(scope, ()):
                         enter(name, origin)
                 path, first, last = lines
-                # A file without a text makes every place with an error wide, see `_macros`.
+                # If nobody can read all names in the file, every place with an error is wide, see `_macros`.
                 for text in self.source.texts(path):
                     clear = (text := source_text(text) or text) and is_clear(text)
                     structure = without_comments(text)[1].split(b"\n")

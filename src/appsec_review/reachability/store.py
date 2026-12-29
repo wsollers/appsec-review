@@ -726,6 +726,14 @@ class Program:
         return found
 
     @cached_property
+    def file_gaps(self) -> dict[int, list[str]]:
+        """What is unknown about a whole file. One scan: the table has no index, and can have millions of rows."""
+        found: dict[int, list[str]] = {}
+        for file, kind in self.store.execute("SELECT DISTINCT file,kind FROM gaps WHERE function<0 AND name='' ORDER BY file,kind"):
+            found.setdefault(file, []).append(kind)
+        return found
+
+    @cached_property
     def lifted(self) -> frozenset[int]:
         """Functions whose callers are all known, because every binary of the build proves it."""
         return frozenset(number for number, in self.store.execute("SELECT DISTINCT function FROM lifted_gaps"))

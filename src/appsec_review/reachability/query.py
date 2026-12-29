@@ -229,10 +229,8 @@ def locate(program: Program, place: Item) -> Located:
     found = program.at_line(files[0], line)
     if not all(_of_a_type(program, number) for number, _ in found):
         return found, []
-    store = program.store
-    reasons = sorted({kind for kind, in store.execute(
-        "SELECT kind FROM gaps WHERE file=? AND function<0 AND name=''", files)})
-    if store.execute("SELECT 1 FROM functions WHERE file=? AND start_line>0", files).fetchone():
+    reasons = list(program.file_gaps.get(files[0], ()))
+    if program.store.execute("SELECT 1 FROM functions WHERE file=? AND start_line>0", files).fetchone():
         reasons.append(OUTSIDE_FUNCTIONS)
     return [], sorted({*incomplete, *(reasons or ["file_not_in_program"])})
 

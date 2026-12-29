@@ -157,6 +157,24 @@ def test_a_file_without_a_text_could_define_any_macro():
     assert "gone.h" in found.wide[FILE]
 
 
+@pytest.mark.parametrize(("text", "wide"), [
+    (b"#define KEY(c) c\nint keys[] = {KEY(\xfc), KEY(\xf6)};\n", False),
+    (b"#define KEY(c) name(c) // \xfc\n#define TEXT \"\xfc\"\nint keys[] = {KEY(\xfc)};\n", False),
+    (b"#define KEY(c) gr\xfc(c)\n", True), (b"#define KEY(c) \\\n  gr\xfc(c)\n", True), (b"#define gr\xfc(c) far(c)\n", True),
+    (b"namespace near = gr\xfc;\n", True), (b"int \xfc;\0\n", True),
+    # The backslash can be the second half of the letter, and then it doesn't join the lines.
+    (b"int a\x95\\\n#define KEY(c) far(c)\n;\n", True), (b"int a\x95\\ \n#define KEY(c) far(c)\n;\n", True)])
+def test_letters_of_an_unknown_code_page_only_count_in_what_other_files_can_use(text, wide):
+    found = damage(USE, ("expression", "function", 2, 4, 3, 3), files={"other.cpp": text})
+    assert (FILE in found.wide) == wide
+
+
+def test_a_template_in_a_file_of_an_unknown_code_page_counts_the_places_whole():
+    found = damage(USE, ("expression", "function", 2, 4, 3, 3), files={"other.h": b"template <class T> int lost(T) { return gr\xfc(); }\n"},
+                   templates=[("lost", ("other.h", 1, 1))])
+    assert "other.h" in found.wide[FILE]
+
+
 def test_a_template_in_a_file_without_a_text_counts_the_places_whole():
     found = damage("void f() { gone(1); }\n", ("expression", "function", 1, 1), files={"gone.h": ""},
                    templates=[("gone", ("gone.h", 1, 1))], texts=lambda path: [b"void f() { gone(1); }\n"] if path == FILE else [])

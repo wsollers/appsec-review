@@ -391,6 +391,10 @@ error expression there, or an expression whose type is made from the error. `gap
   literals, default arguments and member initialisers of a class that it can use; also those of the members and bases. In a
   coroutine also what `co_await`, `co_yield` and `co_return` call, and in `auto [a, b] = ...` the function `get`
 
+A macro or a second name for a namespace can be in any file. If one of these files has letters of an unknown code page in
+them, or has templates and such letters outside comments and literals, every place with an error counts with its whole file.
+Such letters anywhere else in another file change nothing.
+
 Only the lost statement needs classes, operators and templates. The other statements around it are in the database with their
 calls, because the compiler goes on after the statement with the error; for these the names are enough. A statement ends at `;` or at
 a block. The head of an `if`, a loop or a constructor takes the whole code that belongs to it with it, and an error in a
