@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 
@@ -17,6 +18,7 @@ from appsec_review.reachability.published import (
 from appsec_review.reachability.store import FORMAT
 from appsec_review.review.issue_gate import STORE_JOB, planned_vetting, store_job, stores_of_target
 from appsec_review.runtime.artifacts import Artifact, INSTANCE_STATUS_SCHEMA
+from appsec_review.storage.atomic import file_sha256
 
 SERVER, CLIENT = "a" * 64, "b" * 64
 
@@ -85,6 +87,22 @@ def test_new_stores_replace_the_old_ones_and_change_the_identity(tmp_path: Path)
     assert len(after.paths) == 1
     assert after.identity() != before.identity()
     assert not after.gaps
+
+
+def test_a_store_with_the_same_content_doesnt_replace_the_file_that_a_run_names(tmp_path: Path) -> None:
+    metadata, folder = tmp_path / "metadata", tmp_path / "metadata" / FOLDER / SERVER
+    first = publish_stores([_store(tmp_path / "s")], database_identity=SERVER, metadata_root=metadata)
+    same = _store(tmp_path / "t")
+    with sqlite3.connect(same) as database:
+        database.execute("PRAGMA user_version = 7")     # other bytes, same content
+    assert publish_stores([same], database_identity=SERVER, metadata_root=metadata) == first
+    (stored,) = folder.glob("*.sqlite")
+    assert file_sha256(stored) == first["stores"][0]["sha256"] != file_sha256(same)
+
+    stored.chmod(0o600)
+    stored.write_bytes(b"damaged")
+    again = publish_stores([same], database_identity=SERVER, metadata_root=metadata)
+    assert file_sha256(stored) == again["stores"][0]["sha256"] == file_sha256(same)
 
 
 def test_stores_that_cannot_be_published(tmp_path: Path) -> None:

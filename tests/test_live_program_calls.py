@@ -9,7 +9,7 @@ import uuid
 
 import pytest
 
-from appsec_review.codeql.runtime import CodeQLImageResolver
+from appsec_review.codeql.runtime import CodeQLImage, CodeQLImageResolver
 from appsec_review.config import load_config
 from appsec_review.container_runtime import profiles_from_settings
 from appsec_review.reachability.export import load_export
@@ -222,19 +222,24 @@ def _available(reference: str) -> bool:
     return subprocess.run(["docker", "image", "inspect", reference], capture_output=True, check=False).returncode == 0
 
 
+def codeql_image(tmp_path: Path) -> CodeQLImage:
+    """CodeQL with a C++ compiler."""
+    config = load_config(ROOT / "appsec-review.toml")
+    settings = config.job("job_codeql_analysis").typed_settings
+    assert settings is not None
+    native = profiles_from_settings(config.job("job_project_build").settings["profiles"])["native"]
+    if not (_available(settings.source_image_tag) and _available(native.tag)):
+        pytest.skip("the CodeQL image or the C++ build image is not on this machine")
+    return CodeQLImageResolver(
+        repository_root=ROOT, metadata_root=tmp_path / "metadata", settings=settings, releases=config.review_policy.releases,
+    ).resolve(build_image_tag=native.tag, build_image_id=native.image_id, runtime_user="1000:1000")[0]
+
+
 class Results:
     """The result tables of a program: the folder, and each table as rows."""
 
     def __init__(self, tmp_path: Path, files: dict[str, str], build: str, queries: dict[str, list[str]], timeout: int) -> None:
-        config = load_config(ROOT / "appsec-review.toml")
-        settings = config.job("job_codeql_analysis").typed_settings
-        assert settings is not None
-        native = profiles_from_settings(config.job("job_project_build").settings["profiles"])["native"]
-        if not (_available(settings.source_image_tag) and _available(native.tag)):
-            pytest.skip("the CodeQL image or the C++ build image is not on this machine")
-        image = CodeQLImageResolver(
-            repository_root=ROOT, metadata_root=tmp_path / "metadata", settings=settings, releases=config.review_policy.releases,
-        ).resolve(build_image_tag=native.tag, build_image_id=native.image_id, runtime_user="1000:1000")[0]
+        image = codeql_image(tmp_path)
         self.folder = tmp_path / "work"
         (self.folder / "source").mkdir(parents=True)
         (self.folder / "results").mkdir()

@@ -9,7 +9,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 import re
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .store import Function, Gap, Root, clean_path
 
@@ -26,9 +26,16 @@ PROBLEMS = {
                           "so they are only possible input",
     "parameter_type_not_checked": "the build doesn't give the parameter types of this function, so it is only possible input",
 }
+UNMATCHED = ("file_not_in_build", "no_such_function", "only_declared")
 _PLAIN = re.compile(r"~?\w+(?:::~?\w+)*")
 _ANONYMOUS = re.compile(r"`anonymous[ -]namespace'|\{anonymous\}")
 _NOISE = re.compile(r"\[abi:\w+\]|\s+(?=[<(:])|(?<=::)\s+")
+
+
+def described(problem: Mapping[str, Any]) -> str:
+    """One of the ``declared_problems`` of a loaded store, for the operator."""
+    found = " matches no function" if problem["reason"] in UNMATCHED else ""
+    return f"the declared entry point {problem['function']} in {problem['path']}{found}: {PROBLEMS[problem['reason']]}"
 
 
 class Problem(NamedTuple):

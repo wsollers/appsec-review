@@ -97,6 +97,8 @@ classes:
   [`job_library_reachability`](operations/job_library_reachability.md) finds the libraries inside a native
   product, looks up their known CVEs and traces who can reach the vulnerable functions. The same analysis also
   runs on a finished run with `scripts/library-reachability.sh`.
+  [`job_program_reachability`](operations/job_program_reachability.md) prepares, for each C++ database, what the check needs
+  that decides which issues untrusted input can reach. The review stops before the paid part if that fails.
 - **`internal_transaction` (1 job):** `job_build_iteration` executes bounded internal build-probe
   iterations on behalf of project build discovery rather than as a standalone top-level review node.
 - **`maintenance` (1 job):** `job_third_party_data_sync` refreshes offline NVD, CISA KEV, OSV,
