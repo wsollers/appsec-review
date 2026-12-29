@@ -26,6 +26,7 @@ from tests.unit.review.test_issue_gate import HIGH, _no_call, outcomes
 from tests.unit.review.test_reach_outside_code import PROFILE
 
 PLACES = {"called": 3, "nobody-calls-it": 20}
+COMPILED_FILES = container.Database.compiled_files
 FUNCTIONS = SimpleNamespace(parsed=lambda path, *, name: ParsedFile({Node("function_definition", 1, 9, 0, 99),
                                                                      Node("function_definition", 20, 25, 100, 199)}))
 
@@ -42,7 +43,7 @@ def _never(*_args) -> None:
     raise AssertionError("the gate must not wait")
 
 
-def vet(run: Run, folder: str = "vetting", *, go_on: bool = False) -> tuple[dict[str, str], list[str], tuple[str, ...]]:
+def vet(run: Run, folder: str = "vetting", *, go_on: bool = False, path: str = "src/parse.cpp") -> tuple[dict[str, str], list[str], tuple[str, ...]]:
     """The outcome of each issue, the limits that the report shows, and the gaps of the stores.
 
     A gap stops the review, unless it may ``go_on`` without reachability.
@@ -56,7 +57,7 @@ def vet(run: Run, folder: str = "vetting", *, go_on: bool = False) -> tuple[dict
 
     root.mkdir()
     gate = IssueGate(root, vetting=vetting, stores=stores, judge=judge, pause=_never)
-    records = gate.settle("hunt", "p", [ScoredIssue(name, (), name, ({"path": "src/parse.cpp", "start_line": line},), HIGH)
+    records = gate.settle("hunt", "p", [ScoredIssue(name, (), name, ({"path": path, "start_line": line},), HIGH)
                                         for name, line in PLACES.items()])
     return outcomes(records), merge_records(root, root / "out", vetting=vetting)["reachability_limits"], stores.gaps
 
@@ -287,3 +288,27 @@ def test_a_restart_makes_only_the_failed_part_again_and_then_holds(tmp_path: Pat
     assert run.containers.pages and all(page[0] % 8 == 3 for page in run.containers.pages), run.containers.pages
     assert retry_required(run) is False
     assert vet(run, "again")[0]["nobody-calls-it"] == "no_route_found"
+
+
+@pytest.mark.parametrize("log, outcome", [("", "file_not_built"), ("[E 0] Current directory: /workspace\n", "passed"), (None, "passed")],
+                         ids=["complete", "a log without a command", "no logs"])
+def test_an_imported_database_shows_which_files_its_build_compiled(tmp_path: Path, monkeypatch, log: str | None, outcome: str) -> None:
+    monkeypatch.setattr(container.Database, "compiled_files", COMPILED_FILES)
+    run = Run(tmp_path, monkeypatch, source={**SOURCE, "src/old.cpp": "int old(char *text) {\n  return text[0];\n}\n"})
+    plan = next((run.root / "jobs").rglob("plan.json"))
+    document = json.loads(plan.read_text())
+    document["scopes"][0].update(mode="imported", external_database_id="nightly", external_database_path="/databases/nightly")
+    plan.write_text(json.dumps(document))
+    compiled = [path for path in SOURCE if path.endswith(".cpp")]
+    logs = run.databases[0] / "log/extractor"
+    logs.mkdir(parents=True)
+    for number, path in enumerate(compiled if log is not None else ()):
+        (logs / f"{number}.log").write_text("[E 0] Current directory: /workspace/build\n[E 0] Command: extractor --mimic g++ -c "
+                                            f"../{path}\n[E 0] Processed command line: extractor -- ../{path}\n")
+    if log:
+        (logs / "more.log").write_text(log)
+    run.go()
+    assert set(vet(run, path="src/old.cpp")[0].values()) == {outcome}
+    assert any(f"{len(compiled)} compiled files comes from the extractor's logs" in gap for gap in run.gaps()) is (log == "")
+    assert any("no compile list" in gap for gap in run.gaps()) is (log != "")
+    assert vet(run, "built")[0]["called"] == "passed"
