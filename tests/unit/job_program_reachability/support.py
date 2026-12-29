@@ -27,7 +27,7 @@ from appsec_review.reachability.published import FOLDER as STORES, published_sto
 from appsec_review.reachability.query import query
 from appsec_review.runtime import JobRunner
 from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA, Artifact, iter_instance_gaps
-from tests.reachability.test_program_export import PLUGIN, SOURCE, Case, call, MAIN, PARSE
+from tests.reachability.test_program_export import PLUGIN, SOURCE, Case, call, MAIN, PARSE, RUN
 
 ROOT = Path(__file__).resolve().parents[3]
 JOB, FINGERPRINT = module.JOB_ID, "f" * 64
@@ -155,8 +155,9 @@ def linux_image() -> CodeQLImage:
 
 
 def results(folder: Path, change: Callable[[Path], object] = lambda _folder: None) -> None:
-    """What the pack finds: ``main`` calls ``parse``; nothing calls ``plugin_init``."""
-    case = Case(folder, calls__calls=[call(MAIN, PARSE)])
+    """What the pack finds: ``main`` reads from the network and calls ``parse``; nothing calls ``plugin_init``."""
+    case = Case(folder, calls__calls=[call(MAIN, PARSE)], inputs__inputs=[[MAIN, "network", "recv", "return", "src/main.cpp", 2]],
+                shapes__shapes=[[key, 0, "false", ""] for key in (MAIN, RUN, PARSE, PLUGIN)])
     for query in read_pack(ROOT / module.PACK_FOLDER).queries:
         for name in query.result_sets:
             path = case.results / f"{query.name}.{name}.csv"

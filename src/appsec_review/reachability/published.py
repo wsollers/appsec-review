@@ -5,7 +5,9 @@ that the CodeQL job records for the database, and each store carries it as its o
 another database. A store also depends on more than the database, such as the entry points that a run declares. So a run whose
 ``job_program_reachability`` has finished reads exactly the files that this job's summary names, by their hash. Only without
 that does it read ``manifest.json``, which describes the stores that were published by hand. A database without a usable
-store is a named gap: nothing can be ruled out for it.
+store is a named gap: nothing can be ruled out for it. The same goes for a store that lacks the result of a query, or of a part of
+one: the caller or the input that nobody found may be there. Compile errors are different: the store has them as gaps of its own, and
+says for each function what they can have cost.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from appsec_review.reachability.export import OPTIONAL
 from appsec_review.reachability.identity import difference, manifest_name
 from appsec_review.reachability.store import Program, StoreError, publish
 from appsec_review.storage import atomic_json, file_sha256
@@ -107,7 +110,6 @@ def publish_stores(stores: Iterable[Path], *, database_identity: str, metadata_r
         raise StoreError("the database identity must be the 64 hexadecimal digits from the CodeQL job's summary.json")
     folder = Path(metadata_root) / FOLDER / database_identity
     folder.mkdir(parents=True, exist_ok=True)
-    recorded = _recorded(folder)
     rows: list[dict[str, Any]] = []
     for path in map(Path, stores):
         with Program(path) as program:
@@ -119,7 +121,7 @@ def publish_stores(stores: Iterable[Path], *, database_identity: str, metadata_r
         if build in {row["build"] for row in rows}:
             raise StoreError(f"two stores have the build name {build!r}")
         name = f"{content}.sqlite"
-        if not ((folder / name).is_file() and (name, file_sha256(folder / name)) in recorded):
+        if not _has_content(folder / name, content):    # A run may name the file by its hash, so a good one stays as it is.
             partial = folder / f".{name}.partial"
             shutil.copyfile(path, partial)
             publish(partial, folder / name)
@@ -147,11 +149,16 @@ def published_stores(run_root: Path, metadata_root: Path) -> PublishedStores:
         try:
             if named is not None and identity not in named:
                 raise ValueError("the run's job_program_reachability made none")
-            found = _files(folder, identity, _manifest(folder / MANIFEST, identity)["stores"] if named is None else named[identity])
+            source = _manifest(folder / MANIFEST, identity) if named is None else named[identity]
+            found = _files(folder, identity, source["stores"])
+            unusable = _unusable([path for path, _row in found], (source.get("producer") or {}).get("missing") or ())
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
             reason = "no program store" if isinstance(exc, FileNotFoundError) else f"no usable program store ({exc})"
             gaps.append(f"reachability: {reason} for the C++ database {identity[:12]} of {scope}")
             continue
+        if unusable:
+            gaps.append(f"reachability: the program store of the C++ database {identity[:12]} of {scope} lacks facts, so it can't hold "
+                        "a finding back: " + "; ".join(f"{query}: {reason}" for query, reason in unusable.items()))
         for path, row in found:
             if builds.setdefault(row["build"], identity) != identity:
                 gaps.append(f"reachability: the C++ databases {builds[row['build']][:12]} and {identity[:12]} both have "
@@ -162,15 +169,15 @@ def published_stores(run_root: Path, metadata_root: Path) -> PublishedStores:
     return PublishedStores(tuple(paths), tuple(rows), tuple(gaps))
 
 
-def named_stores(run_root: Path) -> dict[str, list[dict[str, Any]]] | None:
-    """Database identity -> the stores that the run's finished ``job_program_reachability`` names. None: it hasn't run, or it is
-    switched off. The vetting of a run must not depend on what another run published."""
+def named_stores(run_root: Path) -> dict[str, dict[str, Any]] | None:
+    """Database identity -> ``stores`` and ``producer`` as the run's finished ``job_program_reachability`` recorded them. None: it
+    hasn't run, or it is switched off. The vetting of a run must not depend on what another run published."""
     from appsec_review.jobs.artifacts import PROGRAM_REACHABILITY_SUMMARY
     from appsec_review.runtime.artifacts import completed_instances, resolve_artifact_inputs
 
     if not completed_instances(run_root, PROGRAM_REACHABILITY_SUMMARY.job):
         return None
-    named: dict[str, list[dict[str, Any]]] = {}
+    named: dict[str, dict[str, Any]] = {}
     for item in resolve_artifact_inputs(run_root, PROGRAM_REACHABILITY_SUMMARY):
         if item.path.name != SUMMARY_FILENAME:
             continue
@@ -178,7 +185,8 @@ def named_stores(run_root: Path) -> dict[str, list[dict[str, Any]]] | None:
             summary = json.loads(item.path.read_text(encoding="utf-8"))
             if summary["enabled"] is False:
                 return None
-            named |= {database["database_identity"]: list(database["stores"]) for database in summary["databases"]}
+            named |= {database["database_identity"]: {"stores": list(database["stores"]), "producer": dict(database["producer"])}
+                      for database in summary["databases"]}
         except (ValueError, KeyError, TypeError):
             continue        # Every database that it doesn't name is a gap.
     return named
@@ -200,14 +208,29 @@ def matching_stores(folder: Path, database_identity: str, producer: Mapping[str,
     raise ValueError("; or: ".join(dict.fromkeys(reasons)))
 
 
-def _recorded(folder: Path) -> set[tuple[str, str]]:
-    """File name and hash of every store that a manifest of the folder describes."""
-    found = set()
-    for path in folder.glob("manifest*.json"):
-        try:
-            found |= {(str(row["file"]), str(row["sha256"])) for row in json.loads(path.read_text(encoding="utf-8"))["stores"]}
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
+def _has_content(path: Path, content: str) -> bool:
+    try:
+        with Program(path) as program:
+            program.verify()
+            return program.sha256 == content
+    except (OSError, ValueError, KeyError, sqlite3.Error):
+        return False
+
+
+def _unusable(paths: Iterable[Path], missing: Iterable[str]) -> dict[str, str]:
+    """The queries without a complete result, and why. Stores from before ``unusable`` have only the gaps that ``export.py`` writes
+    for the queries it can do without."""
+    found = {str(query): "it has no complete result" for query in missing}
+    for path in paths:
+        with Program(path) as program:
+            if (recorded := program.meta.get("unusable")) is not None:
+                found |= recorded
+                continue
+            for (detail,) in program.store.execute(
+                    "SELECT DISTINCT detail FROM gaps WHERE kind IN ('input_facts_missing','pointer_targets_missing') ORDER BY detail"):
+                part, _, state = detail.partition(": ")
+                if part in OPTIONAL:
+                    found.setdefault("pointer_calls" if part == "pointer_targets" else part, f"its result is {state}")
     return found
 
 

@@ -261,6 +261,7 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
             + ([_LOST_CODE_NOT_CHECKED.format(", ".join(tables.unchecked))] if tables.unchecked else [])
             + ([_LIBRARIES_NOT_CHECKED.format(", ".join(sets))] if (sets := _without_library_sets(tables)) else [])
             + _function_warnings(tables) + _list_warnings(compile_list),
+            "unusable": _unusable(tables, records, empty),
             "queries": records, "rows": dict(sorted(tables.written.items())), "left_out": dict(sorted(tables.left_out.items())),
             "compile_time": _compile_time(tables), "source_files": files, "compile_list": compile_list and
             {name: value for name, value in compile_list._asdict().items() if name != "assembly"}}
@@ -277,6 +278,19 @@ def _empty_results(tables: _Tables) -> list[str]:
         return ["functions.functions"]
     return [f"{query}.{name}" for query, name in (("calls", "calls"), ("gaps", "files"))
             if next(tables.rows(query, name), None) is None]
+
+
+def _unusable(tables: _Tables, records: Mapping[str, dict[str, Any]], empty: Iterable[str]) -> dict[str, str]:
+    """The queries whose result is missing, partial or impossibly empty, and why. A missing row looks like a fact that isn't
+    there, so nobody may hold a finding back because of this export."""
+    found = {query: str(record.get("reason") or ("it did not finish" if record["present"] else "it has no result"))
+             for query, record in records.items() if not record["finished"]}
+    # shapes.shapes has a row for each function of the program.
+    if "shapes" not in found and next(tables.rows("shapes", "shapes"), None) is None:
+        empty = [*empty, "shapes.shapes"]
+    for name in empty:
+        found.setdefault(name.partition(".")[0], f"its table {name} is empty although the query finished")
+    return found
 
 
 def _record(results: Path, query: str, result_sets: tuple[str, ...]) -> dict[str, Any]:

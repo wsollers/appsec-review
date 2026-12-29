@@ -111,8 +111,18 @@ def load_export(directory: Path | str, store: Path | str, *, build: str, windows
             facts.add(builder)
         # Without a place where the program starts, no route to anything exists, and that proves nothing.
         starts = builder.has_roots()
-        return {**builder.finish(complete=manifest.get("complete") is True and starts), "declared_problems": problems,
-                "warnings": [] if starts else ["no function is known where the program starts or gets input, so nothing can be ruled out"]}
+        if (unusable := manifest.get("unusable")) is None:
+            unusable = {"pointer_calls" if part == "pointer_targets" else part: "it did not finish"
+                        for part in OPTIONAL if part not in finished}
+        warnings = []
+        if not starts:
+            warnings.append("no function is known where the program starts or gets input, so nothing can be ruled out")
+            unusable = {**unusable, "roots": "no function is known where the program starts or gets input"}
+        elif not builder.has_input() and "inputs" not in unusable:
+            warnings.append("no function is known that gets input, so no finding can be held back")
+            unusable = {**unusable, "inputs": "no function is known that gets input"}
+        return {**builder.finish(complete=manifest.get("complete") is True and starts, unusable=unusable),
+                "declared_problems": problems, "warnings": warnings}
 
 
 def _edges(row: dict[str, Any]) -> tuple[Edge, ...]:

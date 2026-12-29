@@ -58,7 +58,7 @@ def import_stores(source: Path, *, run_root: Path, metadata_root: Path, reposito
     named = named_stores(run_root)
     if named is None:
         return {**document, "next": f"{JOB} of this run takes this store when it runs"}
-    if [row["sha256"] for row in named.get(identity, ())] == [row["sha256"] for row in document["stores"]]:
+    if [row["sha256"] for row in named.get(identity, {}).get("stores", ())] == [row["sha256"] for row in document["stores"]]:
         return {**document, "next": "nothing: it is the store that this run already names"}
     return {**document, "next": f"{JOB} of this run has already finished without this store. The run uses it only after that job "
             "has run again; until then the database has the store that the job named, or none"}

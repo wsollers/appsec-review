@@ -1,0 +1,144 @@
+"""What the gate before the paid vetting does with the store that the job made: a query without a result holds nothing back."""
+from __future__ import annotations
+
+import csv
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from appsec_review.config import VettingSettings
+from appsec_review.config.inference_review import ReachJudgmentSettings
+from appsec_review.jobs.job_program_reachability import container
+from appsec_review.reachability.published import published_stores
+from appsec_review.review.issue_gate import IssueGate, ScoredIssue
+from appsec_review.review.issue_stream import merge_records
+from appsec_review.review.line_owners import Node, ParsedFile
+from appsec_review.review.reach_judgments import judge_reachability, load_reach_judgment_guidance
+from appsec_review.runtime.artifacts import unseal_tree
+from tests.reachability.test_program_export import MAIN, SOURCE, call
+from tests.unit.job_program_reachability.support import JOB, ROOT, Run
+from tests.unit.review.test_issue_gate import HIGH, _no_call, outcomes
+from tests.unit.review.test_reach_outside_code import PROFILE
+
+PLACES = {"called": 3, "nobody-calls-it": 20}
+FUNCTIONS = SimpleNamespace(parsed=lambda path, *, name: ParsedFile({Node("function_definition", 1, 9, 0, 99),
+                                                                     Node("function_definition", 20, 25, 100, 199)}))
+
+
+@pytest.fixture(autouse=True)
+def _complete_build(tmp_path: Path, monkeypatch):
+    """The list of the files that the build compiled, so that only the case itself is missing."""
+    monkeypatch.setattr(container.Database, "compiled_files", lambda _self: [f"/workspace/{path}" for path in SOURCE])
+    yield
+    unseal_tree(tmp_path)
+
+
+def _never(*_args) -> None:
+    raise AssertionError("the gate must not wait")
+
+
+def vet(run: Run, folder: str = "vetting") -> tuple[dict[str, str], list[str], tuple[str, ...]]:
+    """The outcome of each issue, the limits that the report shows, and the gaps of the stores."""
+    vetting, stores, root = VettingSettings(), published_stores(run.root, run.metadata), run.root.parent / folder
+
+    def judge(stores, items, output):
+        summary = judge_reachability(stores, items, output, settings=ReachJudgmentSettings(enabled=True), profile=PROFILE,
+                                     infer=_no_call, guidance=load_reach_judgment_guidance(ROOT), schemas=None, sources=FUNCTIONS)
+        return {**summary, "items_without_a_function": 0, "outside": {}}
+
+    root.mkdir()
+    gate = IssueGate(root, vetting=vetting, stores=stores, judge=judge, pause=_never)
+    records = gate.settle("hunt", "p", [ScoredIssue(name, (), name, ({"path": "src/parse.cpp", "start_line": line},), HIGH)
+                                        for name, line in PLACES.items()])
+    return outcomes(records), merge_records(root, root / "out", vetting=vetting)["reachability_limits"], stores.gaps
+
+
+def empty(run: Run, *names: str) -> None:
+    """CodeQL finishes these result sets with only the names of the columns."""
+    for name in names:
+        path = run.containers.folder / "results" / f"{name}.csv"
+        path.write_text(path.read_text().splitlines()[0] + "\n")
+
+
+def add(run: Run, name: str, *rows: list[object]) -> None:
+    with (run.containers.folder / "results" / f"{name}.csv").open("a", newline="") as stream:
+        csv.writer(stream, lineterminator="\n").writerows(rows)
+
+
+def retry_required(run: Run) -> bool:
+    """``ResumePlanner`` runs a job again if this is set."""
+    return json.loads((run.root / "jobs" / JOB / "default" / "current" / "status.json").read_text())["retry_required"]
+
+
+def one_part_fails(run: Run) -> None:
+    run.containers.too_much = lambda name, number, count: name == "input_parameters" and (count == 1 or number % 8 == 3)
+
+
+CASES = {
+    "inputs": lambda run: run.containers.fail("inputs"),
+    "input_parameters": lambda run: run.containers.fail("input_parameters"),
+    "input_returned": lambda run: run.containers.fail("input_returned"),
+    "pointer_calls": lambda run: run.containers.fail("pointer_calls"),
+    "shapes": lambda run: run.containers.fail("shapes"),
+    "one part of input_parameters": one_part_fails,
+    "calls is empty": lambda run: empty(run, "calls.calls"),
+    "functions is empty": lambda run: empty(run, "functions.functions", "functions.same_function"),
+    "gaps is empty": lambda run: empty(run, "gaps.gaps", "gaps.files"),
+    "shapes is empty": lambda run: empty(run, "shapes.shapes"),
+    "roots and inputs are empty": lambda run: empty(run, "roots.roots", "inputs.inputs"),
+    "inputs is empty": lambda run: empty(run, "inputs.inputs"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(CASES))
+def test_a_store_without_all_results_holds_nothing_back(tmp_path: Path, monkeypatch, case: str) -> None:
+    run = Run(tmp_path, monkeypatch)
+    CASES[case](run)
+    run.go()
+    found, limits, gaps = vet(run)
+    assert set(found.values()) == {"passed"}
+    query = "roots" if "roots" in case else "input_parameters" if "part" in case else case.split()[0]
+    assert len(gaps) == 1 and gaps[0].startswith("reachability: ") and f" {query}: " in gaps[0], gaps
+    assert any(query in limit for limit in limits), limits
+
+
+@pytest.mark.parametrize("query", ["calls", "functions", "gaps", "roots"])
+def test_without_a_required_query_there_is_no_store(tmp_path: Path, monkeypatch, query: str) -> None:
+    run = Run(tmp_path, monkeypatch)
+    run.containers.fail(query)
+    with pytest.raises(Exception, match=query):
+        run.go()
+    found, _limits, gaps = vet(run)
+    assert set(found.values()) == {"passed"} and len(gaps) == 1
+
+
+def test_compile_errors_and_unknown_calls_dont_stop_the_vetting(tmp_path: Path, monkeypatch) -> None:
+    run = Run(tmp_path, monkeypatch)
+    add(run, "gaps.gaps", ["compile_error", "src/main.cpp", 2, "expected a ;"], ["compile_error", "src/parse.cpp", 21, "unknown type"])
+    add(run, "calls.calls", call(MAIN, "", "unresolved_pointer"))
+    run.go()
+    found, _limits, gaps = vet(run)
+    assert gaps == () and found["called"] == "passed" and found["nobody-calls-it"] != "passed"
+
+
+def test_a_complete_store_holds_what_nobody_calls(tmp_path: Path, monkeypatch) -> None:
+    run = Run(tmp_path, monkeypatch)
+    run.go()
+    assert vet(run) == ({"called": "passed", "nobody-calls-it": "no_route_found"}, [], ())
+
+
+def test_a_restart_makes_only_the_failed_part_again_and_then_holds(tmp_path: Path, monkeypatch) -> None:
+    run = Run(tmp_path, monkeypatch)
+    one_part_fails(run)
+    run.go()
+    assert retry_required(run) is True
+    assert set(vet(run)[0].values()) == {"passed"}
+    run.containers.repair()
+    run.containers.too_much = lambda *_args: False
+    run.containers.pages.clear()
+    run.go()
+    assert run.containers.pages and all(page[0] % 8 == 3 for page in run.containers.pages), run.containers.pages
+    assert retry_required(run) is False
+    assert vet(run, "again")[0]["nobody-calls-it"] == "no_route_found"

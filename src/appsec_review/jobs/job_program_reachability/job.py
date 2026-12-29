@@ -134,6 +134,9 @@ def _build_store(unit: UnitContext, settings: Settings, database: Database, iden
     results.mkdir(parents=True)
     for outcome in outcomes.values():
         found = outcome.folder or outcome.partial
+        if found is None:       # The store says why it lacks the result.
+            (results / f"{outcome.query.name}.json").write_text(
+                json.dumps({"exit_code": 1, "reason": outcome.reason}), encoding="utf-8")
         for path in sorted(found.iterdir()) if found else ():
             (results / path.name).symlink_to(path.resolve())
     if job.target_root is None:
@@ -175,15 +178,17 @@ def _build_store(unit: UnitContext, settings: Settings, database: Database, iden
 def _document(identity: str, scope_id: str, manifest: Mapping[str, Any], *, reused: bool, evidence: BinaryEvidence,
               outcomes: Mapping[str, Outcome], rows: Mapping[str, Any]) -> dict[str, Any]:
     made_from = manifest["producer"]
-    gaps = [f"the query {name} {'is incomplete' if outcomes[name].partial else 'has no result'}: {outcomes[name].reason}"
-            if name in outcomes else f"the query {name} has no complete result" for name in made_from["missing"]]
+    missing = made_from["missing"]
+    gaps = [f"the query {name} has an empty result" if outcomes[name].folder else
+            f"the query {name} {'is incomplete' if outcomes[name].partial else 'has no result'}: {outcomes[name].reason}"
+            for name in missing]
     gaps += made_from["warnings"]
     if not evidence.files:
         gaps.append("no binary evidence: what the linked binaries say about calls isn't used")
     return {"schema": SCHEMA, "database_identity": identity, "scope_id": scope_id, "reused": reused,
             "stores": manifest["stores"], "producer": {key: value for key, value in made_from.items() if key != "warnings"},
             "evidence_files": len(evidence.files), "rows": dict(rows),
-            "queries": [{"query": name, "finished": outcome.folder is not None, "reused": outcome.reused,
+            "queries": [{"query": name, "finished": name not in missing, "reused": outcome.reused,
                          "seconds": outcome.seconds, "attempts": outcome.attempts, "parts": outcome.parts, "reason": outcome.reason}
                         for name, outcome in outcomes.items()],
             "gaps": [f"reachability of {scope_id}: {gap}" for gap in gaps]}
@@ -220,15 +225,17 @@ def _database(unit: UnitContext, settings: Settings, pack: Pack, identity: str, 
             job.events.write(name, unit_id=unit.unit_id, scope_id=scope_id, **fields)
 
         outcomes = run_pack(pack, cache, execute, _limits(job, settings, database), work, event)
-        failed = [outcome for outcome in outcomes.values() if outcome.folder is None]
-        if required := [outcome for outcome in failed if outcome.query.required]:
+        if required := [outcome for outcome in outcomes.values() if outcome.folder is None and outcome.query.required]:
             raise RuntimeError("; ".join(f"the query {outcome.query.name} failed {outcome.attempts} times: {outcome.reason}"
                                          for outcome in required))
         store, built = _build_store(unit, settings, database, identity, outcomes, declared, evidence, work)
         manifest = publish_stores([store], database_identity=identity, metadata_root=job.metadata_root, producer={
-            **made_from, "missing": sorted(outcome.query.name for outcome in failed),
+            **made_from, "missing": built["missing"],
             "warnings": [*built["warnings"], *(str(row) for row in built["declared_problems"])]})
         cache.remove_superseded(pack)
+        for name in built["missing"]:
+            if outcomes[name].folder:
+                cache.remove(outcomes[name].query)      # Its result can't be right, so a restart runs it again.
         return _document(identity, scope_id, manifest, reused=False, evidence=evidence, outcomes=outcomes, rows=built["rows"])
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -280,8 +287,10 @@ def _publish(unit: UnitContext) -> dict[str, Any]:
     for document in analysed["databases"]:
         instance = sanitize_instance_slug(document["scope_id"])
         job.write_json(PROGRAM_REACHABILITY_SUMMARY, DATABASE_FILENAME, document, instance=instance)
-        for gap in document["gaps"]:
-            unit.record_gap(gap, scope_id=document["scope_id"], code=GapCode.PRODUCER_REPORTED_GAP)
+        # The gaps start with those of the missing queries. Because of them, a restart runs this job again.
+        for number, gap in enumerate(document["gaps"]):
+            unit.record_gap(gap, scope_id=document["scope_id"], code=GapCode.PRODUCER_REPORTED_GAP,
+                            retryable=number < len(document["producer"]["missing"]))
     for gap in analysed["gaps"]:
         unit.record_gap(gap, code=GapCode.OUTPUT_MISSING)
     status = _status(analysed)
