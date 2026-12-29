@@ -292,6 +292,8 @@ there. The other queries may be missing or partial, and `warnings` in the manife
 `shapes` the export isn't `complete`: nobody knows then which functions a library calls, so nothing is `not_reachable`.
 The same holds if `functions` has no function with a body, or `calls` or the files of `gaps` have no row: every program has some, so
 the query lost its results. `load` also refuses to call a store `complete` if no function is known where the program starts or gets input.
+A store with one of these faults, or without any other query or part of one, can still show that code is reachable. A run never uses
+it to hold a finding back: `published_stores` returns a gap that names the queries.
 
 **Order and cost of the queries.** Run them one after another on one writable copy of the database: `gaps`, `functions`,
 `calls`, `roots`, `shapes`, `pointer_calls`, `input_parameters`, `inputs`, `input_returned`. The later ones reuse what the

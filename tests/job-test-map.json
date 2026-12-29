@@ -729,6 +729,7 @@
     "job_program_reachability": {
       "unit": [
         "tests/reachability/test_published_stores.py",
+        "tests/unit/job_program_reachability/test_gate.py",
         "tests/unit/job_program_reachability/test_importing.py",
         "tests/unit/job_program_reachability/test_job.py",
         "tests/unit/job_program_reachability/test_queries.py"

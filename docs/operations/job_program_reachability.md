@@ -39,8 +39,8 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L276) |
-| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L249) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L285) |
+| `analyse` | `analyse.databases` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_program_reachability/job.py#L258) |
 
 ### Accepted input declarations
 
@@ -81,7 +81,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | `tests/test_live_program_reachability_job.py` |
-| unit | `tests/reachability/test_published_stores.py`<br>`tests/unit/job_program_reachability/test_importing.py`<br>`tests/unit/job_program_reachability/test_job.py`<br>`tests/unit/job_program_reachability/test_queries.py` |
+| unit | `tests/reachability/test_published_stores.py`<br>`tests/unit/job_program_reachability/test_gate.py`<br>`tests/unit/job_program_reachability/test_importing.py`<br>`tests/unit/job_program_reachability/test_job.py`<br>`tests/unit/job_program_reachability/test_queries.py` |
 
 ### Dagster placement
 
@@ -188,6 +188,7 @@ are meant for small programs and for programs with more than a million functions
 | `attempts` | 2 | Tries of a query, or of one part of it, within one attempt of the job. |
 | `max_memory_mb` | 16384 | The most memory for CodeQL. It also has to fit into `[review_policy.resources]` on Linux and into the memory of the container host on Windows. If that leaves less, the job writes the event `PROGRAM_MEMORY_LIMITED`. |
 | `query_timeout_seconds` | 7200 | Time for the first try of a query or part. |
+| `query_total_timeout_seconds` | 86400 | Time for all tries and parts of one query together. After that no further part starts. What the finished parts found is kept. |
 | `wait_timeout_seconds` | 86400 | How long the job waits for another run that is making the store of the same database. |
 | `build_memory_mb`, `build_timeout_seconds` | 8192, 14400 | Limits of the process that makes the store. |
 | `free_disk_mb` | 20480 | The job starts only with this much free space plus twice the size of the database. A query is stopped when half of it is left. |
@@ -208,22 +209,32 @@ twice the time.
 
 `pointer_calls`, `input_parameters` and `input_returned` follow data through the whole program. If one of them is still too
 much, it runs in 8 parts, and a part that is too much is split again, down to a 64th of the program. Each part answers for some of the
-source lines and still sees the whole program, so the parts together find what one run would. The exception: where CodeQL follows
-data less exactly because there is a lot of it, a part can find more flows than a single run. That makes more code reachable, never less.
+source lines and still sees the whole program. Where CodeQL can follow the data exactly, the parts together find what one run would.
+Where there is too much data for that it approximates, and the results can differ in both directions: a part can find flows that a
+single run leaves out, and a single run can report approximate flows that no part does.
+
+If a part fails for good, the others still run. The job gives up early only if no part has finished after `attempts` failures, or
+if the container itself keeps failing.
 
 `gaps`, `functions`, `calls` and `roots` are required. If one of them has no result after the last try, the job fails, and
 `job_inference_security_review` and everything after it don't start. `job_independent_review_club` runs beside this job and
-doesn't wait for it. The other queries are optional: without them the store is published, says what is missing, and leaves more
-functions `unknown`. A later run doesn't reuse such a store. It runs only the missing queries and parts.
+doesn't wait for it. If another query or a part of one has no result, the store is published with what there is and says what is
+missing.
+
+**Such a store holds no finding back.** Any missing query, and any table that is empty although every program has rows in it, can make
+used code look unused. So the run gets a gap that starts with `reachability:` and names the queries and parts, and the check of the
+findings treats the store as missing. A restart of the run asks only for what is missing. Errors that the compiler met and code that
+was lost in them are not missing queries: they are gaps of the program, make functions `unknown`, and don't have this effect.
 
 | Gap or error | What to do |
 |---|---|
 | `no binary evidence` | Nothing, if there is none. Otherwise see [below](#binary-evidence). |
 | `no compile list` | The build recorded no list of the files it compiled, so a file that the database lacks can hide a caller. |
 | `the query NAME has no result` | The reason is behind it. Give it more memory or time and restart the run. |
-| `the query NAME is incomplete` | Some of its parts have no result. What the others found is used. Restart the run to try the missing parts again. |
-| `NAME is empty although the query finished` | Every program has rows in that table, so the result can't be right, and nothing is ruled out. Look at the database. |
-| `no function is known where the program starts or gets input` | Nothing is ruled out. For a library, [declare its entry points](../architecture/reachability-core.md#functions-that-the-operator-listed). |
+| `the query NAME is incomplete` | Some of its parts have no result. Restart the run to try the missing parts again. |
+| `the query NAME has an empty result` | Every program has rows in that table, so the result can't be right. A restart runs the query again. If it stays empty, look at the database. |
+| `no function is known where the program starts or gets input`, `no function is known that gets input` | The store holds no finding back, and a restart doesn't change that. For a library, or a program whose input CodeQL doesn't recognise, [declare its entry points](../architecture/reachability-core.md#functions-that-the-operator-listed). |
+| `the program store ... lacks facts, so it can't hold a finding back` | The queries behind it have one of the reasons above. |
 | `another process is making the store` | The wait was longer than `wait_timeout_seconds`. |
 | `the C++ database of SCOPE did not finish` | Its functions have no answer. See `job_codeql_analysis`. |
 | Not enough disk space | The message says how much is needed and where. |
@@ -231,7 +242,7 @@ functions `unknown`. A later run doesn't reuse such a store. It runs only the mi
 ## Restart and reuse
 
 - Every finished query is kept in `<metadata directory>/program-results/`, with its hash. A restart, or another run with the same
-  database, runs only what is missing. If a Windows container is killed, its results are lost: those of the first five queries, or
+  database, runs only what is missing. A restart runs this job again as long as a query or part is missing. If a Windows container is killed, its results are lost: those of the first five queries, or
   of one query or part. A Linux container keeps every query that finished.
 - A changed query pack, changed code that builds the store, another database, other declared entry points or other binary evidence
   need a new store. A changed query also runs again. None of them invalidates `job_codeql_analysis` or anything before it.
