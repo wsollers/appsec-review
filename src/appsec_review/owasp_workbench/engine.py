@@ -18,7 +18,7 @@ from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from .batching import without_location
 from .build_files import NOT_COMPILED
 from .call_context import CallContext
-from .c_subjects import CRYPTOGRAPHY, LOGIN_CHECK, REMOTE_REQUEST, of_family, only_apart
+from .c_subjects import CRYPTOGRAPHY, INPUT_ENTRY, LOGIN_CHECK, REMOTE_REQUEST, of_family, only_apart
 from .guidance import assign, load_registry
 from .request_code import called_function
 from .standards import StandardCatalog, control_records, digest
@@ -656,12 +656,43 @@ def partition_work(rows: Sequence[Mapping[str, Any]], repository_root, *, max_ba
     }
 
 
+_ACCESS_CONTROL, _LOGGING, _INPUT_HANDLING = "V8", "V16", frozenset({"V1", "V2", "V5"})
+_LOGGING_RANK = 3
+
+
+def _takes_input(subject: Mapping[str, Any]) -> bool:
+    """Whether a function reads outside input itself, or handles a request that another machine sent."""
+    return bool(subject.get("entries")) or not {INPUT_ENTRY, REMOTE_REQUEST}.isdisjoint(subject.get("recognisers") or ())
+
+
+def question_ranks(package: Mapping[str, Any]) -> list[int]:
+    """How early each question of this package is worth its money, 0 first.
+
+    0 is access control where requests arrive, 1 is input handling there, 2 is every other question, then
+    logging and error handling: 3 where requests arrive and 4 elsewhere.
+    """
+    chapter = chapter_of(str(package["control"]["id"]))
+    tags = {parsed[0] for parsed in map(_routing_tag, package.get("routing_context") or ()) if parsed}
+    receives = _receives_requests(tags, package.get("graph_context") or ())
+    ranks = []
+    for item in package["proof_obligations"]:
+        if not item.get("supported"):
+            continue
+        reached = receives or _takes_input((item.get("subject") or {}).get("source_subject") or {})
+        ranks.append((_LOGGING_RANK if reached else _LOGGING_RANK + 1) if chapter == _LOGGING
+                     else 0 if chapter == _ACCESS_CONTROL and reached
+                     else 1 if chapter in _INPUT_HANDLING and reached else 2)
+    return ranks
+
+
 def admit_batches(batches: Sequence[Mapping[str, Any]], packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
                   limit: int) -> set[str]:
-    """The ids of at most ``limit`` batches, spread over the catalogue and the components.
+    """The ids of at most ``limit`` batches: the most valuable questions first, then spread over the catalogue.
 
-    Next comes the batch of the least-sampled chapter, then of the least-sampled component, then the one
-    with the most controls not asked about yet, then the first in the given order.
+    Next comes the batch with the best question (``question_ranks``), one that is not mostly about logging
+    before one that is. Among equals it is the batch of the least-sampled chapter, then of the least-sampled
+    component, then the one with the most controls not asked about yet, then the first in the given order.
+    Only the choice changes: what a batch holds, and so what its requests say, does not depend on this order.
     """
     if limit >= len(batches):
         return {batch["batch_id"] for batch in batches}
@@ -671,18 +702,21 @@ def admit_batches(batches: Sequence[Mapping[str, Any]], packages_by_batch: Mappi
         asked = [package for package in packages if any(
             item.get("supported") for item in package["proof_obligations"])] or packages
         controls = {(package["standard"], str(package["control"]["id"])) for package in asked}
+        ranks = [rank for package in asked for rank in question_ranks(package)]
+        value = (min(ranks, default=_LOGGING_RANK + 1), sum(rank >= _LOGGING_RANK for rank in ranks) * 2 > len(ranks))
         waiting.append((batch["batch_id"], {(standard, re.sub(r"-\d+$", "", chapter_of(control)))
                                             for standard, control in controls},
-                        {package["component"]["component_id"] for package in asked}, controls))
+                        {package["component"]["component_id"] for package in asked}, controls, value))
     chapters: Counter[tuple[str, str]] = Counter()
     components: Counter[str] = Counter()
     seen: set[tuple[str, str]] = set()
     admitted: set[str] = set()
     while len(admitted) < limit:
         position = min(range(len(waiting)), key=lambda index: (
-            min(chapters[item] for item in waiting[index][1]), min(components[item] for item in waiting[index][2]),
+            waiting[index][4], min(chapters[item] for item in waiting[index][1]),
+            min(components[item] for item in waiting[index][2]),
             -len(waiting[index][3] - seen), index))
-        batch_id, of_chapters, of_components, controls = waiting.pop(position)
+        batch_id, of_chapters, of_components, controls, _ = waiting.pop(position)
         chapters.update(of_chapters)
         components.update(of_components)
         seen |= controls
