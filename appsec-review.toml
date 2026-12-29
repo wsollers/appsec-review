@@ -3080,9 +3080,15 @@ max_subjects_per_control = 8
 max_batches = 10000
 # Ask only the questions of these batches, for a small trial ("batch-..." ids). Empty = all. Not together with a cap.
 only_batches = []
+# Ask only about these controls, or about all but these (ids such as "V8.2.2"). The rest is recorded as not checked.
+only_controls = []
+skip_controls = []
 # What a compiler front end recorded for macro uses: a JSON Lines file below data/ and its SHA-256. Empty = none.
 macro_facts = ""
 macro_facts_sha256 = ""
+# The same for the lines that the preprocessor left out of each build.
+compiled_branches = ""
+compiled_branches_sha256 = ""
 max_turns = 4
 # Direct flow only: the assessor's rounds (requests answered with a read or a verdict). The last one must give verdicts.
 max_assessor_rounds = 2

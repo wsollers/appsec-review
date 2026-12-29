@@ -598,7 +598,8 @@ def _receipt_key(
         "answer_rule": ANSWER_RULE,
         # These only choose the questions and the model, which the packages and the model policy already say.
         "limits": {key: value for key, value in asdict(settings).items()
-                   if key not in {"first_pass_profile", "control_groups", "failure_verifier_profile"}},
+                   if key not in {"first_pass_profile", "control_groups", "only_controls", "skip_controls",
+                                  "failure_verifier_profile"}},
     }
     if primary_profile is not None:
         payload["primary_model_policy"] = dict(primary_profile)

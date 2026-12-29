@@ -27,14 +27,24 @@ def batch_names(value: Any) -> tuple[str, ...]:
     return tuple(value)
 
 
-def macro_facts(path: Any, sha256: Any) -> tuple[str, str]:
-    """The file with recorded macro expansions and its hash; both are empty when there is none."""
+def control_names(setting: str, value: Any) -> tuple[str, ...]:
+    """The control ids listed in ``setting``; whether the run asks about them is known only with its controls."""
+    if not isinstance(value, (list, tuple)) or any(not isinstance(name, str) or not name.strip() for name in value):
+        raise ValueError(f"OWASP {setting} must be a list of control ids")
+    if repeated := sorted({name for name in value if value.count(name) > 1}):
+        raise ValueError(f"OWASP {setting} names {repeated[0]} twice")
+    return tuple(value)
+
+
+def compiler_records(name: str, value: Mapping[str, Any]) -> tuple[str, str]:
+    """The file with a compiler front end's records that this setting names and its hash; both are empty for none."""
+    path, sha256 = value[name], value[f"{name}_sha256"]
     if not isinstance(path, str) or not isinstance(sha256, str) or bool(path) != bool(sha256):
-        raise ValueError("OWASP macro_facts and macro_facts_sha256 must be set together")
+        raise ValueError(f"OWASP {name} and {name}_sha256 must be set together")
     if not macro_facts_path(path):
-        raise ValueError("OWASP macro_facts must be a file below data/ of the repository, without .. or links")
+        raise ValueError(f"OWASP {name} must be a file below data/ of the repository, without .. or links")
     if sha256 and not re.fullmatch(r"[0-9a-f]{64}", sha256):
-        raise ValueError("OWASP macro_facts_sha256 must be 64 lower-case hexadecimal digits")
+        raise ValueError(f"OWASP {name}_sha256 must be 64 lower-case hexadecimal digits")
     return path, sha256
 
 
@@ -144,9 +154,15 @@ class OwaspSettings:
     control_groups: ControlGroups = field(default_factory=ControlGroups)
     # Ask only the questions of these batches; empty asks all of them.
     only_batches: tuple[str, ...] = ()
+    # Ask only about these controls, or about all but these; empty asks about all of them.
+    only_controls: tuple[str, ...] = ()
+    skip_controls: tuple[str, ...] = ()
     # What a compiler front end recorded for macro uses, as a file below data/ and its hash; empty when there is none.
     macro_facts: str = ""
     macro_facts_sha256: str = ""
+    # The same for the lines that the preprocessor left out of a build.
+    compiled_branches: str = ""
+    compiled_branches_sha256: str = ""
 
 
 def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:
@@ -179,8 +195,12 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "failure_verifier_profile": "",
         "control_groups": {},
         "only_batches": (),
+        "only_controls": (),
+        "skip_controls": (),
         "macro_facts": "",
         "macro_facts_sha256": "",
+        "compiled_branches": "",
+        "compiled_branches_sha256": "",
     }
     if not required <= set(value) or set(value) - required - optional.keys():
         raise ValueError(f"OWASP settings missing={sorted(required - set(value))}, "
@@ -242,7 +262,11 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
     if only_batches and value["max_batches"] != NO_BATCH_CAP:
         raise ValueError(f"OWASP only_batches and max_batches cannot both be set: leave max_batches at {NO_BATCH_CAP} "
                          f"(it is {value['max_batches']})")
-    facts, facts_sha256 = macro_facts(value["macro_facts"], value["macro_facts_sha256"])
+    only_controls, skip_controls = (control_names(name, value[name]) for name in ("only_controls", "skip_controls"))
+    if only_controls and skip_controls:
+        raise ValueError("OWASP only_controls and skip_controls cannot both be set")
+    facts, facts_sha256 = compiler_records("macro_facts", value)
+    branches, branches_sha256 = compiler_records("compiled_branches", value)
     share = value["cannot_verify_review_share"]
     if type(share) not in (int, float) or not 0 <= share <= 1:
         raise ValueError("OWASP cannot_verify_review_share must be a number between 0 and 1")
@@ -261,8 +285,10 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "max_obligations_per_batch", "max_obligations_per_part", "high_reasoning_tokens_per_subject", "standard_tokens_per_subject",
         "max_discovery_files", "max_discovery_bytes", "max_tag_records", "max_assessor_rounds")},
         source_dispositions=dispositions, review_flow=flow, cannot_verify_review_share=float(share),
-        first_pass_profile=first_pass, failure_verifier_profile=checker, control_groups=groups, only_batches=only_batches,
-        macro_facts=facts, macro_facts_sha256=facts_sha256)
+        first_pass_profile=first_pass, failure_verifier_profile=checker, control_groups=groups,
+        only_batches=only_batches, only_controls=only_controls, skip_controls=skip_controls,
+        macro_facts=facts, macro_facts_sha256=facts_sha256,
+        compiled_branches=branches, compiled_branches_sha256=branches_sha256)
 
 
 def parse_resolved_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:

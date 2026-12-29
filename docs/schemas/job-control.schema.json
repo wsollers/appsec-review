@@ -148,7 +148,11 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["type", "message"],
-          "properties": {"type": {"type": "string"}, "message": {"type": "string"}}
+          "properties": {
+            "type": {"type": "string"},
+            "message": {"type": "string"},
+            "fault_context_id": {"type": "string"}
+          }
         }
       }
     },

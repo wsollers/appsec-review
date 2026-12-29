@@ -2,17 +2,19 @@
 
 ``control_groups`` in the settings names the groups by the worst result a failure could realistically have, and
 how each is assessed. The groups come from the text of the controls, never from what a target's review found.
+``only_controls`` and ``skip_controls`` choose single controls for one attempt.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
-from appsec_review.config.owasp import ControlGroups, GroupEffort
+from appsec_review.config.owasp import ControlGroups, GroupEffort, OwaspSettings
 from .logged_secrets import logs_secret
 from .standards import digest
 
 WHY = "control_group"
+NOT_CHOSEN = "control_not_chosen"
 
 
 def _in_sample(control: str, item: Mapping[str, Any], share: float) -> bool:
@@ -22,6 +24,32 @@ def _in_sample(control: str, item: Mapping[str, Any], share: float) -> bool:
     drawn = digest(["control_group_sample", control, subject.get("name"),
                     *(locator.get(key) for key in ("path", "file_sha256", "lines"))])
     return int(drawn[:16], 16) < share * 2 ** 64
+
+
+def refuse_unknown_controls(settings: OwaspSettings, controls: Collection[str]) -> None:
+    """A misspelt control would leave out, or pay for, something else than what was meant."""
+    for name in ("only_controls", "skip_controls"):
+        if unknown := sorted(set(getattr(settings, name)) - set(controls)):
+            raise ValueError(f"{name}: this run has no such control: {', '.join(unknown)}")
+
+
+def leave_out_controls(packages: Sequence[dict[str, Any]], settings: OwaspSettings) -> dict[str, int]:
+    """Mark the questions of controls that this attempt is not to check; return how many per control."""
+    counts: dict[str, int] = {}
+    for package in packages:
+        control = str(package["control"]["id"])
+        if settings.only_controls and control not in settings.only_controls:
+            setting, reason = "only_controls", f"not assessed: only_controls does not name {control}"
+        elif control in settings.skip_controls:
+            setting, reason = "skip_controls", f"not assessed: skip_controls names {control}"
+        else:
+            continue
+        marked = {"supported": False, "reason": reason, "not_asked": {"why": NOT_CHOSEN, "setting": setting}}
+        if asked := sum(bool(item.get("supported")) for item in package["proof_obligations"]):
+            package["proof_obligations"] = [{**item, **marked} if item.get("supported") else item
+                                            for item in package["proof_obligations"]]
+            counts[control] = counts.get(control, 0) + asked
+    return counts
 
 
 def leave_out(packages: Sequence[dict[str, Any]], groups: ControlGroups) -> dict[str, int]:
