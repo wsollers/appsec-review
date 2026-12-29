@@ -471,8 +471,11 @@ count for these headers:
 
 - each with a declaration of a function whose body the database doesn't have, used or not (`gaps.undefined`). A pure
   virtual, defaulted or deleted function, and a private one that copies or moves its class, don't count, and an instance has
-  the body of its template. A template that nothing instantiates has its body although the database has no code for it. Only a
-  member of it that is declared `inline` and never defined can't be told from one with a body, so it doesn't count
+  the body of its template. But a pure virtual destructor counts, because every derived object runs it, and an explicit
+  specialization needs a body of its own. A template that nothing instantiates has its body although the database has no
+  code for it. Only a member that is declared `inline` and never defined can't be told from one with a body, so it doesn't
+  count, and that can leave a function `not_reachable`. It is the same for an unused member of a class template that has
+  instances
 - every file that declares the used function (`gaps.declared_in`), and the other headers in its folder
 - all headers in the largest folder around it that has no compiled file, not even further down
 - what a header of the last two kinds includes, directly or not (`gaps.includes`)
@@ -501,10 +504,11 @@ Nearly every program uses the C library, so nearly every program has such a libr
 code, and no compiled file beside it, then leaves its functions `unknown`: nothing in the database tells it from a header
 of a library.
 
-What the program compiles counts as its own. So these can still be wrong: a function in a file that the program compiles from
-the source of a library, if a prebuilt library was built with the same file; a header of a library copied into a folder with
-compiled files of the program, if all that it declares without a body is pure virtual, or private and copies or moves its
-class; and a header beside compiled files that only a header of the first kind in the list above includes.
+What the program compiles counts as its own. So these can still be `not_reachable` although a library calls them: a function in a
+file that the program compiles from the source of a library, if a prebuilt library was built with the same file; one in a header
+of a library that was copied into a folder with compiled files of the program, if all that the header declares without a body is
+pure virtual (but no destructor), or private and copies or moves its class, or an `inline` member of a class template that
+nothing uses; and one in a header beside compiled files that only a header of the first kind in the list above includes.
 
 Left out, with the number in `left_out`: unresolved calls in a template that is never instantiated, and calls through a
 pointer that a library filled.

@@ -304,9 +304,16 @@ query predicate declared_in(string function_key, string path) {
   )
 }
 
-/** The name of `f` without template arguments, and a place of it. An instance has the places of its template. */
+/**
+ * The name of `f` without template arguments, and a place of it. An instance has the places of its template. So has an explicit
+ * specialization without a body, as the place of its definition, but it can't use the body there.
+ */
 private predicate placed(Function f, string name, Location l) {
-  l = [f.getADeclarationLocation(), f.getDefinitionLocation()] and
+  (
+    l = f.getADeclarationLocation()
+    or
+    l = f.getDefinitionLocation() and not f instanceof FunctionTemplateSpecialization
+  ) and
   if f instanceof ConversionOperator
   then name = "operator"
   else name = f.getName().regexpReplaceAll("(?<!<)<[^<=>].*$", "")
@@ -328,7 +335,8 @@ private predicate placeOfBody(string name, Location l) {
 
 /**
  * Every file with a declaration of a function whose body is in no file of the database, also if nothing uses it. A template has
- * its body even if an instance doesn't. A pure virtual function needs none, and a class can forbid copying with a private declaration.
+ * its body even if an instance doesn't. A pure virtual function needs none, except a destructor: every derived object runs it. And a
+ * class can forbid copying with a private declaration.
  */
 query predicate undefined(string path, string signature) {
   exists(Function f |
@@ -337,7 +345,7 @@ query predicate undefined(string path, string signature) {
     not f.isCompilerGenerated() and
     not f.isDefaulted() and
     not f.isDeleted() and
-    not f instanceof PureVirtualFunction and
+    not (f instanceof PureVirtualFunction and not f instanceof Destructor) and
     not (
       f.hasSpecifier("private") and
       (
