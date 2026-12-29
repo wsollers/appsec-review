@@ -30,8 +30,8 @@ from appsec_review.review.advisories import context_for
 from appsec_review.review.issue_scores import SCORED, UNSCORED, PreVettingScore
 from appsec_review.review.lead_families import FIRST_CHECK_REASONS, FIRST_CHECK_RESIDUALS, Lead
 from appsec_review.review.lead_first_check import (
-    RESULT_SCHEMA, FirstCheckAccountingError, LeadCheckOutageError, check_accounting, first_check_states,
-    run_first_check,
+    RESULT_SCHEMA, FirstCheckAccountingError, LeadCheckOutageError, UnusableAnswersError, check_accounting,
+    first_check_states, run_first_check,
 )
 from appsec_review.review.lead_first_check_sources import AcceptedLookSources, Look, SourceBlock
 from appsec_review.review.lead_triage import TriageGuidance, run_queue
@@ -554,6 +554,67 @@ def test_a_rate_limit_without_end_goes_on_only_with_a_few_open_leads(open_leads:
             _run(leads, infer)
     else:
         assert _run(leads, infer).document["causes"] == {"first_check_failed:rate_limit": open_leads}
+
+
+def _refusing(model: _Model, *refused: int) -> Callable[..., ModelResult]:
+    """``model``, but every request that has one of these leads in it is refused."""
+    def infer(request: Any, *, timeout_seconds: int) -> ModelResult:
+        if any(int(finding["lead_id"][-3:]) in refused for finding in request.task_input["findings"]):
+            raise ProviderError("no", code="content_filter")
+        return model(request, timeout_seconds=timeout_seconds)
+    return infer
+
+
+SEVERE = VettingSettings(("critical", "high"))
+
+
+def test_too_many_refused_answers_end_the_job_and_a_restart_asks_only_the_open_leads(tmp_path) -> None:
+    leads, shared = [_lead(f"lead-{number:03d}") for number in range(100)], _shared(tmp_path)
+    settings = {"shared": shared, "vetting": SEVERE, "max_unusable_share": 0.1}
+    model, again = (_Model(lambda _lead_id, stage: "needs_more_context" if stage == "first_look" else "looks_real")
+                    for _ in range(2))
+
+    with publication_scope_for_owner(shared):
+        with pytest.raises(UnusableAnswersError, match=r"11 of 100 leads have no usable answer .*\(refused: 11\), more "
+                                                       r"than the share of 0\.1 that first_check\.max_unusable_share") as stopped:
+            _run(leads, _refusing(model, *range(11)), **settings)
+        outcome = _run(leads, again, **settings)
+
+    assert is_fail_closed_exception(stopped.value)
+    assert {stage for stage, _leads in model.asked} == {"first_look"}       # it stops before it pays for more
+    assert {lead_id for stage, leads in again.asked if stage == "first_look" for lead_id in leads} == {
+        f"lead-{number:03d}" for number in range(11)}
+    assert outcome.document["counts"]["score_unscored"] == 0
+
+
+@pytest.mark.parametrize("leads, refused, options", [
+    pytest.param(100, 10, {"max_unusable_share": 0.1}, id="at the limit"),
+    pytest.param(20, 9, {"max_unusable_share": 0.1}, id="only a few leads"),
+    pytest.param(100, 60, {}, id="a run frozen before the setting"),
+    pytest.param(100, 60, {"max_unusable_share": 0.1, "vetting": None}, id="every severity is vetted"),
+])
+def test_fewer_unusable_answers_never_end_the_job(leads, refused, options) -> None:
+    outcome = _run([_lead(f"lead-{number:03d}") for number in range(leads)],
+                   _refusing(_Model(lambda *_args: "looks_real"), *range(refused)), **{"vetting": SEVERE, **options})
+
+    assert outcome.document["causes"] == {"first_check_failed:refused": refused}
+
+
+def test_answers_without_a_usable_rating_count_as_unusable_too() -> None:
+    """The first look had an answer for every lead; only the second opinions are missing."""
+    model = _Model(lambda *_args: "looks_real", lambda *_args: "low", again=lambda *_args: None)
+    leads = [_lead(f"lead-{number:03d}", "high") for number in range(20)]
+
+    with pytest.raises(UnusableAnswersError, match=r"20 of 20 leads .*\(second_opinion_missing: 20\)"):
+        _run(leads, model, vetting=SEVERE, max_unusable_share=0.5)
+
+
+def test_undecided_leads_are_answered_ones() -> None:
+    model = _Model(lambda *_args: "needs_more_context")
+
+    outcome = _run([_lead(f"lead-{number:03d}") for number in range(20)], model, vetting=SEVERE, max_unusable_share=0)
+
+    assert outcome.document["counts"]["score_unscored_undecided"] == 20
 
 
 def test_a_provider_that_stays_overloaded_ends_the_job(monkeypatch) -> None:

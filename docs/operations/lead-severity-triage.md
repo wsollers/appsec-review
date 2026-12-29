@@ -260,6 +260,23 @@ Rate limits that pass, content refusals and single failures never switch the mod
 that still have no answer are `unchecked` and, unless every severity is vetted, held as `not_scored`. So are fewer than 50
 leads that a lasting outage or rate limit left open. The gap `first_check_failed:<cause>` gives their number.
 
+### When too many answers can't be used
+
+A held lead without a rating was judged by nobody. A few of them are the normal remainder. When more than
+`max_unusable_share` of the asked leads, and at least 10, have no usable answer after all tries, the job fails with
+`UnusableAnswersError` before a review package exists. The message gives the number, the share and the causes. Refused,
+invalid, missing and incomplete answers count, and so do single timeouts. "Undecided" is an answer and doesn't count.
+Neither do library vulnerabilities without a CVSS score, or leads that an outage left open. The limit applies while
+severity filters. When all five severities are vetted, such leads go to the full review anyway.
+
+The share is `0.1` in `appsec-review.toml`. With one lead in ten open, the model or the prompt is at fault and not the
+leads, and a review that passes over a tenth of them looks more complete than it is. It is a share and not a number, so
+it means the same for a small and a large target. Stopping costs little, because the answers are stored: a restart asks
+the same model only about the open leads. To go on without them, raise the share. Another model in `models.first_check`
+is asked about all leads.
+
+### What the job records
+
 `lead-triage.json` carries the block `first_check` with one row per in-scope lead, the batches and the counts.
 The counts of all states in the table must add up to `in_scope_leads`; otherwise the task fails. Leads without a
 decision, admitted or not, leave the job `COMPLETED_WITH_GAPS`. The block's `estimate` is written before the first
@@ -306,6 +323,9 @@ the check admits:
   held as `not_scored` while severity filters.
 - `admit_not_real` (default `false`): `true` admits the leads that don't look real as well. The model's answer stays on
   record. With fewer than all levels vetted, the rating can still set such a lead aside.
+- `max_unusable_share` (`0.1` in `appsec-review.toml`): the largest share of the asked leads that may stay without a
+  usable answer, see [above](#when-too-many-answers-cant-be-used). `1` switches the limit off, and so does a
+  configuration without it, as a run frozen before it existed has.
 - `outage_fallback_model` (default empty, no second model): the model that answers the remaining leads when the
   profile's model can't be reached. It uses the same provider, reasoning and limits. `copilot-dev` asks
   `gemini-4-hydrogen` and falls back to `claude-haiku-5.5`.

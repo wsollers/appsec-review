@@ -70,8 +70,8 @@ from appsec_review.review import advisories as advisory_reference
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.identity import sha256_hex
 from appsec_review.review.issue_scores import (
-    CONFIRMED, CVSS, MISSING, NO_CVSS, SCORED, SECOND_COPY, UNDECIDED, UNSCORED, PreVettingScore, combined, higher,
-    needs_second_opinion, rating_of, reversed_range, score_counts, settled, with_second_opinion,
+    CONFIRMED, CVSS, MISSING, NO_CVSS, NO_SECOND_OPINION, SCORED, SECOND_COPY, UNDECIDED, UNSCORED, PreVettingScore,
+    combined, higher, needs_second_opinion, rating_of, reversed_range, score_counts, settled, with_second_opinion,
 )
 from appsec_review.review.lead_families import (
     ADVISORY_FAMILIES, FIRST_CHECK_ADMITTED, FIRST_CHECK_HARMLESS, FIRST_CHECK_HARMLESS_SET_ASIDE,
@@ -116,6 +116,7 @@ SECOND_LOOK_BATCH = 4               # second-look packets are large; more leads 
 MIN_TRIES = 2                       # no lead is given up after one conversation
 MAX_OUTAGE = 30                     # provider failures in a row, over all requests, that end the dispatch
 OUTAGE_LEADS = 50                   # a check with fewer unreached leads never fails the step
+UNUSABLE_LEADS = 10                 # neither do fewer leads without a usable answer, whatever their share is
 UNAVAILABLE = "provider_unavailable"
 MIN_MAIN_LINES = 8
 GAP_FAILED = "first_check_failed"
@@ -137,6 +138,10 @@ class VettingStoppedError(RuntimeError):
 
 class LeadCheckOutageError(VettingStoppedError):
     """The model is gone. The leads it did not answer would all stay without a rating, so the step fails instead."""
+
+
+class UnusableAnswersError(VettingStoppedError):
+    """The model answers, but too many of its answers can't be used, so too many leads would stay without a rating."""
 
 
 class ReachabilityMissingError(VettingStoppedError):
@@ -863,6 +868,9 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
         check.ask(list(first.values()), FIRST_LOOK, size=check.batch_size(FIRST_LOOK))
         check_reachable(Counter(entry.cause for entry in first.values() if entry.cause), checked=len(first),
                         stopped=check.stopped, profiles=profiles)   # before the second looks read their source
+        if rates:
+            check_usable((entry.cause for entry in first.values()), checked=len(first), stopped=check.stopped,
+                         limit=settings.max_unusable_share, profiles=profiles)
         # Without source text the first look already held everything there is.
         again = [entry.lead for entry in first.values() if entry.look.blocks
                  and entry.answer is not None and entry.answer["answer"] == ANSWER_CONTEXT]
@@ -976,6 +984,7 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
                      "admit_true_but_harmless": settings.admit_true_but_harmless,
                      "admit_not_real": settings.admit_not_real,
                      "outage_fallback_model": settings.outage_fallback_model,
+                     "max_unusable_share": settings.max_unusable_share,
                      "vetted_severities": list(vetting.severities)},
         "models": dict(sorted(Counter(row["answered_by"] for row in rows if row.get("answered_by")).items())),
         "model_switch": check.switch, "estimate": estimate, "counts": counts,
@@ -988,6 +997,9 @@ def run_first_check(leads: Sequence[Lead], admitted: Mapping[str, Sequence[str]]
     check_reachable(Counter(row["gap"]["code"].removeprefix(f"{GAP_FAILED}:") for row in sent
                             if row["gap"] and row["gap"]["code"].startswith(f"{GAP_FAILED}:")),
                     checked=len(sent), stopped=check.stopped, profiles=profiles)
+    if rates:
+        check_usable((row["score"].get("cause") for row in sent if row["score"]["status"] == UNSCORED),
+                     checked=len(sent), stopped=check.stopped, limit=settings.max_unusable_share, profiles=profiles)
     return FirstCheckOutcome(document, first_check_gaps(document), check.calls)
 
 
@@ -1134,6 +1146,27 @@ def check_reachable(causes: Mapping[str, int], *, checked: int, stopped: str | N
             "without a rating. The answers so far are stored; restart the job when a model answers again.")
 
 
+def check_usable(causes: Iterable[str | None], *, checked: int, stopped: str | None, limit: float,
+                 profiles: Sequence[Any]) -> None:
+    """Raise when more than ``limit`` of the ``checked`` leads have no usable answer after all tries.
+
+    ``causes`` are those of the leads without a rating. "Undecided" is an answer, and a missing CVSS score or a spent
+    budget isn't the model's. Leads that a model gone for good left open are ``check_reachable``'s.
+    """
+    missing = Counter(cause for cause in causes if cause not in {None, UNDECIDED, NO_CVSS, "budget"}
+                      and not (stopped and (unreached(cause, stopped) or cause == NO_SECOND_OPINION)))
+    total = missing.total()
+    if total >= UNUSABLE_LEADS and total > limit * checked:
+        names = ", ".join(f"{profile.provider}/{profile.model}" for profile in profiles)
+        raise UnusableAnswersError(
+            f"first check stopped: {total} of {checked} leads have no usable answer from {names} after all tries "
+            f"({', '.join(f'{cause}: {count}' for cause, count in sorted(missing.items()))}), more than the share of "
+            f"{limit:g} that first_check.max_unusable_share allows. They would all be held without a rating. The "
+            "answers so far are stored, so a restart with the same model asks only about the open leads. Restart as it "
+            "is, raise the share to go on without them, or set another model in models.first_check, which is then "
+            "asked about all leads.")
+
+
 def first_check_gaps(document: Mapping[str, Any]) -> tuple[str, ...]:
     """The step's gaps: leads without a decision by cause, leads that ``review.lead_gate`` holds because they have no
     rating, and leads judged on shortened evidence.
@@ -1169,8 +1202,8 @@ def first_check_states(document: Mapping[str, Any]) -> dict[str, str] | None:
 __all__ = [
     "ANSWERS", "CACHE_NAMESPACE", "FirstCheckAccountingError", "FirstCheckOutcome", "GUIDANCE_ROLE",
     "LeadCheckOutageError", "LookSources", "MAX_OUTAGE", "RESULT_SCHEMA", "RULE", "ReachabilityMissingError", "TASK",
-    "VettingStoppedError", "build_request",
-    "check_accounting", "check_reachable", "first_check_gaps", "first_check_states", "lead_score",
+    "UnusableAnswersError", "VettingStoppedError", "build_request",
+    "check_accounting", "check_reachable", "check_usable", "first_check_gaps", "first_check_states", "lead_score",
     "load_first_check_guidance",
     "queue_key", "read_answers", "run_first_check", "statement_key",
 ]

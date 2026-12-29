@@ -465,7 +465,9 @@ An unscored issue is never treated as low: a claim stays in scope, and a tool's 
 [held as not scored](filtered-issue-stream.md#severity). Missing or invalid items are asked again in smaller
 batches and then left unscored. A rate limit is waited out. After a refusal the other model is asked once. When the
 configured model can't be reached, `first_check.outage_fallback_model` answers the rest; when neither can be reached the
-job stops with `LeadCheckOutageError`, because an outage says nothing about an issue. Two issues with one id are each
+job stops with `LeadCheckOutageError`, because an outage says nothing about an issue. It stops with
+`UnusableAnswersError` when more than `first_check.max_unusable_share` of a tool's leads have no usable answer
+([why](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used)). Two issues with one id are each
 rated, the higher rating counts for the id, and the run log names it (`PRE_VETTING_DUPLICATE_ISSUE`).
 
 The run log has `PRE_VETTING_ESTIMATED` before the first call of a scope (issues, questions, calls) and
@@ -2945,6 +2947,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.first_check.max_context_lines` | `400` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.max_excerpt_lines` | `80` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.first_check.max_function_lines` | `160` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.first_check.max_unusable_share` | `0.1` | coverage | share between 0 and 1; absent in an older run means `1`, no limit |
 | `settings.first_check.model_profile` | `first_check` | coverage | name of a `settings.models` profile |
 | `settings.first_check.outage_fallback_model` | empty | coverage | model id, or empty for none |
 | `settings.hunting.agents` | `4` | execution | positive integer; exact parser/cross-field bounds† |

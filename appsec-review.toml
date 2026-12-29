@@ -3735,12 +3735,16 @@ max_leads = 60
 # out. would_admit in their row keeps the reasons for which admission would have taken them.
 # outage_fallback_model answers the remaining leads when the profile's model cannot be reached any more; a refusal or
 # a rate limit is no outage. "" = none: the job stops, and a restart asks only for the leads without an answer.
+# max_unusable_share: when more than this share of the asked leads (and at least 10) has no usable answer after all
+# tries (refused, invalid, missing, timed out), the job stops before vetting is paid for instead of holding them all
+# without a rating. 1 = never. A restart asks only about the open leads.
 [jobs.job_inference_security_review.settings.first_check]
 enabled = true
 admit_true_but_harmless = false
 admit_undecided = true
 admit_not_real = false
 outage_fallback_model = ""
+max_unusable_share = 0.1
 check_admitted = "assessed"
 batch_size = 10
 model_profile = "first_check"

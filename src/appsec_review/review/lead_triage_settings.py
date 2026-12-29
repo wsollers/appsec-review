@@ -195,6 +195,10 @@ class FirstCheckSettings:
     ``check_admitted`` names the leads that admission takes and that are checked first all the same: ``none``,
     ``assessed`` (those taken only for their assessed severity, whose scanner reported a known, lower one) or ``all``
     (every one but the KEV-listed). Their answer decides as it does for a left-out lead.
+
+    ``max_unusable_share`` is the largest share of the asked leads that may stay without a usable answer (refused,
+    invalid, missing, timed out) after all tries. Above it the job stops, because those leads would be held without a
+    rating and nobody would have looked at them. 1 never stops.
     """
 
     enabled: bool = False
@@ -208,6 +212,7 @@ class FirstCheckSettings:
     admit_not_real: bool = False
     outage_fallback_model: str = ""
     check_admitted: str = "none"
+    max_unusable_share: float = 1.0
 
     def __post_init__(self) -> None:
         for name in ("enabled", "admit_undecided", "admit_true_but_harmless", "admit_not_real"):
@@ -226,6 +231,8 @@ class FirstCheckSettings:
             raise ValueError("first_check.model_profile is invalid")
         if not isinstance(self.outage_fallback_model, str) or not _OPTIONAL_MODEL.fullmatch(self.outage_fallback_model):
             raise ValueError("first_check.outage_fallback_model must be a model name, or empty for none")
+        if type(self.max_unusable_share) not in (int, float) or not 0 <= self.max_unusable_share <= 1:
+            raise ValueError("first_check.max_unusable_share must be a share between 0 and 1")
 
     @classmethod
     def from_mapping(cls, value: object, field: str) -> "FirstCheckSettings":
