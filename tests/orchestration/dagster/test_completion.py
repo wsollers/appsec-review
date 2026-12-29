@@ -283,6 +283,31 @@ def test_failed_metrics_write_does_not_fail_a_completed_run(
     assert "GRAPH_FAILED" not in events
 
 
+def test_failed_metrics_write_drops_the_summary_of_an_earlier_failed_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from appsec_review.observability import write_run_metrics
+    from appsec_review.reporting.telemetry.inputs import SUMMARY_PATH, load_inputs
+
+    earlier = []
+
+    def earlier_summary(context, result):
+        write_run_metrics(context.run_root)
+        return result
+
+    def full_disk(run_root):
+        earlier.append(load_inputs(run_root).summary_source)
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(adapter, "write_run_metrics", full_disk)
+    result, root, _, _ = _run_real_graph(tmp_path, earlier_summary)
+    assert result.success and earlier == ["summary.json"]
+    assert not (root / SUMMARY_PATH).exists()
+    inputs = load_inputs(root)
+    assert inputs.summary_source == "recomputed"
+    assert "metrics_summary_missing" in inputs.named_gaps
+
+
 def test_real_split_failure_records_live_step_then_terminal_run_once(tmp_path: Path) -> None:
     import dagster
     from appsec_review.orchestration.dagster.error_state import record_error_state, record_step_failures

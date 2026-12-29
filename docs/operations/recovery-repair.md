@@ -208,7 +208,9 @@ scripts/review-restart.sh --run-id RUN --dry-run
 scripts/review-restart.sh --run-id RUN --update
 ```
 
-See [Restarting the same run after a fix](operator-scripts.md#restarting-the-same-run-after-a-fix)
+The plan also lists the kept jobs that hold a gap from an unexpected internal error, with the
+`--rerun-job` option for each: such a job is reused after the fix unless you name it. See
+[Restarting the same run after a fix](operator-scripts.md#restarting-the-same-run-after-a-fix)
 for the options and the refusals. The rest of this section
 explains the mechanism and the single commands, for when you must choose the boundary yourself.
 

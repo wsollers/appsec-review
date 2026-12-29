@@ -812,3 +812,10 @@ def write_fixture_handoff(
             decoded["completed_at"] = completed_at
     atomic_json(path, decoded)
     return path
+
+
+def write_claimed_handoffs(attempt_root: Path, upstream: Mapping[str, str]) -> None:
+    """Record explicit upstream identities in the attempt claim, where ``JobContext`` reads them."""
+    atomic_json(Path(attempt_root) / "claim.json", {
+        "schema": "appsec-review/attempt-claim/2", "upstream_attempts": {},
+        "upstream_handoffs": dict(upstream)})

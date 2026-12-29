@@ -17,13 +17,13 @@ def test_gate_verification_explicitly_opts_in_and_retains_every_certified_read(t
     f = gate_fixture(tmp_path, reason=reason)
     calls = []
 
-    def accepted(root, schemas, *, max_packages, include_decision_audit=False):
-        calls.append((root, max_packages, include_decision_audit))
+    def accepted(root, schemas, *, max_packages, include_decision_audit=False, full_chain_check=False):
+        calls.append((root, max_packages, include_decision_audit, full_chain_check))
         return VerifiedReview(f.document, f.audit)
 
     monkeypatch.setattr(job, "load_accepted_review", accepted)
     result = job.build_job().units[0].handler(f.unit("load.verify_review"))
-    assert calls == [(f.root, 10, True)]
+    assert calls == [(f.root, 10, True, True)]
     document = json.loads((f.root / result["artifact"]["path"]).read_bytes())
     assert document["_decision_audit"] == classify.decision_audit_summary(f.audit, f.audit.accepted_handoff_sha256)
     assert all(ref in document["bindings"] for ref in (*f.audit_refs, f.config_ref))
@@ -44,8 +44,8 @@ def test_reader_shaped_configuration_binding_survives_direct_gate_callbacks(tmp_
     assert (f.config_ref in original_bindings) is (reason != "legacy_unrecorded")
     assert (f.config_ref in [read.reference() for read in f.audit.reads]) is (reason != "legacy_unrecorded")
 
-    def accepted_review(root, schemas, *, max_packages, include_decision_audit):
-        assert root == f.root and max_packages == 10 and include_decision_audit is True
+    def accepted_review(root, schemas, *, max_packages, include_decision_audit, full_chain_check):
+        assert root == f.root and max_packages == 10 and include_decision_audit is True and full_chain_check is True
         return VerifiedReview(f.document, f.audit)
 
     def accepted_handoff(root, producer):

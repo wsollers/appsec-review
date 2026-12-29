@@ -785,7 +785,7 @@ def test_review_incomplete_is_never_presented_as_complete(failed_hunt_chain: Cha
     gate = gate_document(chain)
     by_id = {item["limitation_id"]: item for item in gate["limitations"]}
     assert gate["review"]["review_incomplete"] is True and by_id["review_incomplete"]["kind"] == "gap"
-    assert "no consumer may present this review as complete" in by_id["review_incomplete"]["statement"]
+    assert "No consumer may present this review as complete" in by_id["review_incomplete"]["statement"]
     assert "hunt FAILED" in by_id["lane_degraded"]["statement"]
     report = report_document(chain)
     assert report["status"] == {"review": "DEGRADED", "review_incomplete": True,
@@ -1426,19 +1426,22 @@ def test_disabled_completion_jobs_make_the_review_terminal() -> None:
         "job_third_party_data_sync", "job_build_iteration", GATE, REPORT,
         "job_detailed_finding_report", "job_openvex_export",
         "job_poc_generation", "job_remediation_planning",
-        "job_remediation_validation", "job_dossier_publication"}
+        "job_remediation_validation", "job_dossier_publication",
+        "job_source_only_judgment", "job_lean_formalization", "job_lean_finding_verification",
+        "job_results_repository_push"}
     dependencies = wave1_dependencies(registered)
     assert REPORT not in dependencies and GATE not in dependencies
     depended = {dependency for values in dependencies.values() for dependency in values}
-    assert set(dependencies) - depended == {JOB}
+    assert set(dependencies) - depended == {JOB, "job_threat_model_report"}
     assert REPORT not in wave1_dependencies(registered - {JOB})
 
 
 def test_cli_graph_places_the_new_jobs_after_the_review() -> None:
     from appsec_review import cli
 
-    completion = (JOB, "job_poc_generation", "job_remediation_planning", "job_remediation_validation",
-                  "job_dossier_publication", GATE, "job_openvex_export", REPORT, "job_detailed_finding_report")
+    completion = (JOB, "job_source_only_judgment", "job_lean_finding_verification", "job_poc_generation",
+                  "job_remediation_planning", "job_remediation_validation", "job_dossier_publication", GATE,
+                  "job_openvex_export", REPORT, "job_detailed_finding_report", "job_results_repository_push")
     assert cli.POST_INDEX_JOB_IDS[-len(completion):] == completion
 
 
@@ -1455,7 +1458,7 @@ def test_settings_are_typed_and_strictly_validated() -> None:
     assert FinalPublicationGateSettings.from_mapping(config.job(GATE).settings) == FinalPublicationGateSettings(True, 100000)
     settings = FinalReportSettings.from_mapping(config.job(REPORT).settings)
     assert settings == FinalReportSettings(True, 8, 16, True, "appsec-review/tool-report-latex:1.0.0",
-                                           settings.image_id, 600, 16777216)
+                                           settings.image_id, 1800, 67108864)
     assert settings.identity() == {"markdown_evidence_ids": 8, "markdown_gap_ids": 16}
     assert settings.pdf_identity()["image_id"].startswith("sha256:")
     for bad in ({"enabled": True}, {"enabled": True, "max_packages": 0}, {"enabled": True, "max_packages": 1000001},

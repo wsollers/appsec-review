@@ -8,10 +8,12 @@ import pytest
 from appsec_review.jobs.job_inference_security_review import audit, job
 from appsec_review.review.decision_audit.publication import AuditUnavailable, PublishedAudit
 from appsec_review.review.identity import sha256_hex
+from appsec_review.review.issue_stream import IssueGateWriter
 from appsec_review.review.lead_families import Lead, LeadCollection
 from appsec_review.review.lead_triage import assessments_from_document
 from appsec_review.review.models import IntegrityError
 from appsec_review.storage import canonical_json
+from tests.issue_stream_support import claim_id, gate_record
 
 from .helpers import ATTEMPT, AUDIT_DIR, HASH, context_fixture, put
 
@@ -35,7 +37,8 @@ def publication_fixture(tmp_path, monkeypatch, *, enabled=True, triage_enabled=T
         "lead_review.teams": {"lane": "lead"},
         "hunt_review.teams": {"lane": "hunt"},
         "merge.claims": {"possible_duplicates": []},
-        "adjudicate.apply_policy": {"adjudications": [{"original": "accepted state"}]},
+        "adjudicate.apply_policy": {"adjudications": [
+            {"original": "accepted state", "claim_id": claim_id("filtered"), "state": "confirmed"}]},
         "scoring.score_claims": {"scores": [{"original": "score"}]},
         "triage.lead_severity": f.triage,
     }
@@ -74,8 +77,9 @@ def publication_fixture(tmp_path, monkeypatch, *, enabled=True, triage_enabled=T
         f.accounting, f.projection, SimpleNamespace(events=SimpleNamespace(raws=lambda: ()))))
     f.findings = [{"original": "finding and ship-block decision"}]
     monkeypatch.setattr(job.stages, "finding_packages", lambda *args, **kwargs: deepcopy(f.findings))
-    monkeypatch.setattr(job.stages, "poc_candidates", lambda *args: deepcopy(f.handoff["poc_candidates"]))
+    monkeypatch.setattr(job.stages, "poc_candidates", lambda *args, **kwargs: deepcopy(f.handoff["poc_candidates"]))
     monkeypatch.setattr(job.chain_check, "confirm", lambda *args, **kwargs: {"items": []})
+    IssueGateWriter(f.unit.job.attempt_root, "lead").add(gate_record("filtered"))
     f.handoff_calls = []
 
     def original_handoff(**kwargs):
@@ -99,8 +103,8 @@ def test_publication_passes_actual_collection_triage_pins_and_chain_cells_withou
     collection = LeadCollection(() if population == "empty" else (lead,), (), {}, None)
     collector_calls = []
 
-    def collect(scope, assessments, *, filters=None):
-        collector_calls.append((scope, assessments, filters))
+    def collect(scope, assessments, *, filters=None, first_check=None, exceptions=None):
+        collector_calls.append((scope, assessments, filters, first_check, exceptions))
         return collection
 
     monkeypatch.setattr(job, "collect_leads", collect)
@@ -117,7 +121,8 @@ def test_publication_passes_actual_collection_triage_pins_and_chain_cells_withou
     monkeypatch.setattr(audit, "publish_decision_audit", publish)
     result = f.handler(f.unit)
     expected_assessments = assessments_from_document(f.triage) if triage_enabled else None
-    assert collector_calls == [(f.scope, expected_assessments, f.unit.job.config.typed_settings.lead_filters)] * 2
+    assert collector_calls == [(f.scope, expected_assessments, f.unit.job.config.typed_settings.lead_filters,
+                                None, None)] * 2
     assert len(calls) == 1
     called = calls[0]
     assert called["collection"] is collection

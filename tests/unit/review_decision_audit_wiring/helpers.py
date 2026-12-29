@@ -19,6 +19,8 @@ from appsec_review.review.scope import AcceptedScope
 from appsec_review.runtime import JobContext, UnitContext
 from appsec_review.storage import canonical_json, file_sha256
 from tests.config_support import toml_document
+from tests.handoff_fixture import write_claimed_handoffs
+from tests.issue_stream_support import publish_vetted
 
 ROOT = Path(__file__).resolve().parents[3]
 REVIEW_JOB = "job_inference_security_review"
@@ -212,15 +214,11 @@ def gate_fixture(tmp_path, *, reason=None):
                                       for ref in audit_reads))
     config = JobConfig("job_final_publication_gate", "final_publication_gate", 1, None,
                        {"enabled": True, "max_packages": 10}, {})
-    class _GateJobContext(JobContext):
-        def __init__(self, *args, upstream_handoffs=None, **kwargs):
-            super().__init__(*args, **kwargs)
-            object.__setattr__(self, "upstream_handoffs", dict(upstream_handoffs or {}))
-
     attempt = root / "jobs/job_final_publication_gate/default/attempt_0001"
-    job = _GateJobContext(root.name, "attempt_0001", "unit-fixture", ROOT, root, attempt, root / "metadata",
-                          {}, config, events(), resolved_config_sha256=config_ref["sha256"],
-                          upstream_handoffs={REVIEW_JOB: audit.accepted_handoff_sha256})
+    publish_vetted(root, ())
+    write_claimed_handoffs(attempt, {REVIEW_JOB: audit.accepted_handoff_sha256})
+    job = JobContext(root.name, "attempt_0001", "unit-fixture", ROOT, root, attempt, root / "metadata",
+                     {}, config, events(), resolved_config_sha256=config_ref["sha256"])
 
     def unit(name, outputs=None):
         step, task = name.split(".")

@@ -70,7 +70,8 @@ def test_source_selection_is_exact_canonical_and_dossier_duplicates_are_not_wide
             declaration = next(row for row in declarations if row.name == kind)
             requirement = next(row for row in requirements if (row.job, row.name) == (producer, kind))
             assert requirement == declaration
-            assert declaration.disposition == "indexed"
+            snapshot = (producer, kind) == ("job_review_data_indexing", "validation_snapshot")
+            assert declaration.disposition == ("artifact_only" if snapshot else "indexed")
     original_context = SOURCE_CONTEXT_ARTIFACTS
     merged = original_audit_source_inputs(original_context)
     assert len({(row.job, row.name) for row in merged}) == len(merged) == len(original_context)
@@ -117,7 +118,7 @@ importlib.import_module(sys.argv[1])
 from appsec_review.jobs.decision_audit_inputs import original_audit_source_inputs
 from appsec_review.jobs.job_dossier_publication.job import CONSUMES
 inputs = original_audit_source_inputs()
-assert len(inputs) == 10
+assert len(inputs) == 12
 assert len({(row.job, row.name) for row in CONSUMES}) == len(CONSUMES)
 assert any(row.job == "job_post_build_security_assessment" for row in CONSUMES)
 """, module], capture_output=True, text=True, timeout=8, check=False, env=env)
