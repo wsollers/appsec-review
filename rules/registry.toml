@@ -147,6 +147,19 @@ state = "deferred"
 description = "Repository-authored Swift code-graph export tables (call sites, sources, sinks, guards, paths, ranges, flow summaries)."
 
 [[packs]]
+id = "program-calls-cpp"
+path = "rules/codeql-program-calls/cpp"
+engine = "codeql"
+language = "cpp"
+image = "audit-codeql:custom-2.27.0"
+library = "codeql/cpp-all@12.1.0"
+verify = "check-only"
+warm = false
+warm_skip_reason = "no review job runs it; an operator runs it on a finished database (docs/architecture/reachability-core.md)"
+state = "enabled"
+description = "Repository-authored whole-program export for the reachability analysis (functions, calls, roots, untrusted inputs, gaps)."
+
+[[packs]]
 id = "cert-cpp-coding-standards"
 # Verified in the in-image pack (the one the review loads): all 117 queries type-check against
 # codeql/cpp-all@12.1.0 in audit-codeql:custom-2.27.0 with networking disabled. The pack's own
