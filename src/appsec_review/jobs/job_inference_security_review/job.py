@@ -1699,7 +1699,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         document = stages.apply_policy(merged, projection, ledger_path, unit.unit_id,
                                        warrants=warrants, warrant_policy_enabled=warrants is not None,
                                        r3_tiebreak_enabled=settings.r3_tiebreak_enabled,
-                                       package_documents=package_documents(unit))
+                                       package_documents=package_documents(unit),
+                                       verifier_slots=settings.verifier_slots())
         blue_summary = summarize_blue_adjudication(projection, document["adjudications"])
         blue_summary_ref = _write(unit, "blue-adjudication-summary.json", blue_summary, artifact=REVIEW_DECISIONS)
         return {"artifact": _write(unit, "adjudications.json", document, artifact=REVIEW_DECISIONS),

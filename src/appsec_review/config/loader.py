@@ -1262,11 +1262,16 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             if settings["retry"].get("max_attempts") == 0:
                 raise ValueError(f"configuration profile {field}.settings.retry.max_attempts must be >= 1")
         if "verification" in settings:
-            keys += typed(
-                settings["verification"],
-                f"{field}.settings.verification",
-                {"require_distinct_model_for_ship_blocking": bool},
-            )
+            verification = table(settings["verification"], f"{field}.settings.verification")
+            if "independent_verifiers" in verification:
+                from appsec_review.config.inference_review import independent_verifier_names
+                independent_verifier_names(verification["independent_verifiers"],
+                                           f"configuration profile {field}.settings.verification.independent_verifiers")
+                keys.append(f"{field}.settings.verification.independent_verifiers")
+            others = {key: item for key, item in verification.items() if key != "independent_verifiers"}
+            if others:
+                keys += typed(others, f"{field}.settings.verification",
+                              {"require_distinct_model_for_ship_blocking": bool})
         if "red_output" in settings:
             from appsec_review.review.red_discovery import _CEILINGS as _RED_CEILINGS
             keys += typed(settings["red_output"], f"{field}.settings.red_output", {k: int for k in _RED_CEILINGS})

@@ -491,6 +491,31 @@
               "type": "null"
             }
           ]
+        },
+        "verifiers": {
+          "description": "Every configured independent verifier, in order; present only when a review has several.",
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "profile",
+              "provider",
+              "model"
+            ],
+            "properties": {
+              "profile": {
+                "$ref": "common.schema.json#/$defs/short_text"
+              },
+              "provider": {
+                "$ref": "common.schema.json#/$defs/short_text"
+              },
+              "model": {
+                "$ref": "common.schema.json#/$defs/short_text"
+              }
+            }
+          }
         }
       }
     },

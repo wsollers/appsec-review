@@ -50,6 +50,8 @@ from appsec_review.review.scoring.factors import (
 from appsec_review.review.scoring.interface import ScoreProviderResult, ScoreRequest, SeverityAssessment
 from appsec_review.review import ship_block
 from appsec_review.review.ship_block import ShipBlockInputs, ShipBlockSettings
+from appsec_review.review.verifier_models import VerifierSlot
+from appsec_review.review.verifier_pair import VerifierPanel, panel_counts
 from appsec_review.review.warrants import PredicateWarrant
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.atomic import atomic_chunks
@@ -300,7 +302,8 @@ def adjudication_json(item: Adjudication, round_index: int = 0) -> dict[str, Any
                             "contradicting": list(status.contradicting)} for status in item.predicates],
             "counted_relation_ids": list(item.counted_relation_ids), "gap_ids": list(item.gap_ids),
             "policy_sha256": item.policy_sha256,
-            "rehomed_from": list(item.rehomed_from), "rehomed_to": item.rehomed_to}
+            "rehomed_from": list(item.rehomed_from), "rehomed_to": item.rehomed_to,
+            **({"verifier_panel": dict(item.verifier_panel)} if item.verifier_panel is not None else {})}
 
 
 _SCA_TIER_PRIORITY: Mapping[str, int] = {
@@ -468,6 +471,8 @@ def _override_sca_refuted_adjudication(
     }
     if decision.rehomed_to is not None:
         body["rehoming"] = {"from": list(decision.rehomed_from), "to": decision.rehomed_to}
+    if decision.verifier_panel is not None:
+        body["verifier_panel"] = dict(decision.verifier_panel)
     return Adjudication(
         adjudication_id=make_id("adjudication", 1, body),
         claim_id=decision.claim_id,
@@ -483,6 +488,7 @@ def _override_sca_refuted_adjudication(
         linked_gap_ids=decision.linked_gap_ids,
         rehomed_from=decision.rehomed_from,
         rehomed_to=decision.rehomed_to,
+        verifier_panel=decision.verifier_panel,
     )
 
 
@@ -491,7 +497,9 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
                  warrant_policy_enabled: bool = False,
                  r3_tiebreak_enabled: bool = False,
                  package_documents: Mapping[str, Mapping[str, Any]] | None = None,
-                 sca_tiers: Mapping[str, str] | None = None) -> dict[str, Any]:
+                 sca_tiers: Mapping[str, str] | None = None,
+                 verifier_slots: Sequence[VerifierSlot] = ()) -> dict[str, Any]:
+    """Adjudicate every claim. With several ``verifier_slots`` their joint decision settles each claim."""
     writer = LedgerWriter(ledger_path, stream)
     adjudicated: list[str] = []
     records: list[dict[str, Any]] = []
@@ -563,7 +571,8 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
                               rehomed_to=resolution.get("rehomed_to"),
                               verifier_cell_ids=verifier_cell_ids,
                               judge_verdicts=projection.judge_verdicts.get(claim_id, ()),
-                              r3_tiebreak_enabled=r3_tiebreak_enabled)
+                              r3_tiebreak_enabled=r3_tiebreak_enabled,
+                              verifier_panel=VerifierPanel.from_rows(verifier_slots, verifiers))
         if claim_sca_tier in _SCA_REFUTED_TIERS and decision.state in (ClaimState.CONFIRMED, ClaimState.SUPPORTED):
             target_refuted = (
                 ClaimState.NOT_REACHABLE
@@ -587,11 +596,14 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
     for record in records:
         counts[record["state"]] += 1
     return {"schema": "appsec-review/inference-review-adjudications/1", "rules": r5.RULES_VERSION,
-            "policy_sha256": r5.policy_sha256(warrant_policy_enabled=warrant_policy_enabled, r3_tiebreak_enabled=r3_tiebreak_enabled),
+            "policy_sha256": r5.policy_sha256(warrant_policy_enabled=warrant_policy_enabled,
+                                              r3_tiebreak_enabled=r3_tiebreak_enabled,
+                                              verifier_panel=len(verifier_slots) > 1),
             "scope_resolution_rule": SCOPE_RESOLUTION_RULE,
             "rehomed": {record["claim_id"]: {"from": record["rehomed_from"], "to": record["rehomed_to"]}
                         for record in records if record["rehomed_to"] is not None},
             "adjudications": records, "states": dict(sorted(counts.items())),
+            **({"verifier_decisions": panel_counts(records)} if len(verifier_slots) > 1 else {}),
             "ledger_shard": {"events": receipt.event_count, "sha256": file_sha256(ledger_path)}}
 
 

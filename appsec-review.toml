@@ -3691,6 +3691,10 @@ risk_ratings = ["low", "medium", "high", "critical"]
 # ship_blocking_pending_distinct_verification. Confirmation (R5/R6) never depends on it. With every
 # role on the default profile, the job records a warning and ship-blocking findings stay pending; see
 # docs/operations/inference-security-review.md "Configuring a distinct verifier".
+#
+# independent_verifiers = ["verifier", "other_profile"] (optional) lets several model profiles check every
+# claim, each blind and on its own. A claim is then confirmed only when all of them confirm the same fault;
+# otherwise it is kept as "verifiers disagree" or as a named gap. Without it the role's one profile verifies.
 [jobs.job_inference_security_review.settings.verification]
 require_distinct_model_for_ship_blocking = true
 

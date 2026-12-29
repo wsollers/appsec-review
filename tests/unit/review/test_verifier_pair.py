@@ -1,0 +1,225 @@
+"""``independent-verifiers/1``: how the blind answers of two verifiers decide one claim."""
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from appsec_review.jobs.job_inference_security_review import stages
+from appsec_review.jobs.job_inference_security_review.stages import adjudication_json
+from appsec_review.review.adjudication import DecidingRow, adjudicate, policy_sha256
+from appsec_review.review.identity import make_id, sha256_hex
+from appsec_review.review.ledger import LedgerWriter, project
+from appsec_review.review.models import (
+    Admissibility, Claim, ClaimState, EvidenceRelation, JudgePredicateVerdict, JudgeVerdict, JudgeVerdictValue, Lane,
+    Predicate, RelationKind,
+)
+from appsec_review.review.obligations import required_predicates_for
+from appsec_review.review.verifier_models import (
+    VerifierSlot, allowed_stand_ins, model_family, same_model, stand_in_allowed,
+)
+from appsec_review.review.verifier_pair import (
+    PanelOutcome, VerifierAnswer, VerifierPanel, answer_from_row, panel_counts, record_answer,
+)
+
+SLOTS = (VerifierSlot("verifier", "copilot-sdk", "claude-opus-5.6"),
+         VerifierSlot("verifier_second", "copilot-sdk", "gemini-4-neon"))
+FILE_SHA = sha256_hex("file")
+SITE = f"asr:source_span:{sha256_hex('site')}"
+CLAIM = Claim(claim_id=make_id("claim", 1, {"n": "pair"}), lane=Lane.LEAD, package_id="p", affected_entities=(SITE,),
+              weakness_cwe="CWE-120", security_predicate="memory_corruption", preconditions=(), statement="copy",
+              origin_cell_ids=(make_id("cell", 1, {"n": "red"}),))
+REQUIRED = required_predicates_for(CLAIM)
+GUARD = Predicate.MISSING_OR_INEFFECTIVE_GUARD
+
+
+def _cell(name):
+    return make_id("cell", 1, {"n": name})
+
+
+def _relation(cell, predicate, lines, *, kind=RelationKind.SUPPORTS, complete=True, entity=None, entity_kind="source_span"):
+    start, end = lines
+    entity = entity or f"asr:{entity_kind}:{sha256_hex(f'{predicate.value}:{start}-{end}')}"
+    return EvidenceRelation(
+        relation_id=make_id("evidence_relation", 1, {"c": cell, "p": predicate.value, "k": kind.value, "l": lines, "e": entity}),
+        claim_id=CLAIM.claim_id, predicate=predicate, kind=kind, entity_id=entity, entity_kind=entity_kind,
+        admissibility=Admissibility.DIRECT, shard_id="analysis/default", content_sha256=sha256_hex("x"),
+        locator=f"src/handler.c:{start}-{end}#b{start}-{end}@{FILE_SHA}", complete=complete, producing_cell_id=_cell(cell),
+        retrieval_receipt_sha256=sha256_hex(cell))
+
+
+def _supports(cell, *, base=100, **changed):
+    """One citation of its own for every required point; ``changed`` replaces the options of one predicate."""
+    return [_relation(cell, predicate, (base + 10 * index, base + 10 * index + 2), **changed.get(predicate.value, {}))
+            for index, predicate in enumerate(REQUIRED)]
+
+
+def _answer(cell, slot, disposition="confirmed", **changed):
+    values = {"slot": slot.name, "cell_id": _cell(cell), "answered": True, "blind": True, "provider": slot.provider,
+              "model": slot.model, "position": 0, "rationale": f"why {cell}", "disposition": disposition}
+    return VerifierAnswer(**{**values, **changed})
+
+
+def _decide(relations, answers, **kwargs):
+    return adjudicate(CLAIM, relations, True, {SITE}, verifier_panel=VerifierPanel(
+        SLOTS, tuple(answers), ("copilot-sdk/gemini-4-neon",)), **kwargs)
+
+
+def _both(first="confirmed", second="confirmed"):
+    return [_answer("a", SLOTS[0], first), _answer("b", SLOTS[1], second)]
+
+
+def _reasons(decision):
+    return {item.reason for item in decision.gaps}
+
+
+def _assert_open(decision, outcome, reason):
+    assert decision.verifier_panel["outcome"] == outcome.value
+    assert (decision.state, decision.deciding_row) == (ClaimState.INSUFFICIENT_EVIDENCE, DecidingRow.INSUFFICIENT_EVIDENCE)
+    assert reason in _reasons(decision) and not decision.verifier_independent
+
+
+def test_both_confirm_the_same_fault_is_confirmed_and_records_who_answered():
+    decision = _decide([*_supports("a"), *_supports("b")], _both())
+    assert (decision.state, decision.deciding_row) == (ClaimState.CONFIRMED, DecidingRow.CONFIRMED)
+    panel = adjudication_json(decision, 0)["verifier_panel"]
+    assert panel["outcome"] == "confirmed" and panel["distinct_from_finders"] is True
+    assert panel["finder_models"] == ["copilot-sdk/gemini-4-neon"]
+    assert [item["answered_by"]["model"] for item in panel["verifiers"]] == ["claude-opus-5.6", "gemini-4-neon"]
+    assert all(len(item["supports"]) == len(REQUIRED) for item in panel["verifiers"])
+
+
+def test_both_reject_is_refuted_even_beside_the_finders_own_support():
+    rejects = [_relation(cell, GUARD, (130, 131), kind=RelationKind.CONTRADICTS) for cell in ("a", "b")]
+    decision = _decide([*_supports("red"), *rejects], _both("contradicted", "contradicted"))
+    assert decision.deciding_row is DecidingRow.DIRECT_CONTRADICTION and decision.state is ClaimState.CONTRADICTED
+    assert decision.verifier_panel["outcome"] == "refuted" and decision.verifier_panel["overruled_relation_ids"]
+
+
+
+def test_a_split_stays_open_with_both_reasons():
+    reject = _relation("b", GUARD, (130, 131), kind=RelationKind.CONTRADICTS)
+    judge = JudgeVerdict("judge-1", CLAIM.claim_id, JudgeVerdictValue.RED_CORRECT, tuple(
+        JudgePredicateVerdict(item, JudgeVerdictValue.RED_CORRECT, ()) for item in REQUIRED), "r", _cell("judge"), True)
+    decision = _decide([*_supports("a"), reject], _both("confirmed", "contradicted"), r3_tiebreak_enabled=True,
+                       judge_verdicts=(judge,),
+                       verifier_cell_ids={_cell("a"), _cell("b")})
+    _assert_open(decision, PanelOutcome.DISAGREE, "verifiers disagree")
+    panel = decision.verifier_panel
+    assert [(item["result"], item["rationale"]) for item in panel["verifiers"]] == [("confirm", "why a"), ("reject", "why b")]
+    assert panel["verifiers"][1]["contradicts"][0]["locator"].startswith("src/handler.c:130-131")
+
+
+@pytest.mark.parametrize("answer,relations", [
+    ({"disposition": "insufficient_evidence"}, "all"),
+    ({"disposition": "confirmed"}, "bad_citation"),
+    ({"disposition": "confirmed"}, "none"),
+], ids=["cannot-tell", "bad-citation", "no-citation"])
+def test_one_undecided_verifier_is_a_split(answer, relations):
+    second = {"all": _supports("b"), "none": [],
+              "bad_citation": _supports("b", **{GUARD.value: {"complete": False}})}[relations]
+    decision = _decide([*_supports("a"), *second], [_answer("a", SLOTS[0]), _answer("b", SLOTS[1], **answer)])
+    _assert_open(decision, PanelOutcome.DISAGREE, "verifiers disagree")
+    assert decision.verifier_panel["verifiers"][1]["result"] == "undecided"
+
+
+@pytest.mark.parametrize("changed,reason", [
+    ({"answered": False, "reason": "refused"}, "refused"),
+    ({"blind": False}, "the verifier's request was not proven blind"),
+    ({"model": "claude-opus-5.5"}, "the stand-in model claude-opus-5.5 is not independent of the other verifier"),
+    ({"model": "claude-opus-5.6"}, "the stand-in model claude-opus-5.6 is not independent of the other verifier"),
+], ids=["refused", "not-blind", "same-family-stand-in", "same-model-stand-in"])
+def test_one_missing_verifier_is_a_named_gap(changed, reason):
+    decision = _decide([*_supports("a"), *_supports("b")], [_answer("a", SLOTS[0]), _answer("b", SLOTS[1], **changed)])
+    _assert_open(decision, PanelOutcome.MISSING, "only one of two verifiers answered")
+    assert decision.verifier_panel["verifiers"][1]["reason"] == reason
+    assert decision.verifier_panel["verifiers_answered"] == 1
+
+
+def test_no_verifier_answer_is_never_an_issue():
+    decision = _decide(_supports("red"), [])
+    _assert_open(decision, PanelOutcome.NONE_ANSWERED, "no verifier answered")
+
+
+def test_a_stand_in_of_a_third_family_member_answers_and_is_recorded():
+    decision = _decide([*_supports("a"), *_supports("b")],
+                       [_answer("a", SLOTS[0]), _answer("b", SLOTS[1], model="gemini-4-hydrogen")])
+    second = decision.verifier_panel["verifiers"][1]
+    assert decision.state is ClaimState.CONFIRMED and second["stand_in"] is True
+    assert (second["configured"]["model"], second["answered_by"]["model"]) == ("gemini-4-neon", "gemini-4-hydrogen")
+
+
+def test_two_confirmations_of_different_faults_are_no_agreement():
+    decision = _decide([*_supports("a"), *_supports("b", base=900)], _both())
+    _assert_open(decision, PanelOutcome.DIFFERENT_FAULTS, "verifiers confirm different faults")
+
+
+def test_a_shared_function_alone_is_not_the_same_fault():
+    function = {"entity": f"asr:symbol:{sha256_hex('f')}", "entity_kind": "symbol"}
+    mine, other = [[_relation(cell, item, (90, 990), **function) if item is Predicate.AFFECTED_CONSTRUCT
+                    else _relation(cell, item, (base, base + 1)) for item in REQUIRED]
+                   for cell, base in (("a", 100), ("b", 900))]
+    _assert_open(_decide([*mine, *other], _both()), PanelOutcome.DIFFERENT_FAULTS, "verifiers confirm different faults")
+    # The same guard line inside that function is.
+    other = [_relation("b", item, (101, 101)) if item is not Predicate.AFFECTED_CONSTRUCT else other[index]
+             for index, item in enumerate(REQUIRED)]
+    assert _decide([*mine, *other], _both()).state is ClaimState.CONFIRMED
+
+
+def test_the_latest_position_of_a_verifier_counts():
+    later = replace(_answer("b2", SLOTS[1], "contradicted"), position=1)
+    reject = _relation("b2", GUARD, (130, 131), kind=RelationKind.CONTRADICTS)
+    decision = _decide([*_supports("a"), *_supports("b"), reject], [*_both(), later])
+    _assert_open(decision, PanelOutcome.DISAGREE, "verifiers disagree")
+
+
+def test_one_verifier_keeps_its_policy_and_record():
+    relations = _supports("a")
+    decision = adjudicate(CLAIM, relations, True, {SITE})
+    assert decision.state is ClaimState.CONFIRMED and decision.verifier_panel is None
+    assert "verifier_panel" not in adjudication_json(decision, 0)
+    assert VerifierPanel.from_rows(SLOTS[:1], [{"verifier_cell_id": _cell("a"), "independent": True}]) is None
+    assert decision.policy_sha256 == policy_sha256() != policy_sha256(verifier_panel=True)
+    assert panel_counts([adjudication_json(decision, 0)]) == {}
+
+
+def test_rows_carry_an_answer_there_and_back():
+    answer = _answer("b", SLOTS[1], "contradicted", model="gemini-4-hydrogen", position=2)
+    row = {"verifier_cell_id": answer.cell_id, "verifier": record_answer(answer), "finder_models": ["p/m"]}
+    assert answer_from_row(row) == answer
+    assert answer_from_row({**row, "audit": {"schema": "other"}}).blind is False
+    assert VerifierPanel.from_rows(SLOTS, [row]) == VerifierPanel(SLOTS, (answer,), ("p/m",))
+
+
+def test_stand_ins_keep_the_verifiers_in_different_families():
+    models = ("gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "claude-opus-5.5")
+    assert allowed_stand_ins(models, {"gemini-4-neon"}) == ("claude-opus-5.5",)
+    assert allowed_stand_ins(models, {"claude-opus-5.6"}) == models[:3]
+    assert same_model("claude-opus-5.6", "Claude-Opus-5-6") and not stand_in_allowed("gpt-5", {"o3"})
+    assert model_family("house-model-1") != model_family("other-model-1")
+
+
+def test_the_policy_stage_applies_the_pair_from_the_lane_rows(tmp_path):
+    shard = tmp_path / "lead.jsonl"
+    writer = LedgerWriter(shard, "lead_review.teams")
+    writer.propose_claim(CLAIM)
+    for relation in (*_supports("a"), _relation("b", GUARD, (130, 131), kind=RelationKind.CONTRADICTS)):
+        writer.add_relation(relation)
+    writer.seal()
+    rows = [{"verifier_cell_id": answer.cell_id, "independent": answer.cell_id == _cell("a"), "status": "succeeded",
+             "gap_ids": [], "verifier": record_answer(answer), "finder_models": ["copilot-sdk/gemini-4-neon"]}
+            for answer in _both("confirmed", "contradicted")]
+    lane = {"proposals": {CLAIM.claim_id: ["p"]}, "independence": {CLAIM.claim_id: rows}, "verifier_gaps": {}}
+    merged = stages.merge_claims([lane], [shard], {"p": [SITE]}, [])
+    projection = project(stages.merge_verified([shard]).events)
+
+    def applied(name, **kwargs):
+        return stages.apply_policy(merged, projection, tmp_path / name, "adjudicate.apply_policy", **kwargs)
+
+    pair, single = applied("pair", verifier_slots=SLOTS), applied("one", verifier_slots=SLOTS[:1])
+    assert pair["states"] == {"insufficient_evidence": 1}
+    assert pair["verifier_decisions"]["verifiers_disagree"] == 1
+    assert pair["adjudications"][0]["verifier_panel"]["finder_models"] == ["copilot-sdk/gemini-4-neon"]
+    assert pair["policy_sha256"] == policy_sha256(verifier_panel=True)
+    assert "verifier_decisions" not in single and "verifier_panel" not in single["adjudications"][0]
+    assert single == applied("none")

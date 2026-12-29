@@ -1,0 +1,48 @@
+"""Which models the independent verifiers run on, and which model may stand in for one of them."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Collection, Iterable
+
+_FAMILY_PREFIXES = (("gemini", "google"), ("claude", "anthropic"), ("gpt", "openai"), ("chatgpt", "openai"),
+                    ("grok", "xai"))
+
+
+@dataclass(frozen=True, slots=True)
+class VerifierSlot:
+    """One configured verifier: the name of its model profile and the model it should run on."""
+
+    name: str
+    provider: str
+    model: str
+
+
+def normalized_model(model: str) -> str:
+    """One spelling per model: providers write the same version with a dot or a dash."""
+    return model.strip().lower().replace(".", "-")
+
+
+def model_family(model: str) -> str:
+    """The maker of a model, from its name; an unknown name is its own family."""
+    name = normalized_model(model).rsplit("/", 1)[-1]
+    for prefix, family in _FAMILY_PREFIXES:
+        if name.startswith(prefix):
+            return family
+    if re.match(r"o\d", name):
+        return "openai"
+    return name.split("-", 1)[0]
+
+
+def same_model(first: str, second: str) -> bool:
+    return normalized_model(first) == normalized_model(second)
+
+
+def stand_in_allowed(model: str, other_models: Iterable[str]) -> bool:
+    """Whether ``model`` may answer in place of a verifier that works beside ``other_models``."""
+    return all(not same_model(model, other) and model_family(model) != model_family(other) for other in other_models)
+
+
+def allowed_stand_ins(candidates: Iterable[str], other_models: Collection[str]) -> tuple[str, ...]:
+    """The fallback models, in their configured order, that keep the verifiers in different families."""
+    return tuple(model for model in candidates if stand_in_allowed(model, other_models))
