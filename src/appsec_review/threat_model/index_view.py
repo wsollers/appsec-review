@@ -868,7 +868,8 @@ class IndexEvidenceView:
             return payload
         normalized_gaps: list[dict[str, Any]] = []
         for raw_item in payload["control_gaps"]:
-            if not isinstance(raw_item, Mapping):
+            # The model states every gap it takes over as verified, and this one rests on two models' agreement.
+            if not isinstance(raw_item, Mapping) or raw_item.get("untrusted_input") == "not_shown":
                 continue
             entry = dict(raw_item)
             asvs_id = str(entry.get("asvs_id") or "").strip()

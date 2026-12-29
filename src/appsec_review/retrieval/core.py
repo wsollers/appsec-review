@@ -4584,7 +4584,7 @@ class RetrievalCore:
         self, deadline: float,
     ) -> tuple[list[tuple[str, dict[str, Any], set[str]]], list[str]] | None:
         from appsec_review.jobs.artifacts import OWASP_CONTROL_GAPS
-        from appsec_review.owasp_workbench.engine import OWASP_GAP_SCHEMA
+        from appsec_review.owasp_workbench.engine import OWASP_GAP_SCHEMA, REACH_NOT_SHOWN
         from appsec_review.runtime.artifacts import resolve_artifact_inputs
 
         self._check_deadline(deadline)
@@ -4741,9 +4741,11 @@ class RetrievalCore:
                             and verdict == "not_satisfied"
                             and verification_status == "independently_assessed"
                             and evidence_items
+                            and gap_row.get("untrusted_input") != REACH_NOT_SHOWN
                         )
                         else {}
                     ),
+                    **({"untrusted_input": gap_row["untrusted_input"]} if gap_row.get("untrusted_input") else {}),
                     "cwe_ids": cwe_ids,
                     "rule_cwe": cwe_ids,
                     "mechanisms": mechanisms,

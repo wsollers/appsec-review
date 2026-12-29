@@ -1519,7 +1519,8 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
                         reference: Mapping[str, Any], resolver: Any) -> dict[str, Any]:
     """Re-resolve the original references, including the independent review and counterevidence."""
     from appsec_review.owasp_workbench.engine import (
-        CONTROL_CWE_IDS, control_evidence_references, verified_control_gap_candidate,
+        CONTROL_CWE_IDS, REACH_NOT_SHOWN, control_evidence_references, untrusted_input_reach,
+        verified_control_gap_candidate,
     )
     from appsec_review.owasp_workbench.evidence import redact
     from appsec_review.owasp_workbench.observations import (
@@ -1634,6 +1635,7 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
         gaps.append("assessment_unavailable: no resolving evidence was supplied for this control")
     if unresolved:
         gaps.append(f"validator_gap: {unresolved} citation(s) do not resolve to accepted upstream evidence")
+    reach = untrusted_input_reach(record) if record.get("control_status") == "not_satisfied" else None
     return {
         "control_identity": record.get("control_identity"), "component_id": record.get("component_id"),
         "applicability": record.get("applicability"), "control_status": record.get("control_status"),
@@ -1643,10 +1645,11 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
             {"verified_gap": True}
             if (
                 verified_control_gap_candidate({**record, "assessment_mode": mode})
-                and evidence and not unresolved
+                and evidence and not unresolved and reach != REACH_NOT_SHOWN
             )
             else {}
         ),
+        **({"untrusted_input": reach} if reach else {}),
         "execution_completion": record.get("execution_completion"),
         "worker_attempt_count": record.get("worker_attempt_count"),
         "reviewer_attempt_count": record.get("reviewer_attempt_count"),

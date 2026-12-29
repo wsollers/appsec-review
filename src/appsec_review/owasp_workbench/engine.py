@@ -1256,6 +1256,22 @@ def failing_obligations(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return [item for item in failed if item.get("disposition") == "independently_assessed"] or failed
 
 
+REACH_SHOWN, REACH_NOT_SHOWN = "shown", "not_shown"
+
+
+def untrusted_input_reach(record: Mapping[str, Any]) -> str | None:
+    """Whether accepted facts show outside input in a function that makes this row fail.
+
+    Two models that agree have read the same excerpt, so their agreement does not show this. ``None`` means
+    that the question cannot be settled here: only C and C++ functions carry the facts.
+    """
+    subjects = [((item.get("obligation") or {}).get("subject") or {}).get("source_subject") or {}
+                for item in failing_obligations(record)]
+    if any(_takes_input(subject) for subject in subjects):
+        return REACH_SHOWN
+    return REACH_NOT_SHOWN if subjects and all(subject.get("language") == "c-cpp" for subject in subjects) else None
+
+
 def _failing_references(record: Mapping[str, Any]) -> list[Any]:
     """Citations of the failing code first, then what else was cited for the same obligations.
 
@@ -1345,6 +1361,7 @@ def extract_verified_control_gaps(
             if isinstance(obs, Mapping) and not obs.get("dispute"):
                 cwe_ids.update(str(cwe) for cwe in obs.get("cwe_ids") or ())
         row_id = str(row["row_id"])
+        reach = untrusted_input_reach(row)
         gaps.append({
             "gap_id": f"owasp-gap:{row_id[:24]}",
             "row_id": row_id,
@@ -1355,21 +1372,23 @@ def extract_verified_control_gaps(
             "control_status": "not_satisfied",
             "verification_status": str(row["verification_status"]),
             "lead_eligible": bool(row.get("lead_eligible", False)),
+            **({"untrusted_input": reach} if reach else {}),
             "cwe_ids": sorted(cwe_ids),
             "mechanisms": _failing_mechanisms(row),
             "subject_spans": spans,
         })
+    confirmed = sum(gap.get("untrusted_input") != REACH_NOT_SHOWN for gap in gaps)
     return {
         "schema": OWASP_GAP_SCHEMA,
         "run_id": str(run_id),
         "assessment_mode": str(assessment_mode),
         "controls_assessed": controls_assessed,
-        "verified_gaps_indexed": len(gaps),
+        "verified_gaps_indexed": confirmed,
         "gaps_by_verdict": counts,
         "control_gaps": gaps,
         "coverage_gaps": coverage_gaps,
         "telemetry": {
             "owasp.controls_assessed": controls_assessed,
-            "owasp.verified_gaps_indexed": len(gaps),
+            "owasp.verified_gaps_indexed": confirmed,
         },
     }
