@@ -2,9 +2,10 @@
 
 Two facts decide, and both are about the code of the question, never about its control:
 
-* the function does nothing: its whole body is empty or only returns a constant;
+* the function does nothing: its whole body is empty, and its name does not promise a protection. A constant
+  answer (``return true;``) is an answer, and an empty check protects nothing: both are asked about;
 * the file is a bundled copy of a known release of an open-source library, whose known vulnerabilities
-  ``job_dependency_intelligence`` looks up by version.
+  ``job_dependency_intelligence`` did look up by version.
 
 A question that is set aside stays unresolved with its reason. It is never satisfied.
 """
@@ -15,29 +16,36 @@ from pathlib import PurePosixPath
 import re
 from typing import Any
 
+from ..jobs.job_dependency_intelligence.native_advisories import RECORD_KIND_SUMMARY, TOOL_ID
+from .session_code import words
+
 STUB = "does_nothing"
 LIBRARY = "bundled_library"
-_STUB_REASON = ("not assessed: the function does nothing in the reviewed source (its body is empty or only returns a "
-                "constant), so it shows neither that the control holds nor that it fails; what that means is decided "
+_STUB_REASON = ("not assessed: the function does nothing in the reviewed source (its body is empty) and its name "
+                "promises no protection, so it shows neither that the control holds nor that it fails; what that means is decided "
                 "where it is called")
 _LIBRARY_REASON = ("not assessed: the file is a bundled copy of {name} {version}; its known vulnerabilities are looked "
                    "up by version in the dependency analysis, and local changes to the copy are not reviewed here")
 
 _COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
-# ``(void)x;`` and macros such as ``UNREFERENCED_PARAMETER(x);`` only silence a compiler warning.
-_UNUSED = r"(?:\(\s*void\s*\)\s*\w+\s*;|(?i:\w*(?:unreferenced|unused)\w*)\s*\(\s*\w+(?:\s*,\s*\w+)*\s*\)\s*;)"
-_NUMBER = r"[-+]?(?:0[xX][0-9a-fA-F]+|\d+(?:\.\d*)?|\.\d+)[uUlLfF]*"
-# A text with content may be a built-in secret and a name may hide a setting, so neither counts as a constant.
-_CONSTANT = rf"(?:true|false|TRUE|FALSE|nullptr|NULL|{_NUMBER}|'(?:\\?.)'|\"\"|\{{\s*\}})"
-_NOTHING = re.compile(rf"\s*(?:{_UNUSED}\s*)*(?:return(?:\s+{_CONSTANT}|\s*\{{\s*\}})?\s*;\s*)?")
+# ``(void)x;`` and macros such as ``UNREFERENCED_PARAMETER(x);`` only silence a compiler warning. A function
+# such as ``RevokeUnusedTokens(x);`` does something, so only all-capital names are taken for these macros.
+_UNUSED = (r"(?:\(\s*void\s*\)\s*\w+\s*;"
+           r"|[A-Z0-9_]*(?:UNREFERENCED|UNUSED)[A-Z0-9_]*\s*\(\s*\w+(?:\s*,\s*\w+)*\s*\)\s*;)")
+_NOTHING = re.compile(rf"\s*(?:{_UNUSED}\s*)*(?:return\s*;\s*)?")
+# Words of a function's name that promise a protection: when such a function does nothing, that is the finding.
+_PROTECTS = re.compile(
+    r"check|valid|verif|auth|permi[ts]|allow|deny|denied|reject|requir|enforc|ensur|assert|guard|protect|secur"
+    r"|saniti|escap|filter|limit|clear|wip(?:e|ing)|eras|scrub|cleans|purg|revok|expir|crypt|cipher|hash|audit"
+    r"|^zero|zero$|^(?:un)?lock|^logs?$|^logg|^log(?:in|on|out|off)$|^sign(?:s|ed|ature|atures)?$")
 
 
 def does_nothing(record: Mapping[str, Any]) -> bool:
-    """Whether this evidence is a whole C or C++ function that has no effect and returns nothing it worked out."""
+    """Whether this evidence is a whole C or C++ function that is empty and promises no protection by its name."""
     subject = record.get("source_subject") or {}
-    text = record.get("excerpt")
+    text, name = record.get("excerpt"), subject.get("name")
     if (subject.get("language") != "c-cpp" or subject.get("kind") != "function" or subject.get("complete") is not True
-            or not isinstance(text, str) or record.get("truncated")
+            or not isinstance(text, str) or not isinstance(name, str) or not name or record.get("truncated")
             or (record.get("redaction") or {}).get("applied")):
         return False
     text = _COMMENT.sub(" ", text)
@@ -46,53 +54,88 @@ def does_nothing(record: Mapping[str, Any]) -> bool:
     # A single colon starts the initialisers of a constructor, which do work outside the body.
     if not opened or not closed or tail.strip(" \t\r\n;") or "#" in text or ":" in head.replace("::", ""):
         return False
-    return _NOTHING.fullmatch(body) is not None
+    return (_NOTHING.fullmatch(body) is not None
+            and not any(_PROTECTS.search(word) for word in words(name.rpartition("::")[2])))
 
 
 def _plain(text: Any) -> str:
     return re.sub(r"[^a-z0-9]", "", str(text or "").lower())
 
 
-def _release(payload: Mapping[str, Any]) -> tuple[str, str, str, frozenset[str]] | None:
-    """Name, version, folder and files of a bundled library whose release and license the source itself states."""
+def _posix(path: Any) -> str:
+    return str(path or "").replace("\\", "/")
+
+
+def _looked_up(lookups: Iterable[Mapping[str, Any]]) -> frozenset[tuple[str, str]]:
+    """The dependencies, each with its version, that were compared with every known vulnerability of the product.
+
+    A product without a single database row was compared with nothing, so its result proves nothing.
+    """
+    return frozenset(
+        (str(dependency), str(row.get("package_version")))
+        for row in lookups
+        if row.get("record_kind") == RECORD_KIND_SUMMARY and row.get("tool_id") == TOOL_ID
+        and row.get("scan_outcome") in {"matched", "no_match"} and row.get("rows_truncated") is False
+        and isinstance(row.get("row_count"), int) and row["row_count"] > 0
+        for dependency in row.get("dependency_ids") or ())
+
+
+def _own_files(name: str, root: str, listed: Iterable[Any]) -> frozenset[str]:
+    """The listed files that carry the library's own name.
+
+    The dependency analysis lists every source file of the folder, also one that a team added to it. The name
+    decides, and when two implementation files share it, nothing tells which one belongs to the library.
+    """
+    files = {path for path in map(_posix, listed)
+             if path.startswith(root + "/") and _plain(PurePosixPath(path).stem) == _plain(name)}
+    implementations = [path for path in files if not PurePosixPath(path).suffix.lower().startswith(".h")]
+    return frozenset(files) if len(implementations) < 2 else frozenset()
+
+
+def _release(payload: Mapping[str, Any], looked_up: frozenset[tuple[str, str]]) -> tuple[str, str, str, frozenset[str]] | None:
+    """Name, version, folder and files of a bundled library that states its release and license and was looked up."""
     candidate = payload.get("native_candidate")
     if not isinstance(candidate, Mapping):
         return None
     metadata = candidate.get("metadata") or {}
     claims = metadata.get("sbom_claims") or {}
     identity, version = candidate.get("identity") or {}, claims.get("version") or {}
-    root = str(candidate.get("package_root") or "").strip("/")
+    root = _posix(candidate.get("package_root")).strip("/")
     unresolved = any((gap.get("kind") if isinstance(gap, Mapping) else gap) == "advisory_version_unresolved"
                      for gap in payload.get("gaps") or ())
     if (candidate.get("root_id") != "target" or root in {"", "."} or unresolved
             or any(claim.get("status") != "corroborated" or not claim.get("value") for claim in (identity, version))
-            or not (claims.get("license_declared") or {}).get("value")):
+            or not (claims.get("license_declared") or {}).get("value")
+            or (str(payload.get("dependency_id")), str(version["value"])) not in looked_up):
         return None
-    listed = (metadata.get("curation") or {}).get("supporting_paths") or ()
-    files = frozenset(path for path in listed if isinstance(path, str) and path.startswith(root + "/"))
+    files = _own_files(str(identity["value"]), root, (metadata.get("curation") or {}).get("supporting_paths") or ())
     return (str(identity["value"]), str(version["value"]), root, files) if files else None
 
 
-def library_files(packages: Iterable[Mapping[str, Any]], owners: Mapping[str, Sequence[str]],
-                  components: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, str]]:
+def library_files(packages: Iterable[Mapping[str, Any]], lookups: Iterable[Mapping[str, Any]],
+                  owners: Mapping[str, Sequence[str]], components: Mapping[str, Mapping[str, Any]]
+                  ) -> dict[str, dict[str, str]]:
     """The source files that belong to a bundled library, each with the library's name and version.
 
+    ``lookups`` are the results of the vulnerability lookup: a library without one is not set aside.
     ``owners`` names the components of each accepted source file, ``components`` gives each its ``root``,
     ``name`` and ``paths``. A target may itself be such a library. So a file only counts when every component
     that owns it also has source outside the library's folder and is not named after the library.
     """
+    looked_up = _looked_up(lookups)
+    owners = {_posix(path): items for path, items in owners.items()}
     found: dict[str, dict[str, str]] = {}
     for payload in packages:
-        release = _release(payload)
+        release = _release(payload, looked_up)
         if release is None:
             continue
         name, version, root, files = release
 
         def bundled_in(component: str) -> bool:
             facts = components.get(component) or {}
-            names = (facts.get("name"), PurePosixPath(str(facts.get("root") or "")).name)
+            names = (facts.get("name"), PurePosixPath(_posix(facts.get("root"))).name)
             return (bool(_plain(name)) and not any(_plain(name) in _plain(item) for item in names)
-                    and any(not path.startswith(root + "/") for path in facts.get("paths") or ()))
+                    and any(not _posix(path).startswith(root + "/") for path in facts.get("paths") or ()))
 
         for path in sorted(files & owners.keys()):
             if owners[path] and all(bundled_in(component) for component in owners[path]):
@@ -103,7 +146,7 @@ def library_files(packages: Iterable[Mapping[str, Any]], owners: Mapping[str, Se
 def _set_aside(item: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]],
                libraries: Mapping[str, Mapping[str, str]]) -> dict[str, Any] | None:
     subject = item.get("subject") or {}
-    library = libraries.get((subject.get("locator") or {}).get("path"))
+    library = libraries.get(_posix((subject.get("locator") or {}).get("path")))
     if library is not None:
         return {**item, "supported": False, "reason": _LIBRARY_REASON.format(**library),
                 "not_asked": {"why": LIBRARY, **library}}

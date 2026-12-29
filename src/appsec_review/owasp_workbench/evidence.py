@@ -1545,19 +1545,22 @@ def _coalesce_classifying(records: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 def _library_files(resolver: EvidenceResolver, components: Sequence[Mapping[str, Any]],
                    names: Mapping[str, str]) -> dict[str, dict[str, str]]:
-    """The accepted source files of bundled libraries that the dependency analysis identified by release."""
-    shards = tuple(shard for (index, _), shard in resolver.shards.items()
-                   if index == "inventory" and shard["producer"]["job"] == "job_dependency_intelligence")
-    if not shards:
+    """The accepted source files of bundled libraries whose release the dependency analysis identified and looked up."""
+    def recorded(index: str, kind: str) -> list[Mapping[str, Any]]:
+        shards = tuple(shard for (name, _), shard in resolver.shards.items()
+                       if name == index and shard["producer"]["job"] == "job_dependency_intelligence")
+        return [row["payload"] for row in resolver.scope.store.entities(shards, kinds=(kind,), limit=None)
+                if resolver._original(row)] if shards else []
+
+    lookups = recorded("observations", "tool_observation")
+    if not lookups:
         return {}
     owners: dict[str, list[str]] = {}
     for component in components:
         for path in component["paths"]:
             owners.setdefault(path, []).append(component["component_id"])
     return library_files(
-        (row["payload"] for row in resolver.scope.store.entities(shards, kinds=("dependency_package",), limit=None)
-         if resolver._original(row)),
-        owners, {item["component_id"]: {**item, "name": names.get(item["component_id"])} for item in components})
+        recorded("inventory", "dependency_package"), lookups, owners, {item["component_id"]: {**item, "name": names.get(item["component_id"])} for item in components})
 
 
 def accepted_inputs(core: RetrievalCore, settings: OwaspSettings, *, manifest_path: Path,

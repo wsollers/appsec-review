@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from appsec_review.jobs.job_dependency_intelligence.native_advisories import observation_records
 from appsec_review.owasp_workbench import evidence
 from appsec_review.owasp_workbench.not_asked import does_nothing, library_files, set_aside
 from tests.unit.job_owasp_control_assessment.support import ScriptedAssessment, accepted_fixture, execute
@@ -14,20 +15,50 @@ from tests.unit.job_owasp_control_assessment.test_linked_classes import SERVER, 
 
 
 def function(text, **changes):
-    subject = {"language": "c-cpp", "kind": "function", "complete": True, **changes.pop("subject", {})}
+    subject = {"language": "c-cpp", "kind": "function", "complete": True,
+               "name": text.partition("(")[0].split()[-1].lstrip("*"), **changes.pop("subject", {})}
     return {"evidence_id": "ev", "excerpt": text, "source_subject": subject, **changes}
 
 
 @pytest.mark.parametrize("text", [
     "void Device::Trim() {}",
-    "bool Device::Ready() const\n{\n\t// Not on this platform.\n\treturn false;\n}",
-    "int Read(void* apBuffer, int aSize) { UNREFERENCED_PARAMETER(apBuffer); (void)aSize; return -1; }",
-    "Store* Open(const char* apName) { /* { */ return nullptr; }",
-    "std::string Name() { return \"\"; }",
-    "Result Empty() { return {}; };",
+    "void Device::Update() const\n{\n\t// Not on this platform.\n\treturn;\n}",
+    "void Read(void* apBuffer, int aSize) { UNREFERENCED_PARAMETER(apBuffer); (void)aSize; }",
+    "void Open(const char* apName) { /* { */ };",
+    "void Validator::Resize() {}",
+    "void Dialogue() {}",
 ])
-def test_a_function_with_no_effect_does_nothing(text):
+def test_a_function_with_an_empty_body_does_nothing(text):
     assert does_nothing(function(text))
+
+
+@pytest.mark.parametrize("text", [
+    "bool ValidateToken(const char* apToken) { return true; }",
+    "int VerifyCallback(int aOk, void* apStore) { (void)apStore; return 1; }",
+    "int KdfIterations() { return 1; }",
+    "bool RequiresAuth() { return false; }",
+    "Store* Open() { return nullptr; }",
+    "int Read() { return -1; }",
+    "Result Empty() { return {}; }",
+    "std::string Name() { return \"\"; }",
+])
+def test_a_constant_answer_is_an_answer_and_is_asked_about(text):
+    assert not does_nothing(function(text))
+
+
+@pytest.mark.parametrize("name", [
+    "CheckBounds", "Session::ValidateToken", "verify_signature", "AuthorizeRequest", "ClearPassword", "wipe_key",
+    "EncryptBlock", "Mutex::Lock", "Unlock", "LogFailure", "AuditEvent", "SanitizeName", "RevokeTokens",
+])
+def test_an_empty_check_is_asked_about(name):
+    assert not does_nothing(function(f"void {name}() {{}}"))
+
+
+@pytest.mark.parametrize("statement", [
+    "RevokeUnusedTokens(s);", "FreeUnused(s);", "mark_unreferenced(s);", "WIPE(s);", "CLOSE_ALL(s);"])
+def test_only_a_macro_that_silences_a_warning_has_no_effect(statement):
+    assert not does_nothing(function(f"void Update(Session* s) {{ {statement} }}"))
+    assert does_nothing(function("void Update(Session* s) { MY_UNUSED(s); }"))
 
 
 @pytest.mark.parametrize("record", [
@@ -35,15 +66,16 @@ def test_a_function_with_no_effect_does_nothing(text):
     function("bool Allowed() { return kAllowEveryone; }"),
     function("const char* Key() { return \"s3cr3t\"; }"),
     function("Store::Store(char* apName) : name(strdup(apName)) {}"),
-    function("bool Ready() {\n#if SERVER\n  return true;\n#endif\n}"),
+    function("void Trim() {\n#if SERVER\n  return;\n#endif\n}"),
     function("void Stop() { Close(); }"),
-    function("bool Ready() { return false; }", subject={"complete": False}),
-    function("bool Ready() { return false; }", subject={"language": "python"}),
-    function("bool Ready() { return false; }", subject={"kind": "source_region"}),
-    function("bool Ready() { return false; }", truncated=True),
-    function("bool Ready() { return false; }", redaction={"applied": True}),
+    function("void Trim() {}", subject={"complete": False}),
+    function("void Trim() {}", subject={"language": "python"}),
+    function("void Trim() {}", subject={"kind": "source_region"}),
+    function("void Trim() {}", subject={"name": None}),
+    function("void Trim() {}", truncated=True),
+    function("void Trim() {}", redaction={"applied": True}),
 ], ids=["call", "named-constant", "text", "initialiser", "preprocessor", "effect", "part-of-a-function",
-        "other-language", "other-kind", "truncated", "redacted"])
+        "other-language", "other-kind", "no-name", "truncated", "redacted"])
 def test_anything_more_is_still_asked(record):
     assert not does_nothing(record)
 
@@ -54,7 +86,8 @@ FILE = f"{ROOT}/tinyhttp.c"
 
 def library(**changes):
     claims = {"version": {"status": "corroborated", "value": "1.10"}, "license_declared": {"value": "MIT"}}
-    return {"gaps": changes.pop("gaps", []), "native_candidate": {
+    return {"dependency_id": "dependency-1", "name": "tiny-http", "version": "1.10",
+            "gaps": changes.pop("gaps", []), "native_candidate": {
         "root_id": "target", "package_root": ROOT, "identity": {"status": "corroborated", "value": "Tiny-HTTP"},
         "metadata": {"sbom_claims": {**claims, **changes.pop("claims", {})},
                      "curation": {"supporting_paths": [FILE, f"{ROOT}/LICENSE.md"]}}, **changes}}
@@ -63,8 +96,18 @@ def library(**changes):
 WRAPPER = {"root": "engine/http", "name": "HttpService", "paths": [FILE, "engine/http/service.cpp"]}
 
 
-def found(payload, *, owners=("one",), **components):
-    return library_files([payload], {FILE: list(owners), "engine/http/service.cpp": ["one"]},
+def looked_up(**changes):
+    """What the dependency analysis records for a library that it looked up by version."""
+    summary, = observation_records({"matches": [], "components": [{
+        "name": "tiny-http", "version": "1.10", "purl": None, "products_queried": ["tiny_http"], "purl2cpe": [],
+        "row_count": 4, "rows_truncated": False, "rows_rejected": 4, "match_count": 0, "unknown_advisories": [],
+        "status": "no_match", "dependency_ids": ["dependency-1"], "gaps": [], **changes}]}, {})
+    return summary["payload"]
+
+
+def found(payload, *, owners=("one",), lookups=None, files=(), **components):
+    return library_files([payload], [looked_up()] if lookups is None else lookups,
+                         {path: list(owners) for path in (FILE, *files)} | {"engine/http/service.cpp": ["one"]},
                          {"one": WRAPPER, **components})
 
 
@@ -84,6 +127,36 @@ def test_only_the_files_of_the_bundled_release_are_library_files():
 ], ids=["identity", "version", "no-version", "no-license", "not-looked-up", "outside", "whole-target", "manifest"])
 def test_a_library_that_is_not_fully_identified_is_still_asked_about(payload):
     assert found(payload) == {}
+
+
+@pytest.mark.parametrize("lookups", [
+    [], [looked_up(dependency_ids=["dependency-2"])], [looked_up(version="1.9")], [looked_up(status="undetermined")],
+    [looked_up(row_count=0)], [looked_up(rows_truncated=True)], [{**looked_up(), "tool_id": "other"}],
+], ids=["never-ran", "other-dependency", "other-version", "undecided", "unknown-product", "cut", "other-tool"])
+def test_a_library_that_was_not_looked_up_is_still_asked_about(lookups):
+    assert found(library(), lookups=lookups) == {}
+
+
+def test_only_files_named_after_the_library_are_its_files():
+    """The dependency analysis lists every source file in the folder, and a team may keep its own there."""
+    own = [f"{ROOT}/{name}" for name in ("glue.cpp", "tinyhttp_glue.cpp", "service.cpp")]
+    payload = library()
+    payload["native_candidate"]["metadata"]["curation"]["supporting_paths"] += [*own, f"{ROOT}/tinyhttp.h"]
+    assert set(found(payload, files=[*own, f"{ROOT}/tinyhttp.h"])) == {FILE, f"{ROOT}/tinyhttp.h"}
+    twice = f"{ROOT}/tinyhttp.cpp"
+    payload["native_candidate"]["metadata"]["curation"]["supporting_paths"] += [twice]
+    assert found(payload, files=[twice]) == {}
+
+
+def test_a_path_may_use_either_separator():
+    payload = library(package_root=ROOT.replace("/", "\\"))
+    curation = payload["native_candidate"]["metadata"]["curation"]
+    curation["supporting_paths"] = [path.replace("/", "\\") for path in curation["supporting_paths"]]
+    assert set(found(payload)) == {FILE}
+    first_party = {**WRAPPER, "root": "src\\tiny_http"}
+    assert found(library(), owners=("one", "two"), two=first_party) == {}
+    questions = [package(FILE.replace("/", "\\"))]
+    assert set(set_aside(questions, found(library()))) == {"bundled_library"}
 
 
 @pytest.mark.parametrize("owner", [
@@ -113,23 +186,27 @@ def test_a_question_set_aside_says_why_and_is_counted_once():
 
 
 def test_the_library_facts_come_from_the_dependency_analysis():
-    rows = [{"kind": "dependency_package", "payload": library()}]
     asked = []
 
     def entities(shards, *, kinds, limit):
-        asked.append((shards, kinds, limit))
-        return rows
+        asked.append((kinds, limit))
+        payload = library() if kinds == ("dependency_package",) else looked_up()
+        return [{"kind": kinds[0], "payload": payload}] if shards else []
 
-    def resolver(job):
+    def resolver(job, *indices):
         shard = {"producer": {"job": job}}
-        return SimpleNamespace(shards={("inventory", "a"): shard}, _original=lambda row: True,
+        return SimpleNamespace(shards={(index, "a"): shard for index in indices}, _original=lambda row: True,
                                scope=SimpleNamespace(store=SimpleNamespace(entities=entities)))
 
     components = [{"component_id": "one", "root": WRAPPER["root"], "paths": WRAPPER["paths"]}]
     names = {"one": WRAPPER["name"]}
-    assert evidence._library_files(resolver("job_target_catalog"), components, names) == {} and not asked
-    assert set(evidence._library_files(resolver("job_dependency_intelligence"), components, names)) == {FILE}
-    assert asked[0][1:] == (("dependency_package",), None)
+    assert evidence._library_files(resolver("job_target_catalog", "inventory", "observations"), components, names) == {}
+    assert not asked
+    of_dependencies = resolver("job_dependency_intelligence", "inventory", "observations")
+    assert set(evidence._library_files(of_dependencies, components, names)) == {FILE}
+    assert asked == [(("tool_observation",), None), (("dependency_package",), None)]
+    without_lookup = resolver("job_dependency_intelligence", "inventory")
+    assert evidence._library_files(without_lookup, components, names) == {}
 
 
 @pytest.mark.parametrize(("bundled", "why"), [(False, None), (True, "bundled_library")])
