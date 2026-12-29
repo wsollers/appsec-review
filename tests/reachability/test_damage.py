@@ -92,7 +92,7 @@ def test_every_message_needs_a_place(error, wide):
 
 
 def test_a_region_in_another_file_that_the_same_compilation_reads_keeps_the_rest_narrow():
-    found = damage(USE, ("expression", "function", 2, 4, 3, 3), ("nowhere", "", 0, 0, 0, 0, "", "b.cpp"), files={"b.cpp": "int b();"})
+    found = damage(USE, ("expression", "function", 2, 4, 3, 3), ("error", "", 0, 0, 0, 0, "", "b.cpp"), files={"b.cpp": "int b();"})
     assert found.wide.keys() == {"b.cpp"} and {"lost", "b"} <= found.words.keys() and "far" not in found.words
 
 
@@ -122,6 +122,22 @@ def test_a_macro_that_joins_names_can_give_every_name_made_of_the_pieces():
                    names=["do_RunNow", "RunNow", "RunLater", "Run"])
     assert {"do_RunNow", "RunNow", "Run"} <= found.words.keys() and "RunLater" not in found.words
     assert "RunNow" not in damage("void f() { CALL(Run, Now); }\n", ("expression", "function", 1, 1), names=["RunNow"]).words
+
+
+def test_a_joined_name_can_be_a_namespace_and_a_joined_sign_an_operator():
+    spaces = {"namespaces": table("path,name,kind", ("a.h", "impl", "in"), ("a.h", "far", "in"))}
+    found = damage("void f() { CAT(im, pl)::go(); }\n", ("expression", "function", 1, 1), files={"a.h": "#define CAT(a, b) a##b\n"}, **spaces)
+    assert found.names("impl::go", False) and not found.names("far::go", False)
+    rows = {"named_types": types(("one", "Box")), "class_functions": table("class_name,function_key,token", ("Box", "add", "+="))}
+    for body, text in ((b"a +##= b", "ADD(one, 2)"), (b"a x##= b", "ADD(one, 2, +)"), (b"y##x", "ADD(one, 2, =, +)")):
+        macro = b"#define ADD(a, b, x, y) " + body + b"\n"
+        assert "add" in lost_in(f"void f() {{\n one; {text};\n}}\n", 2, files={"a.h": macro}, **rows).unnamed
+    assert not lost_in("void f() {\n one; ADD(1);\n}\n", 2, files={"a.h": "#define ADD(a) a##1\n"}, **rows).unnamed
+
+
+def test_a_macro_can_have_a_bracket_through_another_one():
+    text = "void f() {\n BEGIN lost();\n}\nvoid g() {}\n"
+    assert FILE in damage(text, ("error", "function", 1, 3, 2, 2, "bad"), files={"a.h": "#define BEGIN OPEN\n#define OPEN if (x) {\n"}).wide
 
 
 def test_only_the_words_around_a_joining_macro_are_joined():
@@ -177,11 +193,69 @@ def test_a_macro_of_another_file_is_read(text, letter):
     b"int a;\r#define KEY(c) hidden(c)\r", b"// x \\ \n#define KEY(c) hidden(c)\n", b"#define KEY(c) \\ \n hidden(c)\n", b"#define KEY(c) ??/\n hidden(c)\n",
     b"??=define KEY(c) hidden(c)\n", b"\x0c#define KEY(c) hidden(c)\n", b"#define\x0bKEY(c) hidden(c)\n", b"#define KEY(c)\x01hidden(c)\n",
     b"#define KEY(c hidden(c)\n", b"#define KEY-hidden\n", b"#other KEY(c) hidden(c)\n", b"#include <a/*b>\n#define KEY(c) hidden(c) //*/\n",
-    b"import keys;\n", b"import <keys.h>;\n", b"int a;\0\n", "#define KEY(c) hidden(c)\n".encode("utf-16-le"), b"don't\n#define KEY(c) hidden(c)\n"],
+    b"import keys;\n", b"import <keys.h>;\n", b"import \"keys.h\";\n", b"export import \"keys.h\";\n", b"/* text */ import \"keys.h\";\n",
+    b"import keys [[a]];\n", b"export /*\n*/ import\\\n keys;\n", b"#if __has_include(<a/*b>)\n#define KEY(c) hidden(c) //*/\n#endif\n",
+    b"#include /* text */ <a/*b>\n#define KEY(c) hidden(c) //*/\n", b"#define KEY(c) \\ hidden(c)\n", b"#define KEY(c) \\u0068idden(c)\n",
+    b"char a[] = R\"(\\\n)\"; int b;\n", b"char a[] = R\"(\n)\\\n\";\n#define KEY(c) hidden(c)\n//)\"\n", b"char a[] = u8R\"x(\n\\\n)x\";\n",
+    b"int a;\0\n", "#define KEY(c) hidden(c)\n".encode("utf-16-le"), b"don't\n#define KEY(c) hidden(c)\n"],
     ids=lambda text: ascii(text)[2:-1].replace("\\", "/"))
 def test_a_file_whose_macros_nobody_can_be_sure_of_is_unread(text, letter):
     found = damage("void f() {\n KEY(1);\n}\n", ("expression", "function", 1, 3, 2, 2), files={"k.h": letter + text})
     assert "k.h" in found.unread and FILE in found.wide
+
+
+@pytest.mark.parametrize("text", [
+    b"int importance;\nimported(1);\nint a = \n  other.import;\n", b"#define TEXT \"\\n\" '\\0'\n", b"char a[] = R\"(\n)\";\n#define KEY(c) \\\n far(c)\n",
+    b"#include <a.h> /* text */\n#if __has_include(<b.h>) // text\n#endif\n"], ids=["words", "in a literal", "raw", "headers"])
+def test_what_only_looks_like_that_is_read(text):
+    assert not damage(USE, ("expression", "function", 2, 4, 3, 3), files={"other.h": text}).unread
+
+
+# Each has a form feed, so nobody can be sure of it. Nothing tells which code can use what it defines.
+@pytest.mark.parametrize(("unread", "text", "others"), [
+    ("#define KEY(c) hidden(c)", "TWICE(KEY(1));", "#define TWICE(c) (c + c)"),
+    ("#define KEY(c) hidden(c)", "lost(1);", "template <class T> int lost(T) { return KEY(1); }"),
+    ("#define KEY(c) hidden(c)", "CAT(KE, Y)(1);", "#define CAT(a, b) a##b"),
+    ("#define END ;", "int a = 1 END hidden(a) END", ""),
+    ("namespace near = impl;", "n2::hidden();", "namespace n2 = near;"),
+    ("hidden(1);", "\n#include \"k.h\"\n", ""), ("hidden(1);", "\n#include \"other.h\"\n", "#include \"k.h\""),
+    ("hidden(1);", "\n#include PART\n", "#define PART \"k.h\""), ("#define if hidden(1); if", "if (a) {}", "")],
+    ids=["given to a macro", "in a template", "joined", "end of a statement", "namespace", "included", "included further down", "computed", "keyword"])
+def test_a_file_that_nobody_can_be_sure_of_leaves_nothing_ruled_out(unread, text, others):
+    found = damage(f"void f() {{ {text} }}\n", ("expression", "function", 1, 1 + text.count("\n")),
+                   files={"k.h": f"\f\n{unread}\n", "other.h": others + "\n"}, templates=[("lost", ("other.h", 1, 1))] if "lost" in text else ())
+    assert found.unread.keys() == {"k.h"}
+
+
+@LETTER
+@pytest.mark.parametrize("text", [
+    b"#define SPACE name##space\nSPACE near = impl;\n", b"#define CAT(a, b) a##b\nCAT(name, space) near = impl;\n",
+    b"#define CAT(a, b) a %:%: b\n#define MORE(x) CAT(name, x)\nMORE(\n space) near = impl;\n",
+    b"#define CAT(a, b, c) a##b##c\n#define LAST space\nCAT(na, me, LAST) near = impl;\n",
+    b"#define CAT(a, b) b##a\n#define CALL(f, a, b) f(a, b)\nCALL(CAT, space, name) near = impl;\n"],
+    ids=["pieces", "arguments", "through another", "three", "given to a macro"])
+def test_a_macro_that_can_make_the_word_namespace_leaves_the_file_unread(text, letter):
+    found = damage("void f() {\n near::go();\n}\n", ("expression", "function", 1, 3, 2, 2), files={"k.h": letter + text},
+                   namespaces=table("path,name,kind", ("k.h", "impl", "in"), ("k.h", "far", "in")))
+    assert "k.h" in found.unread and FILE in found.wide
+
+
+@pytest.mark.parametrize("text", [
+    b"#define CAT(a, b) a##b\nCAT(name, far);\nint space;\n", b"#define CAT(name, space) name##space\nCAT(a, b);\n",
+    b"#define CAT(a, b) a##b\nint a = name + space;\n", b"#define CAT(a, b) a##b\nCAT(name, spaces);\n"],
+    ids=["one piece", "names of parameters", "no joining macro", "another word"])
+def test_other_joined_words_are_no_namespace(text):
+    assert not damage(USE, ("expression", "function", 2, 4, 3, 3), files={"other.h": text}).unread
+
+
+@pytest.mark.parametrize("lost", [
+    {"errors": [("compile_error", 3, "cannot open source file \"keys.h\"")]}, {"errors": [("compile_error", 0, "Could not open source file \"keys.h\"")]},
+    {"errors": [("compile_error", 3, "'keys.h' file not found")]}, {"errors": [("compile_error", 3, "keys.h: No such file or directory")]},
+    {"errors": [("compilation_failed", 0, "")]}, {"place": ("nowhere", "", 0, 0)},
+    {"place": ("skipped", "function", 2, 4, 3, 3, "cannot open source file \"keys.h\"")}],
+    ids=["message", "without a place", "clang", "gcc", "ended", "nowhere", "skipped"])
+def test_a_header_that_the_compiler_did_not_open_can_define_a_macro_that_nobody_knows(lost):
+    assert damage(USE, *([lost["place"]] if "place" in lost else ()), errors=lost.get("errors", ())).unread.keys() == {FILE}
 
 
 @pytest.mark.parametrize(("text", "unread"), [
@@ -239,6 +313,12 @@ def test_a_command_of_the_build_can_have_a_macro_that_nobody_can_read():
     assert not found.unread and "hidden" in found.words
     rows["command_macros"] += table("text", ("ALIAS=namespace near = impl",))
     assert damage(text, ("expression", "function", 1, 3, 2, 2), **rows).unread.keys() == {""}
+
+
+@pytest.mark.parametrize("argument", ["@-", "@C:/work/a.rsp", "--define-macro=KEY(c)=hidden(c)"])
+def test_an_argument_of_the_build_that_can_hide_a_macro_leaves_nothing_ruled_out(argument):
+    found = damage(USE, ("expression", "function", 2, 4, 3, 3), command_macros=table("text", ("FLAG=1",), ("@" + argument,)))
+    assert argument in found.unread[""] and FILE in found.wide
 
 
 @pytest.mark.parametrize("text", [

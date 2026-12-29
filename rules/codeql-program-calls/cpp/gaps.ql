@@ -269,7 +269,10 @@ query predicate default_calls(string name, string function_key, string called_ke
   )
 }
 
-/** The macros that a command line defines, such as `-DNAME=value`, if there are errors. */
+/**
+ * The macros that a command line defines, such as `-DNAME=value`, if there are errors. A `text` that starts with `@` is an
+ * argument whose macros nobody knows, such as the name of a file with more arguments.
+ */
 query predicate command_macros(string text) { Damage::commandMacro(text) }
 
 /** Which file includes which other one. */
@@ -291,6 +294,12 @@ query predicate declared_in(string function_key, string path) {
     file != f.getDefinitionLocation().getFile() and
     (
       file = f.getADeclarationLocation().getFile()
+      or
+      // An instance has no declaration of its own: its template has it.
+      exists(Function template |
+        f.isConstructedFrom(template) and
+        file = template.getADeclarationLocation().getFile()
+      )
       or
       exists(FriendDecl friend |
         friend.getFriend() = f and

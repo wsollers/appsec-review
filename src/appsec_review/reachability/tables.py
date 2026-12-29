@@ -816,8 +816,8 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
                     f"{' or the source archive' if archive else ''}, so nobody knows what it calls")
         for path, reason in sorted(damage.unread.items()) if damage else ():
             if path not in unknown:
-                gap("caller_files_missing", path, f"{reason if path else 'a command of the build has a macro that nobody can read'}, so it "
-                    "can define a macro that nobody knows, and code that a compile error can have cost can use it")
+                gap("caller_files_missing", path, f"{reason}, so it can define a macro that nobody knows, and code that a compile "
+                    "error can have cost can use it")
         for (name, key), (number, first, line) in sorted(mentioned.items()):
             gap("callers_not_recorded", first, f"named in {number} source file(s) whose calls aren't known", name, key, line)
         c_functions = sorted(set().union(*tables.linked.values()) - tables.program_roots)

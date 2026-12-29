@@ -857,12 +857,19 @@ module Damage {
     token = operatorToken(f)
   }
 
+  /**
+   * `text` is a macro of a command line, or `@` and an argument that can have macros which the database doesn't show, such as the
+   * name of a file with more arguments.
+   */
   predicate commandMacro(string text) {
     anyError() and
     exists(Compilation c, int i, string argument | argument = c.getArgument(i) |
-      text = argument.regexpCapture("[-/]D(.+)", 1)
+      text = argument.regexpCapture("(?s)[-/]D(.+)", 1)
       or
       argument.regexpMatch("[-/]D") and text = c.getArgument(i + 1)
+      or
+      argument.regexpMatch("(?s)@.*|--def.*|-Wp,.*|[-/]clang:.*|--config.*") and
+      text = "@" + argument
     )
   }
 }

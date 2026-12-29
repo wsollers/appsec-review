@@ -7,6 +7,7 @@ for something that the source names, can have lost a caller. Where this can't be
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -15,7 +16,7 @@ from itertools import groupby
 import re
 from typing import NamedTuple
 
-from .macros import KEYWORD, Shared, read_shared
+from .macros import KEYWORD, Shared, read_shared, statements
 from .outside import WORD, as_utf8, is_clear, source_text, without_comments
 
 Row = Mapping[str, str]
@@ -30,6 +31,8 @@ _NOT_IN_A_HEAD = re.compile(rb"[=;]")
 _PASTE = re.compile(rb"##|%:%:")
 _PRAGMA = re.compile(rb"\b(?:__pragma|_Pragma)\s*(?=\()")
 _NUMBERS = {"__LINE__", "__COUNTER__"}
+_NOT_OPENED = re.compile(r"\b(?:cannot|could not|can't|unable to) (?:open|find|read)\b|file not found|no such file", re.IGNORECASE)
+_HIDDEN_ARGUMENT = "@"          # starts a row of ``gaps.command_macros`` that has no macro, see ``Damage::commandMacro``
 _IDENTIFIER = re.compile(r"~?((?:[^\W\d]|[$\x80-\U0010ffff])[\w$\x80-\U0010ffff]*)$")
 _ARGUMENTS = re.compile(r"[<>]")
 _BRACKET_OR_SCOPE = re.compile(r"::|[<>()\[\]]")
@@ -46,6 +49,8 @@ _OTHER_SPELLINGS = {"and": "&&", "or": "||", "not": "!", "xor": "^", "bitand": "
                     "or_eq": "|=", "xor_eq": "^=", "not_eq": "!=", "for": "++ != * =="}
 _RETURN = {"return", "co_return"}
 _COROUTINE = {"co_await", "co_yield", "co_return"}
+# What these words do is looked for by their name. A macro can also make them from parts.
+_WORDS_WITH_A_MEANING = {"for", "new", "delete", "this", "operator", "auto", *_COROUTINE, *_OTHER_SPELLINGS}
 # What a coroutine uses without a name.
 _OF_COROUTINES = {"promise_type", "await_ready", "await_suspend", "await_resume", "await_transform", "yield_value", "return_value",
                   "return_void", "initial_suspend", "final_suspend", "unhandled_exception", "get_return_object",
@@ -141,6 +146,7 @@ class _Assessment:
         self.text, self.whole = lru_cache(maxsize=256)(self._text), lru_cache(maxsize=256)(self._whole)
         rows = list(source.rows("damage"))
         self._files_without_places(errors, rows)
+        self._files_without_a_header(errors, rows)
         self.macros = self._macros(rows) if rows or self.result.wide else {}
         parts = [(region.path, *self.result.regions[region], (region.path, region.first), lines)
                  for region, lines in sorted(self._regions(rows).items())]
@@ -171,6 +177,14 @@ class _Assessment:
                     self._wide(row["kind"], path)
                 elif (row["line"] or "0") != "0" and (path, row["line"], row["detail"]) not in places:
                     self._wide(f"nothing tells what code is around line {row['line']}", path)
+
+    def _files_without_a_header(self, errors: Mapping[str, list[Row]], rows: list[Row]) -> None:
+        """The database doesn't have a header that the compiler didn't open, so nobody knows the macros in it."""
+        for row in (*rows, *(row for path in sorted(errors) for row in errors[path])):
+            if _NOT_OPENED.search(row["detail"] or ""):
+                self.result.unread[row["path"]] = "it includes a file that the database doesn't have"
+            elif row["kind"] in ("nowhere", "compilation_failed"):
+                self.result.unread.setdefault(row["path"], "the compiler can have stopped before it included all files")
 
     def _regions(self, rows: list[Row]) -> dict[Region, set[int]]:
         """The lines of each region that are lost."""
@@ -303,7 +317,7 @@ class _Assessment:
                             raise unclear
                 directive = line.rstrip().endswith("\\")
                 continue
-            if any(not _balanced(body) for word in _words(structure[number - 1]) for body in self.macros.get(word, ())):
+            if not self.unbalanced.isdisjoint(_words(structure[number - 1])):
                 raise unclear
             for letter in line[region.column - 1:] if number == region.first else line:
                 if letter.isspace():
@@ -372,9 +386,8 @@ class _Assessment:
                 directive = line.rstrip().endswith(b"\\")
                 continue
             start = region.column - 1 if number == region.first else 0
-            for word in WORD.findall(line, start):
-                if any(not _balanced(body) for body in self.macros.get(_decoded(word), ())):
-                    raise unclear
+            if any(_decoded(word) in self.unbalanced for word in WORD.findall(line, start)):
+                raise unclear
             for letter in line[max(start, 0):]:
                 if letter in _OPEN:
                     if letter == _OPEN[2] and depth == 0 and not head:
@@ -394,13 +407,16 @@ class _Assessment:
                 break
         raise unclear
 
-    def _shared(self) -> dict[str, list[Shared]]:
-        """What each file gives to code in all others. The macros of the build's commands have no file."""
+    def _shared(self) -> tuple[dict[str, list[Shared]], dict[str, list[bytes]], set[str]]:
+        """What each file gives to code in all others, its texts, and the words that can start a namespace.
+
+        The macros of the build's commands have no file.
+        """
         templates = self.source.templates
         named = {lines[0] for held in (templates.by_key.values(), *templates.by_word.values()) for _, lines in held}
         named.update(lines[0] for held in templates.virtual.values() for lines in held)
         named.update(row["path"] for row in self.source.rows("template_heads"))
-        commands = [row["text"].partition("=") for row in self.source.rows("command_macros")]
+        commands = [row["text"].partition("=") for row in self.source.rows("command_macros") if not row["text"].startswith(_HIDDEN_ARGUMENT)]
         files = [path for path in dict.fromkeys(self.source.files) if path]
         texts = {path: list(self.source.texts(path)) for path in files}
         texts[""] = [" ".join(f"#define {head} {body}".split("\n")).encode() for head, _, body in commands]
@@ -417,20 +433,23 @@ class _Assessment:
             known = openers | takers
             openers, takers = openers.union(*(each.openers for each in shared)), takers.union(*(each.takers for each in shared))
             new = (openers | takers) - known
-        return found
+        return found, texts, set(map(_decoded, openers | takers))
 
     def _macros(self, rows: list[Row]) -> dict[str, set[bytes]]:
         """Every text that a macro has anywhere, by name."""
         found: dict[str, set[bytes]] = defaultdict(set)
         self.aliases: set[tuple[str, str]] = set()      # another name for a namespace, and the last part of its own name
-        shared = self._shared()
+        shared, sources, openers = self._shared()
         unread = self.result.unread
+        if hidden := sorted({row["text"][1:] for row in self.source.rows("command_macros") if row["text"].startswith(_HIDDEN_ARGUMENT)}):
+            unread[""] = (f"the database doesn't have all arguments of the build's commands, but only {hidden[0]}"
+                          f"{f' and {len(hidden) - 1} more like this' if hidden[1:] else ''}")
         for path, texts in shared.items():
             if path and not texts:
                 unread[path] = "its text isn't known"
             for each in texts:
                 if each.unread:
-                    unread.setdefault(path, each.unread[0])
+                    unread.setdefault(path, each.unread[0] if path else "a command of the build has a macro that nobody can read")
                 self.aliases.update((_decoded(name), _decoded(target)) for name, target in each.aliases)
                 for name, body in each.macros:
                     found[_decoded(name)].add(_macro_body(body))
@@ -454,10 +473,13 @@ class _Assessment:
                 if (plain & set(map(_decoded, each.in_aliases)) or ending & plain & set(map(_decoded, each.in_heads))
                         or ending & set(map(_decoded, each.in_calls))):
                     unread.setdefault(path, "it gives a macro as the name of a namespace")
+        self.pasting = with_users({name for name, bodies in found.items() if any(map(_PASTE.search, bodies))})
+        for path in _with_joined_words(sources, found, self.pasting, openers) - unread.keys():
+            unread[path] = "it can make the word namespace from parts"
         for path in sorted(unread):
             self._wide(f"{path or 'a command of the build'} can define macros that nobody knows: {unread[path]}",
                        *(row[column] for row in rows for column in ("path", "compiled")))
-        self.pasting = with_users({name for name, bodies in found.items() if any(map(_PASTE.search, bodies))})
+        self.unbalanced = with_users({name for name, bodies in found.items() if not all(map(_balanced, bodies))})
         self.returning, self.coroutine = with_users(set(_RETURN)), with_users(set(_COROUTINE))
         return found
 
@@ -525,6 +547,7 @@ class _Assessment:
         self.seen: dict[str, bool] = {}         # each word, and whether lost code has it
         self.pieces: set[str] = set()           # what `##` can join: words of a macro that does it, and of its arguments
         self.operators: set[str] = set()
+        self.signs: set[str] = set()            # the same for operators
         self.numbers: set[str] = set()
         self.suffixes: set[str] = set()         # of `pieces`: a literal can have it
         read: set[Lines] = set()
@@ -752,9 +775,11 @@ class _Assessment:
                 continue
             if not self.queue and not again and not instances and pasted != len(self.pieces):
                 pasted = len(self.pieces)
-                for word in _joined({*source.names, *self.macros, *types, *source.templates.by_word} - self.seen.keys(),
-                                    self.pieces):
+                for word in _joined({*source.names, *self.macros, *types, *source.templates.by_word, *by_word, *_WORDS_WITH_A_MEANING}
+                                    - self.seen.keys(), self.pieces):
                     self._add(word, True, start)
+                    if word == "auto":
+                        self._add("get", True, start)
             if not self.queue and not again and not instances:
                 return
 
@@ -776,6 +801,7 @@ class _Assessment:
     def _keep_pieces(self, text: bytes) -> None:
         if not self.pasting.isdisjoint(_words(text)) or _PASTE.search(text):
             self.pieces.update(map(_decoded, _PIECE.findall(text)))
+            self.signs.update(token for run in _OPERATORS.findall(text) for token in run.decode("latin-1"))
             self.suffixes.update(map(_decoded, re.findall(rb"\b(?!if\s*(?:[(!]|consteval|constexpr))[\w$\x80-\xff]+", text)))
 
     def _usable_types(self, code: Iterable[tuple[str, int, int, Place, Collection[int]]]) -> Iterable[Row]:
@@ -810,7 +836,7 @@ class _Assessment:
             suffix = token[2:]
             return suffix in self.suffixes or any(number.endswith(suffix) for number in self.numbers)
         wanted = {"[]": ("[",), "<=>": ("<", ">"), "==": ("==", "!=")}.get(token, (token,))
-        return any(each in run for each in wanted for run in self.operators)
+        return any(each in run for each in wanted for run in self.operators) or any(len(each) > 1 and self.signs.issuperset(each) for each in wanted)
 
 
 def _plain(name: str) -> str:
@@ -989,6 +1015,45 @@ def _joined(names: Iterable[str], pieces: set[str]) -> list[str]:
         if len(name) in ends:
             found.append(name)
     return sorted(found)
+
+
+def _with_joined_words(sources: Mapping[str, list[bytes]], macros: Mapping[str, set[bytes]], pasting: set[str], wanted: set[str]) -> set[str]:
+    """The files where a macro with `##` can make one of these words, from what a statement has or gets from other macros."""
+    names = sorted(macros.keys() | wanted)
+    parts = {name: {_decoded(part) for body in bodies for part in _PIECE.findall(body)} for name, bodies in macros.items()}
+
+    def expanded(words: Iterable[str]) -> set[str]:
+        queue, found = list(words), set(words)
+        while queue:
+            new = parts.get(queue.pop(), set()) - found
+            found |= new
+            queue += new
+        return found
+
+    @lru_cache(maxsize=1 << 16)
+    def can_join(given: frozenset[str]) -> bool:
+        pieces: set[str] = expanded(given)
+        while True:
+            pieces |= set("0123456789") if not _NUMBERS.isdisjoint(pieces) else set()
+            joined, queue, seen = set(), list(pieces), set()
+            while queue:
+                start = queue.pop()
+                for piece in pieces:
+                    if (text := start + piece) in seen or not (at := bisect_left(names, text)) < len(names) or not names[at].startswith(text):
+                        continue
+                    seen.add(text)
+                    queue.append(text)
+                    if names[at] == text:
+                        joined.add(text)
+            if joined & wanted:
+                return True
+            if pieces.issuperset(more := expanded(joined)):
+                return False
+            pieces |= more
+
+    encoded = {name.encode() for name in pasting}
+    return {path for path, texts in sources.items() if path and any(
+        can_join(frozenset(map(_decoded, words))) for text in texts for words in statements(text, encoded))}
 
 
 def _groups(rows: Iterable[Row], name: str, value: str) -> dict[str, list[str]]:

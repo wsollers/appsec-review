@@ -176,7 +176,8 @@ def find(rows: Callable[[], Iterator[Row]], identity: Callable[[str], str], key:
                 found.written.update(bodies(row["function_key"], missing))
             continue
         # Only the template is declared there, and the program writes the body for some arguments of it.
-        declared = declared or "<" in row["signature"].partition("(")[0] and _unspecialized(row["signature"]) in lacking
+        declared = declared or (row["kind"] == "template_instance" or "::operator" in row["signature"] or "<" in row["signature"].partition(
+            "(")[0]) and _unspecialized(row["signature"]) in lacking
         inline = where.can_be_called(path) or _scope(name) in unfinished and where.is_header(path)
         if not inline and not declared:
             continue

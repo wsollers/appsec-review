@@ -5,6 +5,7 @@ it knows and refuses the rest: a file counts as read only if everything in it th
 """
 from __future__ import annotations
 
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from functools import lru_cache
 import re
@@ -20,9 +21,12 @@ _ODD_TEXT = {
     "it has a control character": re.compile(rb"[\x01-\x08\x0e-\x1f\x7f]"),
     "it has blanks after a backslash at the end of a line": re.compile(rb"\\[ \t]+(?:\n|\Z)"),
     "it has a trigraph for a backslash or a quote": re.compile(rb"\?\?[/']"),
-    "it has a comment in the name of an included file": re.compile(
-        rb"^[ \t]*(?:#|%:)[ \t]*(?:include|include_next|import)[ \t]*<[^>\n]*/\*", re.MULTILINE),
 }
+# In `<...>`, compilers can disagree about `/*`. It is the start of a comment here.
+_COMMENT_IN_HEADER_NAME = re.compile(rb"(?:include|import|embed)[^\n]*<[^>\n]*/\*")
+_OPEN_HEADER_NAME = re.compile(rb"(?:include\w*|import|embed)[\s(]*(<[^>]*)\Z")
+_JOIN = b"\x01"         # for a backslash at the end of a line
+_RAW_LITERAL = re.compile(rb"(?<![\w$\x80-\xff])(?:u\x01*8|[LuU])?\x01*R\x01*\"([^()\\\s\x01]{0,16})([(\x01])")
 _TRIGRAPH = re.compile(rb"\?\?[=()!<>-]")
 # In a code page of East Asia, a backslash can be the second half of a letter. It doesn't join two lines or end a literal then.
 _HALF_A_LETTER = re.compile(rb"[\x80-\xff]\\[\s\"'\\]")
@@ -38,9 +42,8 @@ _USED = re.compile(rb"\s*(?:::\s*)?" + _NAME)
 _BODY = re.compile(rb"([^=;{}\0]*)\{")
 _ALIAS = re.compile(rb"\s*(" + _NAME + rb")\s*=\s*(?:::\s*)?(" + _NAME + rb"(?:\s*::\s*" + _NAME + rb")*)\s*;")
 _MORE_THAN_A_NAME = re.compile(rb"[=;{}\0]")
-_MODULE = re.compile(rb"^[ \t]*(?:export[ \t]+)?import[ \t]*(?:[<:]|" + _NAME + rb"(?:[ \t]*[.:][ \t]*" + _NAME + rb")*[ \t]*;)",
-                     re.MULTILINE)
-
+_MODULE = re.compile(rb"^[ \t]*(?:export[ \t]+)?@?import" + _END, re.MULTILINE)
+_PART_OF_STATEMENT = re.compile(rb"[\w$\x80-\xff]+|[(){};]")
 
 KEYWORD = frozenset((b"namespace",))
 
@@ -70,6 +73,8 @@ def read_shared(data: bytes, openers: frozenset[bytes] = KEYWORD, takers: frozen
         return result
     text = text.replace(b"\r\n", b"\n")
     unread += [reason for reason, pattern in _ODD_TEXT.items() if pattern.search(text)]
+    if b"\\\n" in text and b'R' in text and _joins_lines_in_raw_literal(text.replace(b"\\\n", _JOIN)):
+        unread.append("it has a raw string with a backslash at the end of a line")
     encoded = is_utf8(text)
     if not encoded and _HALF_A_LETTER.search(text):
         unread.append("it has a backslash that can be half a letter")
@@ -79,6 +84,8 @@ def read_shared(data: bytes, openers: frozenset[bytes] = KEYWORD, takers: frozen
     if not is_clear(whole):
         unread.append("compilers can disagree about its comments and literals")
         return result
+    if _COMMENT_IN_HEADER_NAME.search(whole):
+        unread.append("it has a comment in the name of an included file")
     code, structure = without_comments(whole, one_line=True)
     if whole != text and WORD.findall(structure) != _words_by_line(data):
         unread.append("it has a word that goes on in the next line in an unusual way")
@@ -92,6 +99,8 @@ def read_shared(data: bytes, openers: frozenset[bytes] = KEYWORD, takers: frozen
         rest.append(b"\0")          # nothing goes on over a directive
         if directive[1] not in _KNOWN:
             unread.append("it has an unknown directive")
+        if (name := _OPEN_HEADER_NAME.search(line)) and re.search(re.escape(name[1].rstrip()) + rb"\s*/\*", whole):
+            unread.append("it has a comment in the name of an included file")
         if directive[1] != b"define":
             continue
         if (definition := _DEFINITION.fullmatch(line)) is None:
@@ -101,6 +110,8 @@ def read_shared(data: bytes, openers: frozenset[bytes] = KEYWORD, takers: frozen
             unread.append("it has a macro with letters of an unknown code page")
         result.macros.append((definition[1], definition[2]))
         body = without_comments(definition[2])[1]
+        if b"\\" in body:
+            unread.append("it has a macro with a backslash")
         if (opener := _OPENER.fullmatch(body)) and opener[1] in openers:
             result.openers.add(definition[1])
         else:
@@ -158,9 +169,37 @@ def _uses(text: bytes, result: Shared, openers: frozenset[bytes], takers: frozen
         result.in_calls.update(words)
 
 
+def _joins_lines_in_raw_literal(text: bytes) -> bool:
+    """In such a literal, the backslash and the end of the line stay, so it can end elsewhere than in the joined text."""
+    for found in _RAW_LITERAL.finditer(text):
+        end = text.find(b")" + found[1] + b'"', found.end())
+        if found[2] == _JOIN or text.find(_JOIN, found.end(), end if end >= 0 else len(text)) >= 0:
+            return True
+    return False
+
+
+def statements(data: bytes, wanted: Collection[bytes]) -> Iterator[set[bytes]]:
+    """The words and numbers of each statement outside of directives that has one of these words, with all that it gives a macro."""
+    text = with_letters((as_utf8(data) or b"").replace(b"\r\n", b"\n").replace(b"\\\n", b""))
+    if not any(word in wanted for word in WORD.findall(text)):
+        return
+    lines = without_comments(text, one_line=True)[1].split(b"\n")
+    depth, words = 0, set[bytes]()
+    for found in _PART_OF_STATEMENT.finditer(b"\n".join(line for line in lines if not _DIRECTIVE.match(line)) + b"\n;"):
+        part = found[0]
+        if part in b"()":
+            depth = max(depth + (1 if part == b"(" else -1), 0)
+        elif part not in b"{};":
+            words.add(part)
+        elif not depth or found.end() == len(found.string):
+            if not words.isdisjoint(wanted):
+                yield words
+            words = set()
+
+
 def _words_by_line(data: bytes) -> list[bytes]:
     """As everything else reads the file, which needs the numbers of the lines."""
     return WORD.findall(without_comments(source_text(data, linked=True) or b"")[1])
 
 
-__all__ = ["KEYWORD", "Shared", "read_shared"]
+__all__ = ["KEYWORD", "Shared", "read_shared", "statements"]

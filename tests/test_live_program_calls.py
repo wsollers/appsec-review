@@ -589,6 +589,11 @@ int on_data(int);
 struct App { int handle(int); };
 class Peer { friend int on_peer(Peer &); };
 template <class T> int convert(T);
+template <class T> int measure(T);
+struct Port {
+  template <class T> int operator()(T);
+  template <class T> operator T();
+};
 """,
     "vendor/kit/detail.h": """\
 inline int in_detail() { return 2; }
@@ -653,6 +658,10 @@ int on_data(int value) { return value; }
 int App::handle(int value) { return value; }
 int on_peer(Peer &) { return 10; }
 template <> int convert<int>(int value) { return value; }
+template <class T> int measure(T value) { return value; }
+template int measure<int>(int);
+template <> int Port::operator()<int>(int value) { return value; }
+template <> Port::operator int() { return 16; }
 """,
     "src/wide.cpp": """\
 #include "../include/made.h"
@@ -680,13 +689,14 @@ def test_live_a_library_may_call_what_is_in_headers_that_nothing_shows_to_be_the
         "include/item.h", "include/made.h", "include/mixed.h", "include/parse.h", "include/shape.h"}
     # A template has its body, also if no code uses it. Nobody has to write a defaulted, deleted or pure virtual function,
     # or a private one that copies. But every derived object runs a pure virtual destructor.
-    undefined = {(path, signature.partition("(")[0].rpartition("::")[2]) for path, signature in pairs("undefined")}
+    undefined = {(path, signature.rpartition("(")[0].rpartition("::")[2]) for path, signature in pairs("undefined")}
     assert {name for path, name in undefined if path == "include/mixed.h"} == {
         "lost", "Solid", "~Solid", "later", "nowhere", "free_lost<T>", "gone"}
     assert {name for path, name in undefined if path == "include/shape.h"} == {"~Shape"}
     assert {name for path, name in undefined if path == "include/parse.h"} == {"parse<char>"}
     assert {name for path, name in undefined if path in ("vendor/kit/api.h", "vendor/kit/detail.h", "include/item.h")} == {
-        "kit_start", "convert<T>"}
+        "kit_start", "convert<T>", "operator()<T>", "operator T<T>"}
+    assert {path for key, path in pairs("declared_in") if ":measure<int>(" in key} == {"vendor/kit/api.h"}
     assert {path for key, path in pairs("declared_in") if key.endswith((":on_data(int)", ":App::handle(int)", ":on_peer(Peer &)"))} == {
         "vendor/kit/api.h"}
     assert sum("on_peer" in key for key, _ in pairs("declared_in")) == 1
@@ -701,12 +711,13 @@ def test_live_a_library_may_call_what_is_in_headers_that_nothing_shows_to_be_the
     places = {"in_api": ("vendor/kit/api.h", 3), "in_detail": ("vendor/kit/detail.h", 1), "in_json": ("vendor/only/json.h", 1),
               "in_item": ("include/item.h", 2), "in_mixed": ("include/mixed.h", 2), "in_parse": ("include/parse.h", 2), "in_shape": ("include/shape.h", 2),
               "Made": ("src/item.cpp", 8), "unused": ("src/item.cpp", 9),
-              "on_data": ("src/main.cpp", 7), "handle": ("src/main.cpp", 8), "on_peer": ("src/main.cpp", 9), "convert": ("src/main.cpp", 10)}
+              "on_data": ("src/main.cpp", 7), "handle": ("src/main.cpp", 8), "on_peer": ("src/main.cpp", 9), "convert": ("src/main.cpp", 10),
+              "measure": ("src/main.cpp", 11), "call": ("src/main.cpp", 13), "to_int": ("src/main.cpp", 14)}
     query([store], [{"item": item, "path": path, "line": line} for item, (path, line) in places.items()], answers)
     assert {row["item"]: row["result"] for row in map(json.loads, answers.read_text().splitlines())} == {
         "in_api": "unknown", "in_detail": "unknown", "in_json": "unknown", "in_item": "not_reachable", "in_mixed": "unknown",
         "in_parse": "unknown", "in_shape": "unknown", "Made": "unknown", "unused": "not_reachable", "on_data": "unknown", "handle": "unknown",
-        "on_peer": "unknown", "convert": "unknown"}
+        "on_peer": "unknown", "convert": "unknown", "measure": "unknown", "call": "unknown", "to_int": "unknown"}
     # The library can't have made the instance for `Item`.
     with_gap = {row[4] for row in map(json.loads, (export / "gaps.jsonl").read_text().splitlines())}
     instances = {row[9]: row[0] in with_gap for row in map(json.loads, (export / "functions.jsonl").read_text().splitlines())

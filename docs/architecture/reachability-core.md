@@ -34,6 +34,10 @@ arrive unchanged**, that no check stops them, or that the finding is right. `bas
 
 Being reachable from `main` alone never counts as reachable. A gap never improves an answer.
 
+**A build with compile errors usually has no `not_reachable` at all.** Lost code can use any macro, so one file or one compiler
+argument that can't be read leaves every caller open. "What a clean build needs" under [Whole-program export](#whole-program-export)
+has the remedy.
+
 ## Method
 
 Nothing is searched per finding. One pass over the program visits every function once, in the order below, and
@@ -399,15 +403,35 @@ one unread file gives a `caller_files_missing` gap (`files_with_unknown_macros`)
 - its text isn't known, has a NUL byte, or has comments or literals about which compilers can disagree
 - it has a form feed, a vertical tab or another control character, a line that ends in a carriage return only, blanks after a
   backslash at the end of a line, or a trigraph (`??/` and `??'` also in a comment)
-- it has an unknown directive, `#` or a backslash outside of directives, an unusual macro definition, or an `import`
+- it has an unknown directive, `#` or a backslash outside of directives, an unusual macro definition, a backslash in a macro
+  outside of literals, a raw string that goes on after a backslash at the end of a line, `/*` in the name of an included file, or
+  a line that starts with `import` or `export import`
+- `##` can make the word `namespace` in it, from what a statement gives a macro
+- it includes a file that the compiler couldn't open, or the compiler stopped early or had an error without a place, so that it
+  can have left files out
 - it uses the word `namespace` in a way that isn't `namespace a::b {`, `using namespace a` or `namespace a = b::c;`, or a macro
   gives one of the names in it. A macro may be the word itself, as in `#define SPACE inline namespace`, or have `namespace a {`,
   but not `namespace a = b`. If the name is an argument, as in `#define OPEN(x) namespace x {`, every use must give only names
 - it is in an unknown code page, and has letters of it in a macro, in another name for a namespace, before a backslash, or in
   any name if it also has templates. Such letters anywhere else change nothing
 
-The remedy is to fix the errors of the build, or these files. One thing isn't looked for: a macro that makes the word
-`namespace` from parts with `##`.
+The macros of the build's command lines count too (`gaps.command_macros`). CodeQL doesn't open a file with arguments (`@name`), so
+one such argument has the same effect as an unread file, and so has any other form that can hide a macro, such as
+`--define-macro` and `-Wp,`. Arguments from environment variables of the compiler, such as `CL`, aren't in the database at
+all, and nothing tells that they are missing.
+
+**What a clean build needs.** The remedy is a new database without compile errors, not a wider reader:
+
+- No compile error in any file that the build compiles, including the headers of libraries. What counts is what CodeQL's own
+  compiler front end reports: a build can succeed and still have errors in the database.
+- All of them have to go. Fixing some makes fewer places lose code, but as long as one is left, one unread file or argument
+  file keeps the gap for the whole program.
+- No type whose size the program computes in `sizeof`, a cast or `va_arg`: such a place counts like an error (see the table above).
+
+The export then has `places_of_errors`, `files_with_errors_that_count_whole` and `files_with_unknown_macros` at 0 in
+`manifest.json`, and files and arguments that can't be read don't matter any more. This is necessary, but not sufficient: the
+export must also be `complete`, have every file of the compile list, and have a root that shows where the program starts. Any other
+gap still keeps its own functions `unknown`, for example those that a prebuilt library may call.
 
 Only the lost statement needs classes, operators and templates. The other statements around it are in the database with their
 calls, because the compiler goes on after the statement with the error; for these the names are enough. A statement ends at `;` or at
@@ -506,7 +530,7 @@ header is.
 the library declares (`gaps.declared_in`), such as a callback with a fixed name. Here a header is one of the library's if it is
 in that list. If the database didn't join the declaration with a body, every body with the same name and
 number of parameters counts. If the header only declares a template, that is every body the program writes for some arguments
-of it, matched by the name without template arguments. `functions_written_for_these_libraries` in the manifest counts these functions and the
+of it, matched by the name without template arguments, and every instance of a body that the program has for the template. `functions_written_for_these_libraries` in the manifest counts these functions and the
 `operator new` and `operator delete` above.
 
 An instance of a template with a type of the program gets no gap, because the library can't have made it. The type has to be in
