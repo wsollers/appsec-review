@@ -100,6 +100,13 @@ def triage_counts(summary: dict) -> dict:
     return {**parts, "admitted": sum(parts.values())}
 
 
+def original_lanes(items: list[dict], attempt: Attempt) -> dict:
+    """The lane that first proposed each keyed claim. Only the review's own package manifest names lanes: the
+    packages of ``job_review_package_assembly`` are others, with other ids."""
+    packages = attempt.doc("steps/packages/tasks/assemble_hunt_packages/assembly/package-manifest.json")
+    return proposal_counts(items, attempt.doc("steps/merge/tasks/claims/merge.json"), packages)
+
+
 def _measure(row: Row, ev: Evidence, snap: dict, metadata: dict, current: Admission | None,
              scores: tuple[dict, dict] | None) -> None:
     row.confirmed = confirmed_counts(snap)
@@ -157,13 +164,7 @@ def _measure(row: Row, ev: Evidence, snap: dict, metadata: dict, current: Admiss
         return
     items = score["keyed"]["items"]
     with measurement(row, "original lanes"):
-        try:
-            pkg_manifest = attempt.doc("steps/packages/tasks/assemble_hunt_packages/assembly/package-manifest.json")
-        except ValueError:
-            if not getattr(attempt, "_immutable", False):
-                raise
-            pkg_manifest = Attempt(ev, "job_review_package_assembly").doc("package-manifest.json")
-        row.team.update(proposal_counts(items, attempt.doc("steps/merge/tasks/claims/merge.json"), pkg_manifest))
+        row.team.update(original_lanes(items, attempt))
     with measurement(row, "blue decisions"):
         row.team.update(blue_counts(items, attempt))
         if row.team["false_challenged"] is None:

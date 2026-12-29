@@ -50554,7 +50554,7 @@
     "src/appsec_review/reporting/sarif.py": "a18bce8b77fd132926ba4c0b19dcb63d7c3b784124937af0750196516269dabf",
     "src/appsec_review/reporting/sarif_contracts.py": "11dc15c92dad1d1e1720ef76e020e4f1ec6a8bf9da8e8083c078525bc229f60b",
     "src/appsec_review/reporting/sarif_export.py": "9a7caea3722e7e5dfe5569d030868819740651d44fb762f0c7f8196506b0701d",
-    "src/appsec_review/reporting/smoke_benchmark.py": "640e1cf9563cd64cdf595f033aa41a50458bb051ee69892d84d109ade2199d4a",
+    "src/appsec_review/reporting/smoke_benchmark.py": "cd6f384531c12a649d0716a99d8f7c64944d95249261e982d472b8fb4dea1b19",
     "src/appsec_review/reporting/smoke_effectiveness.py": "f8ed71d1af80e6a3867492c439e2dbf67fa3e8f83496782f2a6ec724ae831c61",
     "src/appsec_review/reporting/smoke_score.py": "2218677bae8b9cec7d84ce724971bb2c6e8ccb9aa999b3bb56ec1a9c6bd8e9b9",
     "src/appsec_review/reporting/smoke_scorecard.py": "ce329f82172866fca20bff46c8e6483e5cf9d2069c88f7aff6085dab774551c4",
