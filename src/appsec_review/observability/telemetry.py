@@ -1141,9 +1141,13 @@ def _owasp_metrics(run_root: Path, records: list[Mapping[str, Any]]) -> Mapping[
             if report.get("schema") != "appsec-review/owasp-workbench-result/1":
                 raise ValueError("unsupported OWASP metrics receipt")
             coverage = report["coverage"]
-            if (not isinstance(coverage, Mapping) or type(coverage.get("selected_rows")) is not int
-                    or any(type(value) is not int or value < 0 for value in coverage.values())
-                    or any(value > coverage["selected_rows"] for name, value in coverage.items()
+            if not isinstance(coverage, Mapping) or type(coverage.get("selected_rows")) is not int:
+                raise ValueError("invalid OWASP coverage denominators")
+            # Beside its counts, the coverage lists counts by control or reason and the limits of a run.
+            counts = {name: value for name, value in coverage.items()
+                      if name.endswith("_rows") or not (value is None or isinstance(value, (Mapping, list)))}
+            if (any(type(value) is not int or value < 0 for value in counts.values())
+                    or any(value > coverage["selected_rows"] for name, value in counts.items()
                            if name.endswith("_rows"))):
                 raise ValueError("invalid OWASP coverage denominators")
             batches = report["telemetry"]
