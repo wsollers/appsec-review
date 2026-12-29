@@ -53,7 +53,7 @@ from appsec_review.runtime.resume import (
     job_config_sha256,
 )
 from appsec_review.runtime.unit_results import reference_internal_outputs, unit_result_reference
-from appsec_review.runtime.units import UnitContext, UnitExecutor
+from appsec_review.runtime.units import DEGRADED_KEY, UnitContext, UnitExecutor, result_is_degraded
 from appsec_review.storage import FileLock, LockUnavailable, RunStore, atomic_bytes, atomic_json, file_sha256
 from appsec_review.storage.shard_receipts import may_have_receipt
 from appsec_review.storage.shared import publication_scope
@@ -1096,15 +1096,15 @@ class JobRunner:
             if dep_status.get("status") != "SUCCEEDED":
                 raise ValueError(f"predecessor unit {dep_id} failed ({dep_status.get('status')})")
             predecessor_entries[dep_id] = (dep_result_path, dep_status.get("result_sha256"))
-            if dep_status.get("degraded_after_retry_fault") is True:
-                degraded_predecessors.append(dep_id)
-            else:
+            degraded = dep_status.get(DEGRADED_KEY)
+            if not isinstance(degraded, bool):
+                # Receipts written before the flag was always recorded: only the result can tell.
                 try:
-                    dep_doc = json.loads(dep_result_path.read_text(encoding="utf-8"))
-                    if isinstance(dep_doc, Mapping) and dep_doc.get("degraded_after_retry_fault") is True:
-                        degraded_predecessors.append(dep_id)
-                except (OSError, ValueError):
-                    pass
+                    degraded = result_is_degraded(json.loads(dep_result_path.read_text(encoding="utf-8")))
+                except (OSError, ValueError) as exc:
+                    raise ValueError(f"predecessor unit {dep_id} has an unreadable result") from exc
+            if degraded:
+                degraded_predecessors.append(dep_id)
         return predecessor_entries, degraded_predecessors
 
     def _write_degraded_unit_receipt(
@@ -1137,6 +1137,8 @@ class JobRunner:
             upstream_degraded_units=upstream_degraded_units,
         )
         result_path = unit_root / "result.json"
+        # A stop between the two writes must not leave an earlier receipt vouching for this result.
+        (unit_root / "status.json").unlink(missing_ok=True)
         atomic_json(result_path, degraded_result)
         result_sha = file_sha256(result_path)
         completed = datetime.now(timezone.utc).isoformat()
@@ -1146,7 +1148,7 @@ class JobRunner:
             "step_id": step_id,
             "task_id": task_id,
             "status": "SUCCEEDED",
-            "degraded_after_retry_fault": True,
+            DEGRADED_KEY: True,
             "started_at": started_at,
             "completed_at": completed,
             "dependencies": list(unit.dependencies),
@@ -1253,6 +1255,7 @@ class JobRunner:
                 "step_id": step_id,
                 "task_id": task_id,
                 "status": "SUCCEEDED",
+                DEGRADED_KEY: result_is_degraded(salvaged),
                 "started_at": started_at,
                 "completed_at": completed,
                 "dependencies": list(unit.dependencies),
@@ -1307,6 +1310,7 @@ class JobRunner:
             "step_id": step_id,
             "task_id": task_id,
             "status": "RUNNING",
+            DEGRADED_KEY: False,
             "started_at": started,
             "dependencies": list(unit.dependencies),
         }
@@ -1354,6 +1358,7 @@ class JobRunner:
             receipt = {
                 **running,
                 "status": "SUCCEEDED",
+                DEGRADED_KEY: result_is_degraded(result),
                 "completed_at": completed,
                 "result_sha256": result_sha,
             }

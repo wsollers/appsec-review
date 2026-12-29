@@ -130,6 +130,7 @@
         "step_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
         "task_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
         "status": {"enum": ["RUNNING", "SUCCEEDED", "FAILED", "SKIPPED"]},
+        "degraded_after_retry_fault": {"type": "boolean"},
         "started_at": {"$ref": "#/$defs/timestamp"},
         "completed_at": {"$ref": "#/$defs/timestamp"},
         "duration_ms": {"type": "integer", "minimum": 0},

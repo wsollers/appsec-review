@@ -104,6 +104,14 @@ class Unit:
         return task
 
 
+DEGRADED_KEY = "degraded_after_retry_fault"
+
+
+def result_is_degraded(result: Any) -> bool:
+    """What a unit's receipt records, so that later steps need not parse the result to know it."""
+    return isinstance(result, Mapping) and result.get(DEGRADED_KEY) is True
+
+
 def _stamp() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -253,6 +261,7 @@ class UnitExecutor:
             "step_id": step_id,
             "task_id": task_id,
             "status": "SKIPPED",
+            DEGRADED_KEY: False,
             "started_at": started,
             "completed_at": _stamp(),
             "dependencies": list(unit.dependencies),
@@ -292,6 +301,7 @@ class UnitExecutor:
             "step_id": step_id,
             "task_id": task_id,
             "status": "RUNNING",
+            DEGRADED_KEY: False,
             "started_at": started,
             "dependencies": list(unit.dependencies),
         }
@@ -316,7 +326,12 @@ class UnitExecutor:
                         coerce_producer_gap(item, job_id=job_id, unit_id=unit.unit_id)
                         pending_gaps.append(item)
             atomic_json(unit_root / "result.json", result)
-            receipt = {**running, "status": "SUCCEEDED", "completed_at": _stamp()}
+            receipt = {
+                **running,
+                "status": "SUCCEEDED",
+                DEGRADED_KEY: result_is_degraded(result),
+                "completed_at": _stamp(),
+            }
             atomic_json(unit_root / "status.json", receipt)
             disposition = result.get("terminal_status")
             terminal_event = (
