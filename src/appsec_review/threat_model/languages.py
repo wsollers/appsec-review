@@ -21,6 +21,12 @@ _RUNTIME_FAMILY_BY_EXT: Mapping[str, str] = {
 }
 
 
+def module_stem(path: str) -> str:
+    """The path without its extension, which the two halves of a module share (``a/b.h`` and ``a/b.cpp``)."""
+    head, dot, _ = path.rpartition(".")
+    return head if dot and "/" not in path[len(head):] else path
+
+
 def runtime_family(path: str | None) -> str | None:
     """The language family of a source file, by its extension; ``None`` when that says nothing."""
     if not isinstance(path, str) or not path.strip():

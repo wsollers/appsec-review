@@ -50,6 +50,7 @@ _TOOLCHAIN = re.compile(
     r"|CUDAPropsPath|CUDA_PATH(?:_\w+)?"
     r"|GameDK|GameDKLatest|GRDKLatest|GXDKLatest|DurangoXDKInstallPath"
     r"|SCE_(?:ORBIS|PROSPERO)_SDK_DIR|SCE_ROOT_DIR|NINTENDO_SDK_ROOT)\)", re.I)
+_SETTINGS_ENDING = re.compile(r"\.(?:props|targets)$")
 _EXISTS = re.compile(r"[\s(]*exists\s*\(\s*'([^']*)'\s*\)[\s)]*", re.I)
 _FILE_ABOVE = re.compile(r"GetPathOfFileAbove\(\s*'([^'$/\\]+)'", re.I)
 # An SDK-style project also compiles the files of its language below its folder.
@@ -116,6 +117,7 @@ class _Settings:
     """An imported ``.props``, ``.targets`` or other project file that is no shared-items project."""
     name: str  # its path, a lower-case pattern (with ``*``) when a macro is in it, or nothing
     guarded: bool = False  # imported only if it exists
+    toolchain: bool = False  # below a folder of the installed build tools, so it is not missing here
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,9 +223,10 @@ def _parse(path: str, text: str, project_folder: str | None = None) -> _Manifest
         written = value.get("Project", "")
         folder, name = place(written, own)
         if not name.lower().endswith(SHARED_ITEMS_SUFFIX):
-            if written and "Sdk" not in value and not _TOOLCHAIN.match(written):
+            if written and "Sdk" not in value:
                 settings[_Settings(_settings_name(folder, name), any(
-                    _asks_for(condition, written) for condition in (value.get("Condition", ""), group)))] = None
+                    _asks_for(condition, written) for condition in (value.get("Condition", ""), group)),
+                    _TOOLCHAIN.match(written) is not None)] = None
             continue
         target = _norm(folder, name.replace("\\", "/")) if "$(" not in name else None
         if target is None:
@@ -266,16 +269,21 @@ def _settings_files(settings: Iterable[_Settings], files: _Inventory, *,
 
     A name with a macro in it is matched by its fixed part, so its files are only possible. An import that
     asks whether its file exists brings in nothing when it does not; ``complete`` says ``files`` can tell.
+    One of the installed build tools counts only when a reviewed file fits the fixed part of its name: the
+    reviewed source may hold a copy of the tools.
     """
     found: list[tuple[str, bool]] = []
     missing = 0
     for item in settings:
+        if item.toolchain and not _SETTINGS_ENDING.sub("", item.name).strip("*./"):
+            continue
         if "*" in item.name:
             hits = [(path, False) for path in sorted(could_name((item.name,), files.settings))]
         else:
             hits = [(path, True)] if (path := files.match(item.name)) is not None else []
         found.extend(hits)
-        missing += not hits and not (item.guarded and complete and item.name.lower().endswith(SETTINGS_SUFFIXES))
+        excused = item.toolchain or item.guarded and complete and item.name.lower().endswith(SETTINGS_SUFFIXES)
+        missing += not hits and not excused
     return found, missing
 
 
@@ -417,6 +425,8 @@ def project_listing(manifests: Sequence[tuple[str, str, str]], paths: Iterable[s
         # 2: the project and its shared items; 1: settings files they import for certain; 0: possibly.
         pending: list[tuple[str, str | None, int]] = [
             (manifest, sha256, 2), *((path, None, int(sure)) for path, sure in _folder_settings(manifest, inventory))]
+        # Settings files have a limit of their own, so they never cut off what the project itself states.
+        queued = {True: 1, False: len(pending) - 1}
         seen: set[str] = set()
         stated, named, found, sdk, matched, missing = True, False, False, False, False, 0
         while pending:
@@ -434,12 +444,19 @@ def project_listing(manifests: Sequence[tuple[str, str, str]], paths: Iterable[s
                 continue
             followed, missing_settings = _settings_files(value.settings, inventory, complete=True)
             unfollowed = value.unfollowed + (0 if standing else len(value.entries))
+            beyond = 0
             for name, rank in (*((inventory.match(name), 2) for name in value.imports),
                                *((name, int(sure)) for name, sure in followed)):
-                if name is None or len(seen) + len(pending) > _MAX_IMPORTS:
-                    unfollowed += 1
+                stands = min(standing, rank)
+                if name is None or queued[stands == 2] > _MAX_IMPORTS:
+                    unfollowed += rank == 2
+                    beyond += rank != 2
                 elif name not in seen:
-                    pending.append((name, None, min(standing, rank)))
+                    queued[stands == 2] += 1
+                    pending.append((name, None, stands))
+            if beyond:
+                problems.add((path, f"{beyond} imported settings files are beyond the limit of {_MAX_IMPORTS} per "
+                                    "project and were not read; sources that only they name are unknown"))
             if missing_settings:
                 problems.add((path, f"{missing_settings} imported settings files are not in the reviewed source; "
                                     "sources that only they name are unknown"))

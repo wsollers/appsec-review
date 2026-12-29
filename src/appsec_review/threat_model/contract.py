@@ -464,8 +464,8 @@ class Fact:
       ``component_sources`` (tuple, present only then) are the files to compile that only the project
       file of the asset's component names: a program that has one of them has code of the component.
       ``open_paths`` (tuple, present only then) are those of the asset's files, these included, that a
-      project names while another may have them through an entry that could not be followed. The
-      project that names the file has it; that no other has it is not known.
+      project may have through an entry that could not be followed. A project that names the file has
+      it; that no other has it is not known. Program source that no project names, such as a header, counts too.
     """
     kind: FactKind
     native_identity: Any
