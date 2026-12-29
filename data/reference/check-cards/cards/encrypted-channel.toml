@@ -26,9 +26,9 @@ csharp = "Look for validation callbacks that return true."
 [[items]]
 id = "encrypted"
 owner = "inference"
-question = "Is everything of value sent only over an encrypted connection?"
+question = "Can this connection carry data without encryption?"
 problem = "A plain connection is possible, also as a fallback or in a setting."
-ruled_out = "Only the encrypted form can be configured, or nothing of value is sent."
+ruled_out = "Only the encrypted form can be configured and there is no fallback, or the data never leaves the machine."
 facts = ["function", "configuration", "value_source"]
 controls = ["V12.2.1", "V12.3.1", "V4.4.1"]
 cwes = ["CWE-319"]

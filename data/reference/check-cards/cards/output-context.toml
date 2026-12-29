@@ -53,7 +53,6 @@ question = "Can outside text add a header, a line or a message in a protocol mad
 problem = "Line ends are not removed."
 ruled_out = "The library refuses them, or they are removed."
 facts = ["function", "callees", "value_source"]
-controls = ["V5.4.2"]
 cwes = ["CWE-113", "CWE-93"]
 [items.partial]
 "V1.3.11" = "Mail as such: no fact of the index finds the place where mail is written."
@@ -65,9 +64,9 @@ id = "download-name"
 owner = "inference"
 question = "Which name does a download get, and who chooses it?"
 problem = "A name from the request is sent back as given, or no name is sent."
-ruled_out = "The program sets the name in the Content-Disposition header, and a given one is ignored or limited to listed signs."
+ruled_out = "The program sets the name in the Content-Disposition header. A given one is ignored, or limited to listed signs and encoded for that header."
 facts = ["function", "value_source"]
-controls = ["V5.4.1"]
+controls = ["V5.4.1", "V5.4.2"]
 cwes = ["CWE-116"]
 
 [[items]]

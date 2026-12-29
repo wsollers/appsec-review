@@ -6,6 +6,7 @@ import pytest
 
 from appsec_review.application_paths import application_root
 from appsec_review.check_cards.answers import Citation, FirstReading, PlaceEvidence, Shown, build_questions
+from appsec_review.check_cards.coverage import build_coverage
 from appsec_review.check_cards.library import DIRECTORY, CheckCardError, load_library
 from appsec_review.check_cards.mapping import ProcedureResult, control_report, load_mapping, render_controls, reuse
 from appsec_review.check_cards.selection import Location, select
@@ -59,6 +60,35 @@ def test_a_result_that_does_not_settle_an_item_leaves_it_to_be_asked(book, mappi
 
 def test_a_result_counts_only_where_its_recogniser_found_the_place(book, mapping):
     assert reuse(book, mapping, chosen(book, "c_copy_sink/1"), "a", {RELEASE_OF_MEMORY: result("satisfied")}) == ()
+
+
+@pytest.mark.parametrize(("procedure", "untouched"), [
+    ("V1.2.4 python_sql_call/1", ("V1.2.6", "V1.2.7", "V1.3.8")), ("V5.3.2 c_file_path/1", ("V5.4.1",)),
+    ("V8.2.2 c_remote_request/1", ("V8.4.1",)), ("V12.3.2 c_cryptography/1", ("V16.5.3",))],
+    ids=["query", "path", "object-access", "channel"])
+def test_one_accepted_result_is_no_answer_for_another_control(book, mapping, procedure, untouched):
+    selection = chosen(book, procedure.split()[1])
+    reused = reuse(book, mapping, selection, "a", {procedure: result("satisfied")})
+    record = build_coverage(book, selection, reused)
+    credited = {name for part in ("controls", "controls_partly") for name, row in record[part].items()
+                if row["outcomes"]["no_problem_found"]}
+    assert credited == {procedure.split()[0]}
+    assert credited.isdisjoint(untouched)
+
+
+def test_an_item_that_asks_for_a_second_control_here_is_still_asked(book, mapping):
+    entry = {"V1.2.4 python_sql_call/1": result("satisfied")}
+    both = Location("a", "server", "a.py", (1, 9), frozenset({"recognizer:python_sql_call/1", "tag:func:data:ldap-query"}),
+                    "python", source_sha256="now")
+    reused = outcomes(reuse(book, mapping, select(book, [both]), "a", {
+        key: ProcedureResult(value.outcome, (Citation("a.py", (3, 5)),), "now") for key, value in entry.items()}))
+    assert "query-injection.values-bound" not in reused
+
+
+def test_the_error_path_result_does_not_answer_whether_state_is_restored(book, mapping):
+    given = {"V16.5.3 c_error_path/1": result("satisfied")}
+    assert outcomes(reuse(book, mapping, chosen(book, "c_error_path/1"), "a", given)) == {
+        "failure-handling.stays-closed": "no_problem_found"}
 
 
 def test_a_problem_wins_over_another_procedure_in_any_order(book, mapping):

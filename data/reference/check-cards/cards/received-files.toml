@@ -72,9 +72,9 @@ cwes = ["CWE-79"]
 [[items]]
 id = "stored-amount"
 owner = "inference"
-question = "Is it limited how much one sender can store?"
+question = "How many files, and how much in total, can one sender store?"
 problem = "There is no limit on number or total size."
-ruled_out = "A limit per sender is enforced before writing."
+ruled_out = "A limit per sender on number and size is enforced before writing."
 facts = ["callers", "configuration"]
 controls = ["V5.2.4"]
 cwes = ["CWE-770"]
