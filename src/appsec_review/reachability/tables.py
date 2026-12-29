@@ -255,6 +255,8 @@ def build_export(results: Path | str, output: Path | str, *, database_sha256: st
         _roots(tables, roots, exports)
         _calls(tables, records["pointer_calls"]["present"], has_shapes)
         _facts(tables, records)
+        if records["gaps"]["finished"]:
+            _build_files(tables)
         with SourceArchive(Path(source_archive)) if source_archive else nullcontext() as archive:
             files, compile_list = _gaps(tables, root, reviewed, lists, has_shapes, windows_paths, archive)
         (unexpected, expected), asked = _empty_in_large(tables, records), frozenset(accepted_empty)
@@ -769,6 +771,14 @@ def _facts(tables: _Tables, records: dict[str, dict[str, Any]]) -> None:
                     handed_on.add(fact)
                     for owner in tables.shared[key]:
                         tables.write(stream, table, owner, *values)
+
+
+def _build_files(tables: _Tables) -> None:
+    """Every file of the build, also a header without a function. A partial list would call a known file unknown."""
+    with tables.open("build_files") as stream:
+        for row in tables.rows("gaps", "files"):
+            if row["path"] and not PROBE.search(row["path"]):
+                tables.write(stream, "build_files", row["path"])
 
 
 def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str, list[str]], has_shapes: bool,

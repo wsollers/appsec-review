@@ -47,8 +47,8 @@ from types import SimpleNamespace
 from typing import Any, NamedTuple, Protocol
 
 from appsec_review.reachability.cuts import Cuts, Found
-from appsec_review.reachability.query import (BASES, NOT_HERE, View, answer_items, locate, not_here, open_programs,
-                                              view_of)
+from appsec_review.reachability.query import (BASES, NO_FILE, NOT_HERE, PATH_UNKNOWN, View, answer_items, locate, not_here,
+                                              open_programs, view_of)
 from appsec_review.reachability.store import GAPS, OWN, Meter, Program, Progress, publish, short_name
 from appsec_review.reachability.sweep import (CERTAIN, CLOSED, HANDED_BACK, HOLDS, NOTHING, OUTSIDE, POINTED, POSSIBLE,
                                               PROGRAM, UNCOVERED, Graph, Judgments, VerifiedGraphs, run, sweep)
@@ -80,7 +80,7 @@ ONLY_WHOLE = (GAP, ITEM)                    # only a no helps here, so they aren
 NO_ROUTE_FOUND, MISSING_FACT, UNPARSED, UNBUILT = HELD = ("no_route_found", "missing_fact", "file_not_parsed", "file_not_built")
 STATES = ("reachable", "model_judged", "unknown", "set_aside_by_model", "not_reachable", *HELD)
 DECISIONS = {"set_aside_by_model": "set_aside", "not_reachable": "set_aside", **dict.fromkeys(HELD, "held")}
-FILE_IN_NO_BUILD = frozenset(("source_file_not_compiled", "file_not_in_program"))    # what each build says about such a file
+FILE_IN_NO_BUILD = frozenset(("source_file_not_compiled", NO_FILE, PATH_UNKNOWN))    # what the builds say about such a file
 NO_ROUTE_MEANING = "No route from untrusted input was found in the analysed builds. This doesn't rule one out."
 UNPROVED = "ruled_out_without_proof"         # a fault: the answers that count as noes aren't all known, so the item goes on
 ASKED_REASON_CHARS = 240

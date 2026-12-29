@@ -82,6 +82,8 @@ REASONS = {
     "function_without_body": "only the declaration is in the program",
     "function_not_in_program": "the key isn't in the store",
     "file_not_in_program": "no function of that file is in the store",
+    "path_unknown_to_every_build": "no build has a file with this path: it isn't compiled, or the path is written differently there",
+    "compiled_file_without_function": "the build has this file, such as a header with only macros, but no function of it",
     "line_not_in_a_function": "the file is known, but the line is outside every function",
     "path_ambiguous": "several files differ only in case",
     "several_functions_match": "different functions hold this line, and their answers differ",
@@ -119,6 +121,11 @@ CREATE TABLE closed_calls(function INTEGER NOT NULL, target TEXT NOT NULL, file 
   kind TEXT NOT NULL, arguments INTEGER NOT NULL, via INTEGER NOT NULL);
 CREATE TABLE lifted_gaps(function INTEGER NOT NULL, via INTEGER NOT NULL);
 CREATE TABLE not_in_binary(function INTEGER NOT NULL, inlined_at BLOB, via INTEGER NOT NULL);
+"""
+# Only in a store whose export has the list. What it says is in `meta`, so older code can read such a store, too.
+_BUILD_FILES = """
+CREATE TABLE build_files(path TEXT NOT NULL, folded TEXT NOT NULL);
+CREATE INDEX build_files_folded ON build_files(folded);
 """
 _INDEXES = """
 CREATE INDEX files_folded ON files(folded);
@@ -338,6 +345,7 @@ class Builder:
                                   "PRAGMA temp_store=MEMORY;" + _STAGE + "BEGIN;")
         self._edges = (self._folder / "edges").open("w+b")
         self._edge_count = 0
+        self._build_files: set[str] = set()
         self.evidence: Settles | None = None      # what binaries say, see evidence.py
 
     def __enter__(self) -> Builder:
@@ -444,6 +452,10 @@ class Builder:
             self._insert("gaps", [(_known(kind, GAPS, "gap kind"), self._key(key) if key else "", self._path(path), name, detail,
                                    int(line)) for kind, key, path, name, detail, line in (Gap(*row) for row in batch)])
 
+    def add_build_files(self, paths: Iterable[str]) -> None:
+        """The path of every file of the build. Without them the store can't tell a file without a function from an unknown one."""
+        self._build_files.update(filter(None, map(clean_path, paths)))
+
     def _key(self, key: str) -> str:
         self._id(key)
         return key
@@ -484,6 +496,11 @@ class Builder:
                 for statement in _INDEXES.strip().splitlines():
                     store.execute(statement)
             meta = {**self._identity, "counts": counts}
+            if self._build_files:
+                store.execute("COMMIT")
+                store.executescript(_BUILD_FILES + "BEGIN;")
+                store.executemany("INSERT INTO build_files VALUES(?,?)", ((path, path.lower()) for path in sorted(self._build_files)))
+                meta["build_files"] = {"files": len(self._build_files), "sha256": _build_files_hash(store)}
             if self.evidence is not None:
                 with self._meter.phase("write_evidence"):
                     meta["evidence"] = self.evidence.settle(store, ids, files, vias, compared)
@@ -682,6 +699,13 @@ def content_hash(store: sqlite3.Connection, meta: dict[str, Any]) -> str:
     return digest.hexdigest()
 
 
+def _build_files_hash(store: sqlite3.Connection) -> str:
+    digest = hashlib.sha256()
+    for row in store.execute("SELECT path,folded FROM build_files ORDER BY rowid"):
+        digest.update(json.dumps(row).encode())
+    return digest.hexdigest()
+
+
 def file_state(path: Path) -> tuple[int, ...] | None:
     """Differs once another file is at the path or the file was written to. None: it can't be told."""
     try:
@@ -729,7 +753,8 @@ class Program:
     def verify(self) -> None:
         meta = {key: value for key, value in self.meta.items() if key != "content_sha256"}
         try:
-            matches = content_hash(self.store, meta) == self.sha256
+            matches = content_hash(self.store, meta) == self.sha256 and (
+                not self.has_build_files or _build_files_hash(self.store) == meta["build_files"]["sha256"])
         except sqlite3.DatabaseError as exc:
             raise StoreError(f"damaged program store: {self.path}") from exc
         if not matches:
@@ -792,6 +817,18 @@ class Program:
         if not found and self.meta["windows_paths"]:
             found = [row[0] for row in self.store.execute("SELECT id FROM files WHERE folded=? ORDER BY id", (path.lower(),))]
         return found
+
+    @property
+    def has_build_files(self) -> bool:
+        """Whether the store knows every file of the build, also those without a function."""
+        return "build_files" in self.meta
+
+    def in_build(self, path: str) -> bool | None:
+        """Whether the build has this file. None: the store doesn't know its files."""
+        if not self.has_build_files:
+            return None
+        column, path = ("folded", clean_path(path).lower()) if self.meta["windows_paths"] else ("path", clean_path(path))
+        return self.store.execute(f"SELECT 1 FROM build_files WHERE {column}=?", (path,)).fetchone() is not None  # noqa: S608
 
     def at_line(self, file: int, line: int) -> list[tuple[int, str]]:
         """Id and short name of the innermost functions that hold the line; functions with a body first.

@@ -44,7 +44,7 @@ CALLS = [("main", "serve", "direct_call"), ("serve", "reader", "direct_call"),
          *(("serve", f"parse{number}", "direct_call") for number in range(3))]
 
 
-def build(path, edges=CALLS, *, roots=(MAIN, READER), gaps=(), name="server", complete=True, virtual=(), bodyless=(), unresolved=(), files=None):
+def build(path, edges=CALLS, *, roots=(MAIN, READER), gaps=(), name="server", complete=True, virtual=(), bodyless=(), unresolved=(), files=None, build_files=()):
     """Every function has a file of its own with nine lines, unless ``files`` names one."""
     names = sorted({end for edge in edges for end in edge[:2]})
     with Builder(path, build=name, producer="test") as builder:
@@ -53,6 +53,7 @@ def build(path, edges=CALLS, *, roots=(MAIN, READER), gaps=(), name="server", co
         builder.add_edges([Edge(*edge, path=f"{edge[0]}.cpp", line=5) for edge in edges])
         builder.add_roots(roots)
         builder.add_gaps(gaps)
+        builder.add_build_files(build_files)
         builder.finish(complete=complete)
     return path
 
@@ -684,6 +685,22 @@ def test_only_a_cpp_file_that_no_build_knows_makes_an_issue_wait_for_a_build(tmp
     model = Model(lambda *_: "no")
     decisions, _ = judge(store, model, {"item": "a", **item}, not_reachable_is_proof=False)
     assert decisions["a"]["state"] == state and model.asked == []
+
+
+@pytest.mark.parametrize(("lists", "path", "state"), [
+    ((("macros.h",),), "macros.h", "unknown"), ((("macros.h",),), "gone.h", "file_not_built"),
+    (((), ("macros.h",)), "macros.h", "unknown"), (((), ("macros.h",)), "gone.h", "file_not_built"),
+    (((),), "macros.h", "file_not_built"),                              # an older store has no list
+])
+def test_a_built_file_without_a_function_does_not_wait_for_a_build(tmp_path, lists, path, state):
+    stores = [build(tmp_path / f"{at}.sqlite", name=str(at), build_files=files) for at, files in enumerate(lists)]
+    decisions, _ = judge(stores, Model(lambda *_: "no"), {"item": "a", "path": path, "line": 1}, not_reachable_is_proof=False)
+    assert decisions["a"]["state"] == state and decisions["a"]["in_no_build"] == (state == "file_not_built")
+    # Another build that has the function decides alone, as before.
+    judged = build(tmp_path / "has.sqlite", name="has", files={"parse0": path})
+    decisions, _ = judge([*stores, judged], Model(lambda *_: "no"), {"item": "a", "path": path, "line": 1}, not_reachable_is_proof=False)
+    alone, _ = judge(judged, Model(lambda *_: "no"), {"item": "a", "path": path, "line": 1}, not_reachable_is_proof=False)
+    assert (decisions["a"]["state"], decisions["a"]["reasons"]) == (alone["a"]["state"], alone["a"]["reasons"])
 
 
 def test_without_a_program_root_nothing_is_ruled_out_unasked(tmp_path):

@@ -166,11 +166,19 @@ def test_a_large_program_in_which_a_query_finds_nothing_holds_nothing_back(tmp_p
     assert document["rows"][query] == 0 and retry_required(run) is False
     stops(run, gaps[0])
 
-    # Neither a restart nor the operator's consent runs a query again.
     run.containers.runs.clear()
     run.go()
     assert vet(run, "restarted", go_on=True)[2] == gaps
     assert run.containers.runs == []
+
+
+@pytest.mark.parametrize("query", ["input_parameters", "input_returned", "pointer_calls"])
+def test_an_accepted_empty_table_needs_no_query_again(tmp_path: Path, monkeypatch, query: str) -> None:
+    run = Run(tmp_path, monkeypatch)
+    large(run, 1000)
+    empty(run, f"{query}.{query}")
+    run.go()
+    run.containers.runs.clear()
     run = Run(tmp_path / "accepted", monkeypatch, metadata=run.metadata, accepted_empty_tables=[f"{SERVER}:{query}"])
     (document,) = run.go()["databases"]
     assert run.containers.runs == [] and document["producer"]["accepted_empty"] == [query] and document["rows"][query] == 0

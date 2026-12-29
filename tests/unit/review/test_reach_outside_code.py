@@ -141,7 +141,7 @@ def source_folder(tmp_path, files=FILES):
     return tmp_path / "source"
 
 
-def store(tmp_path):
+def store(tmp_path, files=()):
     """A build with src/server.cpp and src/packet.h, where only ``serve`` is a function."""
     path = tmp_path / "program.sqlite"
     if not path.exists():
@@ -151,6 +151,7 @@ def store(tmp_path):
             builder.add_edges([Edge("main", "serve", "direct_call", path="src/main.cpp", line=5)])
             builder.add_roots([Root("main", "main"), Root("serve", "untrusted_input", source="network", detail="recv")])
             builder.add_gaps([Gap("callers_not_recorded", path=path) for path in ("service/src/main.rs", "src/packet.cpp")])
+            builder.add_build_files(files)
             builder.finish(complete=True)
     return path
 
@@ -288,6 +289,16 @@ def test_what_waits_for_a_build_is_not_asked_about(tmp_path):
     assert sorted(model.asked) == sorted(item["statement"] for item in ASKED if item is not NOT_BUILT)
     core = {row["item"]: row for row in rows(tmp_path / "outside-core.jsonl")}
     assert all(decisions[name] == core[name] for name in ("not_built", "header")) and summary["items_without_a_function"] == 5
+
+
+def test_a_header_that_a_build_lists_is_asked_about(tmp_path):
+    """Its build has the file and no function in it, so it waits for no build."""
+    header = {"item": "header", "path": "src/only_here.h", "line": 1, "statement": "A limit is too high."}
+    store(tmp_path, files=["src/only_here.h"])
+    decisions, _ = decide(tmp_path, always("yes"), NOT_BUILT, header, allow_files_not_built=False,
+                          folder=source_folder(tmp_path, {**FILES, "src/only_here.h": "#define LIMIT 9\n"}))
+    assert states(decisions) == {"not_built": ("held", "file_not_built", None), "header": KEPT}
+    assert decisions["header"]["outside"] == {"kind": "declaration"} and decisions["header"]["in_no_build"] is False
 
 
 def test_a_package_is_looked_for_in_its_own_project_only(tmp_path):

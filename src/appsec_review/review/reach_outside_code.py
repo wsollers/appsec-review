@@ -40,7 +40,7 @@ SUMMARY = "appsec-review/reachability-outside-summary/1"
 ESTIMATE = "appsec-review/reachability-outside-estimate/1"
 TASK = "judge_outside_code"
 MOVABLE = "movable_reference"
-NO_FUNCTION = NOT_HERE | {OUTSIDE_FUNCTIONS, NO_LOCATION}
+NO_FUNCTION = NOT_HERE | OUTSIDE_FUNCTIONS | {NO_LOCATION}
 LIBRARY_FIELDS = ("id", "cve_id", "library", "version", "binary", "status")
 _LOG = logging.getLogger(__name__)
 
