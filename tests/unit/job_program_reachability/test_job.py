@@ -140,7 +140,7 @@ def test_a_part_that_never_finishes_is_a_named_gap_and_the_rest_is_kept(tmp_path
     run.containers.too_much = lambda *_: False
     run.containers.runs.clear(), run.containers.pages.clear()
     assert run.go()["databases"][0]["producer"]["missing"] == []
-    assert run.containers.pages == [(number, 8) for number in range(3, 8)], "the first three parts were finished"
+    assert run.containers.pages == [(3 + 8 * step, 64) for step in range(8)], "the other parts were finished"
 
 
 @pytest.mark.parametrize("windows, why", [(False, "memory_mb in [review_policy.resources]"),

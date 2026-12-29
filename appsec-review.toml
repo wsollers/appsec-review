@@ -2085,6 +2085,8 @@ enabled = true
 attempts = 2
 max_memory_mb = 16384
 query_timeout_seconds = 7200
+# No further part of a query starts after this time. Its finished parts are kept, and a restart runs the others.
+query_total_timeout_seconds = 86400
 # How long to wait for another run that is building the store of the same database.
 wait_timeout_seconds = 86400
 # The process that turns the results into the store.

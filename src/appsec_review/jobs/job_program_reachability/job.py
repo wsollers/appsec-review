@@ -62,6 +62,7 @@ class Settings:
     attempts: int
     max_memory_mb: int
     query_timeout_seconds: int
+    query_total_timeout_seconds: int
     build_memory_mb: int
     build_timeout_seconds: int
     free_disk_mb: int
@@ -121,7 +122,8 @@ def _limits(job: JobContext, settings: Settings, database: Database) -> Limits:
             "the memory of the Windows container host" if database.windows else "memory_mb in [review_policy.resources]")
             + " leaves no more for a query; one that needs more is run in parts, or fails")
     ceiling = min(settings.max_memory_mb, host)
-    return Limits(min(database.settings.ram_mb, ceiling), ceiling, settings.attempts, settings.query_timeout_seconds)
+    return Limits(min(database.settings.ram_mb, ceiling), ceiling, settings.attempts, settings.query_timeout_seconds,
+                  settings.query_total_timeout_seconds)
 
 
 def _build_store(unit: UnitContext, settings: Settings, database: Database, identity: str, outcomes: Mapping[str, Outcome],

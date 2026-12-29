@@ -9,7 +9,7 @@ import time
 import pytest
 
 from appsec_review.jobs.job_codeql_analysis import batch_export
-from appsec_review.jobs.job_program_reachability import pack_runner
+from appsec_review.jobs.job_program_reachability import pack_runner, queries
 from appsec_review.jobs.job_program_reachability.queries import Limits, ResultCache, run_pack
 from appsec_review.reachability.pack import FOLDER, ORDER, page_library, read_pack
 from appsec_review.storage import file_sha256
@@ -33,7 +33,7 @@ class Container:
         self.answers, self.most, self.trouble = answers, most or {}, trouble
         self.batches, self.events, self.seconds = [], [], []
         self.cache, self.scratch = ResultCache(folder / "metadata", IDENTITY, "release"), folder / "work"
-        self.stop_after = 10**9
+        self.stop_after, self.total = 10**9, 10**6
 
     def __call__(self, queries, page, ram, seconds, output: Path) -> str:
         if len(self.batches) == self.stop_after:
@@ -60,7 +60,7 @@ class Container:
         return ""
 
     def go(self, attempts: int = 2, pack=PACK):
-        return run_pack(pack, self.cache, self, Limits(8192, 12288, attempts, 100), self.scratch,
+        return run_pack(pack, self.cache, self, Limits(8192, 12288, attempts, 100, self.total), self.scratch,
                         lambda name, **fields: self.events.append((name, fields)))
 
     def of(self, query: str) -> list:
@@ -172,6 +172,32 @@ def test_parts_without_a_result_leave_the_query_unfinished_but_what_was_found_is
     assert len(lost) == 2
     container.batches.clear()
     assert container.go()["pointer_calls"].folder and {page[0] for page, _ram in container.of("pointer_calls")} == lost
+
+
+def test_lost_parts_dont_stop_the_others_unless_the_container_itself_keeps_failing(tmp_path):
+    lost = ["no", "no"]
+    container = Container(tmp_path / "answered", pointer_calls=["disk full", "", *lost, *lost, *lost, "", "", "", ""])
+    assert container.go()["pointer_calls"].reason == "3 of 8 parts have no result: no"
+
+    # The first part is good, the second is split, and all of its 8 parts lose their container. Then the others run.
+    dead = ["killed"] * 2
+    container = Container(tmp_path / "split", pointer_calls=["disk full", "", *dead, *dead * 8])
+    assert container.go()["pointer_calls"].reason.startswith("8 of 57 parts have no result: ")
+    container = Container(tmp_path / "dead", pointer_calls=["disk full", "", *dead * 99])
+    assert container.go()["pointer_calls"].reason.startswith("56 of 57 parts have no result: ")
+    assert len(container.of("pointer_calls")) == 2 + 1 + 9 * 2
+
+
+def test_no_part_starts_after_the_time_for_all_of_them(tmp_path, monkeypatch):
+    container = Container(tmp_path, pointer_calls=["disk full"])
+    clock = iter(range(0, 1000, 10))
+    monkeypatch.setattr(queries.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(container, "total", 45)
+    outcome = container.go()["pointer_calls"]
+    assert outcome.reason.startswith("5 of 8 parts have no result: ") and "query_total_timeout_seconds" in outcome.reason
+    container.batches.clear()
+    monkeypatch.undo()
+    assert container.go()["pointer_calls"].folder and len(container.of("pointer_calls")) == 5
 
 
 def test_a_host_that_can_run_no_part_ends_the_query_after_a_few_tries(tmp_path):

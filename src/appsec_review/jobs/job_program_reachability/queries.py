@@ -14,6 +14,8 @@ import hashlib
 import json
 import re
 import shutil
+import sqlite3
+import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -45,6 +47,7 @@ class Limits:
     max_ram_mb: int
     attempts: int
     seconds: int
+    total_seconds: int = 86400      # after this, no further part of a query starts
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +104,9 @@ class ResultCache:
         partial.rename(final)
         return final
 
+    def remove(self, query: Query) -> None:
+        shutil.rmtree(self.path(query), ignore_errors=True)
+
     def remove_pages(self, query: Query) -> None:
         for path in self.folder.glob(f"{self.path(query).name}.part-*"):
             shutil.rmtree(path, ignore_errors=True)
@@ -139,6 +145,35 @@ def problem(query: Query, folder: Path, page: Page = WHOLE) -> str:
     return ""
 
 
+def _merge_tables(parts: Sequence[Path], output: Path) -> None:
+    """Writes the different rows of these tables, sorted. There can be more of them than fit into memory."""
+    header: list[str] | None = None
+    scratch = output.with_suffix(".sqlite")
+    rows = sqlite3.connect(scratch, isolation_level=None)
+    try:
+        rows.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-131072;")
+        for part in parts:
+            with part.open(encoding="utf-8", newline="") as stream:
+                reader = csv.reader(stream)
+                found = next(reader)
+                if header is None:
+                    header = found
+                    columns = ",".join(f"c{number} TEXT" for number in range(len(header)))
+                    key = ",".join(f"c{number}" for number in range(len(header)))
+                    rows.execute(f"CREATE TABLE rows({columns}, PRIMARY KEY({key})) WITHOUT ROWID")
+                    rows.execute("BEGIN")
+                if found != header:
+                    raise ValueError(f"the parts of {output.name} have different columns")
+                rows.executemany(f"INSERT OR IGNORE INTO rows VALUES({','.join('?' * len(header))})", reader)  # noqa: S608
+        with output.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream, lineterminator="\n")
+            writer.writerow(header or ())
+            writer.writerows(rows.execute(f"SELECT * FROM rows ORDER BY {key}"))  # noqa: S608
+    finally:
+        rows.close()
+        scratch.unlink(missing_ok=True)
+
+
 def _merge(query: Query, pages: Mapping[Page, Path], output: Path, reason: str = "") -> None:
     """Writes the results of these parts as one. Without a reason they have to be the whole program."""
     if not reason and any(sum(line % count == number for number, count in pages) != 1 for line in range(_MOST_PAGES)):
@@ -147,17 +182,8 @@ def _merge(query: Query, pages: Mapping[Page, Path], output: Path, reason: str =
     output.mkdir(parents=True)
     sets = {}
     for name in query.result_sets:
-        header, rows = None, set()
-        for folder in pages.values():
-            with (folder / f"{query.name}.{name}.csv").open(encoding="utf-8", newline="") as stream:
-                reader = csv.reader(stream)
-                if header not in (None, found := next(reader)):
-                    raise ValueError(f"the parts of the query {query.name} have different columns")
-                header = found
-                rows.update(map(tuple, reader))
         path = output / f"{query.name}.{name}.csv"
-        with path.open("w", encoding="utf-8", newline="") as stream:
-            csv.writer(stream, lineterminator="\n").writerows([header or (), *sorted(rows)])
+        _merge_tables([folder / path.name for folder in pages.values()], path)
         sets[name] = {"sha256": file_sha256(path), "bytes": path.stat().st_size}
     seconds = sum(float((_record(query, folder) or {}).get("seconds") or 0) for folder in pages.values())
     (output / f"{query.name}.json").write_text(json.dumps({
@@ -223,14 +249,22 @@ def _run_together(waiting: list[Query], cache: ResultCache, execute: Execute, li
 
 
 def _run_alone(query: Query, cache: ResultCache, execute: Execute, limits: Limits, scratch: Path, event: Event) -> Outcome:
-    """Runs one query, in parts if the whole program is too much for it."""
+    """Runs one query, in parts if the whole program is too much for it. A part without a result doesn't stop the others, unless
+    no part has one or the container itself keeps failing."""
     finished, tries = cache.pages(query), Counter[Any]()
     timeouts: Counter[Page] = Counter()
     lost: dict[Page, str] = {}
     count = max((page[1] for page in finished), default=1)
     waiting = [(number, count) for number in range(count) if not any(number % many == one for one, many in finished)]
-    output, seconds = scratch / "results", 0.0
-    while waiting and len(lost) < limits.attempts:
+    output, seconds, start = scratch / "results", 0.0, time.monotonic()
+    crashes, stopped = 0, ""
+    while waiting:
+        # One part that was split can lose its container _SPLIT times without anything being wrong with the others.
+        if len(lost) >= limits.attempts and (not finished or crashes > _SPLIT):
+            break
+        if time.monotonic() - start >= limits.total_seconds:
+            stopped = f"the {limits.total_seconds} s for all of its tries passed (query_total_timeout_seconds)"
+            break
         page = waiting[0]
         ram = limits.ram_mb if page == WHOLE and not tries[query.name, page] else limits.max_ram_mb
         [tried] = _try([query], page, ram, limits.seconds * 2 ** timeouts[page], execute, output, event, tries)
@@ -239,7 +273,7 @@ def _run_alone(query: Query, cache: ResultCache, execute: Execute, limits: Limit
         if not tried.reason and page == WHOLE:
             return Outcome(query, cache.keep(query, output), False, seconds, sum(tries.values()))
         if not tried.reason:
-            finished[page] = cache.keep(query, output, page)
+            finished[page], crashes = cache.keep(query, output, page), 0
             waiting.remove(page)
         elif query.paged and tried.limit and page[1] < _MOST_PAGES and (
                 tried.limit != MEMORY or ram >= limits.max_ram_mb or last):
@@ -247,18 +281,18 @@ def _run_alone(query: Query, cache: ResultCache, execute: Execute, limits: Limit
             waiting = [(number + step * many, many * _SPLIT) for number, many in waiting for step in range(_SPLIT)]
             event("PROGRAM_QUERY_SPLIT", query=query.name, parts=len(waiting), of=waiting[0][1], reason=tried.reason)
         elif last:
-            lost[page] = tried.reason
+            lost[page], crashes = tried.reason, 0 if tried.answered else crashes + 1
             waiting.remove(page)
         elif tried.limit == TIME:
             timeouts[page] += 1
     attempts, merged = sum(tries.values()), scratch / "parts" / query.name
     shutil.rmtree(merged, ignore_errors=True)
-    if not lost:
+    if not lost and not waiting:
         _merge(query, finished, merged)
         folder = cache.keep(query, merged)
         cache.remove_pages(query)
         return Outcome(query, folder, False, seconds, attempts, parts=len(finished))
-    reason = next(iter(lost.values()))
+    reason = "; ".join(filter(None, (stopped, next(iter(lost.values()), ""))))
     if not finished:
         return Outcome(query, None, False, seconds, attempts, reason)
     parts = len(finished) + len(waiting) + len(lost)
