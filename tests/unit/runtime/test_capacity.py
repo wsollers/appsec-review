@@ -1,6 +1,7 @@
 """The shared dispatcher follows memory, refusals and response time instead of fixed pool sizes."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import heapq
 import random
@@ -299,6 +300,37 @@ def test_processes_count_what_the_others_are_just_starting(tmp_path):
     assert alone.lookup_workers(0, 8) == 4
     clock.now += 6
     assert second.lookup_workers(0, 8) == 4
+
+
+def test_only_the_first_reading_of_the_machine_is_waited_for(monkeypatch, tmp_path):
+    clock = Clock()
+    machine = capacity.Machine(CapacitySettings(), cgroup_root=tmp_path, proc_root=tmp_path, clock=clock)
+    reads, reading, go_on = iter((1, 2)), threading.Event(), threading.Event()
+
+    def slowly():
+        reading.set()
+        assert go_on.wait(WAIT)
+        return next(reads)
+
+    monkeypatch.setattr(machine, "_free_memory", slowly)
+    with ThreadPoolExecutor(3) as pool:
+        first = pool.submit(machine.read)
+        assert reading.wait(WAIT)
+        second = pool.submit(machine.read)
+        with pytest.raises(TimeoutError):
+            second.result(timeout=0.1)
+        go_on.set()
+        assert [first.result().memory_bytes, second.result().memory_bytes] == [1, 1]
+        reading.clear(), go_on.clear()
+        clock.now += 1
+        renewing = pool.submit(machine.read)
+        assert reading.wait(WAIT)
+        try:
+            assert pool.submit(machine.read).result(timeout=WAIT / 2).memory_bytes == 1
+            assert pool.submit(machine.copilot_worker_bytes).result(timeout=WAIT / 2)
+        finally:
+            go_on.set()
+        assert renewing.result().memory_bytes == machine.read().memory_bytes == 2
 
 
 def test_a_retry_after_a_memory_fault_starts_small_and_grows_back(monkeypatch):

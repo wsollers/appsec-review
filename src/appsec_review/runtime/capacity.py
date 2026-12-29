@@ -102,22 +102,31 @@ class Machine:
         self._proc = proc_root
         self._clock = clock
         self._lock = threading.Lock()
-        self._room = Room()
-        self._read_at: float | None = None
+        self._room: Room | None = None
+        self._read_at = 0.0
         self._cpu_at: float | None = None
         self._container_cpu: float | None = None
         self._host_cpu: tuple[float, float] | None = None
         self._processors: float | None = None
         self._worker_bytes = _COPILOT_WORKER_START_BYTES
         self._worker_at: float | None = None
+        self._worker_lock = threading.Lock()
 
     def read(self) -> Room:
-        with self._lock:
+        """The last reading, also while another thread takes a new one. Only the first is waited for."""
+        last = self._room
+        if last is None:
+            self._lock.acquire()
+        elif not self._lock.acquire(blocking=False):
+            return last
+        try:
             now = self._clock()
-            if self._read_at is None or now - self._read_at >= _READING_SECONDS:
+            if self._room is None or now - self._read_at >= _READING_SECONDS:
                 self._read_at = now
                 self._room = Room(self._free_memory(), self._free_processors(now))
             return self._room
+        finally:
+            self._lock.release()
 
     def _free_memory(self) -> int | None:
         from appsec_review.runtime.oom_guard import reclaimable_file_cache_bytes, sample_memory_telemetry
@@ -167,7 +176,7 @@ class Machine:
 
     def copilot_worker_bytes(self) -> int:
         """What one Copilot daemon really holds: the largest running one plus a quarter."""
-        with self._lock:
+        with self._worker_lock:
             now = self._clock()
             if self._worker_at is None or now - self._worker_at >= _WORKER_MEASURE_SECONDS:
                 self._worker_at = now
