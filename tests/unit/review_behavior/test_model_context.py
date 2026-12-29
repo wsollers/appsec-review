@@ -185,6 +185,7 @@ def test_read_budget_is_a_named_gap_not_partial_model_context(tmp_path, monkeypa
     scope, core, operations, _, _ = reader_fixture(tmp_path, monkeypatch)
     joined, gaps, identity = load_model(scope, operations, core=core, max_bytes=1, limit=8)
     assert not joined and identity is None and gaps[0].state == "truncated"
+    assert "limit 1;" in gaps[0].reason
 
 
 @pytest.mark.parametrize("fault", ["changed", "unbound", "foreign-shard", "unresolved", "wrong-kind"])
@@ -252,3 +253,11 @@ def test_reader_resolves_modern_immutable_artifact_directory(tmp_path):
     assert joined and not gaps
     assert identity["handoff"]["path"] == f"jobs/{MODEL_JOB}/default/attempt_0001/status.json" and len(identity["handoff"]["sha256"]) == 64
     assert set(identity["artifacts"]) == {"dfd.json", "threat-model.json", "evidence.json", "result.json"}
+
+    # The limit is the total of the four documents.
+    total = sum(path.stat().st_size for path in (attempt_dir / "out").rglob("*.json"))
+    assert load_model(scope, operations, core=core, max_bytes=total, limit=8)[0] == joined
+    joined, gaps, identity = load_model(scope, operations, core=core, max_bytes=total - 1, limit=8)
+    assert not joined and identity is None
+    assert [(gap.producer, gap.scope, gap.state) for gap in gaps] == [("behavior_model", "run", "truncated")]
+    assert f"{total} bytes, limit {total - 1}" in gaps[0].reason

@@ -2885,7 +2885,7 @@ Only the exact declared leaves are mutable; unknown and mixed material changes a
 | `settings.models.verifier.max_turns` | `4` | coverage | 1..1000; cross-field checks apply |
 | `settings.models.verifier.timeout_seconds` | `"detailed_model"` (1800) | coverage | a [shared timeout](../operations/job-tuning.md#shared-timeouts) or 1..86400 seconds |
 | `settings.packages.caller_depth` | `2` | coverage | 1..4; cross-field checks apply |
-| `settings.packages.max_behavior_artifact_bytes` | `8388608` | coverage | positive integer; exact parser/cross-field bounds† |
+| `settings.packages.max_behavior_artifact_bytes` | `33554432` | coverage | positive integer; exact parser/cross-field bounds† |
 | `settings.packages.max_callers` | `16` | coverage | 1..1000; cross-field checks apply |
 | `settings.packages.max_context_entries` | `64` | coverage | 1..10000; cross-field checks apply |
 | `settings.packages.max_depth` | `4` | coverage | 1..8; cross-field checks apply |

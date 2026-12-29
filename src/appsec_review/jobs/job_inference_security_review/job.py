@@ -325,11 +325,18 @@ def _lane_assembly_gaps(
 ) -> list[str]:
     """Partition assembly gaps across lanes so each gap is recorded once without loss."""
     if lane is Lane.HUNT:
+        # First and with the reason, so that the bound on recorded gap messages never cuts a missing model.
         selected = [
+            f"{gap.producer}:{gap.scope}: {gap.state}: {gap.reason}"
+            for gap in assembly_gaps
+            if gap.producer == "behavior_model" and gap.scope == "run"
+        ]
+        selected.extend(
             f"{gap.producer}:{gap.scope}: {gap.state}"
             for gap in assembly_gaps
             if gap.producer in _HUNT_ASSEMBLY_GAP_PRODUCERS
-        ]
+            and not (gap.producer == "behavior_model" and gap.scope == "run")
+        )
         return list(dict.fromkeys(selected))
     # First, so that the bound on recorded gap messages never cuts the count of sites nobody reviewed.
     selected = [
