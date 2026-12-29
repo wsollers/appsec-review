@@ -853,7 +853,8 @@ Lane B (hunt): ranked review units ─► hunt packages ─► configured panel 
 
   The weights reach `review/units.py` through `PackageSettings.rank_weights`. They are recorded in
   the package manifest's `settings` and are semantic settings, so they enter every fingerprint
-  derived from the settings. Changing a weight changes the order, not the rule; `RANK_RULE` is
+  derived from the settings (`model_check` only when it isn't 250, so that reviews made before it keep their
+  identity). Changing a weight changes the order, not the rule; `RANK_RULE` is
   `review-unit-rank/6`, which adds `model_check`; `/5` weighs high leads (`lead_hint_high`) and breaks ties
   by the unit's own weight before its key, after `/4` added the `facets` signal (`facet_exposure`, `facet_trust`;
   [collation pass](collation-pass.md)).

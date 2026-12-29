@@ -49793,7 +49793,7 @@
     "src/appsec_review/config/image_builder_service.py": "a2cbaa1f748c630ba1816afc31a29de62494f4036cab087f0a2c4c9aa6148d3a",
     "src/appsec_review/config/image_pin_verification.py": "ebc74bd6cef04001bef7237939e73f72f585fe34f1328f4caadae845616a240a",
     "src/appsec_review/config/independent_club.py": "721fc99639898172f31f9d137a4a9a4a713f1aaaee04a13e400fff74b644bbc3",
-    "src/appsec_review/config/inference_review.py": "748c51fbc4ad980c144e20a18e0a39d6d53d2772efcc589053d540144c337982",
+    "src/appsec_review/config/inference_review.py": "6e96257bf8254852f534fc519b0d6021512c1673a25ba20f1df23c55690d2227",
     "src/appsec_review/config/inference_settings.py": "e5b1e4666c64a0c4c891a258dfd22f2facc781cf094c63975e02cc6b98436f23",
     "src/appsec_review/config/limits.py": "52b08058aafd0fdcd110c4008026d970b8d3d75727fd56126f68f89ce7a8cc61",
     "src/appsec_review/config/loader.py": "2aab3ed86acf8c0e356813382c5b23014786843984b3aedac441bc8ef2023f3b",
