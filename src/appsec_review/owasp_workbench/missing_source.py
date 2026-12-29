@@ -187,6 +187,8 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
 def _place(entry: Mapping[str, Any]) -> tuple[Any, ...]:
     if "definitions" in entry:
         return entry["kind"], entry["name"], canonical_json(entry["definitions"])
+    if "path" not in entry:
+        return entry["kind"], entry.get("name"), entry.get("text")
     return entry["path"], *(entry.get("lines") or ())
 
 

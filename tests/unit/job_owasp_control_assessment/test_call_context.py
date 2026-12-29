@@ -392,9 +392,59 @@ def test_callers_over_the_bound_are_counted_and_established_calls_come_first(wor
     package, provider = item.package()
     assert set(_links(package)) == {"use3", "use4", "use5"}
     # Two more fit as plain lines; the last one is counted.
-    assert len(package["call_context"]["context"]) == call_context.MAX_PARTS
+    *parts, listed = package["call_context"]["context"]
+    assert len(parts) == call_context.MAX_PARTS
+    # Its call is listed all the same.
+    assert (listed["kind"], listed["recorded"], listed["text"]) == ("call_sites", 6, "src/many.c:8 use2: go(); [possible]")
     reason, = provider.gaps()
     assert "1 caller(s) of 1 asked function(s) are over the bound of 3 functions" in reason
+
+
+PASSED = {
+    "src/loader.cpp": ASKED,
+    "src/one.cpp": ("bool Outer::open(Loader &loader, const char *name) {\n  return loader.parse(name);\n}\n"
+                    "void Outer::fixed(Loader &loader) {\n  if (!loader.parse(\"a.txt\"))\n    stop();\n}\n"),
+    "src/two.cpp": ("void menu(Outer &outer) {\n  outer.open(loader, \"b.txt\");\n}\n"
+                    "void typed(Outer &outer) {\n  std::string password = \"hunter2hunter2\"; outer.open(loader, input());\n}\n"),
+}
+
+
+def test_calls_are_listed_with_what_they_pass_and_followed_where_a_caller_only_hands_it_on(world, monkeypatch):
+    monkeypatch.setattr(call_context, "MAX_FUNCTIONS", 0)
+    monkeypatch.setattr(call_context, "MAX_PARTS", 0)
+    item = world(PASSED)
+    for name, path, first, last in (("parse", "src/loader.cpp", 1, 7), ("open", "src/one.cpp", 1, 3),
+                                    ("fixed", "src/one.cpp", 4, 7), ("menu", "src/two.cpp", 1, 3),
+                                    ("typed", "src/two.cpp", 4, 6)):
+        item.merged.symbol(name, path, first, last)
+    item.merged.call("open", "parse", "src/one.cpp", 2, dispatch="direct")
+    item.merged.call("fixed", "parse", "src/one.cpp", 5)
+    item.merged.call("menu", "open", "src/two.cpp", 2, dispatch="direct")
+    item.merged.call("typed", "open", "src/two.cpp", 5, dispatch="direct")
+    item.merged.call("typed", "parse", "src/two.cpp", 5, "name_only")
+    context = item.package()[0]["call_context"]
+    direct, further = context["context"]
+    assert (direct["name"], direct["recorded"], direct["by_name_only"], "toward" in direct) == ("parse", 2, 1, False)
+    assert direct["text"].split("\n") == [
+        "src/one.cpp:2 open: return loader.parse(name);",
+        "src/one.cpp:5 fixed: if (!loader.parse(\"a.txt\")) stop(); [possible]"]
+    # `fixed` decides what is read, `open` does not.
+    assert (further["name"], further["toward"], further["recorded"]) == ("open", ["parse"], 2)
+    assert further["text"].startswith("src/two.cpp:2 menu: outer.open(loader, \"b.txt\");\n")
+    assert "input()" in further["text"] and "hunter2" not in further["text"]
+    assert "can hold a check" in context["context_rule"]
+
+
+def test_the_list_leaves_out_what_a_linked_caller_shows_and_stays_within_its_bound(world, monkeypatch):
+    item = world(PASSED)
+    item.merged.symbol("parse", "src/loader.cpp", 1, 7)
+    item.merged.symbol("fixed", "src/one.cpp", 4, 7)
+    item.merged.call("fixed", "parse", "src/one.cpp", 5)
+    assert _links(item.package()[0]) and "context" not in item.package()[0]["call_context"]
+    monkeypatch.setattr(call_context, "MAX_FUNCTIONS", 0)
+    monkeypatch.setattr(call_context, "MAX_PARTS", 0)
+    monkeypatch.setattr(call_context, "SITE_BYTES", 20)
+    assert "context" not in item.package()[0]["call_context"]
 
 
 def test_large_callers_and_a_caller_without_source_are_counted(world):

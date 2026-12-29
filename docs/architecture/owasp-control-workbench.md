@@ -529,6 +529,14 @@ This is missing information, not evidence that nothing calls the function. The g
 source text that more than 4 functions could be meant by, links a call through a base class only to that class, and
 does not follow every pointer or macro. The same causes are counted in the job's gaps. The question is still asked.
 
+The calls that no linked caller shows are listed one a line in a `call_sites` entry of `context`: place, calling function
+and the statement around the call, with credentials hidden. The statement says what is passed and what is done with the
+result, which often settles a question about a path or an error without the whole caller. A caller that passes its own
+parameter on, or returns the result as it is, decides nothing itself, so its calls are listed as well (`toward` names the
+asked function). Up to 8 calls of the asked function, 4 each of up to 3 such callers, and 3,000 bytes go with a question.
+`recorded` counts the calls the graph knows. Calls matched by name only are counted in `by_name_only` and not listed. A
+listed call is no evidence record, and what its function checks before the call is not shown; the package says so.
+
 Questions of every other control get near functions within smaller bounds, to spare a round of asking for them. Up
 to 3 functions that the asked one calls and 6,000 bytes, checks first, then functions that change something, then the
 rest, but logging functions before all others for questions about logging. A function that many questions share is in
