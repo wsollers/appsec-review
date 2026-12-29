@@ -24,7 +24,7 @@ from .preprocessor import (
 )
 from .standards import digest
 
-MACRO, FUNCTION, HELPER = "macro", "macro_function", "log_helper"
+MACRO, FUNCTION, HELPER, LOGGED = "macro", "macro_function", "log_helper", "logged_object"
 MAX_TEXT = 600  # characters of one definition
 MAX_NAMES = 40  # macros per function, with those their definitions use
 MAX_LEVELS = 4  # of definitions that use other macros
@@ -33,6 +33,7 @@ MAX_INDEXED = 8  # and kept of one that no asked function uses, to choose from f
 MAX_CONDITIONS, MAX_CONDITION = 6, 200  # around one definition, and the characters of one of them
 MAX_FUNCTIONS, MAX_FUNCTION_LEVELS, MAX_FUNCTION_TEXT = 6, 5, 4_000
 MAX_HELPERS, MAX_HELPER_LINES = 3, 20  # per function: what its log lines call by a logging name
+MAX_OBJECTS, MAX_FILLED = 3, 16  # per function: what its log lines pass on, and the lines that fill one of them
 _MAX_FILES = 64  # read for a file that no build read
 _MAX_NODES = 60  # functions looked at behind one definition
 _NEAR_FILES = 40  # around a macro's own file that are searched for the functions it calls
@@ -42,6 +43,12 @@ _BEFORE_CALL = re.compile(r"([A-Za-z_]\w*)\s*\(")
 _LOG_CALL = re.compile(r"(\w+\s*(?:\(\s*\)\s*)?(?:->|\.(?!\.)|::)\s*)?\b([A-Za-z_]\w*)\s*\(")
 _LOG_DEFINITION = re.compile(r"\b(\w*[Ll][Oo][Gg]\w*)\s*\([^;{}()]*(?:\([^()]*\)[^;{}()]*)*\)\s*"
                              r"(?:(?:const|noexcept|override|final)\s*)*\{")
+_GETTER = re.compile(r"\b([A-Za-z_]\w*)\s*\(\s*(?:void\s*)?\)\s*(?:(?:const|noexcept|override|final)\s*)*"
+                     r"\{\s*return\s+(?:this\s*->\s*)?([A-Za-z_]\w*)\s*;\s*\}")
+_READ = re.compile(r"(\w+\s*(?:\(\s*\)\s*)?(?:->|\.|::)\s*)?\b([A-Za-z_]\w*)\s*\(\s*\)")
+_WHOLE_NAME = re.compile(r"\s*[*&]?\s*(?:this\s*->\s*)?([A-Za-z_]\w*)\s*")
+_PAIR = re.compile(r'"([^"\\\n]*)"\s*,\s*"((?:[^"\\\n]|\\.)+)"')
+_FILL = r"\b{}\s*(?:(?:\.|->)\s*(?:add|append|emplace|insert|push|put|set|with)\w*\s*\(|\[[^\]\n]*\]\s*=(?!=))"
 # System headers define some of these again for old compilers, which says nothing about the code.
 _LANGUAGE = frozenset("""
     alignas alignof and and_eq asm auto bitand bitor bool break case catch char char8_t char16_t char32_t class compl
@@ -105,6 +112,12 @@ side_context.register(FUNCTION, (
 side_context.register(HELPER, (
     " A `log_helper` is a small function that a log line calls by that name: it writes the entry or gives a value for it. "
     "An `ambiguous` one is only one of several functions of that name that can be meant."))
+side_context.register(LOGGED, (
+    " A `logged_object` is an object that a log line passes on. Its `text` has the line that declares it and the lines that "
+    "put values into it, each after its path and line number, as found in the files of its own class. They say what an "
+    "entry can hold; one can run only under a condition. `further_lines` counts those left out. Code elsewhere can add to "
+    "an object that it can reach, and that was not searched: this matters only if something shown points to it. An "
+    "`ambiguous` one is only one of several objects that can be meant."))
 
 
 def _joined(folder: str, name: str) -> str:
@@ -808,6 +821,14 @@ class Macros:
     def text(self, path: str) -> str | None:
         return self._read(path)
 
+    def beside(self, path: str) -> list[str]:
+        """The file and those with its name and another suffix, in the same part of the source."""
+        own = PurePosixPath(path)
+        others = [other for suffix in sorted(c_subjects.SUFFIXES)
+                  for other in self._paths.get(f"{own.stem}{suffix}".casefold(), ())
+                  if other != path and other.split("/")[0] == path.split("/")[0]]
+        return [path, *others[:MAX_CANDIDATES]]
+
     def included(self, path: str) -> list[str]:
         """The headers a file includes, itself or through one of them, and the sources beside the direct ones.
 
@@ -932,6 +953,7 @@ def table(macros: Macros, evidence: Iterable[Mapping[str, Any]], *, source: Call
     ``entries`` holds each definition or function once, by key. ``used`` gives, per evidence record, its macro names
     with their keys, those that the function names first; one that was not followed is only named. ``behind`` gives, per
     record, the functions its log macros lead to: only there does an answer turn on what such a function adds.
+    ``objects`` gives, per record, the objects its log lines pass on that are filled elsewhere.
     ``source`` reads an accepted file, with its lines and functions. ``expansions`` are the uses for which a compiler's
     own record says the definition; a macro that they settle on every line and in every build needs no possible
     definitions.
@@ -939,6 +961,7 @@ def table(macros: Macros, evidence: Iterable[Mapping[str, Any]], *, source: Call
     entries: dict[str, dict[str, Any]] = {}
     used: dict[str, dict[str, list[str]]] = {}
     behind: dict[str, list[str]] = {}
+    objects: dict[str, list[str]] = {}
     called: dict[Any, list[str]] = {}
     helpers = _Helpers(macros, source, hide)
 
@@ -957,6 +980,8 @@ def table(macros: Macros, evidence: Iterable[Mapping[str, Any]], *, source: Call
         wanted = _used(macros, path, text, {name for name, (_, settled) in known_uses.items() if settled})
         if help_ := [keep(item) for item in helpers.of(record)]:
             behind[record["evidence_id"]] = help_
+        if logged := [keep(item) for item in helpers.objects(record)]:
+            objects[record["evidence_id"]] = logged
         if not wanted and not known_uses:
             continue
         names = {name: [keep(entry)] for name, (entry, _) in known_uses.items()}
@@ -973,7 +998,8 @@ def table(macros: Macros, evidence: Iterable[Mapping[str, Any]], *, source: Call
                 called[keys] = [keep(item) for item in _functions(macros, path, leads, source, hide)]
             known = behind.setdefault(record["evidence_id"], [])
             known += [key for key in called[keys] if key not in known]
-    return {"entries": entries, "used": used, "behind": {key: value for key, value in behind.items() if value}}
+    return {"entries": entries, "used": used, "behind": {key: value for key, value in behind.items() if value},
+            **({"objects": objects} if objects else {})}
 
 
 def _used(macros: Macros, path: str, text: str, settled: Set[str] = frozenset()) -> dict[str, dict[str, Any]]:
@@ -1125,18 +1151,29 @@ class _Helpers:
 
     def __init__(self, macros: Macros, source: Callable[[str], Any | None], hide: Callable[[str], str]) -> None:
         self._macros, self._source, self._hide = macros, source, hide
-        self._known: dict[str, list[str]] | None = None
+        self._known: dict[str, list[str]] = {}
+        self._getters: dict[str, list[str]] = {}
+        self._read = False
+        self._members: dict[tuple[str, str, str], dict[str, Any] | None] = {}
+        self._got: dict[tuple[str, str], list[dict[str, Any]]] = {}
+
+    def _search(self) -> None:
+        if self._read:
+            return
+        self._read = True
+        for path in self._macros.paths:
+            if PurePosixPath(path).suffix.lower() in c_subjects.SUFFIXES:
+                text = self._macros.text(path) or ""
+                for pattern, known in ((_LOG_DEFINITION, self._known), (_GETTER, self._getters)):
+                    for defined in sorted({match[1] for match in pattern.finditer(text)}):
+                        known.setdefault(defined, []).append(path)
 
     def _named(self, name: str) -> list[tuple[Any, Any]]:
-        if self._known is None:
-            self._known = {}
-            for path in self._macros.paths:
-                if PurePosixPath(path).suffix.lower() in c_subjects.SUFFIXES:
-                    for defined in sorted({match[1] for match in
-                                           _LOG_DEFINITION.finditer(self._macros.text(path) or "")}):
-                        self._known.setdefault(defined, []).append(path)
-        return [(file, item) for path in self._known.get(name, ())[:_NEAR_FILES]
-                if (file := self._source(path)) is not None for item in file.subjects
+        self._search()
+        return self._functions(name, self._known.get(name, ())[:_NEAR_FILES])
+
+    def _functions(self, name: str, paths: Iterable[str]) -> list[tuple[Any, Any]]:
+        return [(file, item) for path in paths if (file := self._source(path)) is not None for item in file.subjects
                 if item.kind == "function" and item.name.rsplit("::", 1)[-1] == name]
 
     @staticmethod
@@ -1145,20 +1182,114 @@ class _Helpers:
         return item.last - item.first < MAX_HELPER_LINES and bool(
             c_subjects.blank("\n".join(file.lines[item.first - 1:item.last])).partition("{")[2].strip(" \t\r\n;}"))
 
+    @staticmethod
+    def _logged(record: Mapping[str, Any], text: str) -> Iterator[tuple[int, int, int]]:
+        """Where each log line of a function begins, and where its arguments begin and end."""
+        starts = [0, *(match.end() for match in re.finditer("\n", text))]
+        first = record["reference"]["locator"]["lines"][0]
+        for number in (record["source_subject"].get("recognisers") or {}).get(c_subjects.LOG_SINK) or ():
+            if 0 <= number - first < len(starts):
+                begin = starts[number - first]
+                line = _BEFORE_CALL.search(text, begin, (text.find("\n", begin) + 1 or len(text)))
+                if line is not None:
+                    yield begin, line.end(), _inside(text, line.end() - 1)
+
+    def objects(self, record: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """The objects that the log lines pass on and that other code has filled with values."""
+        path, asked = record["reference"]["locator"]["path"], record["source_subject"]["name"]
+        text = c_subjects.blank(str(record["excerpt"]))
+        read: dict[tuple[str, str], None] = {}
+        members: dict[str, None] = {}
+        for _, begin, end in self._logged(record, text):
+            for argument in _arguments(text[begin:end]):
+                whole = _WHOLE_NAME.fullmatch(argument)
+                if whole is not None:
+                    given = re.search(rf"\b\w+(?:\s+const)?[\s*&]+{whole[1]}\s*(?:=|\(|\{{)([^;]*)", text)
+                    if given is None and not re.search(rf"\b\w+[\s*&>]+{whole[1]}\s*[;,)]", text):
+                        members[whole[1]] = None
+                    argument = given[1] if given else ""
+                read.update({(match[2], _owner(text, match[1] or "", asked)): None for match in _READ.finditer(argument)})
+        entries: list[dict[str, Any]] = []
+        for name in members:
+            if "::" in asked and (entry := self._filled(path, asked.rsplit("::", 2)[-2], name)):
+                entries.append({**entry, "name": name})
+        for key in read:
+            if key not in self._got:
+                self._got[key] = self._returned(*key)
+            entries += self._got[key]
+        return entries[:MAX_OBJECTS]
+
+    def _returned(self, name: str, owner: str) -> list[dict[str, Any]]:
+        """The filled objects that a small function of that name returns, of the class ``owner`` if it has one.
+
+        A name that many classes use says nothing about the object unless its class is known.
+        """
+        self._search()
+        paths = self._getters.get(name, [])
+        naming = [path for path in paths if owner and owner in (self._macros.text(path) or "")]
+        meant = [item for item in self._functions(name, naming[:_NEAR_FILES]) if item[1].name.split("::")[-2:-1] == [owner]]
+        if not meant and len(paths) <= MAX_CANDIDATES:
+            meant = self._functions(name, paths)
+        found = {}
+        for file, item in meant:
+            got = _GETTER.search("\n".join(file.lines[item.first - 1:item.last]))
+            if got and "::" in item.name and (entry := self._filled(file.path, item.name.rsplit("::", 2)[-2], got[2])):
+                found[item.name] = entry
+        return [{**entry, "name": full, **({"ambiguous": True} if len(meant) > 1 else {})}
+                for full, entry in list(found.items())[:MAX_CANDIDATES]]
+
+    def _filled(self, path: str, owner: str, member: str) -> dict[str, Any] | None:
+        key = path, owner, member
+        if key not in self._members:
+            self._members[key] = self._fills(*key)
+        return self._members[key]
+
+    def _fills(self, path: str, owner: str, member: str) -> dict[str, Any] | None:
+        """Where the files of a class declare a member and put values into it."""
+        files = [file for other in self._macros.beside(path) if (file := self._source(other)) is not None]
+        fill = re.compile(_FILL.format(member), re.IGNORECASE)
+        if not any(fill.search("\n".join(file.lines)) for file in files):
+            return None
+        declared: list[str] = []
+        lines: list[str] = []
+        for file in files:
+            text = "\n".join(file.lines)
+            if member not in text:
+                continue
+            plain = c_subjects.blank(text)
+            at = _line_of(plain)
+            for match in fill.finditer(plain):
+                line = at(match.start())
+                inside = [item.name for item in file.subjects if item.kind == "function" and item.first <= line <= item.last]
+                if member not in match[0] or inside and inside[-1].split("::")[-2:-1] not in ([owner], []):
+                    continue
+                end = plain.find(";", match.end())
+                shown = " ".join(self._hide(self._pairs(text[match.start():end + 1 or None])).split())
+                lines.append(f"{file.path}:{line}: {_cut(shown, MAX_CONDITION)}")
+            declared += [f"{file.path}:{at(match.start(1))}: {' '.join(self._hide(match[1]).split())}" for match in
+                         re.finditer(rf"^[ \t]*([\w:][\w:<>(), \t*&]*[ \t*&>]{member}\s*;)", plain, re.MULTILINE)
+                         if match[1].split()[0] not in {"return", "delete", "else"}]
+        lines = list(dict.fromkeys(lines))
+        if not lines:
+            return None
+        return {"kind": LOGGED, "path": path, "text": "\n".join([*declared[:1], *lines[:MAX_FILLED]]),
+                **({"further_lines": len(lines) - MAX_FILLED} if len(lines) > MAX_FILLED else {})}
+
+    def _pairs(self, text: str) -> str:
+        """Without a literal value that follows the name of a credential as the next argument."""
+        def value(match: re.Match[str]) -> str:
+            plain = f'{match[1]} = "{match[2]}"'
+            return match[0] if self._hide(plain) == plain else f'"{match[1]}", "[hidden]"'
+        return _PAIR.sub(value, text)
+
     def of(self, record: Mapping[str, Any]) -> list[dict[str, Any]]:
         locator, subject = record["reference"]["locator"], record["source_subject"]
         text = c_subjects.blank(str(record["excerpt"]))
-        starts = [0, *(match.end() for match in re.finditer("\n", text))]
         calls: dict[tuple[str, str], None] = {}
-        for number in (subject.get("recognisers") or {}).get(c_subjects.LOG_SINK) or ():
-            if not 0 <= number - locator["lines"][0] < len(starts):
-                continue
-            begin = starts[number - locator["lines"][0]]
-            line = _BEFORE_CALL.search(text, begin, (text.find("\n", begin) + 1 or len(text)))
-            if line is not None:
-                calls.update({(match[2], _owner(text, match[1] or "", subject["name"])): None for match in
-                              _LOG_CALL.finditer(text, begin, _inside(text, line.end() - 1))
-                              if not match[2].isupper() and _LOG_WORDS.intersection(session_code.words(match[2]))})
+        for begin, _, end in self._logged(record, text):
+            calls.update({(match[2], _owner(text, match[1] or "", subject["name"])): None for match in
+                          _LOG_CALL.finditer(text, begin, end)
+                          if not match[2].isupper() and _LOG_WORDS.intersection(session_code.words(match[2]))})
         entries: list[dict[str, Any]] = []
         sent = {(locator["path"], locator["lines"][0])}
         for name, owner in list(calls)[:MAX_HELPERS]:
@@ -1175,6 +1306,19 @@ class _Helpers:
         return entries
 
 
+def _arguments(text: str) -> list[str]:
+    """The arguments of a call, given what is between its parentheses."""
+    found, depth, begin = [], 0, 0
+    for position, character in enumerate(text):
+        depth += {"(": 1, "[": 1, "{": 1, ")": -1, "]": -1, "}": -1}.get(character, 0)
+        if character == "," and not depth or depth < 0:
+            found.append(text[begin:position])
+            begin = position + 1
+            if depth < 0:
+                return found
+    return [*found, text[begin:]]
+
+
 def _owner(text: str, before: str, asked: str) -> str:
     """The class of the object or scope in front of a call, as far as the function's own text names it."""
     if before.endswith("::"):
@@ -1189,12 +1333,14 @@ def _owner(text: str, before: str, asked: str) -> str:
 def of_log_lines(found: Mapping[str, Any], record: Mapping[str, Any], *, most: int) -> list[dict[str, Any]]:
     """What a question about the log lines of a function needs: its log macros, what they use and what they call.
 
-    Entries over ``most`` characters are only named, the definitions being taken first in the order they are used.
+    The objects that they pass on come first. Entries over ``most`` characters are only
+    named, the definitions being taken first in the order they are used.
     """
     names = found["used"].get(record["evidence_id"], {})
     chosen = [key for name in _for_log_lines(record, names, found["entries"]) for key in names[name]]
     entries, size = [], 0
-    for key in dict.fromkeys([*chosen, *found["behind"].get(record["evidence_id"], ())]):
+    logged = found.get("objects", {}).get(record["evidence_id"], ())
+    for key in dict.fromkeys([*logged, *chosen, *found["behind"].get(record["evidence_id"], ())]):
         entry = found["entries"][key]
         length = side_context.length(entry)
         fits = size + length <= most

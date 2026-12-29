@@ -97,6 +97,30 @@ _LOG_QUESTIONS = (
     "Does the function write credentials, tokens or payload bytes that the data's protection level "
     "forbids?",
 )
+_LOGGED_DATA_PREREQUISITES = (
+    "Resolve every value that each log line writes, including what a logged object or context holds. Its name, type and "
+    "source are enough where they show what kind of data it is.",
+    "Resolve for each value whether it is sensitive in the sense of `static_limits`, and, only if it is, what hides it "
+    "before the write.",
+)
+_LOGGED_DATA_QUESTIONS = (
+    "Does a log line write a credential, a key, a token or payment data in clear?",
+    "Does it write personal data, such as an account name or an e-mail address, and is a rule of the product known that "
+    "forbids this?",
+    "Does it write text whose content only a caller or another system decides, and can that hold such a value?",
+)
+_LOGGED_DATA_LIMITS = (
+    "Sensitive are: credentials (passwords, private or secret keys, one-time codes) and payment data, which must not be "
+    "logged; session and access tokens, which may be logged only hashed or masked; and data that a rule of the product "
+    "shown in the evidence protects. No other rule is needed to decide the rest.",
+    "Not sensitive by themselves are identifiers of objects inside the program, counts, sizes, positions, indexes, flags, "
+    "states, result codes, pointers, fixed text, names of files, functions, settings and content of the product, versions, "
+    "build data, call stacks, durations and names a user chose for display. They need no masking, and that no classification of "
+    "them or masking after the write is shown is no reason for cannot_verify.",
+    "The name or identifier of a user's account, an e-mail or network address is personal data. Written without a shown rule "
+    "against it, it is no failure of this control: name the value and its line in the rationale and decide on the rest.",
+    "In a build where a log macro writes nothing, its line logs nothing.",
+)
 _ERROR_PREREQUISITES = (
     "Resolve each error exit of the function: what is returned, what is released, what state is left.",
     "Resolve what the caller does with the error value and what the client is told.",
@@ -500,18 +524,22 @@ C_PROCEDURE_FIELDS: tuple[Mapping[str, Any], ...] = (
         "payment details. Other data, such as session tokens, may only be logged by being hashed or masked, "
         "either in full or partially.",
         c.LOG_SINK,
-        invariant="The named function writes no credential, token or payload bytes to the log that the data's "
-                  "protection level forbids.",
+        invariant="The named function writes no credential or payment data to the log, and a token only hashed or "
+                  "masked.",
         subject_scope="One complete logging function or a function that calls one.",
-        prerequisites=_LOG_PREREQUISITES,
-        questions=_LOG_QUESTIONS,
-        support="Every value the function logs is resolved to non-sensitive data, or is hashed or masked before "
+        prerequisites=_LOGGED_DATA_PREREQUISITES,
+        questions=_LOGGED_DATA_QUESTIONS,
+        support="Every value the function logs is of a kind that is not sensitive, or is hashed or masked before "
                 "the write.",
-        contradiction="A resolved path writes a credential, token or protected payload to the log unmasked.",
-        satisfied=("Cited source resolves each logged value's provenance and shows masking where the protection "
-                   "level requires it.",),
-        not_satisfied=("Cited source traces a protected value unmasked into the named log write.",
-                       "The value's provenance and the write are both cited."),
+        contradiction="A log line writes a credential, payment data or an unmasked token.",
+        satisfied=("Each logged value is named with the kind of data it is, as its cited name, type or source shows, "
+                   "and none is sensitive, or the cited code hashes or masks it.",),
+        not_satisfied=("Cited source shows a credential, payment data or an unmasked token written by the named log "
+                       "line.",
+                       "Both what the value is and the write are cited."),
+        cannot_verify=("Only a value that its name, type or source allows to be sensitive leaves this open, such as text "
+                       "that a caller passes in: name the value and what it can hold.",),
+        static_limits=_LOGGED_DATA_LIMITS,
     ),
     _procedure(
         "V16.3.1",

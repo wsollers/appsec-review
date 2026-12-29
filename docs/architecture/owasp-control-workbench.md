@@ -560,8 +560,19 @@ V6.3.1, V6.3.4 and V6.8.2 get callers and called functions in the same way, V11.
 Some code helps to answer a question but cannot be its evidence, because a citation has to resolve inside the
 request's own component. It is sent as plain lines in `context` (`side_context.py`), each entry with the questions it is
 for: callers and called functions of another component, the head of a long caller with the lines around its call, macro
-definitions and small logging helpers. The answer names their path and lines in its rationale and still cites the asked
+definitions, small logging helpers and logged objects. The answer names their path and lines in its rationale and still cites the asked
 function. The bounds above count them too.
+
+A logged object (`logged_object`) is what a log line passes on without showing what is in it: a member of the class, or
+what a small function returns that only returns a member. For it, the package has the line that declares the member and
+up to 16 lines that put values into it, from the files of its own class (`.Add...(`, `[...] =` and the like), with
+credentials hidden. It says what an entry can hold, not that every line runs. Code outside those files that fills the
+object is not searched, and the package says so.
+
+What V16.2.5 counts as sensitive is written in its question (`static_limits`), after the standard: credentials and payment
+data, which must not be logged, and session and access tokens, which may be logged only hashed or masked. Internal
+identifiers, counts, positions, fixed text and names of the product's content are not. Personal data such as an account
+name is no failure unless a rule of the product is shown; the answer names it, so that a person can decide.
 
 ### Macros and the builds that use them
 
