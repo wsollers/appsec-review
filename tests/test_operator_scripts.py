@@ -1380,6 +1380,7 @@ def test_review_recover_refuses_runs_it_cannot_recover(box: Sandbox) -> None:
 
 # -- review restart: one command over stop, reload, reconcile and targeted re-execution -------------
 RESTART_JOB = "job_security_tagging"
+KEPT_JOB = "job_source_history_analysis"
 OUTSIDE_PLAN = ("job_cpg_analysis", "job_library_reachability", "job_svf_alias_analysis")
 
 
@@ -1458,6 +1459,69 @@ def test_restart_plan_picks_the_fewest_roots_and_reruns_placeholder_only_jobs(tm
     assert ops_restart.plan_restart(graph, graph, {}).roots == ()
 
 
+def fault_event(job: str, unit: str, fault: str, *, event: str = "EXECUTION_RETRY_OUTCOME", **details: str) -> str:
+    details = {"unit_id": unit, "outcome": "FAULTED_AGAIN", "fault_type": fault,
+               "error_summary": f"{unit} summary", **details}
+    return json.dumps({"event_type": event, "job_id": job, "attempt_id": "attempt_0001", "details": details}) + "\n"
+
+
+def degraded(run_root: Path, job: str, unit: str, text: str | None = None) -> None:
+    from appsec_review.interchange import producer_gap
+
+    seal(run_root, job, terminal="COMPLETED_WITH_GAPS", artifacts=("report", "facts"),
+         result={"degraded_after_retry_fault": True, "degraded_units": [unit], "synthesized_artifacts": ["report"]})
+    if text:
+        gap = producer_gap("producer_reported_gap", text, unit_id=unit)
+        (run_root / "jobs" / job / "default" / "attempt_0001" / "gaps.jsonl").write_text(
+            json.dumps(gap) + "\n", encoding="utf-8")
+
+
+def error_gaps(run_root: Path, *jobs: str):
+    from appsec_review.runtime.artifacts import completed_instances
+    return ops_restart.error_gaps(run_root, {job: completed_instances(run_root, job) for job in jobs})
+
+
+def test_restart_lists_gaps_of_internal_errors_and_no_others(tmp_path: Path) -> None:
+    text = "job_a.scan degraded to COMPLETED_WITH_GAPS after retry fault: attempt_1(unit_exception: KeyError: 'x')"
+    degraded(tmp_path, "job_a", "scan", text)
+    degraded(tmp_path, "job_b", "scan", text.replace("unit_exception: KeyError: 'x'", "oom_sigkill"))
+    degraded(tmp_path, "job_c", "finalize")  # its gap was not stored: the event's summary is shown
+    degraded(tmp_path, "job_d", "scan", text)  # no event: the cause isn't guessed from the gap's text
+    seal(tmp_path, "job_e", terminal="COMPLETED_WITH_GAPS", result={"gaps": ["a tool was missing"]})
+    seal(tmp_path, "job_f", terminal="COMPLETED_WITH_GAPS")
+    seal(tmp_path, "job_g")
+    lane = "INFERENCE_REVIEW_LANE_FAILED"
+    log = tmp_path / "data" / "logs" / "pipeline.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text("".join((
+        fault_event("job_a", "scan", "unit_exception"),
+        fault_event("job_a", "other", "unit_exception", outcome="SUCCEEDED"),
+        fault_event("job_a", "old", "unit_exception").replace("attempt_0001", "attempt_0002"),
+        fault_event("job_b", "scan", "oom_sigkill"),
+        fault_event("job_c", "finalize", "unit_exception"),
+        fault_event("job_e", "", "", event="TOOL_FAILED", note="EXECUTION_RETRY_OUTCOME"),
+        fault_event("job_f", "", "", event=lane, lane="hunt", error_type="TypeError"),
+        fault_event("job_f", "", "", event=lane, lane="lead", error_type="RetryFaultSalvaged"),
+        fault_event("job_g", "scan", "unit_exception"),
+        '{"event_type": "EXECUTION_RETRY_OUTCOME", "job_id"')), encoding="utf-8")
+
+    rows, unknown, complete = error_gaps(tmp_path, *(f"job_{name}" for name in "abcdefg"))
+    assert rows == [("job_a", text), ("job_c", "finalize: finalize summary"),
+                    ("job_f", "the review lane hunt failed: TypeError")]
+    assert unknown == ["job_d"] and complete
+
+
+def test_restart_reads_only_the_end_of_a_huge_log_and_says_so(tmp_path: Path, monkeypatch) -> None:
+    degraded(tmp_path, "job_a", "scan")
+    assert error_gaps(tmp_path, "job_a") == ([], ["job_a"], False)  # no log at all
+    log = tmp_path / "data" / "logs" / "pipeline.jsonl"
+    log.parent.mkdir(parents=True)
+    last = fault_event("job_a", "late", "unit_exception")
+    log.write_text(fault_event("job_a", "early", "unit_exception") * 3 + last, encoding="utf-8")
+    monkeypatch.setattr(ops_restart, "LOG_BYTES", len(last) + 10)
+    assert error_gaps(tmp_path, "job_a") == ([("job_a", "late: late summary")], [], False)
+
+
 def test_review_restart_waits_for_the_error_state_run_before_the_reload_and_launches_once(box: Sandbox) -> None:
     box.stack(settings={ops.OVERLAY_VARIABLE: "/opt/app/test/acceptance/cap.toml",  # the parent recorded none
                         ops.RECORDING_VARIABLE: "reuse"})
@@ -1501,6 +1565,12 @@ def test_review_restart_waits_for_the_error_state_run_before_the_reload_and_laun
 
 def test_review_restart_dry_run_plans_an_active_run_and_changes_nothing(box: Sandbox) -> None:
     restartable(box, "STARTED", end=None)
+    run_root = box.repo / "runs" / APP_ID
+    shutil.rmtree(run_root / "jobs" / KEPT_JOB)
+    degraded(run_root, KEPT_JOB, "scan", "scan degraded after retry fault: attempt_1(unit_exception: KeyError)")
+    log = run_root / "data" / "logs" / "pipeline.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(fault_event(KEPT_JOB, "scan", "unit_exception"), encoding="utf-8")
     before = {path: path.read_bytes() for path in (box.repo / "runs").rglob("*") if path.is_file()}
     result = box.run("review-restart", "--run-id", APP_ID, "--dry-run", "--update")
     assert result.returncode == 0, result.stdout + result.stderr
@@ -1509,6 +1579,8 @@ def test_review_restart_dry_run_plans_an_active_run_and_changes_nothing(box: San
     assert f"not in this run's graph, so not restarted ({len(OUTSIDE_PLAN)}): {', '.join(OUTSIDE_PLAN)}" in result.stdout
     assert (f"--profile dev --overlay none --compiler-target clang --run-id {APP_ID} --parent-run-id {UUID_ONE} "
             f"--restart-from-job {RESTART_JOB} --dry-run") in result.stdout
+    assert "kept with a gap from an unexpected internal error (1)" in result.stdout
+    assert f"--rerun-job {KEPT_JOB}  scan degraded after retry fault: attempt_1(" in result.stdout
     assert "dry run: nothing changed" in result.stdout
     assert exec_calls(box) == [] and box.lifecycle_calls() == []
     assert {name for name, _ in box.dagster.requests} == {"OpsRuns", "OpsRun", "OpsPlan"}
