@@ -14,7 +14,7 @@ from functools import lru_cache
 import re
 from typing import NamedTuple
 
-from .outside import CODE_TOKENS, WORD
+from .outside import WORD, is_clear, source_text, without_comments
 
 Row = Mapping[str, str]
 Place = tuple[str, int]                 # a file and a line in it
@@ -24,23 +24,23 @@ Type = tuple[str, str, str]             # a class that a name gives, the class w
 RESULT_SETS = ("damage", "place_classes", "named_types", "class_parts", "class_functions", "result_types", "template_heads",
                "default_calls", "command_macros", "namespaces")
 _DIRECTIVE = re.compile(rb"\s*(?:#|%:)\s*(\w*)")
-_DEFINE = re.compile(rb"^[ \t]*(?:#|%:)[ \t]*define[ \t]+(\w+)([^\n]*)", re.MULTILINE)
+_DEFINE = re.compile(rb"^[ \t]*(?:#|%:)[ \t]*define[ \t]+([\w$\x80-\xff]+)([^\n]*)", re.MULTILINE)
 _PASTE = re.compile(rb"##|%:%:")
 _PRAGMA = re.compile(rb"\b(?:__pragma|_Pragma)\s*(?=\()")
 _NUMBERS = {"__LINE__", "__COUNTER__"}
-_SPLICE = re.compile(rb"\\[ \t]*\r?\n")
-_IDENTIFIER = re.compile(r"~?([A-Za-z_]\w*)$")
+_SPLICE = re.compile(rb"\\[ \t]*\n")
+_IDENTIFIER = re.compile(r"~?((?:[^\W\d]|[$\x80-\U0010ffff])[\w$\x80-\U0010ffff]*)$")
 _ARGUMENTS = re.compile(r"[<>]")
 _BRACKET_OR_SCOPE = re.compile(r"::|[<>()\[\]]")
 _SPACE = "namespace "
-_ALIAS = re.compile(rb"\bnamespace\s+(\w+)\s*=\s*([\w:\s]+)")
-_WORD_LETTER = re.compile(rb"\w")
-_SUFFIX = re.compile(rb'""(\w+)')
-_NUMBER = re.compile(rb"\b\d[\w.']*")
+_ALIAS = re.compile(rb"\bnamespace\s+([\w$\x80-\xff]+)\s*=\s*([\w$:\s\x80-\xff]+)")
+_SUFFIX = re.compile(rb'""([\w$\x80-\xff]+)')
+_NUMBER = re.compile(rb"\b\d[\w.'\x80-\xff]*")
+_PIECE = re.compile(rb"[\w$\x80-\xff]+")
 _BLOCK = re.compile(r"(?:^|[);:]|\b(?:else|do|try|const|noexcept|override|final|mutable))\s*$"
                     r"|^\s*(?:template\b.*>\s*)?(?:class|struct|union|enum|namespace|extern)\b[^=(]*$")
 _ELSE = re.compile(r"\s*(?:else|catch|while)\b")
-_OPERATORS = re.compile(rb"[^\w\s]+")
+_OPERATORS = re.compile(rb"[^\w\s\x80-\xff]+")
 _OTHER_SPELLINGS = {"and": "&&", "or": "||", "not": "!", "xor": "^", "bitand": "&", "bitor": "|", "compl": "~", "and_eq": "&=",
                     "or_eq": "|=", "xor_eq": "^=", "not_eq": "!=", "for": "++ != * =="}
 _COROUTINE = {"co_await", "co_yield", "co_return"}
@@ -122,17 +122,14 @@ def assess(errors: Mapping[str, list[Row]], source: Source) -> Damage:
 class _Assessment:
     def __init__(self, errors: Mapping[str, list[Row]], source: Source) -> None:
         self.source, self.result = source, Damage()
-        self.text = lru_cache(maxsize=256)(self._text)
+        self.text, self.whole = lru_cache(maxsize=256)(self._text), lru_cache(maxsize=256)(self._whole)
         rows = list(source.rows("damage"))
         self._files_without_places(errors, rows)
         self.macros = self._macros(rows) if rows or self.result.wide else {}
         parts = [(region.path, *self.result.regions[region], (region.path, region.first), lines)
                  for region, lines in sorted(self._regions(rows).items())]
         for path in sorted(self.result.wide):
-            try:
-                count = len(self.text(path)[0])
-            except _Unclear:
-                continue
+            count = len(self.whole(path)[0])
             parts.append((path, 1, count, (path, 0), range(1, count + 1)))
         if parts:
             self._called(parts)
@@ -202,8 +199,15 @@ class _Assessment:
         texts = set(self.source.texts(path))
         if len(texts) != 1:
             raise _Unclear(f"the text of {path} is {'not known' if not texts else 'ambiguous'}")
-        code, structure = without_comments(texts.pop())
+        if (text := source_text(texts.pop())) is None or not is_clear(text):
+            raise _Unclear(f"nobody can tell where the text of {path} has names, comments and literals")
+        code, structure = without_comments(text)
         return code.split(b"\n"), structure.split(b"\n")
+
+    def _whole(self, path: str) -> tuple[list[bytes], list[bytes]]:
+        """The same for everything that the file can mean. ``tables.py`` rules nothing out for a file that nobody can read."""
+        code, structure = zip(*(without_comments(source_text(text) or text) for text in {*self.source.texts(path), b""}))
+        return b"\n".join(code).split(b"\n"), b"\n".join(structure).split(b"\n")
 
     def _lines(self, region: Region, message: bool) -> tuple[int, int, int]:
         """First and last line, and the line where the body of a class starts. ``message``: the compiler had an error here."""
@@ -321,7 +325,7 @@ class _Assessment:
                 continue
             start = region.column - 1 if number == region.first else 0
             for word in WORD.findall(line, start):
-                if any(not _balanced(body) for body in self.macros.get(word.decode(), ())):
+                if any(not _balanced(body) for body in self.macros.get(_decoded(word), ())):
                     raise unclear
             for letter in line[max(start, 0):]:
                 if letter in _OPEN:
@@ -347,18 +351,18 @@ class _Assessment:
         found: dict[str, set[bytes]] = defaultdict(set)
         self.aliases: set[tuple[str, str]] = set()      # another name for a namespace, and the last part of its own name
         for path in self.source.files:
-            texts = self.source.texts(path)
-            if not texts:
+            texts = list(map(source_text, self.source.texts(path)))
+            if not texts or None in texts:
                 self._wide(f"the text of {path} is not known, and it can define macros",
                            *(row[column] for row in rows for column in ("path", "compiled")))
-            for text in texts:
+            for text in filter(None, texts):
                 if b"namespace" in text:
-                    self.aliases.update((name.decode(), re.findall(r"\w+", target.decode())[-1])
-                                        for name, target in _ALIAS.findall(without_comments(text)[1]))
+                    self.aliases.update((_decoded(name), _decoded(WORD.findall(target)[-1]))
+                                        for name, target in _ALIAS.findall(without_comments(text)[1]) if WORD.search(target))
                 if b"define" not in text:
                     continue
                 for name, body in _DEFINE.findall(without_comments(_SPLICE.sub(b" ", text))[0]):
-                    found[name.decode()].add(_macro_body(body))
+                    found[_decoded(name)].add(_macro_body(body))
         for row in self.source.rows("command_macros"):
             head, _, body = row["text"].partition("=")
             name, bracket, parameters = head.partition("(")
@@ -474,8 +478,11 @@ class _Assessment:
                 path, first, last = lines
                 # A file without a text makes every place with an error wide, see `_macros`.
                 for text in self.source.texts(path):
+                    clear = (text := source_text(text) or text) and is_clear(text)
                     structure = without_comments(text)[1].split(b"\n")
-                    self._read(b"\n".join(structure[_head(structure, first) - 1:last]), True, origin)
+                    if clear:       # else a line can belong to something else
+                        structure = structure[_head(structure, first) - 1:last]
+                    self._read(b"\n".join(structure), True, origin)
 
         def enter(name: str, origin: Place) -> None:
             while name := around.get(name, ""):
@@ -568,8 +575,8 @@ class _Assessment:
         free: set[str] = set()
         for path, first, last, place, lost in code:
             if path in result.wide:
-                free.update(*map(_words, self.text(path)[1]))
-            with_literals, structure = (lines[first - 1:last] for lines in self.text(path))
+                free.update(*map(_words, self.whole(path)[1]))
+            with_literals, structure = (lines[first - 1:last] for lines in (self.whole if path in result.wide else self.text)(path))
             for number, line in enumerate(structure, first):
                 self._read(line, number in lost, place)
                 if number in lost:
@@ -629,14 +636,14 @@ class _Assessment:
             return
         self._keep_pieces(text)
         self.operators.update(token.decode("latin-1") for token in _OPERATORS.findall(text))
-        self.numbers.update(number.decode() for pattern in (_NUMBER, _SUFFIX) for number in pattern.findall(text))
+        self.numbers.update(_decoded(number) for pattern in (_NUMBER, _SUFFIX) for number in pattern.findall(text))
         if re.search(rb"\bauto\b[\s&]*\[", text):
             self._add("get", lost, origin)
 
     def _keep_pieces(self, text: bytes) -> None:
         if not self.pasting.isdisjoint(_words(text)) or _PASTE.search(text):
-            self.pieces.update(piece.decode() for piece in re.findall(rb"\w+", text))
-            self.suffixes.update(piece.decode() for piece in re.findall(rb"\b(?!if\s*(?:[(!]|consteval|constexpr))\w+", text))
+            self.pieces.update(map(_decoded, _PIECE.findall(text)))
+            self.suffixes.update(map(_decoded, re.findall(rb"\b(?!if\s*(?:[(!]|consteval|constexpr))[\w$\x80-\xff]+", text)))
 
     def _usable_types(self, code: Iterable[tuple[str, int, int, Place, Collection[int]]]) -> Iterable[Row]:
         """A local variable means nothing in the code of another function."""
@@ -682,18 +689,12 @@ def _general(name: str) -> str:
 # Text
 
 
-def without_comments(text: bytes) -> tuple[bytes, bytes]:
-    """The text without comments, and also without literals: `""` is there for one with a suffix. The lines stay."""
-    def blank(found: re.Match[bytes]) -> bytes:
-        return b" " + b"\n" * found[0].count(b"\n")
-
-    code = CODE_TOKENS.sub(lambda found: blank(found) if found[2] else found[0], text)
-    return code, CODE_TOKENS.sub(
-        lambda found: blank(found) + (b'""' if _WORD_LETTER.match(code, found.end()) else b""), code)
-
-
 def _words(text: bytes) -> set[str]:
-    return {word.decode() for word in WORD.findall(text)}
+    return set(map(_decoded, WORD.findall(text)))
+
+
+def _decoded(name: bytes) -> str:
+    return name.decode("utf-8", "replace")
 
 
 def _macro_body(definition: bytes) -> bytes:

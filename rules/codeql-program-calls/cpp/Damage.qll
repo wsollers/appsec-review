@@ -440,8 +440,11 @@ module Damage {
     )
   }
 
+  /** The first letter and the others can be from any alphabet. An operator has no word, and a name in brackets isn't one. */
   bindingset[name]
-  private string word(string name) { result = name.regexpCapture("(~?\\w+)(<.*)?", 1) }
+  private string word(string name) {
+    result = name.regexpCapture("(~?[\\w$\\u0080-\\uffff]+)(<.*)?", 1)
+  }
 
   /** A type that can have operators. */
   private class Operand extends UserType {

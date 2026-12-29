@@ -661,7 +661,11 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
         counts.update(summary(damage))
 
     def mention(path: str, *, by_linker: bool = False, text: bytes | None = None) -> None:
-        words, linker_names = mentions(root / path, text)
+        if (found := mentions(root / path, text)) is None:
+            counts["files_that_nobody_can_read"] += 1
+            gap("caller_files_missing", path, "it isn't text in a known encoding, so nobody knows what it calls")
+            return
+        words, linker_names = found
         callees = {callee: line for word, line in (linker_names if by_linker else {**linker_names, **words}).items()
                    for callee in tables.called_by_name(word)}
         if by_linker:
@@ -707,8 +711,9 @@ def _gaps(tables: _Tables, root: Path, reviewed: Iterable[str], lists: dict[str,
                 mention(known)
             elif (root / path).resolve().is_relative_to(root) and (root / path).is_file():
                 mention(path)
-            elif text := archive.read(path) if archive else b"":
-                mention(path, text=text)
+            elif found := set(archive.texts(path)) if archive else ():
+                for text in sorted(found):
+                    mention(path, text=text)
             else:
                 counts["files_with_errors_without_text"] += 1
                 gap("caller_files_missing", path, "it has compile errors and isn't in the reviewed source"

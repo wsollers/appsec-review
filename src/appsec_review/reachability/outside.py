@@ -4,6 +4,7 @@ A mistake here may only keep a function that nobody calls. It must never hide a 
 """
 from __future__ import annotations
 
+import codecs
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping
 import json
@@ -26,10 +27,23 @@ CODE = COMPILED | HEADERS | LINKED | MANAGED
 PROBE = re.compile(r"(^|/)CMakeFiles/(CMakeScratch|CMakeTmp|[^/]+/CompilerId[A-Z]+)/|/Modules/CMake\w*CompilerABI\.|"
                    r"(^|/)(meson-private|\.?conftest[^/]*)/|(^|/)conftest\.\w+$", re.IGNORECASE)
 _PRECOMPILED_HEADER = re.compile(r"(^|/)cmake_pch\.\w+\.\w+$")
-WORD = re.compile(rb"[A-Za-z_]\w*")
-# Literals and comments; group 2 is a comment. Literals come first, because // and /* mean nothing in them.
-CODE_TOKENS = re.compile(rb'R"([^()\\\s]{0,16})\(.*?\)\1"|"(?:\\.|[^"\\\n])*"|' + rb"'(?:\\[^\n]|[^'\\\n])'|(//[^\n]*|/\*.*?\*/)",
-                         re.DOTALL)
+# Letters of other scripts are there as UTF-8, see `source_text`.
+WORD = re.compile(rb"[A-Za-z_$\x80-\xff][\w$\x80-\xff]*")
+# Group 2 is a comment, group 3 a number like `1'000`, which has no literal, and group 4 the start of a literal or comment
+# without an end. The rest is literals. They come first, because // and /* mean nothing in them.
+_CODE_TOKENS = re.compile(
+    rb'(?<![\w$\x80-\xff])(?:u8|[LuU])?R"([^()\\\s]{0,16})\(.*?\)\1"|"(?:\\.|[^"\\\n])*"|' + rb"'(?:\\.|[^'\\\n])+'|"
+    rb"(//(?:\\\n|[^\n])*|/\*.*?\*/)|((?<![\w$\x80-\xff])\.?\d[\w.$\x80-\xff]*(?:'[\w.$\x80-\xff]+)+)|([\"'][^\n]*|/\*)", re.DOTALL)
+_WORD_LETTER = re.compile(rb"[\w$\x80-\xff]")
+_MARKS = ((codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"), (codecs.BOM_UTF16_LE, "utf-16"),
+          (codecs.BOM_UTF16_BE, "utf-16"))
+_FIRST_TOKEN = re.compile(rb"[^\s\\]+")
+_ESCAPED_LETTER = re.compile(rb"(?<!\\)\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|u\{([0-9a-fA-F]+)\})")
+# In a code page of East Asia, a backslash can be the second half of a letter.
+_HALF_A_LETTER = re.compile(rb"[\x80-\xff]\\[\n\"'\\]")
+# GCC ignores the spaces after the backslash, so the comment goes on in the next line. MSVC doesn't.
+_ENDLESS_COMMENT = re.compile(rb"//[^\n]*\\[ \t]+\n[^\n]*(?:/\*|\")")
+_MESSAGE = re.compile(rb"[ \t]*(?:#|%:)[ \t]*(?:error|warning|pragma|include\w*|import|line)\b")
 _LINKER_NAME = re.compile(rb"\?[?\w]\w*@|_Z\w+")
 _LENGTH = re.compile(r"\d+")
 _SECTION = re.compile(r"(NAME|LIBRARY|EXPORTS|IMPORTS|SECTIONS|SEGMENTS|STUB|HEAPSIZE|STACKSIZE|VERSION|DESCRIPTION|CODE|DATA)\b(.*)")
@@ -114,13 +128,81 @@ class SourceArchive:
         return [self._archive.read(name) for name in self._names.get(wanted.name, ())
                 if PurePosixPath(name).parts[-len(wanted.parts):] == wanted.parts]
 
-    def read(self, path: str) -> bytes:
-        """All of ``texts``: one too many only keeps a function. Empty: there is none."""
-        return b"\n".join(self.texts(path))
+
+def source_text(data: bytes, *, linked: bool = False) -> bytes | None:
+    """A source file in UTF-8, with ``\\n`` at the end of each line. A name that goes on in the next line is in one piece.
+
+    None: nobody can tell all names in it, because it isn't text, or has letters of an unknown code page outside comments and
+    literals. For a file of another compiler (``linked``), only the first is checked: its comments look different.
+    """
+    encoding = next((name for mark, name in _MARKS if data.startswith(mark)), "")
+    try:
+        data = data.decode(encoding).encode() if encoding else data.removeprefix(codecs.BOM_UTF8)
+    except UnicodeError:
+        return None
+    if b"\0" in data:
+        return None
+    text = re.sub(rb"\r+\n", b"\n", data)
+    if not text.isascii():
+        try:
+            text.decode()
+        except UnicodeError:
+            if not linked and (_HALF_A_LETTER.search(text) or not without_comments(text)[1].isascii()):
+                return None
+    text = _ESCAPED_LETTER.sub(_letter, text)
+    if b"\\\n" not in text:
+        return text
+    lines = text.split(b"\n")
+    for at in range(len(lines) - 2, -1, -1):
+        if re.search(rb"[^\s\\]\\$", lines[at]) and (rest := _FIRST_TOKEN.match(lines[at + 1])):
+            lines[at] = lines[at][:-1] + rest[0] + b" \\"
+            lines[at + 1] = lines[at + 1][rest.end():]
+    return b"\n".join(lines)
 
 
-def mentions(path: Path, text: bytes | None = None) -> tuple[dict[str, int], dict[str, int]]:
-    """The words of a source file, and the names in its linker names, each with the first line.
+def _letter(found: re.Match[bytes]) -> bytes:
+    number = int(found[1] or found[2] or found[3], 16)
+    return chr(number).encode() if 0x80 <= number <= 0x10ffff and not 0xd800 <= number < 0xe000 else found[0]
+
+
+def without_comments(text: bytes) -> tuple[bytes, bytes]:
+    """The text without comments, and also without literals: `""` is there for one with a suffix. The lines stay.
+
+    Both are the whole text if compilers can disagree about it, see ``is_clear``.
+    """
+    return _parts(text) or (text, text)
+
+
+def is_clear(text: bytes) -> bool:
+    """Whether every compiler finds the same comments and literals in it."""
+    return _parts(text) is not None
+
+
+def _parts(text: bytes) -> tuple[bytes, bytes] | None:
+    if b"\r" in text or _ENDLESS_COMMENT.search(text):
+        return None
+    code, structure, at = [], [], 0
+    for found in _CODE_TOKENS.finditer(text):
+        token, before = found[0], text[at:found.start()]
+        at = found.end()
+        blank = b" " + b"\n" * token.count(b"\n")
+        if found[2]:
+            in_code = in_structure = blank
+        elif found[3]:
+            in_code, in_structure = token, token.replace(b"'", b"")
+        elif found[4]:      # only the text of a message can have a single quote
+            if b"/*" in token or not _MESSAGE.match(text, text.rfind(b"\n", 0, found.start()) + 1):
+                return None
+            in_code = in_structure = token
+        else:
+            in_code, in_structure = token, blank + (b'""' if _WORD_LETTER.match(text, at) else b"")
+        code += before, in_code
+        structure += before, in_structure
+    return b"".join([*code, text[at:]]), b"".join([*structure, text[at:]])
+
+
+def mentions(path: Path, text: bytes | None = None) -> tuple[dict[str, int], dict[str, int]] | None:
+    """The words of a source file, and the names in its linker names, each with the first line. None: nobody can tell them.
 
     Comments of C and C++ don't count. ``text``: the content of the file, if it is already read.
     """
@@ -130,13 +212,15 @@ def mentions(path: Path, text: bytes | None = None) -> tuple[dict[str, int], dic
         except OSError as exc:
             raise ValueError(f"a reviewed source file can't be read: {path}: {exc.strerror}") from exc
     linked = path.suffix.lower() in LINKED
+    if (text := source_text(text, linked=linked)) is None:
+        return None
     if not linked:
-        text = CODE_TOKENS.sub(lambda found: b" " + b"\n" * found[0].count(b"\n") if found[2] else found[0], text)
+        text = without_comments(text)[0]
     words: dict[str, int] = {}
     linker_names: dict[str, int] = {}
     for number, line in enumerate(text.split(b"\n"), 1):
         for word in WORD.findall(line):
-            words.setdefault(word.decode(), number)
+            words.setdefault(word.decode("utf-8", "replace"), number)
         if linked:
             for name in _LINKER_NAME.findall(line):
                 for part in _identifiers(name.decode()):
@@ -177,7 +261,9 @@ def definition_file(path: Path) -> list[tuple[str, int]]:
     """The entries in the ``EXPORTS`` part of a ``.def`` file, each with its line."""
     entries = []
     exports = False
-    for number, line in enumerate(path.read_text(encoding="utf-8-sig", errors="replace").splitlines(), 1):
+    data = path.read_bytes()
+    encoding = next((name for mark, name in _MARKS if data.startswith(mark)), "utf-8-sig")
+    for number, line in enumerate(data.decode(encoding, errors="replace").splitlines(), 1):
         text = line.partition(";")[0].strip()
         if section := _SECTION.fullmatch(text):
             exports, text = section[1] == "EXPORTS", section[2].strip()
@@ -213,5 +299,6 @@ def export(entry: str, path: str, line: int) -> Export | None:
     return Export(tuple(dict.fromkeys((plain, plain.removeprefix("_"), plain.removeprefix("@")))), None, path, line)
 
 
-__all__ = ["CODE", "CODE_TOKENS", "WORD", "COMPILED", "HEADERS", "LINKED", "MANAGED", "PROBE", "CompileList", "Export", "SourceArchive", "definition_file",
-           "export", "is_compiled", "match_compile_lists", "mentions", "pragma_exports", "read_compile_list"]
+__all__ = ["CODE", "WORD", "COMPILED", "HEADERS", "LINKED", "MANAGED", "PROBE", "CompileList", "Export", "SourceArchive", "definition_file",
+           "export", "is_clear", "is_compiled", "match_compile_lists", "mentions", "pragma_exports", "read_compile_list", "source_text",
+           "without_comments"]

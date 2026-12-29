@@ -267,7 +267,7 @@ def short_name(text: str) -> str:
     before = None
     while before != text:
         before, text = text, re.sub(r"\([^()]*\)|<[^<>]*>|\[[^\[\]]*\]", " ", text)
-    names = re.findall(r"~?\w+", text)
+    names = re.findall(r"~?[\w$\x80-\U0010ffff]+", text)
     return names[-1] if names else ""
 
 

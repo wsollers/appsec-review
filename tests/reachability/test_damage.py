@@ -22,8 +22,12 @@ def damage(text, *places, templates=(), names=(), errors=(), files=None, texts=N
     found: dict[str, list[dict[str, str]]] = {}
     for kind, line, detail in errors:
         found.setdefault(FILE, []).append({"kind": kind, "path": FILE, "line": str(line), "detail": detail})
-    return assess(found, Source(texts or (lambda path: [sources[path].encode()] if path in sources else []), list(sources),
+    return assess(found, Source(texts or (lambda path: [encoded(sources[path])] if path in sources else []), list(sources),
                                 rows.__getitem__, lambda key: key, names, held))
+
+
+def encoded(text):
+    return text if isinstance(text, bytes) else text.encode()
 
 
 def table(columns, *rows):
@@ -43,7 +47,7 @@ def objects(*names, token=""):
 
 def lost_in(text, *lines, first=1, last=None, region="function", **rows):
     """Only what is in the lost statements can need a class, a template or an operator."""
-    return damage(text, *(("expression", region, first, last or text.count("\n"), line, line) for line in lines), **rows)
+    return damage(text, *(("expression", region, first, last or text.count("\n" if isinstance(text, str) else b"\n"), line, line) for line in lines), **rows)
 
 
 USE = """\
@@ -288,3 +292,28 @@ def test_an_error_in_one_member_of_a_class_does_not_lose_the_others():
     found = lost_in(text, 2, region="class", named_types=kinds, class_functions=objects("Box", "Bad", "Other"),
                     place_classes=table("path,first,column,class_name", (FILE, "1", "1", "Box")))
     assert found.classes.keys() == {"Box", "Bad"} and found.unnamed.keys() == {"Box()", "Bad()"}
+
+
+@pytest.mark.parametrize("text", [
+    b'void f() {\r\n use("one\\\r\n // two");\r\n lost();\r\n use("three");\r\n}\r\n',
+    "void f() {\n int n = 1'000;\n lost();\n use('a');\n}\n", "void f() {\n use(\"//\");\n los\\\nt();\n}\n",
+    b"\xef\xbb\xbfvoid f() {\n // caf\xc3\xa9\n lost();\n}\n", b"void f() {\n // caf\xe9\n lost();\n}\n",
+    "\ufeffvoid f() {\r\n\r\n lost();\r\n}\r\n".encode("utf-16-le")])
+def test_literals_line_ends_and_encodings_hide_no_name(text):
+    count = 6 if b"three" in encoded(text) else 5 if b"'a'" in encoded(text) or b"los\\" in encoded(text) else 4
+    found = lost_in(text, 4 if b"three" in encoded(text) else 3, last=count)
+    assert not found.wide and "lost" in found.words
+
+
+def test_a_name_can_have_letters_that_are_not_ascii():
+    text = "void f() {\n gr\u00f6\u00dfe\\u00e9(a$b);\n}\n"
+    files = {"a.h": "#define gr\u00f6\u00dfe\u00e9(x) gr\u00f6\u00dfer()\n"}
+    assert {"gr\u00f6\u00dfe\u00e9", "gr\u00f6\u00dfer", "a$b"} <= lost_in(text, 2, files=files).words.keys()
+
+
+@pytest.mark.parametrize("text", [
+    b"void f() {\n gr\xf6\xdfe();\n}\nvoid far();\n", b"void f() {\n lost();\0\n}\nvoid far();\n",
+    b"void f() {\n lost(); // a \\ \n far(); /* \n}\n// */", b"void f() {\n lost();\n}\n#if 0\ndon't far();\n#endif\n"])
+def test_a_file_with_an_unknown_encoding_or_unclear_comments_counts_whole(text):
+    found = lost_in(text, 2, last=3)
+    assert FILE in found.wide and "far" in found.words

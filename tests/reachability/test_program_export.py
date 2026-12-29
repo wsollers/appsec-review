@@ -674,6 +674,21 @@ def test_only_real_code_mentions_a_function(tmp_path):
     assert linker_names == {}
 
 
+def test_a_literal_that_goes_on_in_the_next_line_hides_no_call(tmp_path):
+    path = tmp_path / "x.cpp"
+    path.write_bytes(b'use("one\\\r\n // two"); call(); par\\\r\nse();\r\n')
+    assert mentions(path)[0].keys() == {"use", "one", "two", "call", "parse"}
+
+
+@pytest.mark.parametrize(("text", "ruled_out"), [(b"int other();\n", True), (b"int other();\0", False),
+                                                 (b"int \xf6ther();\n", False), ("int other();".encode("utf-16"), True)])
+def test_a_missing_file_that_nobody_can_read_may_call_anything(tmp_path, text, ruled_out):
+    case = Case(tmp_path, {"src/new.cpp": text})
+    manifest = case.export()
+    assert (("caller_files_missing", "src/new.cpp", "") in case.gaps()) is not ruled_out
+    assert manifest["source_files"].get("files_that_nobody_can_read", 0) == (not ruled_out)
+
+
 @pytest.mark.parametrize(("entry", "names", "scope"), [
     ("?Run@Server@net@@QEAAXXZ", ("Run",), ("net", "Server")), ("??1Server@net@@QEAA@XZ", ("~Server",), ("net", "Server")),
     ("_Handler@8", ("_Handler", "Handler"), None), ("_ZN3net6Server3RunEv", ("Run", "~Run"), None), ("start=other.start", None, None),

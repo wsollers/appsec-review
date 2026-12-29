@@ -378,6 +378,7 @@ no list has, the lists aren't the whole build and count as "no compile list" in 
 | compiled with an error, also in a library | its own row, and `callers_not_recorded` for every function that the code around the errors can call, see below. If the errors have no such place: for every function that the file names. The text comes from the source, or from the archive in the database (`--source-archive`) if the file is outside it. |
 | with a type whose size the program computes, in `sizeof`, a cast or `va_arg`, such as `sizeof(int[count()])` | as after a compile error, because the database has no row for the call of `count` |
 | one of the last two, but its text is in neither | `caller_files_missing`: nothing can be ruled out |
+| any of these whose names have to be read, but nobody can: NUL bytes, or names in an unknown encoding | the same (`files_that_nobody_can_read`). UTF-8, and UTF-16 or UTF-32 with a byte order mark, are read. |
 
 **What a compile error can hide** (`damage.py`). An error costs the expression or declaration that has it, and every expression that uses
 the damaged type or variable. The compiler gives no message for such a use, which can be in any file, but the database has an
