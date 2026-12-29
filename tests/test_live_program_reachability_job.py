@@ -106,7 +106,7 @@ def test_live_the_job_builds_the_store_of_a_finished_database(tmp_path: Path, mo
 
     def recorded(client: Any, *words: str, **options: Any) -> bytes:
         found = checked(client, *words, **options)
-        if words[0] == "info":
+        if words[0] == "info" and found.strip().isdigit():    # Another call asks for the kind of system.
             info.append(int(found))
         limits.extend(int(word.removeprefix("--memory=").removesuffix("m")) for word in words if word.startswith("--memory="))
         return found
