@@ -145,6 +145,48 @@ def test_a_sample_is_stable_and_keeps_places_with_a_reason(tmp_path):
     assert set(select(book, spots[::-1], settings=settings, findings=findings).questions) == asked
 
 
+def sample(book, spots, findings=(), **changes):
+    return select(book, spots, findings=findings, settings=Settings(sample_above=50, sample_share={"log": 0.1}, **changes))
+
+
+@pytest.mark.parametrize(("spot", "findings"), [
+    ({"reach": "outside_input"}, []), ({"reach": "reachable"}, []), ({"reach": "possibly_reachable"}, []),
+    ({"facts": ["cwe:CWE-532"]}, []), ({}, [Finding("f", "sast", path="src/kept.cpp", lines=(10, 11))]),
+], ids=["input", "reachable", "possibly", "lead", "finding"])
+def test_in_a_large_group_a_reason_keeps_its_own_place_only(tmp_path, spot, findings):
+    spots = [place(f"p{n:03}", LOG) for n in range(100)]
+    chosen = sample(library(tmp_path), [*spots, place("kept", LOG, **spot)], findings)
+    assert "kept" in chosen.questions and len(chosen.questions) == 1 + 10
+
+
+def test_a_finding_elsewhere_in_the_component_keeps_no_place_of_a_large_group(tmp_path):
+    finding = Finding("f", "sast", frozenset({"CWE-532"}), "server")
+    assert len(sample(library(tmp_path), [place(f"p{n:03}", LOG) for n in range(100)], [finding]).questions) == 10
+
+
+def test_unknown_reachability_is_sampled_and_counted_apart_unless_the_setting_keeps_it(tmp_path):
+    book = library(tmp_path)
+    spots = [place(f"p{n:03}", LOG, reach="unknown" if n < 40 else "not_reachable") for n in range(100)]
+    chosen = sample(book, spots)
+    dropped = {f"p{n:03}" for n in range(40)} - set(chosen.questions)
+    assert len(chosen.questions) == 10 and dropped
+    assert {row.subject for row in chosen.due if row.reach_unknown} == dropped
+    assert {row.subject for row in chosen.due if row.detail.endswith("; reachability unknown")} == dropped
+    assert chosen.groups[0].places_left_out_reach_unknown == len(dropped)
+    kept = sample(book, spots, sample_keeps_unknown=True)
+    assert len(kept.questions) == 40 + 6 and kept.groups[0].places_left_out_reach_unknown == 0
+
+
+def test_a_high_impact_card_is_sampled_only_when_a_setting_says_so(tmp_path):
+    book = library(tmp_path, card("log", cwes=["CWE-532"], applies_to=[LOG],
+                                  always_ask={"area": "secrets", "reason": "One is enough."}))
+    spots = [place(f"p{n:03}", LOG) for n in range(100)]
+    whole = sample(book, spots)
+    assert len(whole.questions) == 100 and whole.groups[0].decision == "asked_for_a_reason"
+    assert whole.groups[0].setting.endswith("sample_always_ask=false")
+    assert len(sample(book, spots, sample_always_ask=True).questions) == 10
+
+
 def test_sampling_is_off_by_default_and_ignores_smaller_groups(tmp_path):
     book = library(tmp_path)
     spots = [place(f"p{n}", LOG) for n in range(60)]
@@ -153,7 +195,9 @@ def test_sampling_is_off_by_default_and_ignores_smaller_groups(tmp_path):
 
 
 @pytest.mark.parametrize("changes", [{"min_places": 0}, {"sample_share": {"log": 0}}, {"sample_share": {"log": 1.5}},
-                                     {"max_locations": -1}], ids=["minimum", "zero-share", "large-share", "limit"])
+                                     {"max_locations": -1}, {"sample_keeps_unknown": "no"},
+                                     {"reviewers_without_cards": ()}, {"reviewers_without_cards": ("another",)}],
+                         ids=["minimum", "zero-share", "large-share", "limit", "switch", "no-free-reader", "other-reader"])
 def test_settings_are_checked(changes):
     with pytest.raises(CheckCardError):
         Settings(**changes)

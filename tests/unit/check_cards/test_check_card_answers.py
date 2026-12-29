@@ -43,6 +43,15 @@ def test_the_question_holds_every_due_item_once_and_needs_the_first_reading(tmp_
         build_question(book, chosen, FirstReading("elsewhere", "r1", ()), SHOWN)
 
 
+def test_a_reviewer_who_reads_without_cards_gets_no_question(tmp_path):
+    book, spot = library(tmp_path), [place("a", reach="reachable")]
+    with pytest.raises(CheckCardError, match="without cards"):
+        build_question(book, select(book, spot), FirstReading("a", "club_outside_in_reviewer", ()), SHOWN)
+    listed = Settings(reviewers_without_cards=("club_outside_in_reviewer", "second"))
+    with pytest.raises(CheckCardError, match="without cards"):
+        build_question(book, select(book, spot, settings=listed), FirstReading("a", "second", ()), SHOWN)
+
+
 def test_the_question_does_not_depend_on_what_was_found_but_records_it(tmp_path, question):
     book = library(tmp_path)
     chosen = select(book, [place("a", reach="reachable")])
@@ -143,3 +152,5 @@ def test_the_estimate_counts_each_question_as_built(tmp_path):
     assert estimate(book, chosen) == {
         "questions": 3, "items": 6, "input_tokens": sum(entry.input_tokens for entry in built),
         "output_tokens": sum(entry.output_tokens for entry in built)}
+    left = estimate(book, chosen, {"a": {"copy.size"}, "b": {"copy.size"}})
+    assert (left["questions"], left["items"]) == (2, 6 - 2)

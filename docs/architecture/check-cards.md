@@ -69,10 +69,14 @@ deriving would report them all as checked after one question.
 | `problem_found` | cited lines |
 | `does_not_apply` | reason and cited lines |
 | `could_not_tell` | the missing fact |
-| `not_checked` | why: `limit`, `budget`, `refusal`, `failure`, `truncated`, `language_unsupported`, `below_minimum_size`, `not_in_sample`, `no_answer`, `answered_more_than_once`, `tool_result_missing` |
+| `not_checked` | why: `limit`, `budget`, `refusal`, `failure`, `truncated`, `language_unsupported`, `below_minimum_size`, `not_in_sample`, `turned_off`, `no_answer`, `invalid_answer`, `answered_more_than_once`, `tool_result_missing` |
 
 A `problem_found` is a claim. Until the finding that came from it is verified it is counted as **raised, not
 confirmed**: never as an issue, and never as an item without a problem.
+
+An item is **unfinished** when it was due, was not left out by a setting or for its language, and has no answer: a
+limit, budget, refusal, failure, cut-off or useless reply. That is a named gap. It never holds the report back. The
+coverage record lists every such checklist with its reasons, and the view says so before any other table.
 
 ## What code enforces
 
@@ -103,7 +107,10 @@ the node. `locations_from_tags` reads the places from the tag assignments.
 | `min_places` | 1 | The same for the whole target |
 | `sample_share` | none | Per card: the share of places asked in a large group |
 | `sample_above` | 50 | A group is large above this number of places |
+| `sample_keeps_unknown` | false | Keep every place of a large group whose reachability is unknown |
+| `sample_always_ask` | false | Let `sample_share` apply to `always_ask` cards as well |
 | `max_locations`, `max_items` | none, 60 | Hard limits, reported as `limit` |
+| `reviewers_without_cards` | `club_outside_in_reviewer` | Role ids that never get a checklist. That reader is always in the list |
 
 A small group is asked in full when one of these reasons holds, and the reasons are recorded:
 
@@ -115,8 +122,15 @@ A small group is asked in full when one of these reasons holds, and the reasons 
   marked: they apply to every allocation and release, and the reason above keeps the places outside input can reach.
 
 Most of the volume is in large groups such as logging and error handling. There a sample share can be set. The
-sample is taken by a hash of card and place, so the same input gives the same places. A place with a reason is always
-kept, and so is every place of an `always_ask` card.
+sample is taken by a hash of card and place, so the same input gives the same places. In a large group a reason keeps
+its own place, never the whole group:
+
+- always kept: a place with a finding or lead, one that takes outside input, and one that is reachable or possibly
+  reachable from it;
+- sampled like the rest: a place whose reachability is only unknown. Those left out say "reachability unknown", and
+  the record and the view count them apart. `sample_keeps_unknown` keeps them all instead;
+- a finding elsewhere in the component keeps no place here. It does keep a small group;
+- an `always_ask` card is asked in full whatever its share, unless `sample_always_ask` allows the sample.
 
 What is left out is in the coverage record as `not_checked`, with the number of places and the value of the setting.
 It is never shown as checked or as not applicable. Absence of a tag is not proof that the code is absent: where
@@ -130,7 +144,7 @@ never presents an unverified problem as an issue.
 
 `appsec-review/check-coverage/1`, built from recorded answers only. It holds, per card and item, the denominator and
 the count of each outcome, split by component; the same counts per OWASP control; how locations were found and the
-limits of that; the groups that were too small or sampled, with the setting; the locations, CWEs and controls no card covers; the findings outside any card; and places where the
+limits of that; the unfinished checklists; the groups that were too small or sampled, with the setting; the locations, CWEs and controls no card covers; the findings outside any card; and places where the
 first reading and a checklist answer disagree. `render` gives the readable view. Both start with the sentence that
 this is a minimum and not a proof of absence.
 
@@ -138,7 +152,8 @@ this is a minimum and not a proof of absence.
 
 - The reviewer records what it finds before it sees a card.
 - Every checklist question also asks for anything else. An absent reply to that is counted.
-- Some Review Club reviewers never see a card. Their findings are marked, so their share outside the cards can be
+- The outside-in reader of the Review Club never sees a card, and `reviewers_without_cards` can name more. Code refuses
+  to build a checklist for them. Their findings are marked, so their share outside the cards can be
   compared with that of reviewers who did.
 - A finding outside every card is an ordinary finding and is counted. It is the measure of what the cards miss.
 - A card answer changes no priority and removes nothing. `no_problem_found` at the place of a finding is reported as
@@ -150,10 +165,15 @@ Line numbers are of commit `4dbf1d114`.
 
 | User | Free reading | Checklist | Notes |
 | --- | --- | --- | --- |
-| OWASP control assessment | the assessor's `final` answer, checked by `owasp_workbench/assessment.py:323` | one follow-up turn after it, built like the request at `assessment.py:681`; locations are the subjects of `obligations.py:576` | `mapping.reuse` turns the accepted procedure results into item answers; those items are then not asked |
+| OWASP control assessment | the assessor's `final` answer, checked by `owasp_workbench/assessment.py:323` | one optional follow-up turn after it, built like the request at `assessment.py:681`; locations are the subjects of `obligations.py:576` | A setting turns it on. Without it the items are settled with state `off` and read `not_checked: turned_off`. `mapping.reuse` turns the accepted procedure results into item answers; those items are then not asked |
 | Scanner findings and inference review | the discovery cells, `jobs/job_inference_security_review/teams.py:7455` | one cell per location after the last discovery cell and before the slot is released, `teams.py:7482` | Leads that the first check ends (`job.py:767`) get no checklist; their items are `not_checked: limit` |
-| Review Club | the two sealed observations, `jobs/job_independent_review_club/manager.py:8576` | one turn between sealing and `manager.py:8640` | At least one reader per team stays without cards. `manager.py:6668` already shows crosswalk rows to the inside-out reader before it reads, so the outside-in reader is the one to keep free |
+| Review Club | the two sealed observations, `jobs/job_independent_review_club/manager.py:8576` | one turn between sealing and `manager.py:8640` | Not for a role in `reviewers_without_cards`. See below for the inside-out reader |
 | Tool items | | `deterministic_checks`, `jobs/job_post_build_security_assessment/assessment.py:1351` | Once per component |
+
+The inside-out reader is not a free reader today. `manager.py:6668` puts the rows of the ASVS crosswalk into its packet
+before it reads, so it starts from a list of weaknesses. The wiring should move those rows behind its first sealed
+observation (`manager.py:8576`) and send them with the checklist. Until then its findings outside the cards say less
+about what the cards miss than those of the outside-in reader.
 
 One location is asked once per run and card release. The three users share the settled answers by location id, item id
 and source hash.

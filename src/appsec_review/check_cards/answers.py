@@ -18,10 +18,11 @@ OUTCOMES = ("no_problem_found", "problem_found", "could_not_tell", "does_not_app
 CITED = frozenset({"no_problem_found", "problem_found", "does_not_apply"})
 # How the model call ended -> why an item without an answer was not checked.
 CALL_STATES = {"complete": "no_answer", "truncated": "truncated", "refused": "refusal", "failed": "failure",
-               "budget": "budget", "limit": "limit"}
+               "budget": "budget", "limit": "limit", "off": "turned_off"}
+# Left out by a setting or because no card speaks the language. Every other reason is an unfinished checklist.
+BY_CHOICE = frozenset({"below_minimum_size", "not_in_sample", "language_unsupported", "turned_off"})
 NOT_CHECKED_REASONS = frozenset({
-    *CALL_STATES.values(), "language_unsupported", "below_minimum_size", "not_in_sample", "answered_more_than_once",
-    "invalid_answer", "tool_result_missing"})
+    *CALL_STATES.values(), *BY_CHOICE, "answered_more_than_once", "invalid_answer", "tool_result_missing"})
 # Output of one answered item: its id, the outcome, a citation and a short reason.
 OUTPUT_TOKENS_PER_ITEM = 75
 
@@ -125,11 +126,13 @@ def build_question(library: Library, selection: Selection, reading: FirstReading
                    answered: Collection[str] = ()) -> Question | None:
     """The one question of a place, or ``None`` when nothing is left to ask.
 
-    It cannot be built without the first reading of that place. ``answered`` names items that already have an
+    It cannot be built without the first reading of that place, nor for a reviewer who must not see cards. ``answered`` names items that already have an
     answer from elsewhere; ``shown`` holds the source ranges the reviewer has seen, which it may cite.
     """
     require(isinstance(reading, FirstReading), "the checklist needs the recorded first reading of the place")
     require(library.sha256 == selection.library_sha256, "the selection was made with another card release")
+    require(reading.reviewer not in selection.settings.reviewers_without_cards,
+            f"{reading.reviewer} reads without cards")
     location = next((entry for entry in selection.locations if entry.id == reading.location), None)
     require(location is not None, f"the first reading is of an unknown place {reading.location!r}")
     items = tuple(item for item in selection.asked(reading.location) if item not in answered)
@@ -229,11 +232,18 @@ def _tool(release: str, due: Due, checks: Sequence[str], rows: Sequence[Mapping[
     return answer("no_problem_found" if "PASS" in states else "does_not_apply")
 
 
-def estimate(library: Library, selection: Selection) -> dict[str, int]:
-    """What the checklist of a selection adds, before the source that the reviewer already has."""
+def estimate(library: Library, selection: Selection,
+             answered: Mapping[str, Collection[str]] | None = None) -> dict[str, int]:
+    """What the checklist of a selection adds, before the source that the reviewer already has.
+
+    ``answered`` names, per location, the items that already have an answer from elsewhere.
+    """
     languages = {entry.id: entry.language for entry in selection.locations}
     sizes: dict[tuple, int] = {}
-    questions = selection.questions
+    done = answered or {}
+    left = {subject: tuple(item for item in items if item not in done.get(subject, ()))
+            for subject, items in selection.questions.items()}
+    questions = {subject: items for subject, items in left.items() if items}
     tokens = 0
     for subject, items in questions.items():
         key = (items, languages[subject])

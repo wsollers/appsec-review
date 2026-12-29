@@ -62,7 +62,7 @@ def test_what_was_left_out_shows_its_size_setting_and_incomplete_count(case):
     assert log["outcomes"] == {"no_problem_found": 0, "problem_found": 0, "could_not_tell": 0, "does_not_apply": 0,
                                "not_checked": 1}
     row = next(line for line in render(record).splitlines() if line.startswith("| log | server"))
-    assert row == ("| log | server | 1 | 1 | 1 | min_places_per_component=3 | incomplete: 2 files were not parsed |")
+    assert row == ("| log | server | 1 | 1 | 1 | 0 | min_places_per_component=3 | incomplete: 2 files were not parsed |")
 
 
 def test_a_sample_balances_in_the_record(tmp_path):
@@ -70,6 +70,34 @@ def test_a_sample_balances_in_the_record(tmp_path):
     chosen = select(book, [place(f"p{n}", LOG) for n in range(100)], settings=Settings(sample_share={"log": 0.2}))
     row = build_coverage(book, chosen, answer_all(book, chosen))["total"]
     assert (row["due"], row["outcomes"]["no_problem_found"], row["not_checked_reasons"]) == (100, 20, {"not_in_sample": 80})
+
+
+def test_sampled_places_of_unknown_reachability_are_shown_apart(tmp_path):
+    book = library(tmp_path, LOGS)
+    spots = [place(f"p{n}", LOG, reach="unknown" if n < 60 else "not_reachable") for n in range(100)]
+    chosen = select(book, spots, settings=Settings(sample_share={"log": 0.2}))
+    unknown = sum(entry.reach == "unknown" and entry.id not in chosen.questions for entry in spots)
+    record = build_coverage(book, chosen, answer_all(book, chosen))
+    assert record["total"]["not_in_sample_reachability_unknown"] == unknown > 0
+    assert f"80 (not_in_sample 80; {unknown} of not_in_sample with reachability unknown)" in render(record)
+    assert f"| log | server | 100 | 100 | 80 | {unknown} | sample_share=0.2" in render(record)
+
+
+def test_unfinished_checklists_are_shown_plainly_and_apart_from_what_was_left_out(case):
+    book, chosen = case
+    question = build_question(book, chosen, FirstReading("b", "r", ()), {"src/b.cpp": [(10, 19)]})
+    cut = settle(question, {"schema": ANSWERS_SCHEMA, "items": [
+        {"item": "copy.size", "outcome": "could_not_tell", "missing_fact": "the caller"}]}, "truncated").answers
+    off = settle(build_question(book, chosen, FirstReading("c", "r", ()), {}), None, "off").answers
+    record = build_coverage(book, chosen, [*cut, *off])
+    # a: no reply; b: cut after one item; c: switched off by a setting; the tool items have no result yet
+    assert record["unfinished"]["reasons"] == {"no_answer": 4, "truncated": 1}
+    assert record["total"]["unfinished"] == 5 and record["total"]["not_checked_reasons"]["turned_off"] == 2
+    assert [(row["subject"], row["items"], row["expected"]) for row in record["unfinished"]["checklists"]] == [
+        ("a", 2, 2), ("b", 1, 2), ("component:server", 1, 1), ("component:tool", 1, 1)]
+    view = render(record)
+    assert view.index("5 questions in 4 checklists were due and have no answer") < view.index("## Total and components")
+    assert "| server | 3 | 2 | 4 | no_answer 3, truncated 1 |" in view and "does not wait" in view
 
 
 def test_a_raised_problem_is_not_an_issue_until_it_is_confirmed(case):

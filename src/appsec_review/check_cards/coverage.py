@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict
 from typing import Any
 
-from .answers import OUTCOMES, Answer
+from .answers import BY_CHOICE, OUTCOMES, Answer
 from .library import Library, require
 from .selection import Finding, Selection
 
@@ -23,12 +23,14 @@ class _Tally:
 
     def __init__(self) -> None:
         self.due, self.outcomes, self.reasons, self.raised = 0, Counter(), Counter(), Counter()
+        self.reach_unknown = 0
 
-    def add(self, answer: Answer, confirmation: str) -> None:
+    def add(self, answer: Answer, confirmation: str, reach_unknown: bool) -> None:
         self.due += 1
         self.outcomes[answer.outcome] += 1
         if answer.outcome == "not_checked":
             self.reasons[answer.reason] += 1
+            self.reach_unknown += reach_unknown and answer.reason == "not_in_sample"
         elif answer.outcome == "problem_found":
             self.raised[confirmation or "raised_not_confirmed"] += 1
 
@@ -37,7 +39,9 @@ class _Tally:
         require(sum(self.reasons.values()) == self.outcomes["not_checked"], f"{where}: not_checked without a reason")
         return {"due": self.due, "outcomes": {name: self.outcomes[name] for name in OUTCOMES},
                 "problem_found": {name: self.raised[name] for name in (*CONFIRMATIONS, "raised_not_confirmed")},
-                "not_checked_reasons": dict(sorted(self.reasons.items()))}
+                "not_checked_reasons": dict(sorted(self.reasons.items())),
+                "not_in_sample_reachability_unknown": self.reach_unknown,
+                "unfinished": sum(count for reason, count in self.reasons.items() if reason not in BY_CHOICE)}
 
 
 def _split(rows: Mapping[str, _Tally], where: str) -> dict[str, Any]:
@@ -82,7 +86,7 @@ def build_coverage(library: Library, selection: Selection, answers: Iterable[Ans
         for control in known[due.item].controls:
             targets += [controls[control], control_components[control][due.component]]
         for tally in targets:
-            tally.add(answer, confirmed.get(key, ""))
+            tally.add(answer, confirmed.get(key, ""), due.reach_unknown)
 
     leads = sorted(findings, key=lambda entry: entry.id)
     all_gaps = {gap for reasons in selection.count_gaps.values() for gap in reasons}
@@ -92,13 +96,15 @@ def build_coverage(library: Library, selection: Selection, answers: Iterable[Ans
     no_card = Counter(entry.component for entry in selection.locations if entry.id in without_card)
     return {
         "schema": SCHEMA, "statement": STATEMENT, "card_release": library.release_id,
-        "card_release_sha256": library.sha256, "settings": asdict(selection.settings),
+        "card_release_sha256": library.sha256, "settings": {
+            **asdict(selection.settings), "reviewers_without_cards": list(selection.settings.reviewers_without_cards)},
         "places": {
             "found": len({(entry.component, entry.place) for entry in selection.locations}),
             "locations": len(selection.locations), "locations_without_card": len(selection.without_card),
             "how_found": dict(sorted((how_found or {}).items())),
             "count_gaps": {name: list(reasons) for name, reasons in selection.count_gaps.items()}},
-        "total": total.row("total"), "components": _split(by_component, "component"),
+        "total": total.row("total"), "unfinished": _unfinished(selection, final),
+        "components": _split(by_component, "component"),
         "cards": [{
             "card": card.id, "title": card.title, "version": card.version, "always_ask": card.always_ask_reason,
             "attack_labels": list(library.attack_labels(card)),
@@ -121,6 +127,22 @@ def build_coverage(library: Library, selection: Selection, answers: Iterable[Ans
         "findings": _findings(library, selection, leads, final),
         "look_again": _look_again(library, selection, leads, final),
     }
+
+
+def _unfinished(selection: Selection, final: Mapping[tuple[str, str], Answer]) -> dict[str, Any]:
+    """The items that were to be answered and were not: a named gap that holds nothing back."""
+    expected, reasons = Counter(), defaultdict(Counter)
+    for due in selection.due:
+        key, answer = (due.component, due.subject), final[due.subject, due.item]
+        if answer.reason not in BY_CHOICE:
+            expected[key] += 1
+            if answer.outcome == "not_checked":
+                reasons[key][answer.reason] += 1
+    total = sum(reasons.values(), Counter())
+    return {"items": sum(total.values()), "reasons": dict(sorted(total.items())),
+            "checklists": [{"component": key[0], "subject": key[1], "items": sum(found.values()),
+                            "expected": expected[key], "reasons": dict(sorted(found.items()))}
+                           for key, found in sorted(reasons.items())]}
 
 
 def _findings(library: Library, selection: Selection, findings: list[Finding],
@@ -189,8 +211,25 @@ def _cells(row: Mapping[str, Any]) -> list[Any]:
             cells[-1] = (f"{raised['raised_not_confirmed']} raised, not confirmed; {raised['confirmed']} confirmed; "
                          f"{raised['refuted']} not upheld")
         elif name == "not_checked" and row["not_checked_reasons"]:
-            cells[-1] = f"{cells[-1]} ({', '.join(f'{key} {count}' for key, count in row['not_checked_reasons'].items())})"
+            unknown = row["not_in_sample_reachability_unknown"]
+            cells[-1] = f"{cells[-1]} ({', '.join(f'{key} {count}' for key, count in row['not_checked_reasons'].items())}"
+            cells[-1] += f"; {unknown} of not_in_sample with reachability unknown)" if unknown else ")"
     return cells
+
+
+def _not_finished(unfinished: Mapping[str, Any]) -> list[str]:
+    if not unfinished["items"]:
+        return ["## Not finished", "", "Every checklist that was due has an outcome for each of its questions.", ""]
+    by_component: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for row in unfinished["checklists"]:
+        by_component[row["component"]].append(row)
+    out = ["## Not finished", "", f"{unfinished['items']} questions in {len(unfinished['checklists'])} checklists were "
+           "due and have no answer. They are a gap in this list. The report does not wait for them.", ""]
+    return out + _table(["Component", "Checklists", "No question answered", "Questions without an answer", "Why"], (
+        [name, len(rows), sum(row["items"] == row["expected"] for row in rows), sum(row["items"] for row in rows),
+         ", ".join(f"{reason} {count}" for reason, count in sorted(
+             sum((Counter(row["reasons"]) for row in rows), Counter()).items()))]
+        for name, rows in by_component.items()))
 
 
 def render(record: Mapping[str, Any]) -> str:
@@ -202,7 +241,8 @@ def render(record: Mapping[str, Any]) -> str:
            f"{places['locations_without_card']} of {places['locations']} locations match no card.", ""]
     out += [f"- {name}: {text}" for name, text in places["how_found"].items()]
     out += [f"- The count for `{name}` is incomplete: {'; '.join(reasons)}." for name, reasons in places["count_gaps"].items()]
-    out += ["", "## Total and components", "", *_table(["Component", *heads], [
+    out += ["", *_not_finished(record["unfinished"])]
+    out += ["## Total and components", "", *_table(["Component", *heads], [
         ["All", *_cells(record["total"])], *([name, *_cells(row)] for name, row in record["components"].items())])]
     out += ["## Questions", ""]
     for card in record["cards"]:
@@ -214,9 +254,11 @@ def render(record: Mapping[str, Any]) -> str:
             "cover only a part of the control.", "", *_table(["Control", *heads], (
                 [name, *_cells(row)] for name, row in record["controls"].items() if row["due"]))]
     out += ["## Left out because of size or sampling", "", *_table(
-        ["Card", "Component", "Places", "In the target", "Places not asked", "Setting", "Count"], (
+        ["Card", "Component", "Places", "In the target", "Places not asked", "Of these with reachability unknown",
+         "Setting", "Count"], (
             [group["card"], group["component"], group["places"], group["places_in_target"], group["places_left_out"],
-             group["setting"], "complete" if group["count_complete"] else "incomplete: " + "; ".join(group["count_gaps"])]
+             group["places_left_out_reach_unknown"], group["setting"],
+             "complete" if group["count_complete"] else "incomplete: " + "; ".join(group["count_gaps"])]
             for group in record["groups"] if group["places_left_out"]))]
     out += ["## Not covered by a question", "",
             f"- Cards for which no place was found: {', '.join(missing['cards_without_a_place']) or 'none'}."
