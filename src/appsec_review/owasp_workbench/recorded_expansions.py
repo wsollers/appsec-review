@@ -300,7 +300,7 @@ class Expansions:
             other.get("generated") == generated for other in others)
         return {**definition, **({"uses": uses[:MAX_USES]} if uses else {}),
                 **({"further_uses": len(uses) - MAX_USES} if len(uses) > MAX_USES else {}),
-                **(_code(generated, first) if known else {}), **({"limit": limit} if limit else {}),
+                **(_code(generated, first, self._macros) if known else {}), **({"limit": limit} if limit else {}),
                 **({"included_files": INCLUDED_FILES} if not limit and not entry["settled"] else {})}
 
     def _why(self, entry: Mapping[str, Any]) -> str:
@@ -337,12 +337,14 @@ class Expansions:
             for label, found in sorted(counts.items())]
 
 
-def _is_empty(expansion: Mapping[str, Any]) -> bool:
+def _is_empty(expansion: Mapping[str, Any], macros: Macros) -> bool:
     """If the macro is replaced by nothing, by itself or through one other macro after the other."""
     inner = {item["macro"]: item["definition"] for item in expansion["nested"]}
     definition, seen = expansion["definition"], set()
-    while (body := _bare(definition.get("body") or "")) not in {"", IGNORES_ITS_ARGUMENTS}:
+    while body := _bare(definition.get("body") or ""):
         match = re.fullmatch(r"(\w+)(?:\([^()]*\))?", body)
+        if body == IGNORES_ITS_ARGUMENTS and body not in inner and not macros.defined(body):
+            break
         if match is None or match[1] in seen or match[1] not in inner:
             return False
         seen.add(match[1])
@@ -350,7 +352,7 @@ def _is_empty(expansion: Mapping[str, Any]) -> bool:
     return definition["origin"] in {"file", "command_line"}
 
 
-def _code(generated: Mapping[str, Any], expansion: Mapping[str, Any]) -> dict[str, Any]:
+def _code(generated: Mapping[str, Any], expansion: Mapping[str, Any], macros: Macros) -> dict[str, Any]:
     """The functions that the code of an expansion calls, where the record names them."""
     kinds = ("calls", "argument_calls", "never_run_calls", "calls_virtual")
     named = {kind: generated.get(kind, []) for kind in kinds}
@@ -363,7 +365,7 @@ def _code(generated: Mapping[str, Any], expansion: Mapping[str, Any]) -> dict[st
     pointer = generated.get("calls_through_pointer") or "" in virtual
     if (generated.get("statements"), generated.get("expressions")) == (0, 0) and not (
             own or pointer or virtual or never_run or arguments):
-        return {"expands_to_no_code": True} if _is_empty(expansion) else {}
+        return {"expands_to_no_code": True} if _is_empty(expansion, macros) else {}
     shown = {"calls": own[:MAX_CALLS], "argument_calls": arguments[:MAX_CALLS], "never_run_calls": never_run[:MAX_CALLS]}
     # The record marks virtual functions in every part; one that never runs needs no warning.
     virtual = [name for name in virtual if name in {*shown["calls"], *shown["argument_calls"]}]

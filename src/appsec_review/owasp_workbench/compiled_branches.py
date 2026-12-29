@@ -31,12 +31,13 @@ class Branches:
     def __init__(self, files: Mapping[str, Mapping[str, tuple[str, Ranges | None]]]) -> None:
         self._files = files
 
-    def of(self, record: Mapping[str, Any], readers: Iterable[str], *, unrecorded: int = 0
+    def of(self, record: Mapping[str, Any], reviewed: Iterable[str], *, unrecorded: int = 0
            ) -> tuple[dict[str, Any] | None, dict[str, int]]:
         """The entry for the lines of the asked function that some build leaves out, and the condition per build if
         every build leaves out the whole function.
 
-        ``readers`` are the builds that read the file, ``unrecorded`` the number of reviewed builds without records.
+        ``reviewed`` are all reviewed builds, also those that did not read the file: one without a record for it proves
+        nothing. ``unrecorded`` is the number of reviewed builds without compiler records.
         """
         subject, locator = record.get("source_subject") or {}, record["reference"]["locator"]
         if subject.get("language") != c_subjects.LANGUAGE or subject.get("kind") != "function":
@@ -51,7 +52,7 @@ class Branches:
                     whole[label] = directive
                 if start <= last and first <= end:
                     shown.setdefault((max(start, first), min(end, last), directive), []).append(label)
-        everywhere = (bool(whole) and not unrecorded and whole.keys() == {*readers, *builds}
+        everywhere = (bool(whole) and not unrecorded and whole.keys() == {*reviewed, *builds}
                       and subject.get("complete") is True and not record.get("truncated"))
         entry = {"kind": KIND, "name": subject.get("name"), "path": locator["path"], "lines": [first, last],
                  "not_compiled": [{"builds": labels, "lines": [start, end], "directive": directive}

@@ -5,7 +5,11 @@ import json
 import pytest
 
 from appsec_review.owasp_workbench.compiled_branches import load
+from appsec_review.owasp_workbench.evidence import _left_out
+from appsec_review.owasp_workbench.macros import Macros
 from appsec_review.owasp_workbench.not_asked import set_aside
+
+from .test_preprocessor import LINUX, build
 
 HASH = "a" * 64
 
@@ -50,7 +54,7 @@ def test_a_function_that_every_build_leaves_out_is_not_asked_and_stays_unresolve
     assert partly["supported"]
 
 
-@pytest.mark.parametrize("server, readers, unrecorded, changes", [
+@pytest.mark.parametrize("server, reviewed, unrecorded, changes", [
     (ranges("server"), ["client", "server"], 0, {}),
     (ranges("server", (5, 19, 4)), ["client", "server"], 0, {}),
     (ranges("server", WHOLE, reasons=["errors_in_unit"]), ["client", "server"], 0, {}),
@@ -60,12 +64,13 @@ def test_a_function_that_every_build_leaves_out_is_not_asked_and_stays_unresolve
     (ABSENT, ["client", "server"], 0, {}),
     (None, ["client", "server"], 0, {}),
     (None, ["client"], 1, {}),
+    (ranges("server", WHOLE), ["client", "server", "tools"], 0, {}),
     (None, ["client"], 0, {"complete": False}),
 ], ids=["compiled there", "last line compiled", "errors", "other source", "other hash", "header", "not in the database",
-        "no record", "build without records", "function cut off"])
-def test_one_build_that_may_contain_the_function_keeps_the_question(tmp_path, server, readers, unrecorded, changes):
+        "no record", "build without records", "a third build", "function cut off"])
+def test_one_build_that_may_contain_the_function_keeps_the_question(tmp_path, server, reviewed, unrecorded, changes):
     found = written(tmp_path, ranges("client", WHOLE), *([server] if server else []))
-    entry, everywhere = found.of(asked(**changes), readers, unrecorded=unrecorded)
+    entry, everywhere = found.of(asked(**changes), reviewed, unrecorded=unrecorded)
     assert not everywhere
     assert any("client" in item["builds"] and item["lines"] == [10, 20] for item in entry["not_compiled"])
 
@@ -91,3 +96,15 @@ def test_the_left_out_lines_of_a_function_are_named_per_build(tmp_path):
 def test_a_line_that_is_no_such_record_stops_the_job(tmp_path, rows):
     with pytest.raises(ValueError, match=r"compiled_branches: line \d of lines.jsonl is no record"):
         written(tmp_path, *rows)
+
+
+@pytest.mark.parametrize("missing", ["client", "server"])
+def test_a_reviewed_build_that_did_not_read_the_file_needs_its_own_record(tmp_path, missing):
+    present, = {"client", "server"} - {missing}
+    macros = Macros({present: build(tmp_path / present, LINUX, {"app/report.cpp": "\n" * 30}),
+                     missing: build(tmp_path / missing, LINUX, {"app/other.cpp": "int a;\n"})})
+    record = asked()
+    alone = written(tmp_path, ranges(present, WHOLE))
+    assert set(_left_out(alone, macros, [record])) == {"left_out_lines"}
+    both = written(tmp_path, ranges(present, WHOLE), ranges(missing, WHOLE))
+    assert _left_out(both, macros, [record])["not_compiled"] == {"e1": {present: 4, missing: 4}}

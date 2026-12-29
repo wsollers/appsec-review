@@ -533,8 +533,8 @@ The [handler](../../src/appsec_review/jobs/job_owasp_control_assessment/job.py) 
        when a subject rule selects it as session, sign-in, login-check, cryptography or remote-request code: an
        empty check or an empty end of a session is a possible finding. A function that only returns a constant is
        always asked about, whatever the constant is.
-     - `not_compiled`: a preprocessor condition leaves the whole function out of every reviewed build that reads the
-       file, by the records that the setting `compiled_branches` names.
+     - `not_compiled`: a preprocessor condition leaves the whole function out of every reviewed build, by the
+       records that the setting `compiled_branches` names. A build without a record of the file keeps the question.
      - `bundled_library`: the file belongs to a copy of an open-source library inside first-party folders.
        `job_dependency_intelligence` must have corroborated its name and version, found its license, and completed
        a lookup of known vulnerabilities for exactly this dependency and version. When that lookup was disabled,

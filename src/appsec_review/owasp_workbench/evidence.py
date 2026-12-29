@@ -1620,8 +1620,7 @@ def _left_out(branches: Branches | None, macros: Macros | None, evidence: Sequen
     lines, whole = {}, {}
     for record in evidence if branches is not None and macros is not None else ():
         if "path" in record["reference"]["locator"]:
-            readers = macros.builds(record["reference"]["locator"]["path"])
-            entry, everywhere = branches.of(record, readers, unrecorded=macros.unrecorded)
+            entry, everywhere = branches.of(record, macros.recorded, unrecorded=macros.unrecorded)
             lines |= {record["evidence_id"]: entry} if entry else {}
             whole |= {record["evidence_id"]: everywhere} if everywhere else {}
     return {**({"left_out_lines": lines} if lines else {}), **({"not_compiled": whole} if whole else {})}

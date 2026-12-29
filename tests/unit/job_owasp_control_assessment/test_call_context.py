@@ -444,7 +444,31 @@ def test_the_list_leaves_out_what_a_linked_caller_shows_and_stays_within_its_bou
     monkeypatch.setattr(call_context, "MAX_FUNCTIONS", 0)
     monkeypatch.setattr(call_context, "MAX_PARTS", 0)
     monkeypatch.setattr(call_context, "SITE_BYTES", 20)
-    assert "context" not in item.package()[0]["call_context"]
+    entry, = item.package()[0]["call_context"]["context"]
+    assert (entry["recorded"], entry["not_listed"], entry["text"]) == (1, 1, "[no call is listed]")
+
+
+def test_a_known_call_without_readable_source_is_named_by_its_place(world, monkeypatch):
+    monkeypatch.setattr(call_context, "MAX_FUNCTIONS", 0)
+    monkeypatch.setattr(call_context, "MAX_PARTS", 0)
+    item = world(PASSED)
+    item.merged.symbol("parse", "src/loader.cpp", 1, 7)
+    item.merged.symbol("fixed", "src/one.cpp", 4, 7)
+    item.merged.call("fixed", "parse", "src/one.cpp", 5)
+    for name, line in (("made", 4), ("made_too", 9)):
+        item.merged.sha["generated/other.cpp"] = "0" * 64
+        item.merged.symbol(name, "generated/other.cpp", line - 1, line + 1)
+        item.merged.call(name, "parse", "generated/other.cpp", line, **({"dispatch": "direct"} if name == "made" else {}))
+    entry, = item.package()[0]["call_context"]["context"]
+    # What can be shown comes first.
+    lines = ['src/one.cpp:5 fixed: if (!loader.parse("a.txt")) stop(); [possible]',
+             "generated/other.cpp:4 made: [source not shown]",
+             "generated/other.cpp:9 made_too: [possible] [source not shown]"]
+    assert entry["text"].split("\n") == lines
+    assert entry["recorded"] == 3 and "not_listed" not in entry
+    monkeypatch.setattr(call_context, "MAX_SITES", 2)
+    entry, = item.package()[0]["call_context"]["context"]
+    assert entry["text"].split("\n") == lines[:2] and (entry["recorded"], entry["not_listed"]) == (3, 1)
 
 
 def test_large_callers_and_a_caller_without_source_are_counted(world):
@@ -456,7 +480,8 @@ def test_large_callers_and_a_caller_without_source_are_counted(world):
         item.graph.call(None, "Loader::parse(const char *)", path, line)
     package, provider = item.package()
     assert set(_links(package)) == {"one"}
-    part, = package["call_context"]["context"]
+    part, listed = package["call_context"]["context"]
+    assert listed["text"].split("\n")[-1] == "generated/other.c:4: [source not shown]"
     assert (part["name"], part["lines"], part["call_line"]) == ("two", [1, 98], 97)
     assert part["text"].startswith("void two(void) {") and "[lines 7-72 not shown]" in part["text"]
     assert part["text"].endswith("  go();\n}") and len(part["text"]) < 4_000
@@ -795,6 +820,17 @@ def test_an_access_question_reaches_checks_and_changes_behind_the_functions_it_c
     unknown, = package["call_context"]["unknown"]
     assert "meant by `IsKnown`; each can be a macro" in unknown["reason"] and "CheckTrade" not in unknown["reason"]
     assert any(reason.startswith("callee context: 1 function(s) that by their name check") for reason in provider.gaps())
+
+
+def test_checks_that_nothing_is_known_about_are_all_counted(world):
+    names = [f"IsAllowed{at}" for at in range(call_context._MAX_UNFOUND + 3)]
+    item = world({"src/open.cpp": "void OpenMsg::Execute(const PeerConnection& connection) const {\n" + "".join(
+        f"  if (!{name}(connection))\n    return;\n" for name in names) + "  Open(boxId);\n}\n"})
+    item.merged.symbol("OpenMsg::Execute", "src/open.cpp", 1, 2 * len(names) + 3)
+    package, provider = item.package("V8.2.2")
+    unknown, = package["call_context"]["unknown"]
+    assert "`IsAllowed5` and 3 more; each can be" in unknown["reason"] and "IsAllowed6" not in unknown["reason"]
+    assert any(reason.startswith(f"callee context: {len(names)} function(s) that by their name check") for reason in provider.gaps())
 
 
 def test_what_a_handler_hands_its_data_to_comes_before_what_it_only_reads(world):

@@ -172,6 +172,16 @@ def test_a_definition_in_source_that_was_left_out_is_named_and_not_shown(tmp_pat
     assert settled is empty and item.get("expands_to_no_code", False) is empty and ("limit" in item) is not empty
 
 
+@pytest.mark.parametrize("trap", ["#define __noop(x) keep_event(x)\n", ""], ids=["a-macro", "built-in"])
+def test_a_macro_named_like_the_built_in_that_does_nothing_is_not_taken_for_it(tmp_path, trap):
+    header = f"#define REPORT_ERROR(x) DROP(x)\n#define DROP __noop\n{trap}"
+    inner = [{"macro": "DROP", "definition": used(("DROP", "__noop"), 2)["definition"]}]
+    expansion = used(("REPORT_ERROR(x)", "DROP(x)"), 1, nested=inner, generated=made(statements=0))
+    (entry,), _ = tabled(tmp_path, row(of("server", expansion)), files={**FILES, "app/report.h": header},
+                         options={"server": (LINUX, "")})
+    assert entry["definitions"][0].get("expands_to_no_code", False) is not bool(trap)
+
+
 def switched_off(name, directive=2, **changes):
     return of(name, state="no_invocation", settled=False, not_settled_because=["switched_off", "no_invocation"],
               units={"compiled": 1, "expanded": 0}, not_compiled=directive and {"directive": directive}, **changes)
