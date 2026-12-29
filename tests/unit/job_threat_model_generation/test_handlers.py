@@ -554,7 +554,7 @@ def test_an_attempt_continued_with_an_older_assembly_names_a_gap(tmp_path: Path)
     attempt.accept_catalog()
     attempt.accept_syntax()
     outputs: dict[str, Any] = {LOAD: handlers[LOAD](attempt.unit_context(LOAD))}
-    for unit_id in (STRUCTURE, INTERACTIONS, DECLARATIONS, ASSEMBLY, PIECES, THREATS):
+    for unit_id in (STRUCTURE, INTERACTIONS, DECLARATIONS, ASSEMBLY, PIECES, THREATS, RESOLVE):
         outputs[unit_id] = handlers[unit_id](attempt.unit_context(unit_id, outputs))
 
     def older(unit_id: str) -> dict[str, Any]:
@@ -568,16 +568,41 @@ def test_an_attempt_continued_with_an_older_assembly_names_a_gap(tmp_path: Path)
         return {**outputs[unit_id], "artifact": {**outputs[unit_id]["artifact"], "sha256": file_sha256(path)}}
 
     # In this order, because a unit that runs again replaces its own working file.
-    for before, unit_id in ((THREATS, RESOLVE), (PIECES, THREATS), (ASSEMBLY, PIECES)):
+    for before, unit_id in ((RESOLVE, RENDER), (THREATS, RESOLVE)):
+        with pytest.raises(ThreatModelGenerationFailed, match=f"older code.*restart from {JOB_ID} without a step"):
+            handlers[unit_id](attempt.unit_context(unit_id, {**outputs, before: older(before)}))
+    for before, unit_id in ((PIECES, THREATS), (ASSEMBLY, PIECES)):
         fresh = handlers[unit_id](attempt.unit_context(unit_id, outputs))
         continued = handlers[unit_id](attempt.unit_context(unit_id, {**outputs, before: older(before)}))
-        named = [gap for gap in continued["gaps"] if gap not in fresh["gaps"]]
+        (gap,) = [gap for gap in continued["gaps"] if gap not in fresh["gaps"]]
         assert continued["counts"] == fresh["counts"]
-        if unit_id == RESOLVE:  # it only checks citations, which needs neither field
-            assert not named
-        else:
-            (gap,) = named
-            assert before in gap["reason"] and "flow_operations, unweighted_locations" in gap["reason"]
+        assert before in gap["reason"] and "flow_operations, unweighted_locations" in gap["reason"]
+        assert "priorities may be too low" in gap["reason"]
+
+
+def test_an_attempt_continued_with_older_control_facts_names_a_gap(tmp_path: Path) -> None:
+    _, handlers = _handlers()
+    attempt = SyntheticAttempt(tmp_path)
+    attempt.accept_catalog()
+    attempt.accept_syntax()
+    shard = attempt.run_root / "data" / "indexes" / "owasp" / "control-result" / "shard-0000.json"
+    atomic_json(shard, {"schema": "appsec-review/owasp-index-shard/1", "family": "control-result",
+                        "target_snapshot": SNAPSHOT,
+                        "records": [{"id": "cr-1", "control_id": "ASVS-V2.1.1", "outcome": "pass"}]})
+    attempt.accept_artifacts("job_owasp_control_assessment", [shard])
+    outputs: dict[str, Any] = {LOAD: handlers[LOAD](attempt.unit_context(LOAD))}
+    for unit_id in (STRUCTURE, INTERACTIONS, DECLARATIONS):
+        outputs[unit_id] = handlers[unit_id](attempt.unit_context(unit_id, outputs))
+    lane = outputs[DECLARATIONS]
+    older = {**lane, "counts": {key: count for key, count in lane["counts"].items() if key != "judged_functions"}}
+
+    fresh = handlers[ASSEMBLY](attempt.unit_context(ASSEMBLY, outputs))
+    continued = handlers[ASSEMBLY](attempt.unit_context(ASSEMBLY, {**outputs, DECLARATIONS: older}))
+
+    (gap,) = [gap for gap in continued["gaps"] if gap not in fresh["gaps"]]
+    assert not any(item["scope_id"] == gap["scope_id"] for item in fresh["gaps"])
+    assert DECLARATIONS in gap["reason"] and "failed_places" in gap["reason"]
+    assert continued["artifact"]["sha256"] == fresh["artifact"]["sha256"]
 
 
 def test_working_file_custody_digest_json_and_record_guards_fail_closed(tmp_path: Path) -> None:

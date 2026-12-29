@@ -3,8 +3,8 @@
 The job's units pass records to later units through attempt-owned files, so every record that
 crosses a unit boundary is written with ``contract.canonical`` and read back here. For each record
 type ``from_plain(json.loads(canonical(x))) == x``. Reading is strict: an unknown key, a missing key
-that no ``OPTIONAL_*_FIELDS`` names (fields that older versions did not write), a value outside a
-closed vocabulary or an identity that does not match its content raises ``ValueError`` (the
+that no ``OPTIONAL_*_FIELDS`` names (fields that older versions did not write; those of an assembly
+only when the caller asks for ``older``), a value outside a closed vocabulary or an identity that does not match its content raises ``ValueError`` (the
 dataclasses re-check their own invariants, so a changed file cannot produce a record the contract
 would not have built).
 """
@@ -230,8 +230,9 @@ def origin_from_plain(value: Any) -> Origin:
     return Origin(**_object(value, Origin))
 
 
-def assembly_from_plain(value: Any) -> Assembly:
-    record = _object(value, Assembly, OPTIONAL_ASSEMBLY_FIELDS)
+def assembly_from_plain(value: Any, *, older: bool = False) -> Assembly:
+    """``older`` accepts a file without ``OPTIONAL_ASSEMBLY_FIELDS``; the caller then records what is lost."""
+    record = _object(value, Assembly, OPTIONAL_ASSEMBLY_FIELDS if older else frozenset())
     return Assembly(
         _each(record["elements"], "elements", element_from_plain),
         _each(record["flows"], "flows", flow_from_plain),
