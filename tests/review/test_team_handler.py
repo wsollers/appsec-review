@@ -294,6 +294,8 @@ def prepared(tmp_path: Path, monkeypatch, _prepared_template):
             _lock=_prepared_template.cache_lock,
             _abort_event=threading.Event(),
             _attempted_package_ids=set(),
+            _populations={},
+            _population_lock=threading.Lock(),
         )
 
     def work(lane: str, lead_key: str):
