@@ -121,6 +121,7 @@ from appsec_review.review.evidence_obligations import (
 )
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.independence import (
+    BLINDNESS_FAILURE_REASONS,
     VERIFIER_REQUEST_CHECK_NAME,
     ActorRecord,
     blindness_receipt_passed,
@@ -133,16 +134,6 @@ from appsec_review.review.independence import (
 
 JUDGE_REQUEST_CHECK_NAME = "judge-request-check"
 """Stem of the file that keeps the check of one judge attempt's request beside its receipt."""
-
-_BLINDNESS_FAILURE_REASONS: frozenset[str] = frozenset({
-    "verifier_actor_not_distinct",
-    "verifier_conversation_has_prior_response",
-    "verifier_conversation_not_fresh",
-    "verifier_shares_cache_entry",
-    "verifier_request_check_unavailable",
-    "verifier_request_contains_forbidden_marker",
-    "verifier_provider_not_distinct",
-})
 
 
 def _verifier_row_blindness_ok(row: Mapping[str, Any]) -> bool:
@@ -269,7 +260,7 @@ from appsec_review.review.teams import (
     TeamUnavailable,
 )
 from appsec_review.review.verifier_models import VerifierSlot, allowed_stand_ins, models_beside, panel_slots, stand_in_allowed
-from appsec_review.review.verifier_pair import VerifierAnswer, VerifierPanel, record_answer
+from appsec_review.review.verifier_pair import VerifierPanel, cell_answer, record_answer
 from appsec_review.review.warrants import (
     PredicateWarrant,
     WARRANT_RULE_VERSION,
@@ -1318,16 +1309,12 @@ def _panel_row(verifier: _Cell, reds: Sequence[_Cell], gaps: Iterable[Gap] = ())
     outcome, record = verifier.outcome, verifier.record
     result = (outcome.result if outcome is not None and record is not None
               and record.status is CellStatus.SUCCEEDED else None)
-    reasons = [gap.reason for gap in gaps if result is None or gap.reason in _BLINDNESS_FAILURE_REASONS]
     actor = _actor(verifier)
     return {
-        "verifier": record_answer(VerifierAnswer(
-            verifier.verifier_slot, verifier.cell_id, answered=result is not None,
-            blind=result is not None and not reasons, provider=actor.provider, model=actor.model,
-            position=verifier.spec.round, rationale=str((result or {}).get("rationale") or ""),
-            reason=(reasons[0] if reasons else None if result is not None
-                    else record.status.value if record is not None else CellStatus.NOT_LAUNCHED.value),
-            disposition=(result or {}).get("proposed_disposition"))),
+        "verifier": record_answer(cell_answer(
+            verifier.verifier_slot, verifier.cell_id, result=result, gaps=gaps, position=verifier.spec.round,
+            status=(record.status if record is not None else CellStatus.NOT_LAUNCHED).value,
+            provider=actor.provider, model=actor.model)),
         "finder_models": sorted({f"{item.provider}/{item.model}" for item in map(_actor, reds)}),
     }
 
@@ -8284,7 +8271,7 @@ def _check_streaming_verifier(pkg_state: _StreamingPackageState, claim: Claim, v
         round=bounce_index,
         replayed_request_check=prov_check,
     )
-    checked.blind = not any(gap.reason in _BLINDNESS_FAILURE_REASONS for gap in prov_gaps)
+    checked.blind = not any(gap.reason in BLINDNESS_FAILURE_REASONS for gap in prov_gaps)
     return checked
 
 

@@ -14,8 +14,8 @@ from itertools import combinations
 from typing import Any, Collection, Iterable, Mapping, Sequence
 
 from appsec_review.review.evidence import satisfies
-from appsec_review.review.independence import blindness_receipt_passed
-from appsec_review.review.models import Claim, EvidenceRelation, Predicate, RelationKind
+from appsec_review.review.independence import BLINDNESS_FAILURE_REASONS, blindness_receipt_passed
+from appsec_review.review.models import Claim, EvidenceRelation, Gap, Predicate, RelationKind
 from appsec_review.review.verifier_models import VerifierSlot, normalized_model, same_model, stand_in_allowed
 
 DECISION_RULE_VERSION = "independent-verifiers/1"
@@ -71,6 +71,20 @@ class VerifierAnswer:
     rationale: str = ""
     reason: str | None = None                # why there is no answer
     disposition: str | None = None           # the closed conclusion the verifier itself gave
+
+
+def cell_answer(slot: str, cell_id: str, *, result: Mapping[str, Any] | None, status: str, gaps: Iterable[Gap],
+                provider: str, model: str, position: int) -> VerifierAnswer:
+    """The answer of one verifier cell; ``result`` is ``None`` when it gave no valid one.
+
+    ``gaps`` are those of the failed cell, or those of the independence check of its answer.
+    """
+    reasons = [gap.reason for gap in gaps if result is None or gap.reason in BLINDNESS_FAILURE_REASONS]
+    return VerifierAnswer(
+        slot, cell_id, answered=result is not None, blind=result is not None and not reasons,
+        provider=provider, model=model, position=position, rationale=str((result or {}).get("rationale") or ""),
+        reason=reasons[0] if reasons else None if result is not None else status,
+        disposition=(result or {}).get("proposed_disposition"))
 
 
 def record_answer(answer: VerifierAnswer) -> dict[str, Any]:
