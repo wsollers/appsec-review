@@ -176,7 +176,8 @@ class AcceptedReview:
                 {"claim": {**self._claim("", row["state"]), **{key: row[key] for key in ("claim_id", "affected_entities")}},
                  "proposition": {}} for row in self.propositions]})
         if self.has_gate:
-            merge_records(self.attempt, out / "issue_gate", vetting=self.vetting)
+            merge_records(self.attempt, out / "issue_gate", vetting=self.vetting,
+                          weakness_titles={"CWE-787": "Out-of-bounds Write", "CWE-22": "Path Traversal"})
         complete(self.attempt)
         configuration = self.run_root / "data/configuration"
         if self.has_gate and not configuration.exists():

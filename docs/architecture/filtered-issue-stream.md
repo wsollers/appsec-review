@@ -257,7 +257,12 @@ The view has:
 - how many OWASP controls have a result. If there is none, the report says that no control was assessed.
 
 A list shows the 10 most severe issues of each lane and says how many more are in `records.jsonl`. Each entry has
-its score with basis and cited lines, its place, its tools and the reason.
+its id, its score with basis and cited lines, its place, its tools, its weakness type and the reason it is listed. The
+name of a weakness type comes from the pinned CWE catalog; `summary.json` keeps the used ones as `weakness_titles`.
+
+The view and the reports contain no text that an analyst or a model wrote about an issue: neither the statement nor a
+model's reason for its rating. Both are only in `records.jsonl`, and the reports say so. A view from before this rule
+still has them, and the reports leave them out.
 
 `final-report.json`, `detailed-finding-report.json` and `findings.sarif` don't contain the view. Their formats
 are fixed, and they hold only the findings that the gate certified.

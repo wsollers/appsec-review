@@ -475,14 +475,15 @@ def record_reachability_limits(attempt_root: Path, limits: Iterable[str]) -> Non
     atomic_json(_limits_file(attempt_root), list(limits))
 
 
-def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings,
-                  vetted: Iterable[str] = ()) -> dict[str, Any] | None:
+def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings, vetted: Iterable[str] = (),
+                  weakness_titles: Mapping[str, str] | None = None) -> dict[str, Any] | None:
     """Write ``records.jsonl`` (one row per issue, sorted by its id) and ``summary.json``; returns the summary.
 
     A lead without a package has a row only if it was set aside: the claims of the others have their own. If a
     claim names such a lead, both are one issue with the claim's id. ``lead_scoring`` counts all of these leads.
     ``vetted`` are the findings that vetting supported or confirmed; those without a row are in
-    ``vetted_without_record``. None, and no files, if the gate didn't run in this attempt.
+    ``vetted_without_record``. None, and no files, if the gate didn't run in this attempt. ``weakness_titles`` are
+    the names of the CWE catalog; the summary keeps those that the issues use.
     """
     rows = _rows_root(attempt_root)
     without_record = set(vetted)
@@ -511,6 +512,7 @@ def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings
         connection.execute("COMMIT")
         counts = {name: _Counts() for name in (*LANES, "sast", "total", "lead_scoring")}
         proposals: Counter[str] = Counter()
+        weaknesses: set[str] = set()
 
         def merged_rows() -> Iterator[bytes]:
             stored = connection.execute(
@@ -529,6 +531,7 @@ def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings
                 for name in names:
                     counts[name].add(record)
                 proposals["in"] += len(record.proposals)
+                weaknesses.update(record.weaknesses)
                 if record.outcome is Outcome.PASSED:
                     proposals["set_aside_but_passed_elsewhere"] += sum(
                         item["outcome"] != Outcome.PASSED for item in record.proposals)
@@ -550,7 +553,8 @@ def merge_records(attempt_root: Path, out_dir: Path, *, vetting: VettingSettings
         "lanes": {lane: views[lane] for lane in LANES}, "sast": views["sast"], "total": views["total"],
         "lead_scoring": views["lead_scoring"]["steps"]["severity"],
         "proposals": {key: proposals[key] for key in ("in", "set_aside_but_passed_elsewhere")},
-        "vetted_without_record": sorted(without_record)}
+        "vetted_without_record": sorted(without_record),
+        "weakness_titles": {cwe: title for cwe, title in sorted((weakness_titles or {}).items()) if cwe in weaknesses}}
     atomic_json(Path(out_dir) / SUMMARY_FILE, summary)
     return summary
 

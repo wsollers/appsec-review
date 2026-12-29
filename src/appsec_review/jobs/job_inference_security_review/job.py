@@ -2046,7 +2046,9 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         issue_gate = merge_records(
             unit.job.attempt_root, unit.job.output_dir(ISSUE_GATE), vetting=vetting,
             vetted=(row["claim_id"] for row in (*adjudications, *propositions)
-                    if row["state"] in (ClaimState.SUPPORTED.value, ClaimState.CONFIRMED.value)))
+                    if row["state"] in (ClaimState.SUPPORTED.value, ClaimState.CONFIRMED.value)),
+            weakness_titles={entry.cwe_id: entry.name for entry in load_cwe_reference(unit.job.run_root).entries.values()
+                             if entry.name})
         if issue_gate is None and vetting.filters:
             raise IntegrityError("the issue gate has no records in this attempt: nothing says which issues were set aside")
         if issue_gate is not None:

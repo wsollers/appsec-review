@@ -3,6 +3,8 @@
 The publication gate builds this view once from the accepted review and binds it, and ``reporting/review_scope`` shows
 it in every report. It has the totals and, for each list, the most severe issues of each lane. All of them are in the
 review's ``records.jsonl``, so the view stays small however many there are.
+
+A row has only what the tools and this program determined: no statement of a claim and no reason that a model gave.
 """
 
 from __future__ import annotations
@@ -152,6 +154,7 @@ def _issues(source: Any, run_root: Path) -> dict[str, Any] | None:
     totals = {name: {column: len(found) for column, found in ids[name].items()}
               for name in ("vetted", FINAL_BELOW, "goes_on")}
     excerpts = {name: _Excerpt() for name in GROUPS}
+    titles = (summary or {}).get("weakness_titles") or {}
     if summary is not None:
         by_column = {column: summary["lanes"][column] if column in LANES else summary[column]
                      for column, _title in COLUMNS}
@@ -172,17 +175,17 @@ def _issues(source: Any, run_root: Path) -> dict[str, Any] | None:
         for record in read_records(files[RECORDS_FILE]):
             for name in record.marks if record.outcome is Outcome.PASSED else (record.outcome.value,):
                 excerpts[name].add(record.lane, record.rating, record.issue_id,
-                                   lambda name=name, record=record: _record_row(name, record))
+                                   lambda name=name, record=record: _record_row(name, record, titles))
     for name, issues in listed.items():
         for issue_id, issue in issues.items():
             if issue_id in ids[name]["total"] and (name == FINAL_BELOW or summary is not None):
                 excerpts[name].add(_vetted_lanes(issue)[0], issue.severity, issue_id,
-                                   lambda issue=issue, name=name: _vetted_row(name, issue))
+                                   lambda issue=issue, name=name: _vetted_row(name, issue, titles))
     records = files[RECORDS_FILE].resolve().relative_to(run_root.resolve()).as_posix() if files else None
     chains = _attack_chains(source)
     return {
         "gate": "in_this_run" if summary else GATE_NOT_IN_THIS_RUN, "records": records,
-        "summary": _summary(totals) if summary else "", "notes": _notes(summary, chains),
+        "summary": _summary(totals) if summary else "", "notes": _notes(summary, chains, records),
         "columns": dict(COLUMNS), "attack_chains": chains,
         "totals": [{"measure": name, "title": title, "counts": totals[name]} for name, title in MEASURES
                    if name in totals and (name not in ONLY_IF_ANY or totals[name]["total"])],
@@ -215,7 +218,7 @@ def _attack_chains(source: Any) -> int:
     return len(read_document(path, ("items",)).get("items") or ()) if path else 0
 
 
-def _notes(summary: Mapping[str, Any] | None, chains: int) -> list[str]:
+def _notes(summary: Mapping[str, Any] | None, chains: int, records: str | None) -> list[str]:
     if summary is None:
         return ["This review vetted every issue: it ran without the filter for severity and reachability."]
     held = _held(summary["total"])
@@ -241,6 +244,7 @@ def _notes(summary: Mapping[str, Any] | None, chains: int) -> list[str]:
     if chains:
         lines.append(f"The review also combined vetted issues into attack chains ({chains:,}). They are made after this "
                      "filter, so they have no record of it and are not counted here.")
+    lines.append(f"This report doesn't repeat what an analyst or a model wrote about these issues. That is in {records}.")
     return lines
 
 
@@ -273,34 +277,45 @@ def _words(codes: Iterable[str]) -> str:
     return ", ".join(str(code).replace("_", " ") for code in codes)
 
 
-def _record_row(group: str, record: IssueRecord) -> dict[str, Any]:
-    reasons = _words(record.reachability.reasons) if record.reachability else ""
-    rated = (Outcome.BELOW_SEVERITY.value, SEVERITY_NOT_RATED, KEPT_FOR_TYPE)
-    why = record.rating.reason if group in rated else reasons
-    if group == Outcome.BELOW_SEVERITY.value and record.rating.critical_type:
-        why = f"{record.rating.critical_type} is usually critical. {why}"
-    return _row(record.issue_id, record.lanes, record.rating, record.rating.basis, why, record.statement,
-                record.weaknesses, record)
+def _why(group: str, record: IssueRecord) -> str:
+    """Why the issue is in this list. Never the rating's own reason, because a model may have written it."""
+    rating = record.rating
+    if group == Outcome.BELOW_SEVERITY.value:
+        return "severity below the setting" + (
+            f", although {rating.critical_type} is usually critical" if rating.critical_type else "")
+    if group == KEPT_FOR_TYPE:
+        return f"{rating.critical_type} is usually critical"
+    if group == SEVERITY_NOT_RATED:
+        return "no valid severity" + (f": {_words((rating.cause,))}" if rating.cause else "")
+    return record.label or _words(record.reachability.reasons if record.reachability else ())
 
 
-def _vetted_row(group: str, issue: FilteredIssue) -> dict[str, Any]:
+def _record_row(group: str, record: IssueRecord, titles: Mapping[str, str]) -> dict[str, Any]:
+    return _row(record.issue_id, record.lanes, record.rating, record.rating.basis, _why(group, record),
+                record.weaknesses, record, titles)
+
+
+def _vetted_row(group: str, issue: FilteredIssue, titles: Mapping[str, str]) -> dict[str, Any]:
     rating = issue.severity
     weakness = str(issue.claim.get("weakness_cwe") or "")
-    return _row(issue.issue_id, _vetted_lanes(issue), rating, "review" if issue.final else rating.basis, "",
-                str(issue.claim.get("statement") or ""), (weakness,) if weakness else (), issue.record)
+    return _row(issue.issue_id, _vetted_lanes(issue), rating, "review" if issue.final else rating.basis,
+                "severity after vetting below the setting" if group == FINAL_BELOW else "no earlier score or decision",
+                (weakness,) if weakness else (), issue.record, titles)
 
 
-def _row(issue_id: str, lanes: Iterable[str], rating: Rating, basis: str, why: str, statement: str,
-         weaknesses: Iterable[str], record: IssueRecord | None) -> dict[str, Any]:
+def _row(issue_id: str, lanes: Iterable[str], rating: Rating, basis: str, why: str, weaknesses: Iterable[str],
+         record: IssueRecord | None, titles: Mapping[str, str]) -> dict[str, Any]:
     place = next(iter(record.locations), {}) if record else {}
+    path = record.reachability.path if record and record.reachability else ()
     return {
         "issue_id": issue_id, "lanes": list(lanes), "tools": list(record.tools) if record else [],
         "severity": rating.text, "basis": basis if rating.rated else "", "model": rating.model,
         "lines": [_text(line) for line in rating.lines[:LINES]], "more_lines": max(0, len(rating.lines) - LINES),
         "location": _text(place["path"] + (f":{place['start_line']}" if place.get("start_line") else ""))
         if place.get("path") else "",
-        "function": _text(place.get("function")), "weaknesses": list(weaknesses),
-        "statement": _text(statement), "why": _text(why)}
+        # A path ends in the issue's function.
+        "function": _text(place.get("function") or (path[-1].get("name") if path else "")),
+        "weaknesses": [f"{cwe} ({titles[cwe]})" if cwe in titles else cwe for cwe in weaknesses], "why": _text(why)}
 
 
 def _owasp(source: Any) -> dict[str, Any]:
