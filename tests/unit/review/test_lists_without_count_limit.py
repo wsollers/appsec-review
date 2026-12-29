@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from appsec_review.config.inference_review import PocCandidateSettings, parse_inference_review_settings
 from appsec_review.jobs.job_inference_security_review import chains, stages
 from appsec_review.jobs.job_inference_security_review.independent_club_bridge import synthesize_promoted_club_finding
+from appsec_review.jobs.job_poc_generation.brief import build_brief
 from appsec_review.jobs.job_poc_generation.candidates import parse_candidates
 from appsec_review.retrieval.model import EntityKind
 from appsec_review.review import attack_chains as chain
@@ -32,6 +33,7 @@ from appsec_review.review.models import (
 from appsec_review.review.obligations import ALWAYS_REQUIRED
 from appsec_review.review.references import CweConsequence
 from appsec_review.review.scoring.cwe_impact import ImpactCatalog
+from appsec_review.storage import canonical_json
 from tests.review.test_attack_chains import accepted_core, challenge, proposal
 from tests.unit.job_inference_security_review.test_w4_handoff_cwe_and_remediation import _ent, _rel
 from tests.unit.review.test_r3_judge_tiebreak import (
@@ -42,6 +44,7 @@ from tests.unit.review.test_r3_judge_tiebreak import (
     _make_relation,
     _raw_inference_settings,
 )
+from tests.unit.job_poc_generation.test_brief_inputs_and_helpers import _cfg
 
 MANY = 300
 CATALOG = ImpactCatalog(
@@ -118,14 +121,15 @@ def test_one_claim_keeps_every_relation_gap_and_package_from_scoring_to_the_hand
     assert set(handoff["poc_candidates"][0]["evidence_refs"]) == everything
 
 
-def test_a_poc_path_we_build_ourselves_names_every_place(tmp_path: Path) -> None:
+def _poc_candidate_we_build_ourselves(tmp_path: Path, places: int) -> dict:
+    """A confirmed claim without a model's PoC brief, so its hand-off path is our own list of evidence places."""
     symbol = _ent(EntityKind.SYMBOL, "parse_frame")
     claim = normalize_claim(
         lane=Lane.LEAD, package_id="finding_lead-" + "1" * 64, affected_entities=[symbol], weakness_cwe="CWE-787",
         security_predicate="memory_corruption", preconditions=["attacker_controls_request_field"],
         statement="Out-of-bounds write in parse_frame", accepted_cwe_ids={"CWE-787"}).claim
     required = tuple(ALWAYS_REQUIRED)
-    relations = tuple(_rel(claim.claim_id, required[number % len(required)], name=f"n{number}") for number in range(40))
+    relations = tuple(_rel(claim.claim_id, required[number % len(required)], name=f"n{number}") for number in range(places))
     ledger = LedgerWriter(tmp_path / "lead.jsonl", "lead_review.teams")
     ledger.propose_claim(claim)
     for relation in relations:
@@ -140,9 +144,45 @@ def test_a_poc_path_we_build_ourselves_names_every_place(tmp_path: Path) -> None
         manifest_sha256="a" * 64, out_dir=tmp_path / "findings", schemas=SCHEMAS)
 
     (candidate,) = stages.poc_candidates(findings, [], POC, projection=projection)
-
     assert set(candidate["poc_basis"]["brief"]["path"]) == {relation.entity_id for relation in relations}
-    assert parse_candidates([candidate])[0].claim_id == claim.claim_id
+    return candidate
+
+
+def test_a_poc_path_we_build_ourselves_names_every_place(tmp_path: Path) -> None:
+    candidate = _poc_candidate_we_build_ourselves(tmp_path, 40)
+    assert len(candidate["poc_basis"]["brief"]["path"]) == 40
+    assert parse_candidates([candidate])[0].claim_id == candidate["claim_id"]
+
+
+def test_a_poc_brief_takes_the_places_that_fit_and_counts_the_others(tmp_path: Path) -> None:
+    candidate = parse_candidates([_poc_candidate_we_build_ourselves(tmp_path, 350)])[0]
+    path = list(candidate.poc_basis.path)
+    assert len(path) == 350
+    view = SimpleNamespace(document={"labels": [{"label": "C1", "ref": path[0], "summary": "parse_frame (L16)"}]})
+
+    def built(room: int):
+        return build_brief(
+            candidate, finding={"title": "Out-of-bounds write in parse_frame"}, package={}, view=view,
+            sink={"name": "parse_frame", "path": "src/frame.cpp"}, unit=None, headers=None,
+            settings=_cfg(brief={"max_brief_bytes": room}))
+
+    complete = built(1_000_000)
+    assert complete.document["poc_basis"]["path"] == path
+    assert not any("places on the call path" in gap for gap in complete.gaps)
+    size = len(canonical_json(complete.document))
+    assert built(size).document == complete.document
+
+    for room in (size - 1, 12_000):
+        brief = built(room)
+        shown = brief.document["poc_basis"]["path"]
+        assert len(canonical_json(brief.document)) <= room
+        assert 16 < len(shown) < 350
+        assert shown == [*path[:len(shown) - len(shown) // 2], *path[350 - len(shown) // 2:]]
+        # First, because the published candidate names only the first few gaps.
+        assert brief.gaps[0] in brief.document["gaps"]
+        assert brief.gaps[0] == (
+            f"the brief shows {len(shown)} of the 350 places on the call path; the {350 - len(shown)} "
+            "in its middle do not fit brief.max_brief_bytes")
 
 
 def test_a_promoted_club_finding_keeps_every_relation(tmp_path: Path) -> None:

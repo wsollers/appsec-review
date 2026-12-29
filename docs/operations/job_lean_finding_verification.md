@@ -763,6 +763,8 @@ flowchart LR
    3-attempt response remediation loop, recording transcripts, validated proposals
    (`appsec-review/lean-obligation-proposal/1`), and candidate `.lean` modules under
    `out/lean_verification_cells/`.
+3. When the source excerpts of all affected files do not fit the model's `max_input_tokens`, whole files are left
+   out, the modeled files last. The prompt and a gap of the finding say how many. The result still names every file.
 
 ### `check`
 
