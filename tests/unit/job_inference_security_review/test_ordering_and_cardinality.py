@@ -180,14 +180,14 @@ def test_lead_package_rank_fails_closed_on_corrupt_document(document):
         lead_package_rank(document)
 
 
-@pytest.mark.parametrize("red,blue,verifier,role_workers,judges", [
-    (1, 0, 1, 1, 1),
-    (1, 1, 1, 4, 2),
-    (3, 2, 2, 1, 2),
-    (4, 3, 3, 4, 1),
+@pytest.mark.parametrize("red,blue,verifier,role_workers,judges,pools", [
+    (1, 0, 1, 1, 1, (1, 3, 3)),
+    (1, 1, 1, 4, 2, (1, 6, 12)),
+    (3, 2, 2, 1, 2, (9, 20, 5)),
+    (4, 3, 3, 4, 1, (20, 42, 28)),
 ], ids=["no-blue", "one-blue-slot", "multiple-review-slots", "more-slots-than-lenses"])
 def test_team_capacity_does_not_fabricate_logical_tasks(
-        review_context, tmp_path, monkeypatch, red, blue, verifier, role_workers, judges):
+        review_context, tmp_path, monkeypatch, red, blue, verifier, role_workers, judges, pools):
     ctx = review_context
     repository = tmp_path / "repository"
     shutil.copytree(ctx.repository_root / "pipeline", repository / "pipeline")
@@ -276,6 +276,5 @@ def test_team_capacity_does_not_fabricate_logical_tasks(
     assert {request.task_input["task"] for request in calls
             if request.role == Role.BLUE_TEAM_REFUTER.value} == (
                 {"blue_control", "blue_reachability"} if blue else set())
-    assert executors == [("red", red), ("review", blue + verifier),
-                         ("judge", min(role_workers, judges))]
+    assert executors[:3] == list(zip(("lead-red", "lead-review", "lead-judge"), pools, strict=True))
     assert all(request.model == ctx.profile(Role(request.role)).model for request in calls)

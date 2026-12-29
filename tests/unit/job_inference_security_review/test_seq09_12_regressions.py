@@ -185,7 +185,7 @@ def test_reported_issue_attempts_reuse_grant_counts_but_resolve_their_own_seeds(
         team_handler._run(ctx, cell, team_handler._validator(ctx, role, claim_id=claim.claim_id))
         assert cell.record.status == CellStatus.SUCCEEDED and len(calls) == 2
         assert cell.outcome.result["citations"]["affected_construct"] == [seed]
-    assert attributed == [(ids["parse_token"],)] * 2 + [(ids["run_export_query"],)] * 2
+    assert attributed == [(ids["parse_token"],), (ids["run_export_query"],)]
 
 
 def test_reported_issue_population_cannot_cross_grant_identity(review_context):

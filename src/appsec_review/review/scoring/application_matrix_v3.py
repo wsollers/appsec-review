@@ -129,7 +129,10 @@ class ApplicationRiskMatrixV3Provider:
             if verification is not None and verification.value != state.value:
                 errors.append("verification factor disagrees with the claim state")
             impact = factors.get(FactorId.IMPACT_CLASS)
-            if impact is not None and self._impact.extract_cwe(request.weakness_cwe) != impact:
+            # A class taken from the claim's predicate names that predicate; derive it from the same input.
+            predicate = next(iter(impact.detail.get("security_predicate", ())), None) if impact is not None else None
+            if impact is not None and self._impact.extract_cwe(
+                    request.weakness_cwe, security_predicate=predicate) != impact:
                 errors.append("impact_class factor disagrees with this provider's overrides and pinned CWE catalog")
         return ValidationResult(not errors, tuple(errors))
 

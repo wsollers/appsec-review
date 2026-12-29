@@ -1141,9 +1141,13 @@ def _owasp_metrics(run_root: Path, records: list[Mapping[str, Any]]) -> Mapping[
             if report.get("schema") != "appsec-review/owasp-workbench-result/1":
                 raise ValueError("unsupported OWASP metrics receipt")
             coverage = report["coverage"]
-            if (not isinstance(coverage, Mapping) or type(coverage.get("selected_rows")) is not int
-                    or any(type(value) is not int or value < 0 for value in coverage.values())
-                    or any(value > coverage["selected_rows"] for name, value in coverage.items()
+            if not isinstance(coverage, Mapping) or type(coverage.get("selected_rows")) is not int:
+                raise ValueError("invalid OWASP coverage denominators")
+            # Beside its counts, the coverage lists counts by control or reason and the limits of a run.
+            counts = {name: value for name, value in coverage.items()
+                      if name.endswith("_rows") or not (value is None or isinstance(value, (Mapping, list)))}
+            if (any(type(value) is not int or value < 0 for value in counts.values())
+                    or any(value > coverage["selected_rows"] for name, value in counts.items()
                            if name.endswith("_rows"))):
                 raise ValueError("invalid OWASP coverage denominators")
             batches = report["telemetry"]
@@ -2169,6 +2173,15 @@ def write_run_metrics(run_root: Path) -> Mapping[str, Any]:
     report = aggregate_run_metrics(run_root)
     atomic_json(Path(run_root) / "data" / "telemetry" / "summary.json", report)
     return report
+
+
+def discard_run_metrics(run_root: Path) -> str:
+    """Remove an earlier summary after a failed write; return a warning suffix when it is still there."""
+    try:
+        (Path(run_root) / "data" / "telemetry" / "summary.json").unlink(missing_ok=True)
+    except OSError as exc:
+        return f"; the old summary could not be removed ({type(exc).__name__}) and is still there"
+    return ""
 
 
 def emit_model_event(log: PipelineLog, *, event_type: str, run_id: str, invocation_id: str,

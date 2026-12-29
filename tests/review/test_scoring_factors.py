@@ -1042,6 +1042,19 @@ def test_stage_publishes_unavailable_providers_and_an_unrated_package(tmp_path: 
 
 
 
+def test_an_impact_class_taken_from_the_predicate_is_scored_without_a_catalog() -> None:
+    scorer = ApplicationRiskMatrixV3Provider({}, DEFAULT_RISK_MODEL)
+    claim = replace(data([rel(Predicate.AFFECTED_CONSTRUCT)], cwe="CWE-120"), security_predicate="memory_corruption")
+    factors = default_factor_registry({}).extract(claim, scorer.consumed_factors)
+    impact = factors.get(FactorId.IMPACT_CLASS)
+    assert impact is not None and impact.detail["basis"] == ("predicate_fallback",)
+    assert scorer.validate_inputs(request(factors, cwe="CWE-120")).valid
+
+    raised = replace(factors, values=tuple(
+        replace(item, value="low") if item.factor is FactorId.IMPACT_CLASS else item for item in factors.values))
+    assert "impact_class factor disagrees" in scorer.validate_inputs(request(raised, cwe="CWE-120")).errors[0]
+
+
 def test_assume_real_scores_every_finding_as_if_real_including_supported_and_unmapped(tmp_path: Path) -> None:
     from appsec_review.config import load_config
     from appsec_review.review.models import Claim, SecurityPredicate

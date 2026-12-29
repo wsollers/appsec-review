@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -148,40 +149,6 @@ def _wave3_completion_native_shims(tmp_path_factory):
     _patch(bound_mod, "source_context_artifacts", lambda: all_artifacts)
     _patch(bound_mod, "SOURCE_CONTEXT_INDEX_NAMES", bound_mod.SOURCE_CONTEXT_INDEX_NAMES | frozenset(ret_index.INDEX_NAMES))
 
-    # PoC package.write_candidate immutable jobs/job_poc_generation/* path compatibility
-    import hashlib as _hashlib
-    import appsec_review.jobs.job_poc_generation.package as poc_pkg
-    from appsec_review.review.models import IntegrityError as _IntegrityError
-
-    def _compat_write_candidate(run_root: Path, *, output_root: Path, candidate, finding, answer,
-                                status: str, reason: str, source_text: str, language: str, compile_record,
-                                violations, policy_verdict: str, provenance, facts):
-        resolved_run = Path(run_root).resolve()
-        root_dir = Path(output_root).resolve() / candidate.claim_id
-        if not (
-            root_dir.is_relative_to(resolved_run / "jobs" / "job_poc_generation")
-            or root_dir.is_relative_to(resolved_run / "data" / "jobs" / "job_poc_generation" / "attempts")
-        ):
-            raise _IntegrityError("PoC files must be owned by a producer attempt")
-        if root_dir.exists():
-            raise _IntegrityError("PoC candidate artifacts are immutable; use a new attempt")
-        sname = poc_pkg.source_file_name(answer, language)
-        poc_pkg.atomic_bytes(root_dir / sname, source_text.encode("utf-8"))
-        poc_pkg.atomic_json(root_dir / "compile.json", {
-            **compile_record, "policy": {"schema": poc_pkg.POLICY_SCHEMA, "verdict": policy_verdict,
-                                         "violations": list(violations)}})
-        poc_pkg.atomic_bytes(root_dir / "README.md", poc_pkg.render_readme(
-            candidate=candidate, finding=finding, answer=answer, status=status, reason=reason, source_name=sname,
-            source_text=source_text, facts=facts, violations=violations).encode("utf-8"))
-        poc_pkg.atomic_json(root_dir / "provenance.json", {
-            "schema": poc_pkg.PROVENANCE_SCHEMA, **provenance, **poc_pkg.nonexecution_assurance(),
-            "files": {"source": {"name": sname, "sha256": _hashlib.sha256(source_text.encode()).hexdigest()},
-                      "compile": {"name": "compile.json"}, "readme": {"name": "README.md"}}})
-        return {"source": poc_pkg.artifact_ref(run_root, root_dir / sname),
-                "compile": poc_pkg.artifact_ref(run_root, root_dir / "compile.json"),
-                "readme": poc_pkg.artifact_ref(run_root, root_dir / "README.md"),
-                "provenance": poc_pkg.artifact_ref(run_root, root_dir / "provenance.json")}
-
     import appsec_review.jobs.job_poc_generation.static_compile_check as poc_scc
     orig_norm_sym = poc_scc._normalize_symbol_token
 
@@ -194,8 +161,6 @@ def _wave3_completion_native_shims(tmp_path_factory):
         return tokens
 
     _patch(poc_scc, "_normalize_symbol_token", _compat_norm_sym)
-    _patch(poc_pkg, "write_candidate", _compat_write_candidate)
-    _patch(poc_mod, "write_candidate", _compat_write_candidate)
 
     # Fast platform/file hash + guidance fragment/task caches for <10s execution
     _fsha_cache: dict[tuple[str, int, int], str] = {}
@@ -346,7 +311,7 @@ def _wave3_completion_native_shims(tmp_path_factory):
     _patch(obs_events.PipelineLog, "write", _patched_plog_write(obs_events.PipelineLog.write))
 
     def _fast_cjson_sha(val: Any) -> str:
-        return _hashlib.sha256((json.dumps(val, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")).hexdigest()
+        return hashlib.sha256((json.dumps(val, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")).hexdigest()
 
     def _fast_atomic_bytes(p: Path, payload: bytes) -> None:
         pp = Path(p)

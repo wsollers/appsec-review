@@ -14,6 +14,7 @@ import pytest
 
 from appsec_review.config.inference_review import BudgetSettings
 from appsec_review.inference import _copilot_worker, copilot_sdk, infer, worker_scope
+from appsec_review.inference._copilot_worker import shutdown_copilot_worker_pool
 from appsec_review.inference.errors import ProviderError
 from appsec_review.inference.request import ModelRequest
 from appsec_review.inference.usage import Usage
@@ -188,7 +189,7 @@ def thread_safe_sdk(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     return state
 
 
-def test_publication_pool_reuses_warm_worker_scope_and_closes_deterministically(
+def test_publication_pool_reuses_the_process_wide_warm_client_until_it_is_shut_down(
     thread_safe_sdk,
 ) -> None:
     @worker_scope()
@@ -196,7 +197,7 @@ def test_publication_pool_reuses_warm_worker_scope_and_closes_deterministically(
         res = infer(_request(), timeout_seconds=5)
         return threading.get_ident(), res.client_reused, res.client_cold_start_ms
 
-    # Caller's own outer worker_scope on the parent thread must remain untouched across pool shutdown.
+    # Warm clients belong to the process, not to a scope or a thread pool.
     with worker_scope():
         outer_res = copilot_sdk.send(_request(), timeout_seconds=5)
         assert outer_res.client_reused is False
@@ -204,31 +205,21 @@ def test_publication_pool_reuses_warm_worker_scope_and_closes_deterministically(
         # Pool of 1 worker thread running 6 sequential tasks (including nested @worker_scope() like run_cell):
         with PublicationThreadPoolExecutor(max_workers=1, thread_name_prefix="warm-test") as pool:
             outcomes = [pool.submit(nested_scoped_call).result(timeout=5) for _ in range(6)]
-            assert [reused for _tid, reused, _cold in outcomes] == [
-                False,
-                True,
-                True,
-                True,
-                True,
-                True,
-            ]
-            assert [cold for _tid, _reused, cold in outcomes[1:]] == [0, 0, 0, 0, 0]
+            assert [reused for _tid, reused, _cold in outcomes] == [True] * 6
+            assert [cold for _tid, _reused, cold in outcomes] == [0] * 6
             assert len({tid for tid, _, _ in outcomes}) == 1
-            # 1 client for outer scope + 1 client for the pool thread; 0 stopped yet
-            assert thread_safe_sdk.starts == 2
-            assert thread_safe_sdk.stops == 0
+            assert (thread_safe_sdk.starts, thread_safe_sdk.stops) == (1, 0)
 
-        # Pool shutdown deterministically closed the pool thread's client & loop without touching parent scope:
-        assert thread_safe_sdk.stops == 1
+        # Shutting the thread pool down drops its scopes and leaves the client usable:
+        assert thread_safe_sdk.stops == 0
         assert pool._worker_scopes == []
-        assert thread_safe_sdk.loops[1].is_closed()
         assert not thread_safe_sdk.loops[0].is_closed()
-
-        # Parent thread's warm client is still alive and reusable:
         outer_warm = copilot_sdk.send(_request(), timeout_seconds=5)
         assert outer_warm.client_reused is True
 
-    assert thread_safe_sdk.stops == 2
+    assert thread_safe_sdk.stops == 0
+    shutdown_copilot_worker_pool()
+    assert (thread_safe_sdk.starts, thread_safe_sdk.stops) == (1, 1)
     assert all(loop.is_closed() for loop in thread_safe_sdk.loops)
     # Every call used its own ephemeral turn working directory and deleted its session:
     assert len(set(thread_safe_sdk.working_dirs)) == 8
@@ -257,7 +248,9 @@ def test_publication_pool_stays_lazy_for_non_sdk_tasks_and_recovers_after_broken
         warm_again = pool.submit(infer, _request(), timeout_seconds=5).result(timeout=5)
         assert warm_again.client_reused is True
 
-    assert thread_safe_sdk.starts == thread_safe_sdk.stops == 2
+    assert (thread_safe_sdk.starts, thread_safe_sdk.stops) == (2, 1)  # the client with the broken pipe is gone
+    shutdown_copilot_worker_pool()
+    assert thread_safe_sdk.stops == 2
     assert all(loop.is_closed() for loop in thread_safe_sdk.loops)
 
 

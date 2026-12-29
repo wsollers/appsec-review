@@ -173,10 +173,9 @@ def test_enabled_owasp_uses_tags_graph_and_classification_before_hunting() -> No
     all_ids = set(dep_map)
     upstream = upstream_closure(owasp.job_id, dep_map, all_ids)
     assert {"job_security_tagging", "job_review_prioritization", "job_code_graph_index"} <= set(upstream)
-    assert owasp.job_id not in upstream_closure("job_review_data_indexing", dep_map, all_ids)
-    assert owasp.job_id not in upstream_closure("job_review_package_assembly", dep_map, all_ids)
-    assert owasp.job_id not in upstream_closure("job_independent_review_club", dep_map, all_ids)
-    assert owasp.job_id in upstream_closure("job_inference_security_review", dep_map, all_ids)
+    for reader in ("job_review_data_indexing", "job_review_package_assembly", "job_independent_review_club",
+                   "job_inference_security_review"):
+        assert owasp.job_id in upstream_closure(reader, dep_map, all_ids)
     assert owasp.job_id not in upstream_closure("job_security_tagging", dep_map, all_ids)
 
 
@@ -358,8 +357,9 @@ def test_a_plan_shows_the_vetting_that_will_apply_when_the_review_runs(upstream_
         assert [row["job_id"] for row in rows] == [REVIEW_JOB]
         plan = rows[0]
     assert plan["vetting"]["severities"] == ["critical"]
-    assert plan["vetting"]["reachability_limits"][0].startswith(
-        "if the target has C or C++ code, the review stops before its first model call: ")
+    assert plan["vetting"]["reachability_limits"] == []
+    assert plan["vetting"]["program_stores_note"] == (
+        "The program store of each C++ database will be built by this run (job_program_reachability).")
 
 
 def test_a_plan_that_keeps_the_review_says_nothing_about_vetting(upstream_run, small_target, capsys) -> None:
