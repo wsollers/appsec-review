@@ -1,0 +1,472 @@
+# What the existing questions have in common with the check items. Used so that nothing is asked twice.
+
+schema = "appsec-review/check-card-mapping/1"
+
+# An answer of a procedure settles these items: `satisfied` as no problem found, `failed` as a problem found.
+# The items under `part` overlap but are still asked.
+
+[procedures."V1.2.4 python_sql_call/1"]
+satisfied = ["query-injection.values-bound", "query-injection.names-listed"]
+failed = []
+part = ["query-injection.stored-text", "query-injection.operators"]
+
+[procedures."V6.2.1 python_password_comparison/1"]
+satisfied = []
+failed = []
+part = ["login.password-rules"]
+
+[procedures."V8.2.1 python_http_operation/1"]
+satisfied = ["object-access.action-allowed"]
+failed = ["object-access.action-allowed"]
+part = []
+
+[procedures."V8.3.1 python_http_operation/1"]
+satisfied = []
+failed = []
+part = ["client-state.client-only-check", "client-state.decided-by-server"]
+
+[procedures."V1.2.5 c_command_sink/1"]
+satisfied = ["command-execution.shell-meaning"]
+failed = []
+part = ["command-execution.argument-split"]
+
+[procedures."V1.3.3 c_input_entry/1"]
+satisfied = []
+failed = []
+part = ["message-parsing.listed-values", "received-sizes.destination-size", "received-sizes.terminator"]
+
+[procedures."V1.3.10 c_format_sink/1"]
+satisfied = ["format-strings.constant-format"]
+failed = ["format-strings.constant-format"]
+part = []
+
+[procedures."V1.4.1 c_copy_sink/1"]
+satisfied = ["received-sizes.destination-size"]
+failed = ["received-sizes.destination-size"]
+part = ["received-sizes.source-size", "received-sizes.element-or-byte", "received-sizes.terminator", "received-sizes.loop-end"]
+
+[procedures."V1.4.2 c_allocation_size/1"]
+satisfied = []
+failed = []
+part = ["integer-arithmetic.sum-or-product", "integer-arithmetic.difference", "integer-arithmetic.sign", "integer-arithmetic.check-order"]
+
+[procedures."V1.4.3 c_memory_release/1"]
+satisfied = ["object-lifetime.use-after-release", "object-lifetime.release-twice"]
+failed = []
+part = ["object-lifetime.pending-work"]
+
+[procedures."V2.2.1 c_input_entry/1"]
+satisfied = ["message-parsing.listed-values"]
+failed = ["message-parsing.listed-values"]
+part = []
+
+[procedures."V5.3.2 c_file_path/1"]
+satisfied = ["file-paths.stays-inside"]
+failed = ["file-paths.stays-inside"]
+part = ["file-paths.checked-form", "file-paths.links"]
+
+[procedures."V7.2.1 c_sign_in/1"]
+satisfied = []
+failed = []
+part = ["sessions.checked-by-server"]
+
+[procedures."V7.2.4 c_sign_in/1"]
+satisfied = ["sessions.new-at-sign-in"]
+failed = ["sessions.new-at-sign-in"]
+part = []
+
+[procedures."V7.2.2 c_session_state/1"]
+satisfied = []
+failed = ["sessions.unguessable"]
+part = []
+
+[procedures."V7.2.3 c_session_state/1"]
+satisfied = ["sessions.unguessable"]
+failed = ["sessions.unguessable"]
+part = []
+
+[procedures."V7.3.1 c_session_state/1"]
+satisfied = []
+failed = ["sessions.ends"]
+part = []
+
+[procedures."V7.3.2 c_session_state/1"]
+satisfied = []
+failed = ["sessions.ends"]
+part = []
+
+[procedures."V7.4.1 c_session_state/1"]
+satisfied = []
+failed = ["sessions.ends"]
+part = []
+
+[procedures."V16.2.1 c_log_sink/1"]
+satisfied = ["log-content.who-what-when"]
+failed = []
+part = []
+
+[procedures."V16.2.5 c_log_sink/1"]
+satisfied = ["log-content.secret-values"]
+failed = ["log-content.secret-values"]
+part = []
+
+[procedures."V16.3.1 c_sign_in/1"]
+satisfied = ["login.recorded"]
+failed = ["login.recorded"]
+part = []
+
+[procedures."V16.3.4 c_error_path/1"]
+satisfied = ["failure-handling.failure-recorded"]
+failed = ["failure-handling.failure-recorded"]
+part = []
+
+[procedures."V16.4.1 c_log_sink/1"]
+satisfied = ["log-content.forged-lines"]
+failed = []
+part = []
+
+[procedures."V16.5.1 c_error_path/1"]
+satisfied = ["failure-handling.told-outside"]
+failed = ["failure-handling.told-outside"]
+part = []
+
+[procedures."V16.5.3 c_error_path/1"]
+satisfied = ["failure-handling.stays-closed", "failure-handling.state-restored"]
+failed = []
+part = []
+
+[procedures."V1.2.4 c_sql_execution/1"]
+satisfied = ["query-injection.values-bound", "query-injection.names-listed"]
+failed = []
+part = ["query-injection.stored-text", "query-injection.operators"]
+
+[procedures."V8.2.1 c_remote_request/1"]
+satisfied = ["object-access.action-allowed"]
+failed = ["object-access.action-allowed"]
+part = ["peer-identity.established"]
+
+[procedures."V8.2.2 c_remote_request/1"]
+satisfied = ["object-access.object-owned"]
+failed = ["object-access.object-owned"]
+part = ["object-access.same-object"]
+
+[procedures."V8.3.1 c_remote_request/1"]
+satisfied = ["client-state.decided-by-server"]
+failed = ["client-state.decided-by-server"]
+part = ["client-state.hidden-values", "client-state.claimed-context", "peer-identity.bound-to-sender"]
+
+[procedures."V6.3.1 c_login_check/1"]
+satisfied = []
+failed = ["login.guessing"]
+part = []
+
+[procedures."V6.3.2 c_login_check/1"]
+satisfied = []
+failed = ["login.default-accounts"]
+part = []
+
+[procedures."V6.3.4 c_login_check/1"]
+satisfied = ["login.every-way-in"]
+failed = ["login.every-way-in"]
+part = []
+
+[procedures."V6.8.1 c_login_check/1"]
+satisfied = []
+failed = ["tokens.issuer"]
+part = []
+
+[procedures."V6.8.2 c_login_check/1"]
+satisfied = ["tokens.signature"]
+failed = ["tokens.signature"]
+part = []
+
+[procedures."V11.2.1 c_cryptography/1"]
+satisfied = []
+failed = ["crypto-use.known-library"]
+part = []
+
+[procedures."V11.2.4 c_cryptography/1"]
+satisfied = ["crypto-use.same-time"]
+failed = ["crypto-use.same-time"]
+part = []
+
+[procedures."V11.3.1 c_cryptography/1"]
+satisfied = []
+failed = ["crypto-use.method"]
+part = []
+
+[procedures."V11.3.2 c_cryptography/1"]
+satisfied = []
+failed = []
+part = ["crypto-use.method", "crypto-use.fresh-nonce", "crypto-use.key-origin"]
+
+[procedures."V11.3.3 c_cryptography/1"]
+satisfied = ["crypto-use.change-noticed"]
+failed = ["crypto-use.change-noticed"]
+part = []
+
+[procedures."V11.4.1 c_cryptography/1"]
+satisfied = []
+failed = ["crypto-use.hash-purpose"]
+part = []
+
+[procedures."V11.4.2 c_cryptography/1"]
+satisfied = ["password-storage.slow-hash"]
+failed = ["password-storage.slow-hash"]
+part = ["password-storage.own-salt"]
+
+[procedures."V11.4.4 c_cryptography/1"]
+satisfied = []
+failed = []
+part = ["crypto-use.key-origin"]
+
+[procedures."V11.5.1 c_cryptography/1"]
+satisfied = []
+failed = ["crypto-use.unpredictable"]
+part = []
+
+[procedures."V11.6.1 c_cryptography/1"]
+satisfied = []
+failed = []
+part = ["crypto-use.method", "crypto-use.key-size"]
+
+[procedures."V12.3.2 c_cryptography/1"]
+satisfied = ["encrypted-channel.failure-ends"]
+failed = []
+part = ["encrypted-channel.chain-checked", "encrypted-channel.name-checked", "encrypted-channel.time-and-withdrawal"]
+
+[procedures."MASVS-NETWORK-1 unsupported_runtime_adapter/1"]
+none = "Needs an observed connection of a running mobile app. The items on encrypted channels ask about source."
+
+# A threat question is answered by these items together. `rest` is what no item asks; it stays with the template.
+
+[templates.argument-privileged-context]
+items = ["local-input.who-sets", "privileges.needed-rights"]
+
+[templates.argument-secret-exposure]
+items = ["secrets.given-away"]
+
+[templates.argument-value-validation]
+items = ["local-input.value-checked"]
+
+[templates.auth-verify-audit-event]
+items = ["login.recorded", "log-content.secret-values"]
+
+[templates.auth-verify-brute-force-limit]
+items = ["login.guessing", "resource-limits.before-sign-in"]
+
+[templates.auth-verify-claim-elevation]
+items = ["client-state.claimed-context", "tokens.signature"]
+
+[templates.auth-verify-credential-spoofing]
+items = ["tokens.method-and-key", "tokens.issuer", "tokens.audience-and-purpose", "tokens.time", "crypto-use.same-time"]
+
+[templates.code-load-capabilities]
+items = ["code-loading.limited"]
+
+[templates.code-load-location-control]
+items = ["code-loading.full-path", "code-loading.origin"]
+
+[templates.code-load-origin]
+items = ["code-loading.checked-before-load"]
+
+[templates.code-load-runaway]
+items = ["resource-limits.work-per-request", "resource-limits.memory-per-request"]
+rest = "A limit on the run of a loaded script itself, apart from what one message causes."
+
+[templates.connect-data-sent]
+items = ["encrypted-channel.encrypted", "outbound-requests.sent-data"]
+
+[templates.connect-destination-control]
+items = ["outbound-requests.target-listed", "outbound-requests.final-address"]
+
+[templates.connect-response-validation]
+items = ["outbound-requests.answer-checked"]
+
+[templates.connect-server-identity]
+items = ["encrypted-channel.chain-checked", "encrypted-channel.name-checked", "encrypted-channel.failure-ends"]
+
+[templates.connect-unbounded-wait]
+items = ["resource-limits.waiting", "outbound-requests.answer-checked"]
+
+[templates.deserialize-gadget-execution]
+items = ["deserialisation.listed-types"]
+
+[templates.deserialize-resource-amplification]
+items = ["deserialisation.count-and-depth", "deserialisation.outside-references"]
+
+[templates.deserialize-type-control]
+items = ["deserialisation.finished-object"]
+
+[templates.environment-privileged-context]
+items = ["local-input.who-sets", "privileges.needed-rights"]
+
+[templates.environment-secret-exposure]
+items = ["secrets.given-away", "command-execution.rights-and-handles"]
+
+[templates.environment-value-validation]
+items = ["local-input.value-checked"]
+
+[templates.file-read-content-validation]
+items = ["received-sizes.index-range", "message-parsing.listed-values", "deserialisation.count-and-depth"]
+
+[templates.file-read-origin]
+items = ["local-input.file-origin"]
+rest = "An integrity check of the content of a file that is not code."
+
+[templates.file-read-path-control]
+items = ["file-paths.stays-inside", "file-paths.checked-form", "file-paths.links"]
+
+[templates.file-read-resource-exhaustion]
+items = ["resource-limits.memory-per-request", "resource-limits.work-per-request", "received-files.unpacked-size"]
+
+[templates.http-request-audit-trail]
+items = ["log-content.event-recorded", "log-content.who-what-when", "log-content.forged-lines"]
+
+[templates.http-request-authorization-check]
+items = ["object-access.action-allowed", "object-access.object-owned"]
+
+[templates.http-request-caller-identity]
+items = ["peer-identity.established", "client-state.claimed-context", "sessions.checked-by-server"]
+
+[templates.http-request-input-tampering]
+items = ["message-parsing.listed-values", "output-context.fits-context", "outbound-requests.user-redirect", "query-injection.values-bound", "command-execution.shell-meaning"]
+
+[templates.ipc-channel-access]
+items = ["peer-identity.local-peer"]
+
+[templates.ipc-message-validation]
+items = ["received-sizes.destination-size", "received-sizes.index-range"]
+
+[templates.ipc-peer-identity]
+items = ["peer-identity.established", "peer-identity.local-peer"]
+
+[templates.listen-action-attribution]
+items = ["log-content.event-recorded", "log-content.who-what-when"]
+rest = "A record of each accepted connection."
+
+[templates.listen-connection-exhaustion]
+items = ["resource-limits.number-per-caller", "resource-limits.waiting"]
+
+[templates.listen-exposure-scope]
+items = ["exposed-internals.listen-scope"]
+
+[templates.listen-peer-identity]
+items = ["peer-identity.established"]
+
+[templates.listen-transport-protection]
+items = ["encrypted-channel.encrypted", "peer-identity.integrity"]
+
+[templates.network-send-confidentiality]
+items = ["data-exposure.needed-only", "encrypted-channel.encrypted", "uninitialised-data.sent-remains"]
+
+[templates.network-send-header-framing]
+items = ["output-context.line-ends", "output-context.fits-context"]
+
+[templates.privilege-change-completeness]
+items = ["privileges.given-up"]
+
+[templates.privilege-change-record]
+items = ["privileges.change-recorded"]
+
+[templates.privilege-input-before-change]
+items = ["privileges.input-first"]
+
+[templates.receive-error-detail]
+items = ["failure-handling.told-outside", "message-parsing.broken-message"]
+
+[templates.receive-interpreter-reach]
+items = ["command-execution.shell-meaning", "query-injection.values-bound", "file-paths.stays-inside", "format-strings.constant-format", "code-and-templates.run-as-code"]
+
+[templates.receive-length-and-index-checks]
+items = ["received-sizes.destination-size", "received-sizes.source-size", "received-sizes.index-range", "integer-arithmetic.sign"]
+
+[templates.receive-operation-permission]
+items = ["object-access.action-allowed", "object-access.object-owned"]
+
+[templates.receive-peer-identity]
+items = ["peer-identity.established", "peer-identity.bound-to-sender", "peer-identity.address-as-proof"]
+
+[templates.receive-resource-exhaustion]
+items = ["resource-limits.memory-per-request", "resource-limits.work-per-request", "resource-limits.waiting"]
+
+[templates.rpc-caller-authentication]
+items = ["peer-identity.established"]
+
+[templates.rpc-message-validation]
+items = ["resource-limits.memory-per-request", "message-parsing.listed-values"]
+
+[templates.rpc-method-authorization]
+items = ["object-access.action-allowed", "object-access.object-owned"]
+
+[templates.secret-read-material-disclosure]
+items = ["secrets.given-away", "secrets.where-kept", "log-content.secret-values"]
+
+[templates.secret-read-source-integrity]
+items = ["secrets.where-kept"]
+rest = "Who can change the stored secret. The item asks who can read it."
+
+[templates.spawn-command-construction]
+items = ["command-execution.shell-meaning", "command-execution.argument-split"]
+
+[templates.spawn-inherited-authority]
+items = ["command-execution.rights-and-handles"]
+
+[templates.spawn-output-handling]
+items = ["command-execution.output-and-result"]
+
+[templates.spawn-program-resolution]
+items = ["command-execution.program-found"]
+
+[templates.datastore-at-rest-confidentiality]
+items = ["data-exposure.protected-at-rest"]
+
+[templates.datastore-at-rest-integrity]
+items = ["query-injection.account-rights"]
+rest = "Other programs and accounts that can write to the same store."
+
+[templates.datastore-capacity-availability]
+items = ["query-injection.result-size", "resource-limits.number-per-caller", "resource-limits.full-queue"]
+rest = "Indexes and lock contention inside the store."
+
+[templates.datastore-query-audit-trail]
+items = ["log-content.event-recorded", "log-content.who-what-when"]
+
+[templates.datastore-query-parameterization]
+items = ["query-injection.values-bound", "query-injection.names-listed"]
+
+[templates.datastore-query-record-disclosure]
+items = ["object-access.object-owned", "data-exposure.needed-only", "query-injection.result-size"]
+
+[templates.datastore-state-change-repudiation]
+items = ["log-content.event-recorded", "log-content.log-access"]
+
+[templates.external-entity-actor-repudiation]
+items = ["peer-identity.established", "log-content.who-what-when"]
+rest = "Signed request records."
+
+[templates.file-write-path-and-content]
+items = ["file-paths.stays-inside", "file-paths.links", "file-paths.write-target", "shared-state.file-check"]
+
+[templates.file-write-permission-disclosure]
+items = ["file-paths.rights-on-create", "secrets.where-kept"]
+
+[templates.file-write-storage-exhaustion]
+items = ["received-files.stored-amount", "resource-limits.full-queue"]
+
+[templates.process-boundary-elevation]
+items = ["privileges.needed-rights"]
+rest = "Container and service permissions that are set outside the code."
+
+[templates.process-compute-exhaustion]
+items = ["resource-limits.memory-per-request", "resource-limits.work-per-request", "resource-limits.number-per-caller"]
+
+[templates.process-identity-spoofing]
+items = ["peer-identity.established", "peer-identity.receiver"]
+rest = "How this process proves its own identity to others."
+
+[templates.process-security-event-repudiation]
+items = ["log-content.event-recorded", "log-content.log-access", "object-access.refusal-recorded"]
+
+[templates.process-state-tampering]
+items = ["shared-state.one-guard", "shared-state.check-then-act", "received-sizes.destination-size", "client-state.decided-by-server"]

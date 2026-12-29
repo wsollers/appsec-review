@@ -534,6 +534,9 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5315 | [Decide the CodeQL threat model for programs without remote input](#t-5315-decide-the-codeql-threat-model-for-programs-without-remote-input) | codeql | done (2026-12-28, fix/csharp-source-scan) |
 | T-5316 | [Count the source files in excluded directories](#t-5316-count-the-source-files-in-excluded-directories) | evidence | open |
 | T-5317 | [Analyze Java without a build when no build is usable](#t-5317-analyze-java-without-a-build-when-no-build-is-usable) | codeql | open |
+| T-5318 | [Use the check cards in the running reviews](#t-5318-use-the-check-cards-in-the-running-reviews) | review | open |
+| T-5319 | [Find the places for replay, workflow state and client-supplied state](#t-5319-find-the-places-for-replay-workflow-state-and-client-supplied-state) | review | open |
+| T-5320 | [Write check cards for build pipelines, containers and cloud files](#t-5320-write-check-cards-for-build-pipelines-containers-and-cloud-files) | review | open |
 
 ## Active entries
 
@@ -7066,6 +7069,33 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Prove source-only Java extraction offline in the `java` build image, then add an explicit fallback like `csharp_source_fallback`. Kotlin has the same language family but no source-only extraction, so its files stay a gap.
 - **Done when:** a Java fixture without a build gives planted findings from a source-only scope without network, and Kotlin files are still named as not assessed.
 - **Refs:** `src/appsec_review/jobs/job_codeql_analysis/planning.py`, `src/appsec_review/codeql/source_only_runner.py`, `docs/operations/codeql-analysis.md`
+
+### T-5318 — Use the check cards in the running reviews
+
+- **State:** open
+- **Area:** review
+- **Why:** The check cards are a library that no job uses, so a review cannot yet show the minimum it looked at.
+- **Scope:** Ask the checklist after the free reading in the OWASP control assessment, the inference review and the Review Club, at the places named in `docs/architecture/check-cards.md`. Reuse procedure results, answer the tool items from the hardening checks, and publish the coverage record next to the report. Move the selection settings to the central TOML configuration and the answer rules to registered runtime guidance. Keep at least one club reader without cards.
+- **Done when:** a review publishes a coverage record in which every item of every applicable place has one outcome, the report lists only confirmed findings, and a test proves that the first reading is sealed before the checklist is sent.
+- **Refs:** `docs/architecture/check-cards.md`, `src/appsec_review/check_cards/`
+
+### T-5319 — Find the places for replay, workflow state and client-supplied state
+
+- **State:** open
+- **Area:** review
+- **Why:** No recogniser marks these places by themselves. The cards `order-and-replay` and `client-state` apply only where a remote request or an HTTP handler is recognised, so their count of places is too low.
+- **Scope:** Add facts for a stored state that a message changes, and for a check of a counter, nonce or time. Name them in `applies_to` of the two cards.
+- **Done when:** fixtures with a state change behind an unrecognised message handler get both cards, and the coverage record states how the places were found.
+- **Refs:** T-5318, `data/reference/check-cards/cards/order-and-replay.toml`, `data/reference/check-cards/cards/client-state.toml`
+
+### T-5320 — Write check cards for build pipelines, containers and cloud files
+
+- **State:** open
+- **Area:** review
+- **Why:** The taxonomy has `infra:` tags, but no card applies to them. The crosswalk has few weaknesses for these files.
+- **Scope:** Add cards for pipeline definitions, container files and deployment files from public benchmarks, in own words. Give an item to a tool where a scanner already decides it.
+- **Done when:** every `infra:` tag has a card or a stated reason, and the coverage record no longer lists these places as places without a card.
+- **Refs:** T-5318, `data/reference/check-cards/`, `data/reference/taxonomy/vocabulary.json`
 
 ## Legacy backlog
 

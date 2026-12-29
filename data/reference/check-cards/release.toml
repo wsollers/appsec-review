@@ -27,7 +27,7 @@ cards = [
   {id = "resource-limits", sha256 = "c27000d697090db26a1069e6e660c676e8011665781bddedc7856eedd7b29477"},
   {id = "crypto-use", sha256 = "960ce1db5a46e211c6909efc461d6261a62ed888ecde618e5f2e8ea9eb0b785e"},
   {id = "password-storage", sha256 = "b3aceca45530e44c16cff3e51f3d67ff5755219b63fbd554dfa297229ace9a31"},
-  {id = "encrypted-channel", sha256 = "e14081ff8f8bd0d7a092216e0db11451ff19540a2e8660bd89edab13af75c5b2"},
+  {id = "encrypted-channel", sha256 = "84e50519554d630a62fc65b8689357d6f1148f304243d35b5bfc8bb2d331bf81"},
   {id = "tokens", sha256 = "e7d90f507d516336ea848f521bdb2e32c129c27c05bcc0321a917e139e7a6d98"},
   {id = "login", sha256 = "6cfe0b7e3fc18103b11cac5d0f56a5a91137a2193c40e5873cf4d491d31079a3"},
   {id = "sessions", sha256 = "a346794c4d62f3084f758dc4cd0f3d8a9f4b4bd56ec96309241ce87822935ca6"},

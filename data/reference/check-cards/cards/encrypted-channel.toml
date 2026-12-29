@@ -80,5 +80,5 @@ question = "Does a failed check end the connection?"
 problem = "The program tries again without the check or goes on after a warning."
 ruled_out = "Nothing is sent or read after a failure."
 facts = ["function", "callers"]
-controls = ["V16.5.3"]
+controls = ["V12.3.2", "V16.5.3"]
 cwes = ["CWE-636", "CWE-295"]

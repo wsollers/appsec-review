@@ -150,13 +150,33 @@ Line numbers are of commit `4dbf1d114`.
 
 | User | Free reading | Checklist | Notes |
 | --- | --- | --- | --- |
-| OWASP control assessment | the assessor's `final` answer, checked by `owasp_workbench/assessment.py:323` | one follow-up turn after it, built like the request at `assessment.py:681`; locations are the subjects of `obligations.py:576` | A procedure mapped as `same` gives its answer to the item, which is then not asked |
+| OWASP control assessment | the assessor's `final` answer, checked by `owasp_workbench/assessment.py:323` | one follow-up turn after it, built like the request at `assessment.py:681`; locations are the subjects of `obligations.py:576` | `mapping.reuse` turns the accepted procedure results into item answers; those items are then not asked |
 | Scanner findings and inference review | the discovery cells, `jobs/job_inference_security_review/teams.py:7455` | one cell per location after the last discovery cell and before the slot is released, `teams.py:7482` | Leads that the first check ends (`job.py:767`) get no checklist; their items are `not_checked: limit` |
 | Review Club | the two sealed observations, `jobs/job_independent_review_club/manager.py:8576` | one turn between sealing and `manager.py:8640` | At least one reader per team stays without cards. `manager.py:6668` already shows crosswalk rows to the inside-out reader before it reads, so the outside-in reader is the one to keep free |
 | Tool items | | `deterministic_checks`, `jobs/job_post_build_security_assessment/assessment.py:1351` | Once per component |
 
 One location is asked once per run and card release. The three users share the settled answers by location id, item id
 and source hash.
+
+## Nothing is asked twice
+
+`data/reference/check-cards/mapping.toml` names all 47 procedures and all 74 threat templates. Loading fails when one is
+missing, so a new procedure needs a decision.
+
+- A procedure lists the items that `satisfied` settles as no problem found, the items that a failure settles as a
+  problem found, and the items it touches only in `part`. The two lists differ where a procedure covers several items
+  (a failure does not say which one) or only a piece of one. An undecided or uncited result settles nothing.
+- A threat template lists the items that answer it together, and in `rest` what no item asks. The threat model works on
+  data flows, not on lines, so its question is answered from the items of the places on the flow.
+
+## Controls without a card
+
+`python -m appsec_review.check_cards controls` prints every ASVS control in one of three states. In release
+`check-cards-r1` an item asks about 218 of the 345 controls. 77 are only linked to a card through a weakness, so the
+card is near the subject but no item asks for the control. 50 have no card:
+30 require documentation and 2 are answered by the dependency jobs. For the other 18 the crosswalk links no weakness.
+Some of those 18 could be read from code, for example the order of encryption and authentication (V11.3.5), so a
+review must name them as not checked by a card.
 
 ## Cost
 
