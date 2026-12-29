@@ -44,6 +44,16 @@
         "maxLength": 2000
       }
     },
+    "text_list": {
+      "type": "array",
+      "maxItems": 10000000,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000
+      }
+    },
     "worker_gaps": {
       "type": "array",
       "maxItems": 128,
@@ -368,7 +378,7 @@
         },
         "evidence": {
           "type": "array",
-          "maxItems": 32,
+          "maxItems": 10000000,
           "uniqueItems": true,
           "items": {
             "$ref": "#/$defs/evidence"
@@ -454,7 +464,7 @@
           }
         },
         "prerequisites": {
-          "$ref": "#/$defs/texts"
+          "$ref": "#/$defs/text_list"
         },
         "composer": {
           "$ref": "#/$defs/actor"
@@ -528,7 +538,7 @@
           "type": "boolean"
         },
         "gaps": {
-          "$ref": "#/$defs/texts"
+          "$ref": "#/$defs/text_list"
         }
       }
     },
@@ -551,7 +561,7 @@
           "$ref": "#/$defs/status"
         },
         "limitations": {
-          "$ref": "#/$defs/texts"
+          "$ref": "#/$defs/text_list"
         },
         "challenge_ids": {
           "type": "array",

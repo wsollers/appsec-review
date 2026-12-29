@@ -40,6 +40,7 @@ from appsec_review.jobs.job_lean_finding_verification import (
     PRODUCES,
     TOPOLOGY,
     build_job,
+    obligations,
 )
 from appsec_review.lean import (
     LEAN_COUNTEREXAMPLE_WITNESS_SCHEMA,
@@ -1085,6 +1086,49 @@ def test_every_finding_is_checked_and_an_integer_limit_names_the_waiting_ones(
     if checked < 70:
         assert outcome["status"]["terminal_status"] == ProducerStatus.COMPLETED_WITH_GAPS.value
         assert any(gap.startswith("lean_candidates_unfinished: 0 failed and 67 waiting of 70") for gap in summary["gaps"])
+
+
+@pytest.mark.parametrize("room", [1_000_000, 16_000], ids=["all-fit", "part"])
+def test_a_finding_in_more_than_64_files_names_every_file_and_counts_the_excerpts_without_room(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, room: int
+) -> None:
+    monkeypatch.setattr(obligations, "_read_source_lines_by_path", lambda _context, paths: {
+        path: [f"int line_{number} = {number};" for number in range(1, 81)] for path in paths})
+    runner = make_job_runner(tmp_path, {"models": {"default": {
+        "provider": "copilot-sdk", "model": "claude-opus-5.6", "reasoning": "high", "max_input_tokens": room}}})
+    run_id, run_root = runner.runs.create(datetime(2026, 12, 29, tzinfo=timezone.utc))
+    seed_upstream_attempt(run_root, "job_lean_formalization", files={
+        "lean_formalization_summary/summary.json": formalization_summary_fixture(run_id),
+        "lean_formalization_coverage/coverage.json": formalization_coverage_fixture(run_id),
+    }, dirs={"lean_build_cache": lake_cache_fixture()})
+    # In sorted order the one modeled file comes after all the others.
+    files = [*(f"src/a_{number:03d}.cpp" for number in range(70)), "src/clamp.cpp"]
+    seed_review_findings(run_root, [{"claim_id": "claim-clamp", "locators": [f"{path}:10-20" for path in files]}])
+    asked: list[ModelRequest] = []
+
+    def infer(request: ModelRequest, *, timeout_seconds: int) -> ModelResult:
+        asked.append(request)
+        return ModelResult({
+            "schema": LEAN_OBLIGATION_PROPOSAL_SCHEMA, "disposition": "insufficient_specification",
+            "obligation_kind": "none", "lean_imports": [], "declaration_name": None, "lean_source": None,
+            "modeled_symbols": [], "witness_bindings": [], "rationale": "The model does not express this property."})
+
+    runner.run(build_job(infer=infer, runner_factory=FakeLeanRunner, repository_root=ROOT), run_id=run_id)
+
+    request, = asked
+    result, = (item.read_json() for item in resolve_artifact_inputs(run_root, LEAN_FINDING_RESULTS))
+    assert result["affected_files"] == request.summary["candidate_property"]["affected_files"] == files
+    given = list(dict.fromkeys(excerpt["path"] for excerpt in request.summary["source_excerpts"]))
+    assert given[0] == "src/clamp.cpp"
+    size = len(json.dumps(plan_prompt(request), sort_keys=True))
+    if room == 1_000_000:
+        assert given[1:] == files[:-1] and "source_excerpts_left_out" not in request.summary
+        assert not any("affected source files" in gap for gap in result["gaps"])
+    else:
+        missing = f"{71 - len(given)} of the 71 affected source files"
+        assert 1 < len(given) < 71 and size <= room * 4
+        assert request.summary["source_excerpts_left_out"] == f"{missing} had no room here"
+        assert f"{missing} did not fit the prompt (max_input_tokens)" in result["gaps"]
 
 
 _OPUS, _NEON, _HELIUM = "claude-opus-5.6", "gemini-4-neon", "gemini-helium"

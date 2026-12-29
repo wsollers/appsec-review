@@ -2,17 +2,18 @@
 
 The job's units pass records to later units through attempt-owned files, so every record that
 crosses a unit boundary is written with ``contract.canonical`` and read back here. For each record
-type ``from_plain(json.loads(canonical(x))) == x``. Reading is strict: an unknown or missing key, a
-value outside a closed vocabulary or an identity that does not match its content raises
-``ValueError`` (the dataclasses re-check their own invariants, so a changed file cannot produce a
-record the contract would not have built).
+type ``from_plain(json.loads(canonical(x))) == x``. Reading is strict: an unknown key, a missing key
+that no ``OPTIONAL_*_FIELDS`` names (fields that older versions did not write; those of an assembly
+only when the caller asks for ``older``), a value outside a closed vocabulary or an identity that does not match its content raises ``ValueError`` (the
+dataclasses re-check their own invariants, so a changed file cannot produce a record the contract
+would not have built).
 """
 from __future__ import annotations
 
 from dataclasses import fields
 from typing import Any, Callable, Mapping, Sequence, TypeVar
 
-from appsec_review.threat_model.assemble import Assembly
+from appsec_review.threat_model.assemble import OPTIONAL_ASSEMBLY_FIELDS, Assembly
 from appsec_review.threat_model.contract import (
     OPTIONAL_ASSET_FIELDS, OPTIONAL_THREAT_FIELDS,
     Actor, Asset, AssetKind, AssetSensitivity, Assumption, AssumptionCategory, AssumptionState, Basis, Boundary,
@@ -229,8 +230,9 @@ def origin_from_plain(value: Any) -> Origin:
     return Origin(**_object(value, Origin))
 
 
-def assembly_from_plain(value: Any) -> Assembly:
-    record = _object(value, Assembly)
+def assembly_from_plain(value: Any, *, older: bool = False) -> Assembly:
+    """``older`` accepts a file without ``OPTIONAL_ASSEMBLY_FIELDS``; the caller then records what is lost."""
+    record = _object(value, Assembly, OPTIONAL_ASSEMBLY_FIELDS if older else frozenset())
     return Assembly(
         _each(record["elements"], "elements", element_from_plain),
         _each(record["flows"], "flows", flow_from_plain),
@@ -245,8 +247,8 @@ def assembly_from_plain(value: Any) -> Assembly:
         _each(record["pieces"], "pieces", piece_from_plain),
         _texts(record["supplied_documents"], "supplied_documents"),
         _files(record["evidence_files"], "evidence_files"),
-        _files(record["flow_operations"], "flow_operations"),
-        _files(record["unweighted_locations"], "unweighted_locations"),
+        _files(record.get("flow_operations", {}), "flow_operations"),
+        _files(record.get("unweighted_locations", {}), "unweighted_locations"),
     )
 
 

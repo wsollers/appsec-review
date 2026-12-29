@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 import inspect
 import json
 import os
@@ -63,6 +64,7 @@ from .obligations import (
     _select_modules_for_candidate,
     discover_lean_modules,
     find_unsafe_lean_constructs,
+    fit_source_excerpts,
     locate_lake_package_root,
     measured,
     safe_claim_slug,
@@ -216,6 +218,9 @@ def _write_finding_result(
     finding_gaps: list[str],
 ) -> tuple[dict[str, Any], dict[str, str]]:
     run_root = Path(job_ctx.run_root).resolve()
+    named_gaps = [str(gap)[:512] for gap in (*finding_gaps, *cand.source_gaps)]
+    if len(named_gaps) > 32:
+        named_gaps = [*named_gaps[:31], f"{len(named_gaps) - 31} more gaps"]
     result_doc: dict[str, Any] = {
         "schema": LEAN_FINDING_RESULT_SCHEMA,
         "run_id": job_ctx.run_id,
@@ -228,14 +233,14 @@ def _write_finding_result(
         "obligation_kind": obligation_kind,
         "declaration_name": declaration_name[:128] if isinstance(declaration_name, str) and declaration_name else None,
         "lean_modules": [str(m)[:128] for m in lean_modules[:32]],
-        "affected_files": list(cand.affected_files[:64]),
+        "affected_files": list(cand.affected_files),
         "kernel_checked": bool(kernel_checked),
         "leanchecker_verified": bool(leanchecker_verified),
         "axioms_used": [str(a)[:128] for a in axioms_used[:32]],
         "forbidden_axioms": [str(a)[:128] for a in forbidden_axioms[:32]],
         "witness_ref": witness_ref,
         "summary": (str(summary_text).strip() or f"Lean verification verdict: {verdict}")[:2000],
-        "gaps": [str(g)[:512] for g in finding_gaps[:32]],
+        "gaps": named_gaps,
     }
     errors = validate_lean_document("lean-finding-result.schema.json", result_doc, repository_root)
     if errors:
@@ -600,16 +605,15 @@ def kernel_verify_unit(
                         *(p for p in cand.modeled_files if p in src_lines),
                         *(p for p in cand.affected_files if p not in set(cand.modeled_files) and p in src_lines),
                     ]
-                    cand_excerpts = [
-                        ex
-                        for path in ordered_paths
-                        for ex in slice_bounded_source_windows(
+                    excerpts_by_file = [
+                        slice_bounded_source_windows(
                             src_lines[path],
                             path=path,
                             line_spans=cand.line_spans.get(path) or (),
                             modeled_line_ranges=(coverage_by_path.get(path) or {}).get("modeled_line_ranges") or (),
                             max_excerpt_lines=settings.max_excerpt_lines,
                         )
+                        for path in ordered_paths
                     ]
                     rep_summary: dict[str, Any] = {
                         "task": "formulate_lean_obligation",
@@ -644,7 +648,7 @@ def kernel_verify_unit(
                         ],
                         "whole_value_models": list((cov_doc or {}).get("whole_value_models") or ())[:16],
                         "projections": list((cov_doc or {}).get("projections") or ())[:16],
-                        "source_excerpts": cand_excerpts,
+                        "source_excerpts": [excerpt for excerpts in excerpts_by_file for excerpt in excerpts],
                         "response_contract": compile_response_contract(
                             LEAN_OBLIGATION_PROPOSAL_SCHEMA,
                             role=WORKER_ROLE,
@@ -673,6 +677,17 @@ def kernel_verify_unit(
                         prior_response=json.dumps(active_proposal, sort_keys=True),
                         remediation_attempt=kernel_repairs_used,
                     )
+                    rep_req, files_gap = fit_source_excerpts(rep_req, excerpts_by_file)
+                    if files_gap is not None:
+                        files_gap = f"Lean repair: {files_gap}"
+                        cand = replace(cand, source_gaps=tuple(dict.fromkeys((*cand.source_gaps, files_gap))))
+                        record_lean_gap(
+                            job_ctx,
+                            f"{cand.claim_id}: {files_gap}",
+                            unit_id=unit.unit_id,
+                            scope_id=cand.claim_id,
+                            category="capacity_cap",
+                        )
                     ask_repair = measured(infer, unit)
                     rep_res = refusals.call(
                         lambda req: ask_repair(req, timeout_seconds=prof.timeout_seconds), rep_req,

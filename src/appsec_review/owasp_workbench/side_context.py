@@ -75,7 +75,7 @@ def of_questions(entries: Iterable[Mapping[str, Any]], primaries: Iterable[str])
             if (own := [identity for identity in entry["primary_evidence_ids"] if identity in wanted])]
 
 
-def _hidden(lines: Sequence[str], hide: Callable[[str], str]) -> list[str]:
+def hidden(lines: Sequence[str], hide: Callable[[str], str]) -> list[str]:
     """The lines with the credentials of the whole text hidden: one can begin on a line that is not sent."""
     clean = hide("\n".join(lines)).split("\n")
     if len(clean) == len(lines):
@@ -95,7 +95,7 @@ def excerpt(lines: Sequence[str], first: int, last: int, around: int | None = No
     """
     if last - first < MAX_WHOLE_LINES:
         return hide("\n".join(lines[first - 1:last]))
-    lines = _hidden(lines[first - 1:last], hide)
+    lines = hidden(lines[first - 1:last], hide)
     if around is None:
         shown = [(first, first + MAX_WHOLE_LINES - 1)]
     else:

@@ -187,6 +187,8 @@ def missing_definitions(proposal: Mapping[str, Any], packages: Sequence[Mapping[
 def _place(entry: Mapping[str, Any]) -> tuple[Any, ...]:
     if "definitions" in entry:
         return entry["kind"], entry["name"], canonical_json(entry["definitions"])
+    if "path" not in entry:
+        return entry["kind"], entry.get("name"), entry.get("text")
     return entry["path"], *(entry.get("lines") or ())
 
 
@@ -230,7 +232,8 @@ def _defined_around(names: set[str], path: str, definitions: Mapping[str, Any], 
             continue
         text = "\n".join(source.lines)
         found += [(last - first >= _SMALL, {"kind": DEFINITION, "path": source.path, "lines": [first, last],
-                                            **({"conditions": inside} if (inside := conditions_at(text, first)) else {}),
+                                            **({"conditions": [*map(_hide, inside)]}
+                                               if (inside := conditions_at(text, first)) else {}),
                                             **_elsewhere(names, source.path, first, last, definitions),
                                             "text": side_context.excerpt(source.lines, first, last, hide=_hide)})
                   for first, last in _spans(source, names, set())]

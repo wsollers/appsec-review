@@ -320,6 +320,9 @@ R4, R5, R6 or evidence admissibility. Section 5 (`job_poc_generation`) is not pa
     `judge-request-check-<attempt>.json` (hashes and the leaked identifier). A request that holds one, or a reused cell
     whose check is missing, makes the verdict unusable: the cell stays succeeded, no verdict or relation is recorded, and
     an `authority_error` gap names the identifier. This is the R6 treatment of the verifier, applied to the judge.
+    The names are complete only when the whole package is done, so the bytes of every verifier and judge cell wait,
+    compressed, in an unnamed file of the lane beside the receipts (`review/request_store.py`) and are read again for
+    each check. Bytes that can't be read back exactly count as unverified, never as clean.
     Generic words such as `variant` are not identifiers. The judge's own model name necessarily appears in its request;
     the test therefore gives the judge a model of its own.
 

@@ -339,7 +339,7 @@
             "items": {
               "$ref": "common.schema.json#/$defs/short_text"
             },
-            "maxItems": 256,
+            "maxItems": 10000000,
             "uniqueItems": true
           },
           "tag_assignments": {
@@ -347,7 +347,7 @@
             "items": {
               "$ref": "common.schema.json#/$defs/short_text"
             },
-            "maxItems": 256,
+            "maxItems": 10000000,
             "uniqueItems": true
           },
           "references": {
@@ -355,7 +355,7 @@
             "items": {
               "$ref": "common.schema.json#/$defs/short_text"
             },
-            "maxItems": 32,
+            "maxItems": 10000000,
             "uniqueItems": true
           }
         }
@@ -389,7 +389,7 @@
             "type": "object",
             "additionalProperties": {
               "type": "array",
-              "maxItems": 32,
+              "maxItems": 10000000,
               "items": {
                 "$ref": "common.schema.json#/$defs/short_text"
               }
@@ -512,7 +512,7 @@
         },
         "reference_cvss": {
           "type": "array",
-          "maxItems": 8,
+          "maxItems": 10000000,
           "items": {
             "type": "object",
             "additionalProperties": false,

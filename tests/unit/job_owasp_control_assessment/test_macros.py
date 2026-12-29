@@ -303,6 +303,51 @@ def test_a_logging_function_with_a_long_or_an_empty_namesake_is_ambiguous(tmp_pa
         assert (helper["path"], helper.get("ambiguous")) == ("lib/a.cpp", ambiguous)
 
 
+PARCEL = {
+    "lib/parcel.h": ("class Parcel {\npublic:\n    const Fields &QFields() const { return m_fields; }\n"
+                     "    int Size() const { return m_size; }\nprivate:\n    Fields m_fields;\n    int m_size;\n};\n"),
+    "lib/parcel.cpp": ("void Parcel::Refresh(const Owner &owner) {\n    m_size = 1;\n    m_fields.Clear();\n"
+                       "    m_fields.AddString(\"owner\",\n                       owner.name());\n"
+                       "    if (owner.vip())\n        m_fields[\"vip\"] = \"yes\";\n"
+                       "    m_fields.Add(\"password\", \"hunter2abc\");\n    LOG_INFO(\"fresh\", m_fields);\n}\n"
+                       "void Other::Fill() {\n    m_fields.Add(\"other\", 1);\n}\n"),
+}
+
+
+def logged_objects(tmp_path, files, path=MAIN):
+    known = Macros({"main": build(tmp_path, LINUX, files)}, paths=files, read=files.get)
+    table = macros.table(known, evidence(path, files[path]), source=lambda at: Read(at, files[at]) if at in files else None,
+                         hide=lambda text: redact(text)[0])
+    return [[table["entries"][key] for key in keys] for keys in table.get("objects", {}).values()]
+
+
+@pytest.mark.parametrize("line", (
+    '    LOG_INFO("sent", parcel.QFields());\n',
+    '    const auto &fields = parcel.QFields();\n    LOG_INFO("sent",\n             fields);\n'))
+def test_what_an_object_that_a_log_line_passes_on_holds_goes_along(tmp_path, line):
+    main = "void run(const Parcel &parcel) {\n    use(parcel.Size());\n" + line + "}\n"
+    (entry,), = logged_objects(tmp_path, {MAIN: main, **PARCEL})
+    assert (entry["kind"], entry["name"], "ambiguous" in entry) == ("logged_object", "Parcel::QFields", False)
+    declared, owner, vip, secret = entry["text"].split("\n")
+    assert declared == "lib/parcel.h:6: Fields m_fields;"
+    assert owner == 'lib/parcel.cpp:4: m_fields.AddString("owner", owner.name());'
+    assert vip == 'lib/parcel.cpp:7: m_fields["vip"] = "yes";'
+    assert secret.startswith("lib/parcel.cpp:8: ") and "hunter2abc" not in secret
+
+
+def test_an_object_of_the_logging_class_itself_goes_along_too(tmp_path):
+    (entry,), = logged_objects(tmp_path, PARCEL, "lib/parcel.cpp")
+    assert entry["name"] == "m_fields" and "other" not in entry["text"].replace("owner", "")
+
+
+def test_a_logged_value_that_nothing_fills_is_no_object_and_two_classes_are_ambiguous(tmp_path):
+    main = 'void run() {\n    LOG_INFO("sent", current().Size());\n}\n'
+    assert logged_objects(tmp_path / "a", {MAIN: main, **PARCEL}) == []
+    second = {path.replace("parcel", "crate"): text.replace("Parcel", "Crate") for path, text in PARCEL.items()}
+    found, = logged_objects(tmp_path / "b", {MAIN: main.replace("Size", "QFields"), **PARCEL, **second})
+    assert [(entry["path"], entry["ambiguous"]) for entry in found] == [("lib/crate.h", True), ("lib/parcel.h", True)]
+
+
 def test_a_credential_is_hidden_before_a_definition_is_cut(tmp_path):
     secret = "hunter2abc"
     padding = "x" * (macros.MAX_TEXT - len('#define LONG "" "password=') - len(secret) // 2)
@@ -417,6 +462,45 @@ def test_none_found_is_only_a_hint_when_the_macro_can_be_absent_at_the_use(tmp_p
 def test_none_found_is_said_where_every_definition_is_read_before_the_use(tmp_path, files, builds):
     entry = found(tmp_path, files, name="copy_it", builds=builds, paths=files, read=files.get)
     assert entry["other_meaning"] == macros.NONE_FOUND
+
+
+@pytest.mark.parametrize(("include", "outside", "meaning"), [
+    ("<safe.h>", {}, macros.NONE_FOUND),
+    ("<safe.h>", {"opt/sdk/safe.h": "int a;\n"}, macros.ONLY_A_HINT),
+    ('"base/safe.h"', {"opt/sdk/base/safe.h": "int a;\n"}, macros.ONLY_A_HINT),
+    ('"safe.h"', {"opt/sdk/safe.h": "int a;\n"}, macros.NONE_FOUND),
+], ids=["only-one", "also-outside", "folder-also-outside", "beside"])
+def test_an_include_that_can_mean_a_file_outside_is_not_certain(tmp_path, include, outside, meaning):
+    folder = {"<safe.h>": "lib/", "\"base/safe.h\"": "lib/base/"}.get(include, "app/")
+    files = {MAIN: f"#include {include}\n" + RUN.split("\n", 1)[1], f"{folder}safe.h": SAFER}
+    entry = found(tmp_path, files, name="copy_it", paths=files, read=files.get, outside=outside)
+    assert entry["other_meaning"] == meaning
+
+
+def test_the_next_file_of_a_name_is_never_certain(tmp_path):
+    files = {MAIN: '#include "all.h"\n' + RUN.split("\n", 1)[1], "app/all.h": '#include_next "safe.h"\n', "lib/safe.h": SAFER}
+    entry = found(tmp_path, files, name="copy_it", paths=files, read=files.get)
+    # Its definition is still named, but nothing shows that this include leads there.
+    assert entry["other_meaning"] == macros.ONLY_A_HINT and [item["path"] for item in entry["definitions"]] == ["lib/safe.h"]
+
+
+def test_the_next_file_of_a_name_is_not_the_file_itself(tmp_path):
+    files = {"tool/m.cpp": '#include "all.h"\n' + RUN.split("\n", 1)[1], "tool/all.h": "#include_next <all.h>\n", "lib/all.h": SAFER}
+    # No build read the tool.
+    entry = found(tmp_path, {MAIN: "int unrelated;\n"}, path="tool/m.cpp", name="copy_it", paths=files, read=files.get)
+    assert [item["path"] for item in entry["definitions"]] == ["lib/all.h"]
+    assert entry["other_meaning"] == macros.ONLY_A_HINT
+
+
+@pytest.mark.parametrize("saved", ['#pragma push_macro("copy_it")', '__pragma(pop_macro("copy_it"))',
+                                   '_Pragma("pop_macro(\\"copy_it\\")")'])
+def test_a_macro_that_is_saved_or_brought_back_counts_as_removed(tmp_path, saved):
+    files = {MAIN: RUN, "app/safe.h": f"// {saved}\n{SAFER}"}
+    entry = found(tmp_path / "comment", files, name="copy_it", paths=files, read=files.get)
+    assert entry["other_meaning"] == macros.NONE_FOUND and "also_removed" not in entry
+    files["app/safe.h"] = f"{SAFER}{saved}\n"
+    entry = found(tmp_path / "used", files, name="copy_it", paths=files, read=files.get)
+    assert entry["other_meaning"] == macros.ONLY_A_HINT and entry["also_removed"]
 
 
 def test_the_rule_drops_the_proof_only_for_exactly_none_found():

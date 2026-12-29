@@ -65,7 +65,7 @@ def _id(kind: str, body: Mapping[str, Any]) -> str:
 
 
 def _texts(values: tuple[str, ...]) -> None:
-    if (not isinstance(values, tuple) or len(values) > 256
+    if (not isinstance(values, tuple)
             or any(not isinstance(value, str) or not 1 <= len(value) <= 2000 for value in values)
             or len(set(values)) != len(values)):
         raise ValueError("chain text lists must be unique, bounded strings")
@@ -150,8 +150,8 @@ class Obligation:
     evidence: tuple[ContinuityEvidence, ...] = ()
 
     def __post_init__(self) -> None:
-        if not isinstance(self.dimension, Dimension) or not isinstance(self.evidence, tuple) or len(self.evidence) > 32:
-            raise ValueError("continuity obligations require a dimension and bounded immutable evidence")
+        if not isinstance(self.dimension, Dimension) or not isinstance(self.evidence, tuple):
+            raise ValueError("continuity obligations require a dimension and immutable evidence")
 
     @property
     def outcome(self) -> Outcome:
@@ -443,20 +443,14 @@ def derived_evidence(edge: Edge, derivation: Derivation) -> dict[Dimension, Cont
 
 
 def with_derived(edge: Edge, derived: Mapping[Dimension, ContinuityEvidence]) -> Edge:
-    """``edge`` with the derived rows merged into each obligation (canonical order, bounded to 32 rows)."""
+    """``edge`` with the derived rows merged into each obligation (canonical order)."""
     obligations = []
     for obligation in edge.obligations:
         items = {(ref.index, ref.shard_id, ref.relation_id): ref for ref in obligation.evidence}
         extra = derived.get(obligation.dimension)
         if extra is not None:
             items[(extra.index, extra.shard_id, extra.relation_id)] = extra
-        keys = sorted(items)
-        if len(keys) > 32:
-            # Derived rows are kept; accepted index rows beyond the record bound are dropped from the end.
-            kept = [key for key in keys if items[key].derivation is not None]
-            kept += [key for key in keys if items[key].derivation is None][:32 - len(kept)]
-            keys = sorted(kept)
-        obligations.append(Obligation(obligation.dimension, tuple(items[key] for key in keys)))
+        obligations.append(Obligation(obligation.dimension, tuple(items[key] for key in sorted(items))))
     return Edge(edge.from_claim_id, edge.to_claim_id, edge.output_entity, edge.input_entity, tuple(obligations))
 
 
@@ -501,7 +495,7 @@ def decide(proposal: Proposal, challenges: Sequence[Challenge]) -> tuple[ChainSt
             # ("prerequisites outside the five dimensions", "no deployment facts"); such statements qualify the
             # chain, they do not make the challenge missing. Continuity itself is decided by the obligations below,
             # never by the challenger's prose, so a caveat can only lower the outcome to qualified_supported.
-            caveats.extend(f"{kind}:{gap}" for gap in challenge.gaps)
+            caveats.extend(f"{kind}:{gap}"[:2000] for gap in challenge.gaps)
     if failures:
         return ChainStatus.INSUFFICIENT_EVIDENCE, tuple(sorted(set(failures)))
     limitations = [f"component:{item.claim_id}:supported:{','.join(item.missing_predicates)}"
@@ -543,7 +537,6 @@ def _fact_outcome(dimension: Dimension, values: Mapping[str, Any]) -> tuple[Outc
     if dimension is Dimension.PRIVILEGE:
         provided, required = values["provided"], values["required"]
         if (not isinstance(provided, list) or not isinstance(required, list) or not required
-                or len(provided) > 64 or len(required) > 64
                 or any(not isinstance(value, str) or not 1 <= len(value) <= 2000 for value in [*provided, *required])
                 or len(set(provided)) != len(provided) or len(set(required)) != len(required)
                 or not all(isinstance(values[name], str) and 1 <= len(values[name]) <= 2000
@@ -877,10 +870,10 @@ def evaluate(
             deduped.append(item)
 
     if any(step.standalone_severity not in SEVERITY_RANK for step in steps):
-        return None, tuple(deduped[:16])
+        return None, tuple(deduped)
     baseline = max_severity(*(step.standalone_severity for step in steps))
     if baseline == "critical":
-        return "critical", tuple(deduped[:16])
+        return "critical", tuple(deduped)
 
     crossing_kinds = {item.crossing_kind for item in deduped}
     has_boundary = bool(
@@ -905,7 +898,7 @@ def evaluate(
         elif starts_with_pivot or reaches_high_sink or len(steps) >= 3:
             composed = max_severity(baseline, "high") or "high"
 
-    return composed, tuple(deduped[:16])
+    return composed, tuple(deduped)
 
 
 evaluate_chain_elevation = evaluate

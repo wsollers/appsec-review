@@ -201,22 +201,24 @@ def test_only_batches_takes_batch_ids_once_each_and_no_cap_beside_it(resolved):
         ("only_batches", "coverage")]
 
 
-def test_macro_facts_are_a_file_below_data_with_its_hash(resolved):
+@pytest.mark.parametrize("key", ["compiled_branches", "macro_facts"])
+def test_compiler_records_are_a_file_below_data_with_its_hash(resolved, key):
+    hashed = f"{key}_sha256"
     raw, name, sha256 = resolved["jobs"][JOB]["settings"], "data/facts/expansions.jsonl", "a" * 64
-    typed = parse_settings({**raw, "macro_facts": name, "macro_facts_sha256": sha256})
-    assert (typed.macro_facts, typed.macro_facts_sha256) == (name, sha256) and not parse_settings(raw).macro_facts
+    typed = parse_settings({**raw, key: name, hashed: sha256})
+    assert (getattr(typed, key), getattr(typed, hashed)) == (name, sha256) and not getattr(parse_settings(raw), key)
     for path, digest, message in ((name, "", "together"), ("", sha256, "together"), (name, "A" * 64, "64 lower-case"),
                                   *((wrong, sha256, "below data/") for wrong in (
                                       "data", "data/", "/data/x", "data/../x", "data//x", "other/x", "data\\x"))):
         with pytest.raises(ValueError, match=message):
-            parse_settings({**raw, "macro_facts": path, "macro_facts_sha256": digest})
+            parse_settings({**raw, key: path, hashed: digest})
 
     old, new = deepcopy(resolved), deepcopy(resolved)
-    del old["jobs"][JOB]["settings"]["macro_facts"], old["jobs"][JOB]["settings"]["macro_facts_sha256"]
+    del old["jobs"][JOB]["settings"][key], old["jobs"][JOB]["settings"][hashed]
     assert not operational_changes(old, resolved)
-    new["jobs"][JOB]["settings"].update(macro_facts=name, macro_facts_sha256=sha256)
+    new["jobs"][JOB]["settings"].update({key: name, hashed: sha256})
     assert [(item["path"][-1], item["category"]) for item in operational_changes(old, new)] == [
-        ("macro_facts", "coverage"), ("macro_facts_sha256", "coverage")]
+        (key, "coverage"), (hashed, "coverage")]
 
 
 def test_a_run_from_before_these_settings_takes_them_as_a_coverage_change(resolved):

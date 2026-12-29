@@ -282,6 +282,20 @@ def test_report_rejects_invalid_runtime_profile_identity(profile: dict[str, Any]
     assert SchemaSet(SCHEMAS).errors(report_schema_name(report), report)
 
 
+def test_a_finding_with_more_than_256_evidence_and_gap_entries_reaches_the_report() -> None:
+    verified = verified_document()
+    long = {name: [f"{prefix}-{index:064x}" for index in range(300)] for name, prefix in (
+        ("direct_evidence", "evrel"), ("analyst_assessed_evidence", "evrel"), ("gap_ids", "gap"))}
+    # Up to five judges per claim, asked again after every bounce.
+    verdict = {"verdict": "red_correct", "disagrees_with_state": False,
+               "verdict_ids": [f"judge-{index:064x}" for index in range(25)]}
+    verified["packages"][0].update(long, judge_verdict=verdict)
+    gate, report = _gate_and_report(verified)
+    for row in (gate["packages"][0], report["findings"][0]):
+        assert {name: row[name] for name in long} == long
+        assert row["judge_verdict"] == verdict
+
+
 def test_long_gap_inventory_keeps_every_id_without_exceeding_tex_line_buffer() -> None:
     _gate, report = _gate_and_report(verified_document())
     report["gap_ids"] = [f"gap-{index:064x}" for index in range(1600)]

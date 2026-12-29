@@ -89,7 +89,9 @@ from appsec_review.review.evidence import (
 )
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.independence import (
+    VERIFIER_REQUEST_CHECK_NAME,
     ActorRecord,
+    is_valid_verifier_request_check,
     model_distinct,
     provider_distinct,
     verify_independence,
@@ -164,6 +166,7 @@ from appsec_review.runtime.units import UnitContext
 from appsec_review.runtime.work_accounting import unfinished_gap
 from appsec_review.storage import atomic_bytes, atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import (
+    consume_named,
     current as current_shared_owner,
     publish_named,
 )
@@ -1282,7 +1285,7 @@ def synthesize_promoted_club_finding(
             for r in relations
             if r.relation_id in counted_set and r.kind is RelationKind.SUPPORTS
         }
-    )[:256]
+    )
     direct_set = set(direct_evidence)
     counted_relations = [r for r in relations if r.relation_id in direct_set]
     if not counted_relations:
@@ -1315,16 +1318,11 @@ def synthesize_promoted_club_finding(
         for eid in clean_granted:
             _push_entry(eid)
 
-    paths: list[str] = []
+    path_ids: dict[str, None] = {}
 
     def _push_path(eid: str) -> None:
-        if (
-            ENTITY_ID.fullmatch(eid)
-            and not eid.startswith(TOOL_OBSERVATION_PREFIX)
-            and eid not in paths
-            and len(paths) < 16
-        ):
-            paths.append(eid)
+        if ENTITY_ID.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX):
+            path_ids[eid] = None
 
     ordered_path_kinds = ("dataflow_path", "call_site", "symbol", "sink_site", "ast_node", "source_span")
     for target_kind in ordered_path_kinds:
@@ -1338,6 +1336,7 @@ def synthesize_promoted_club_finding(
         _push_path(str(aff_ent))
     for r in counted_relations:
         _push_path(r.entity_id)
+    paths = list(path_ids)
 
     if not entries and paths:
         entries = [paths[0]]
@@ -1390,17 +1389,17 @@ def synthesize_promoted_club_finding(
             *(eid for eid in proposition.affected_entities if _entity_kind_of(eid) in {"sink_site", "symbol", "ast_node"}),
         ])
         if ENTITY_ID.fullmatch(eid)
-    ][:16]
+    ]
     guard_entities = [
         r.entity_id
         for r in counted_relations
         if r.entity_kind in {"guard_fact", "range_fact"} and ENTITY_ID.fullmatch(r.entity_id)
-    ][:16]
+    ]
     flow_entities = [
         r.entity_id
         for r in counted_relations
         if r.entity_kind == "dataflow_path" and ENTITY_ID.fullmatch(r.entity_id)
-    ][:16]
+    ]
 
     package_doc: dict[str, Any] = {
         "schema": PROMOTED_REVIEW_PACKAGE_SCHEMA,
@@ -1421,7 +1420,7 @@ def synthesize_promoted_club_finding(
             "entities": list(clean_granted),
             "artifact_ids": [],
         },
-        "locator_paths": merged_paths[:64],
+        "locator_paths": merged_paths,
         "lead_menu": [],
         "neighborhood": {
             "rule": "appsec-review/package-neighborhood/3",
@@ -1459,7 +1458,7 @@ def synthesize_promoted_club_finding(
         and r.complete
         and r.admissibility is Admissibility.ANALYST_ASSESSED
         and r.relation_id not in direct_set
-    })[:256]
+    })
     if state_val == ClaimState.CONFIRMED.value:
         missing_predicates: list[str] = []
     else:
@@ -1698,7 +1697,7 @@ def synthesize_promoted_club_finding(
         str(g)
         for g in gap_ids
         if isinstance(g, str) and g.startswith("gap-") and len(g) == 68
-    })[:256]
+    })
     title_text = _bounded_text(
         f"{proposition.security_predicate.value} ({proposition.cwe_id or 'unmapped weakness'})",
         fallback=proposition.security_predicate.value,
@@ -1865,7 +1864,7 @@ def synthesize_promoted_club_finding(
     ][:8]
     brief_body: dict[str, Any] = {
         "entry": entries[:8],
-        "path": paths[:16],
+        "path": paths,
         "trigger": [trigger_row],
         "input_format": _bounded_text(
             f"In-memory unit-test call parameters reaching {sink_loc_short}",
@@ -2970,6 +2969,7 @@ def preverify_independent_club_propositions(
                         core=active_core,
                         capability=active_cap,
                         receipts_root=cells_dir,
+                        request_check=VERIFIER_REQUEST_CHECK_NAME,
                         validate_final=lambda final, expected_cid=claim.claim_id: (
                             schemas.errors("verifier-result", final)
                             + (["result names a different claim"] if final.get("claim_id") != expected_cid else [])
@@ -3186,8 +3186,11 @@ def preverify_independent_club_propositions(
                     all_markers = sorted({*prop.forbidden_markers, *(act.actor_id for act in all_origin_actors)})
                     markers_sha = sha256_hex(all_markers)
                     request_bytes = b"\n".join(captured_requests) if captured_requests else None
+                    replayed_check: dict[str, Any] | None = None
+                    sidecar = (
+                        cells_dir / active_cid / f"{VERIFIER_REQUEST_CHECK_NAME}-{outcome.record.attempts}.json"
+                    )
                     if request_bytes is not None:
-                        sidecar = cells_dir / active_cid / f"independence-attempt-{outcome.record.attempts}.json"
                         contains_marker = any(m.encode("utf-8") in request_bytes for m in all_markers if m)
                         request_check_ref = _publish_request_check(
                             run_root,
@@ -3201,6 +3204,26 @@ def preverify_independent_club_propositions(
                                 "contains_forbidden_marker": contains_marker,
                             },
                         )
+                    else:
+                        # A reused cell sent no request: its recorded check holds for this cell, attempt
+                        # and marker set, or the verdict stays not independent.
+                        recorded = None
+                        with contextlib.suppress(OSError, ValueError):
+                            recorded = json.loads(sidecar.read_text(encoding="utf-8"))
+                        if is_valid_verifier_request_check(
+                            recorded,
+                            cell_id=active_cid,
+                            attempt=outcome.record.attempts,
+                            markers_sha256=markers_sha,
+                        ):
+                            owner = current_shared_owner()
+                            if owner is not None:
+                                consume_named(owner.run_root, sidecar, namespace="cell-check")
+                            replayed_check = dict(recorded)
+                            request_check_ref = {
+                                "path": sidecar.resolve().relative_to(run_root.resolve()).as_posix(),
+                                "sha256": file_sha256(sidecar),
+                            }
 
                     independent, ind_gaps = verify_independence(
                         verifier_actor,
@@ -3213,6 +3236,7 @@ def preverify_independent_club_propositions(
                         claim_id=claim.claim_id,
                         require_distinct_provider=False,
                         round=round_index,
+                        replayed_request_check=replayed_check,
                     )
                 else:
                     non_auth = [g for g in outcome.gaps if g.gap_class is not GapClass.AUTHORITY_ERROR]
