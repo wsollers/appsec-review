@@ -750,7 +750,7 @@ def _compact_citation_item(item: Any, *, drop_excerpt: bool) -> Any:
 def _around_failures(row: Mapping[str, Any]) -> dict[str, Any]:
     """The row without its failed answers: each is told on its own, next to the function it is about."""
     failed = {str(item["obligation_id"]) for item in row["failures"]}
-    return {**row, "message": f"{row['failure_count']} failed answer(s) of this control are leads of their own",
+    return {**row, "message": f"{row['failure_count']} failed answer(s) of this control are told one by one, with their function",
             "obligations": [item for item in row["obligations"]
                             if str(item["obligation"]["obligation_id"]) not in failed],
             "observations": [item for item in row["observations"] if str(item.get("obligation_id")) not in failed]}
@@ -807,7 +807,7 @@ def compact_control_assessment(assessment: Mapping[str, Any], tier: int) -> dict
         }
         for key in (
             "control_identity", "component_id", "applicability", "production_eligible", "verified_gap", "untrusted_input",
-            "failure", "failures", "failure_count", "failures_without_lead", "execution_completion", "coverage_completeness", "unresolved_evidence", "evidence_truncated",
+            "failure", "failures", "failure_count", "failures_without_lead", "failures_beyond_fact_bound", "execution_completion", "coverage_completeness", "unresolved_evidence", "evidence_truncated",
             "rule_cwe", "interpretation", "dispute",
         ):
             if key in assessment:
@@ -3250,7 +3250,7 @@ class _Assembler:
             result = load_control_assessment(scope.run_root, scope.target_snapshot, result, cache=control_cache)
             if not control_evidence_candidate(result):
                 continue
-            if result.get("failures") and not result.get("failures_without_lead"):
+            if result.get("failures") and not result.get("failures_beyond_fact_bound"):
                 result = _around_failures(result)
             owners = (result.get("failure") or {}).get("components") or [str(result.get("component_id"))]
             resolved = {item["source_identity"] for item in result["evidence"] if item["resolved"]}

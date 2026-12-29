@@ -1343,15 +1343,20 @@ def _failing_mechanisms(record: Mapping[str, Any]) -> list[str]:
 
 
 def _gap_failures(record: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Every failing function of a gap with its own reachability: one shown input says nothing about the others."""
+    """Every failure of a gap with its own reachability: one shown input says nothing about the others.
+
+    A failure that names no function is listed without a place. The list is empty when no failure has one.
+    """
     from .failures import obligation_id, place_of, reach_of
 
     found = []
-    for answer in failing_obligations(record):
-        if not (place := place_of(answer)):
-            continue
+    failing = failing_obligations(record)
+    if not any(map(place_of, failing)):
+        return []
+    for answer in failing:
         reach = reach_of(record.get("control_identity"), answer)
-        found.append({"obligation_id": obligation_id(answer), **place, **({"untrusted_input": reach} if reach else {}),
+        found.append({"obligation_id": obligation_id(answer), **(place_of(answer) or {}),
+                      **({"untrusted_input": reach} if reach else {}),
                       "mechanisms": _failing_mechanisms({**record, "obligations": [answer]})})
     return found
 

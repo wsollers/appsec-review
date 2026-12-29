@@ -880,7 +880,10 @@ class IndexEvidenceView:
                 continue
             entry = dict(raw_item)
             if places:
-                entry["path"] = confirmed[0]["path"]
+                unconfirmed_paths = {item.get("path") for item in places if item not in confirmed}
+                entry["path"] = next((item["path"] for item in confirmed if item.get("path")), None) or next(
+                    (span["path"] for span in entry.get("subject_spans") or () if isinstance(span, Mapping)
+                     and span.get("path") and span["path"] not in unconfirmed_paths), None)
                 entry["mechanisms"] = list(dict.fromkeys(
                     text for item in confirmed for text in item.get("mechanisms") or ()))
             asvs_id = str(entry.get("asvs_id") or "").strip()
@@ -889,7 +892,7 @@ class IndexEvidenceView:
                 entry["control_id"] = control_identity or asvs_id
             if entry.get("component_id") == "unknown":
                 entry["component_id"] = None
-            if not entry.get("path"):
+            if not entry.get("path") and not places:
                 for span_item in entry.get("subject_spans") or ():
                     if isinstance(span_item, Mapping):
                         span_path = span_item.get("path")

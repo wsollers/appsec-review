@@ -110,6 +110,41 @@ def test_each_file_shows_only_the_failure_that_is_about_it(tmp_path):
         assert summary["observations"] == [] and summary["failure_count"] == 1
 
 
+@pytest.mark.parametrize("own", [
+    lambda subject, number: subject["locator"].update(columns=[10 * number, 10 * number + 9]),
+    lambda subject, number: subject.update(content_sha256=f"{number:064x}"),
+], ids=["columns", "content"])
+def test_two_failing_calls_on_one_line_are_two_leads(tmp_path, own):
+    fixture = _fixture(tmp_path)
+    calls = [failure(fixture, HANDLER, [3, 3], "handle") for _ in range(2)]
+    for number, call in enumerate(calls):
+        own(call["obligations"][0]["obligation"]["subject"], number)
+    _publish(fixture, [one_row(*calls)])
+    result = project_and_assemble(fixture)
+    assert len({lead.observation_id for lead in leads_of(result)}) == 2
+    assert result.derived.counts["failure_leads"] == 2 and "failed_answers_merged" not in result.derived.counts
+
+    copies = [split_failures({**call, "component_id": component})[0]
+              for call in calls for component in ("component:0001", "component:0009")]
+    assert [len(found) for found in by_finding(copies)] == [2, 2]
+
+
+def test_a_failure_without_usable_evidence_is_listed_without_a_lead(tmp_path):
+    fixture = _fixture(tmp_path)
+    unusable = failure(fixture, HELPER, [1, 4], "helper")
+    unusable["observations"] = []
+    _publish(fixture, [one_row(failure(fixture, HANDLER, [1, 9], "handle"), unusable)])
+    result = project_and_assemble(fixture)
+    [lead] = leads_of(result)  # The row is no second lead for the function that has one.
+    assert lead.path == HANDLER
+    [summary] = rows_of(result)
+    assert {item["path"]: item["lead"] for item in summary["failures"]} == {HANDLER: lead.observation_id, HELPER: None}
+    assert (summary["failures_without_lead"], summary["failures_beyond_fact_bound"]) == (1, 0)
+    counts = result.derived.counts
+    assert (counts["failed_answers"], counts["failure_leads"], counts["failures_without_usable_evidence"]) == (2, 1, 1)
+    assert "failed_answers_merged" not in counts
+
+
 def test_the_same_answer_for_two_components_is_one_lead_that_names_both(tmp_path):
     fixture = _fixture(tmp_path)
     asked = failure(fixture, PARSER, [1, 5], "parse", row_id="owasp:asked", component=NATIVE)
@@ -192,7 +227,8 @@ def test_a_failure_beyond_the_fact_bound_keeps_its_row_as_a_lead(tmp_path, bound
     derived = products.product_rule("control_evidence").build(context, ())
     assert len(derived.entities) == bound
     row = derived.entities[0].payload["result"]
-    assert row["failures_without_lead"] == derived.counts["failures_beyond_fact_bound"] == 3 - bound
+    assert row["failures_without_lead"] == row["failures_beyond_fact_bound"] == 3 - bound
+    assert derived.counts["failures_beyond_fact_bound"] == 3 - bound
     assert derived.counts["failed_answers"] == 2
     assert any("exceeded the fact bound" in gap for gap in derived.gaps)
 
@@ -222,6 +258,27 @@ def test_the_gap_list_and_the_threat_model_judge_each_function_by_itself(tmp_pat
         HELPER: True, HANDLER: False}
     [found] = result.core.query_owasp_gaps()["results"]  # The summary row, not its functions once more.
     assert found["payload"]["result"]["failure_count"] == 2
+
+
+def test_a_confirmed_failure_without_a_function_keeps_its_gap_in_the_threat_model(tmp_path):
+    fixture = _fixture(tmp_path)
+    row = one_row(failure(fixture, HELPER, [1, 4], "helper"), _record(*_references(fixture, "component:0001", HANDLER)))
+    row["verification_status"] = "independently_assessed"
+    for number, item in enumerate(row["obligations"]):
+        item["disposition"] = "independently_assessed"
+        row["observations"][number]["mechanism"] = f"mechanism {number}"
+    resolver = EvidenceResolver(RetrievalCore(fixture.runs_dir, fixture.run_id), accept_manifest(fixture.run_root))
+    summary = extract_verified_control_gaps(fixture.run_id, "assessment", [row], resolver=resolver)
+    schema = json.loads((ROOT / "docs/schemas/owasp-workbench/owasp-control-gap.schema.json").read_text(encoding="utf-8"))
+    jsonschema.validate(summary, schema)
+    payload = IndexEvidenceView._normalize_owasp_control_gaps_payload(summary)
+    assert summary["verified_gaps_indexed"] == len(payload["gaps"]) == payload["unconfirmed_gap_count"] == 1
+    [taken] = payload["gaps"]
+    assert (taken["path"], taken["mechanisms"]) == (HANDLER, ["mechanism 1"])
+
+    summary["control_gaps"][0]["failures"][0].pop("end_line")
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(summary, schema)
 
 
 def test_the_smallest_form_of_an_assessment_still_names_the_function(tmp_path):

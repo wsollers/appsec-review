@@ -1251,8 +1251,8 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
         if not failure and (status == "cannot_verify" or result.get("unresolved_evidence") or assessment_gaps):
             gaps.append(ScopeGap("owasp_control", f"{result.get('control_identity')}:{result.get('component_id')}",
                                  "partial", _format_owasp_collection_gap(assessment_gaps)))
-        if result.get("failures") and not result.get("failures_without_lead"):
-            continue  # Each failing function is a lead of its own.
+        if result.get("failures") and not result.get("failures_beyond_fact_bound"):
+            continue  # Each failing function is a finding of its own.
         disputed = status == "cannot_verify" and bool(result.get("dispute"))
         if ((status != "not_satisfied" and not disputed) or result.get("assessment_mode") != "assessment"
                 or result.get("production_eligible") is not True):

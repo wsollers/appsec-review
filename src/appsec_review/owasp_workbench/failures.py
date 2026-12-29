@@ -34,6 +34,12 @@ def place_of(answer: Mapping[str, Any]) -> dict[str, Any] | None:
             "function": str((subject.get("source_subject") or {}).get("name") or subject.get("name") or "")}
 
 
+def _site_of(answer: Mapping[str, Any]) -> Any:
+    """What tells two places on the same lines apart: the columns, or the text where a site has no columns."""
+    subject = answer["obligation"].get("subject") or {}
+    return (subject.get("locator") or {}).get("columns") or subject.get("content_sha256")
+
+
 def reach_of(control: Any, answer: Mapping[str, Any]) -> str | None:
     """Whether outside input is shown in this one function, whoever failed it."""
     return untrusted_input_reach({"control_identity": control,
@@ -86,7 +92,9 @@ class Failed:
         control = self.record.get("control_identity")
         if self.place is None:
             return {"control": control, "component": self.record.get("component_id"), "place": None}
-        return {"control": control, **self.place, "question": _question(self.answers[0])}
+        site = _site_of(self.answers[0])
+        return {"control": control, **self.place, "question": _question(self.answers[0]),
+                **({"site": site} if site else {})}
 
     @property
     def rank(self) -> tuple[Any, ...]:

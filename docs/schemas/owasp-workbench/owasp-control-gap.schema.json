@@ -86,11 +86,17 @@
           },
           "failures": {
             "type": "array",
-            "description": "The failing functions of this gap, each with its own reachability. Absent in older gap lists and when no failed answer names a function.",
+            "description": "The failures of this gap, each with its own reachability. One that names no function has no place (path, lines, function). Absent in older gap lists and when no failure names a function.",
             "items": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["obligation_id", "path", "start_line", "end_line", "function", "mechanisms"],
+              "required": ["obligation_id", "mechanisms"],
+              "dependentRequired": {
+                "path": ["start_line", "end_line", "function"],
+                "start_line": ["path"],
+                "end_line": ["path"],
+                "function": ["path"]
+              },
               "properties": {
                 "obligation_id": { "type": "string", "minLength": 1 },
                 "path": { "type": "string", "minLength": 1 },

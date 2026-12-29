@@ -1747,8 +1747,8 @@ def load_control_assessment(run_root: Path, snapshot: str, result: Mapping[str, 
                                            cache[resolver_key]), "failure": dict(failure)}
         else:
             value = _control_assessment(rows[0], publication, reference, cache[resolver_key])
-            value.update({name: result[name] for name in ("failures", "failure_count", "failures_without_lead")
-                          if name in result})
+            value.update({name: result[name] for name in (
+                "failures", "failure_count", "failures_without_lead", "failures_beyond_fact_bound") if name in result})
         cache[key] = value
         return value
     finally:
@@ -1840,18 +1840,23 @@ def _control_findings(
     return findings
 
 
-def _listed_failures(record: Mapping[str, Any], lead_of: Mapping[tuple[str, str], str]) -> dict[str, Any]:
-    """What the summary row says about its findings; it stays a finding itself for those that have no fact."""
+def _listed_failures(record: Mapping[str, Any], findings: Mapping[tuple[str, str], _Finding]) -> dict[str, Any]:
+    """What the summary row says about its findings; it stays a finding itself for those that have no fact.
+
+    A finding whose evidence cannot be used has a fact, but it is no lead.
+    """
     from appsec_review.owasp_workbench.failures import failed_answers, obligation_id, place_of, reach_of
 
-    listed = []
+    listed, beyond = [], 0
     for answer in failed_answers(record):
         reach = reach_of(record.get("control_identity"), answer)
-        listed.append({"lead": lead_of.get((str(record.get("row_id")), obligation_id(answer))),
+        finding = findings.get((str(record.get("row_id")), obligation_id(answer)))
+        beyond += finding is None
+        listed.append({"lead": finding.identity if finding and finding.assessment["lead_eligible"] else None,
                        "obligation_id": obligation_id(answer), **(place_of(answer) or {}),
                        **({"untrusted_input": reach} if reach else {})})
     return {"failures": listed[:MAX_LISTED_FAILURES], "failure_count": len(listed),
-            "failures_without_lead": sum(item["lead"] is None for item in listed)}
+            "failures_without_lead": sum(item["lead"] is None for item in listed), "failures_beyond_fact_bound": beyond}
 
 
 def _build_control_evidence_with_resolver(
@@ -1926,15 +1931,15 @@ def _build_control_evidence_with_resolver(
     room = max(0, context.max_facts - len(projected))
     findings = _control_findings(context, groups[:room], {str(record.get("row_id")): shard for shard, record in projected},
                                  reference_of, resolver)
-    lead_of = {(str(copy.record.get("row_id")), obligation_id(answer)): finding.identity
-               for finding in findings for copy in finding.copies for answer in copy.answers}
+    finding_of = {(str(copy.record.get("row_id")), obligation_id(answer)): finding
+                  for finding in findings for copy in finding.copies for answer in copy.answers}
     split = {str(copy.record.get("row_id")) for group in groups for copy in group}
     answers = sum(len(failed_answers(record)) for _, record in projected)
     leads, unusable = 0, []
     for shard, record in projected:
         assessment = _control_assessment(record, context.owasp, reference_of(shard, record), resolver)
         if str(record.get("row_id")) in split:
-            assessment.update(_listed_failures(record, lead_of))
+            assessment.update(_listed_failures(record, finding_of))
         elif failed_answers(record):
             leads += assessment["lead_eligible"]
             if not assessment["lead_eligible"]:
@@ -2936,7 +2941,7 @@ PRODUCT_RULES: tuple[ProductRule, ...] = (
     ProductRule("ci_trust", "ci-trust/1", _select_ci_trust, _build_ci_trust),
     ProductRule("history_context", "history-context/2", _select_history_context, _build_history_context,
                 links=("history_code",)),
-    ProductRule("control_evidence", "control-evidence/8", _select_control_evidence, _build_control_evidence,
+    ProductRule("control_evidence", "control-evidence/9", _select_control_evidence, _build_control_evidence,
                 owasp=True),
     ProductRule("reference_intelligence", "reference-intelligence/3", _select_reference,
                 _build_reference_intelligence, feeds=("mitre",)),
