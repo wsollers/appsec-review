@@ -243,4 +243,4 @@ verify = "check-only"
 warm = false
 warm_skip_reason = "not run by the review graph; an operator runs it for a list of places"
 state = "enabled"
-description = "Which macro definitions the compiler front end expanded at a given list of C/C++ source lines, and what they generated."
+description = "Which macro definitions the compiler front end expanded at a given list of C/C++ source lines, what they generated, and which lines `#if` left out."

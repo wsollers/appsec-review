@@ -11,7 +11,7 @@ import uuid
 
 import pytest
 
-from appsec_review.codeql.macro_facts import Asked, Build, TABLES, entry, main
+from appsec_review.codeql.macro_facts import Asked, Build, TABLES, branches_row, entry, main
 from appsec_review.codeql.runtime import CodeQLImageResolver
 from appsec_review.config import load_config
 from appsec_review.container_runtime import profiles_from_settings
@@ -330,6 +330,8 @@ BRANCH_BUILD = """\
 for unit in chain both twice place windows; do g++ -c $unit.cpp -o ../made/$unit.o; done
 g++ -DMORE -c both.cpp -o ../made/more.o
 """
+ASKED_FILES = [("chain.cpp", "app"), ("both.cpp", "app"), ("twice.h", "app"), ("windows.cpp", "app"), ("guard.h", "app"),
+               ("absent.cpp", "app"), ("lost.cpp", "broken")]
 PROGRAMS = {"app": (FILES | BRANCH_FILES, BUILD + BRANCH_BUILD), "broken": (BROKEN_FILES, BROKEN_BUILD)}
 
 
@@ -374,7 +376,9 @@ def _results(folder: Path, image: str) -> dict[str, dict[str, Any]]:
             (work / "source" / path).write_text(text, encoding="utf-8")
         questions = [question for question in _questions().values() if program in question.builds]
         (work / "asked.jsonl").write_text("".join(json.dumps(asdict(question)) + "\n" for question in questions))
-        main(["places", "--asked", str(work / "asked.jsonl"), "--output", str(work / "places.csv")])
+        (work / "files.jsonl").write_text(
+            "".join(json.dumps({"path": path, "builds": [build]}) + "\n" for path, build in ASKED_FILES if build == program))
+        main(["places", "--asked", str(work / "asked.jsonl"), "--files", str(work / "files.jsonl"), "--output", str(work / "places.csv")])
         script += f"""cd /work/{program}
 /opt/codeql/codeql database create db --language=cpp --source-root=source --command='sh build.sh' --ram=3000 --threads=2
 /opt/codeql/codeql query run --common-caches=/work/cache --ram=3000 --threads=2 --database=db --external=askedPlaces=places.csv \
@@ -399,6 +403,7 @@ def _results(folder: Path, image: str) -> dict[str, dict[str, Any]]:
               for program in PROGRAMS}
     questions = _questions()
     found = {key: entry(question, builds[question.builds[0]]) for key, question in questions.items()}
+    found |= {f"branches {path}": branches_row(path, builds[build]) for path, build in ASKED_FILES}
     source = folder / "work/app/source"
     (source / "forced.h").write_text(FILES["forced.h"].replace("forced(x)\n", "((void)0)\n"), encoding="utf-8")
     (source / "cached.h").unlink()
@@ -530,6 +535,32 @@ def test_live_lines_that_are_not_compiled(
 def test_live_a_branch_that_only_some_readings_take(found: dict[str, dict[str, Any]], file: str) -> None:
     some = _at(found, file, {"both.cpp": 'SAY("more")', "twice.h": 'SAY("part")'}[file], "SAY")
     assert "switched_off_in_some_units" in some["reasons"] and len(some["expansions"]) == 1
+
+
+@pytest.mark.parametrize(("file", "reasons", "taken"), [
+    ("chain.cpp", [], {"#if MODE == 1": "no", "#elif MODE == 2": "yes", "#if 0": "no", "#else": "yes", "#elif MODE == 3": "no",
+                       "#else // of MODE": "no"}),
+    ("both.cpp", [], {"#ifdef MORE": "both", "#ifdef MOST": "no", "#else": "both"}),
+    ("windows.cpp", [], {"#ifdef UNSET": "no"}),
+    ("twice.h", ["header"], {"#ifdef PART": "both", "#ifdef UNSET": "no"}),
+    ("guard.h", ["header"], {"#ifndef GUARD_H": "both"}),
+    ("absent.cpp", ["not_in_database"], {}),
+])
+def test_live_branches_of_a_file(found: dict[str, dict[str, Any]], file: str, reasons: list[str], taken: dict[str, str]) -> None:
+    one = found[f"branches {file}"]
+    lines = (FILES | BRANCH_FILES)[file].splitlines()
+    # What is inside of a branch that no compilation takes, as `#ifdef MODE`, has no record.
+    recorded = [(lines[branch["directive"] - 1], branch["taken"]) for branch in one["branches"] if branch["taken"] != "unknown"]
+    assert (one["reasons"], recorded) == (reasons, list(taken.items()))
+    left_out = [branch["directive"] for branch in one["branches"] if branch["taken"] == "no"]
+    assert (one["not_compiled"] and [each["directive"] for each in one["not_compiled"]]) == (None if reasons else left_out)
+    for branch in one["branches"]:
+        assert branch["first"] == branch["directive"] + 1 and lines[branch["last"]].startswith(("#el", "#endif"))
+
+
+def test_live_an_unfinished_compilation_leaves_the_branches_unknown(found: dict[str, dict[str, Any]]) -> None:
+    lost = found["branches lost.cpp"]
+    assert lost["not_compiled"] is None and {"compile_errors", "some_compilation_stopped"} <= set(lost["reasons"])
 
 
 def test_live_uses_of_macros_without_text_are_recorded(found: dict[str, dict[str, Any]]) -> None:

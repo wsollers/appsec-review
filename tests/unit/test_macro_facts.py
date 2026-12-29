@@ -10,7 +10,8 @@ import zipfile
 
 import pytest
 
-from appsec_review.codeql.macro_facts import Asked, Build, TABLES, entry, left_out, main, places_csv, read_asked, row, seal
+from appsec_review.codeql.macro_facts import (
+    Asked, Build, TABLES, branches_row, entry, left_out, main, places_csv, read_asked, read_files, row, seal)
 
 SOURCE = 'int a;\r\n\tLOG(x); LOG(y);\r\n  f("\u00e4\u00f6"); LOG(z);\r\n'.encode()
 HEADER = b"\n\n#define LOG(x) write(x)\n"
@@ -482,3 +483,88 @@ def test_a_wrong_place_is_an_error(tmp_path: Path) -> None:
     asked.write_text('{"path": "a.cpp", "line": 1, "column": 1, "macro": "LOG(.*", "builds": ["app"]}\n', encoding="utf-8")
     with pytest.raises(ValueError, match="asked.jsonl:1"):
         read_asked(asked)
+
+
+BRANCHES = [("src/a.cpp", 9, 10, 12, "both"), ("src/a.cpp", 1, 2, 3, "no"), ("src/a.cpp", 4, 5, 8, "yes"),
+            ("src/a.cpp", 13, 14, 20, "unknown")]
+
+
+def test_the_branches_of_a_file_and_the_lines_that_are_left_out(tmp_path: Path) -> None:
+    assert branches_row("src/a.cpp", _build(tmp_path, branches=BRANCHES)) == {
+        "schema": "appsec-review/compiled-branches/1", "path": "src/a.cpp", "build": "app",
+        "source_sha256": hashlib.sha256(SOURCE).hexdigest(), "source_matches": True, "compiled": 1, "reasons": [],
+        "not_compiled": [{"first": 2, "last": 3, "directive": 1}],
+        "branches": [{"directive": 1, "first": 2, "last": 3, "taken": "no"}, {"directive": 4, "first": 5, "last": 8, "taken": "yes"},
+                     {"directive": 9, "first": 10, "last": 12, "taken": "both"},
+                     {"directive": 13, "first": 14, "last": 20, "taken": "unknown"}],
+    }
+
+
+ERROR = [("src/a.cpp", "src/a.cpp", 1, 1)]
+
+
+@pytest.mark.parametrize(("path", "tables", "reasons", "recorded"), [
+    # A header, an error in the file or in another one of its unit, or a compilation of the build that stopped.
+    ("src/a.cpp", {"files": [("src/a.cpp", 0, 1, 0, 0)]}, ["header"], 1),
+    ("src/a.cpp", {"errors": ERROR}, ["compile_errors"], 1),
+    ("src/a.cpp", {"files": [("src/a.cpp", 1, 1, 1, 0)]}, ["errors_in_unit"], 1),
+    ("src/a.cpp", {"compilations": [(2, 1, 0)]}, ["some_compilation_stopped"], 1),
+    ("src/a.cpp", {"starts": []}, ["unknown_includes"], 1),
+    ("src/a.cpp", {"files": [("src/a.cpp", 1, 1, 0, 0), ("src/A.cpp", 1, 1, 0, 0)]}, ["ambiguous_file"], 0),
+    ("src/a.cpp", {"files": []}, ["only_in_archive"], 0),
+    ("src/other.cpp", {}, ["not_in_database"], 0),
+])
+def test_what_a_file_leaves_out_is_unknown_with_a_reason(
+    tmp_path: Path, path: str, tables: dict[str, Any], reasons: list[str], recorded: int,
+) -> None:
+    found = branches_row(path, _build(tmp_path, branches=BRANCHES[1:2], **tables))
+    assert (found["not_compiled"], found["reasons"], len(found["branches"])) == (None, reasons, recorded)
+
+
+@pytest.mark.parametrize(("reviewed", "configuration", "reasons", "known"), [
+    ({"src/a.cpp": b"other"}, LEFT_OUT, ["source_differs", *NOT_REVIEWED], False),
+    ({"src/log.h": b"other"}, LEFT_OUT, ["included_source_differs", *NOT_REVIEWED], False),
+    ({}, LEFT_OUT, NOT_REVIEWED, True),
+    ({}, {}, MISSING, False),
+    (None, LEFT_OUT, ["source_not_compared"], False),
+])
+def test_other_source_can_change_which_lines_are_left_out(
+    tmp_path: Path, reviewed: dict[str, bytes] | None, configuration: dict[str, Any], reasons: list[str], known: bool,
+) -> None:
+    results = _write(tmp_path, others={"Zip/zip.h": b""}, branches=BRANCHES,
+                     includes=[("src/a.cpp", "src/log.h"), ("src/log.h", "zip/zip.h")])
+    tree = None if reviewed is None else _review(tmp_path, {"src/a.cpp": SOURCE, "src/log.h": HEADER} | reviewed)
+    found = branches_row("src/a.cpp", Build(*results, tree, left_out(configuration)))
+    assert (found["reasons"], found["not_compiled"] is not None) == (reasons, known)
+
+
+def test_the_commands_ask_for_files_and_write_a_row_for_each_file_and_build(tmp_path: Path) -> None:
+    asked, files, output = tmp_path / "asked.jsonl", tmp_path / "files.jsonl", tmp_path / "branches.jsonl"
+    asked.write_text(json.dumps(vars(_ask()) | {"builds": ["app"]}) + "\n", encoding="utf-8")
+    files.write_text("".join(json.dumps({"path": path, "line": 3, "builds": builds}) + "\n" for path, builds in (
+        ("src/a.cpp", ["app"]), ("src/a.cpp", ["app", "tool"]), ("src/B.cpp", ["tool"]))), encoding="utf-8")
+    assert read_files(files) == [("src/a.cpp", "app"), ("src/a.cpp", "tool"), ("src/B.cpp", "tool")]
+    main(["places", "--asked", str(asked), "--files", str(files), "--output", str(tmp_path / "places.csv")])
+    places = (tmp_path / "places.csv").read_bytes()
+    assert places == b"src/a.cpp,0,#\nsrc/a.cpp,2,LOG\nsrc/b.cpp,0,#\n"
+    builds: list[str] = []
+    for name in ("app", "tool"):
+        _, database, results = _write(tmp_path, name, branches=BRANCHES, asked_places=[
+            tuple(line.split(",")) for line in places.decode().splitlines()])
+        (tmp_path / name / "places.csv").write_bytes(places)
+        seal(tmp_path / name / "places.csv", database, results)
+        builds += ["--build", name, str(database), str(results)]
+    join = ["join", "--asked", str(asked), "--output", str(tmp_path / "facts.jsonl"), *builds]
+    main([*join, "--files", str(files), "--files-output", str(output)])
+    rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    assert [(each["path"], each["build"], len(each["branches"])) for each in rows] == [
+        ("src/a.cpp", "app", 4), ("src/a.cpp", "tool", 4), ("src/B.cpp", "tool", 0)]
+    with pytest.raises(ValueError, match="another list"):
+        main(join)
+
+
+@pytest.mark.parametrize("text", ['{"path": "a.cpp"}', '{"path": "", "builds": ["app"]}', '{"path": "a.cpp", "builds": []}', "[]", "{"])
+def test_a_wrong_line_in_the_asked_files_is_an_error(tmp_path: Path, text: str) -> None:
+    (tmp_path / "files.jsonl").write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="files.jsonl:1: not an asked file"):
+        read_files(tmp_path / "files.jsonl")

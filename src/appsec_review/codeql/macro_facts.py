@@ -1,7 +1,8 @@
 """Joins a list of asked macro uses with the results of ``rules/codeql-macro-facts/cpp/macros.ql``.
 
 ``places`` writes the asked list in the form that the query reads, ``seal`` records which list, database and tables belong
-together, and ``join`` writes one JSON row for each asked place.
+together, and ``join`` writes one JSON row for each asked place, and one for each asked file and build with the lines that ``#if``
+leaves out.
 See ``docs/architecture/macro-facts.md``.
 """
 from __future__ import annotations
@@ -25,8 +26,10 @@ from appsec_review.config.exclusions import asset_class_rules, global_exclusions
 from appsec_review.review.dispositions import SourceDispositions
 
 SCHEMA = "appsec-review/macro-expansion/2"
+BRANCHES_SCHEMA = "appsec-review/compiled-branches/1"
 TABLES = {
     "asked_places": "path,line,name",
+    "branches": "path,directive,first,last,taken",
     "calls": "expansion,target,kind,virtual",
     "compilations": "compilations,stopped,hidden",
     "compiled_files": "path",
@@ -48,6 +51,7 @@ MANIFEST = "manifest.json"
 UNTOLD = ("in_text_of_another_macro", "uninstantiated_template", "part_of_code", "nothing_recorded", "partly_recorded",
           "calls_differ", "label_in_dead_code", "part_of_call")
 VALUES = {
+    ("branches", "taken"): {"yes", "no", "both", "unknown"},
     ("calls", "kind"): {"macro", "argument", "never_runs", "unsure"},
     ("calls", "virtual"): {"0", "1"},
     ("definitions", "origin"): {"file", "command_line", "compiler", "outside_source"},
@@ -93,9 +97,25 @@ def read_asked(path: Path) -> list[Asked]:
     return asked
 
 
-def places_csv(asked: Iterable[Asked]) -> bytes:
-    """The CSV for ``--external=askedPlaces=?``: without a header, each line and name once."""
-    places = sorted({(place.path.lower(), place.line, place.macro) for place in asked})
+def read_files(path: Path) -> list[tuple[str, str]]:
+    """Each asked file and build once."""
+    files = []
+    for number, text in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+        if not text.strip():
+            continue
+        try:
+            row = json.loads(text)
+            if not isinstance(row["path"], str) or not row["path"] or not isinstance(row["builds"], list) or not row["builds"]:
+                raise ValueError("needs a path and builds")
+            files += [(row["path"], str(build)) for build in row["builds"]]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"{path}:{number}: not an asked file: {error!r}") from error
+    return list(dict.fromkeys(files))
+
+
+def places_csv(asked: Iterable[Asked], files: Iterable[tuple[str, str]] = ()) -> bytes:
+    """The CSV for ``--external=askedPlaces=?``: without a header, each line and name once, and line 0 for each asked file."""
+    places = sorted({(place.path.lower(), place.line, place.macro) for place in asked} | {(path.lower(), 0, "#") for path, _ in files})
     stream = io.StringIO()
     csv.writer(stream, lineterminator="\n").writerows(places)
     return stream.getvalue().encode("utf-8")
@@ -291,14 +311,18 @@ class Build:
         self.errors: dict[str, list[Row]] = defaultdict(list)
         for row in tables["errors"]:
             self.errors[row["path"]].append(row)
+        self.branches: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for row in sorted(tables["branches"], key=lambda row: int(row["directive"])):
+            lines = {key: int(row[key]) for key in ("directive", "first", "last")}
+            self.branches[row["path"]].append(lines | {"taken": row["taken"]})
         self.switched_off: dict[tuple[str, int, str], int] = {}
         for row in tables["switched_off"]:
             skipped = row["path"], int(row["line"]), row["compiled"]
             self.switched_off[skipped] = max(int(row["directive"]), self.switched_off.get(skipped, 0))
 
-    def check(self, asked: list[Asked]) -> None:
-        """The results must be those of this list."""
-        content = places_csv(asked)
+    def check(self, asked: list[Asked], files: Iterable[tuple[str, str]] = ()) -> None:
+        """The results must be those of these lists."""
+        content = places_csv(asked, files)
         rows = {(path, int(line), name) for path, line, name in csv.reader(io.StringIO(content.decode("utf-8")))}
         if hashlib.sha256(content).hexdigest() != self.places_sha256 or rows != self.asked:
             raise ValueError(f"{self.name}: these are the results of another list of places")
@@ -445,27 +469,60 @@ def entry(asked: Asked, build: Build) -> dict[str, Any]:
     return found | {"settled": not because, "not_settled_because": because, "not_compiled": directive}
 
 
-def _facts(asked: Asked, build: Build) -> dict[str, Any]:
+def branches_row(path: str, build: Build) -> dict[str, Any]:
+    """The lines of a file that this build leaves out by ``#if``, and all that is recorded of its branches. ``not_compiled`` is null
+    if it isn't known for the file."""
+    found, file = _file(path, build)
+    limits = {
+        found["state"]: file is None and found["state"] != "incomplete",
+        "header": file is not None and file["compiled"] == "0",
+        "compile_errors": bool(file and found["errors"]["in_file"]),
+        "errors_in_unit": bool(file and found["errors"]["in_units"]),
+        "source_not_compared": found["source_sha256"] is not None and found["source_matches"] is None,
+        "source_differs": found["source_matches"] is False,
+    }
+    reasons = [name for name, holds in limits.items() if holds] + found["reasons"] + (build.other_source(path, []) if file else [])
+    branches = build.branches.get(file["path"], []) if file else []
+    known = {"included_source_not_reviewed"}.issuperset(reasons)
+    return {
+        "schema": BRANCHES_SCHEMA, "path": path, "build": build.name, "source_sha256": found["source_sha256"],
+        "source_matches": found["source_matches"], "compiled": int(file["compiled"]) if file else None, "reasons": reasons,
+        "not_compiled": [{key: each[key] for key in ("first", "last", "directive")} for each in branches if each["taken"] == "no"]
+        if known else None,
+        "branches": branches,
+    }
+
+
+def _file(path: str, build: Build) -> tuple[dict[str, Any], Row | None]:
+    """What the database has of a file as the start of an entry, and its row if the entry isn't complete with that."""
     stopped = ["some_compilation_stopped"] if build.compilations["stopped"] else []
     found: dict[str, Any] = {"build": build.name, "state": "not_in_database", "source_sha256": None, "source_matches": None,
                              "extraction_errors": None, "errors": None, "units": None, "reasons": stopped, "expansions": []}
-    files, source = build.files.get(asked.path.lower(), []), build.source(asked.path)
+    files, source = build.files.get(path.lower(), []), build.source(path)
     if source:
-        matches = {"same": True, "differs": False}.get(build.compared_as(asked.path))
+        matches = {"same": True, "differs": False}.get(build.compared_as(path))
         found |= {"source_sha256": source.sha256, "source_matches": matches}
     if not files:
-        return found | ({"state": "incomplete", "reasons": ["only_in_archive", *stopped]} if source else {})
+        return found | ({"state": "incomplete", "reasons": ["only_in_archive", *stopped]} if source else {}), None
     if len(files) > 1:
-        return found | {"state": "incomplete", "reasons": ["ambiguous_file", *stopped]}
+        return found | {"state": "incomplete", "reasons": ["ambiguous_file", *stopped]}, None
     file, path = files[0], files[0]["path"]
     errors = build.errors[path]
     in_file = len({error["line"] for error in errors if error["error_path"] == path})
-    in_units = int(file["failed"])
     found |= {"extraction_errors": in_file, "errors": {
-        "in_file": in_file, "in_units": in_units, "elsewhere": int(file["elsewhere"]),
+        "in_file": in_file, "in_units": int(file["failed"]), "elsewhere": int(file["elsewhere"]),
         "other_files": sorted({error["error_path"] for error in errors} - {path, ""})}}
     if source is None:
-        return found | {"state": "incomplete", "reasons": ["no_archived_source", *stopped]}
+        return found | {"state": "incomplete", "reasons": ["no_archived_source", *stopped]}, None
+    return found, file
+
+
+def _facts(asked: Asked, build: Build) -> dict[str, Any]:
+    found, file = _file(asked.path, build)
+    source = build.source(asked.path)
+    if file is None or source is None:
+        return found
+    path, stopped, in_file, in_units = file["path"], found["reasons"], found["errors"]["in_file"], found["errors"]["in_units"]
     if not source.has(asked.line, asked.column, asked.macro):
         return found | {"state": "incomplete", "reasons": ["other_source_text", *stopped]}
     columns = build.columns(path, source, asked)
@@ -544,23 +601,29 @@ def main(arguments: list[str] | None = None) -> int:
     for command in (places, join):
         command.add_argument("--asked", type=Path, required=True, help="JSON lines with path, line, column, macro and builds")
         command.add_argument("--output", type=Path, required=True)
+    for command in (places, join):
+        command.add_argument("--files", type=Path, help="JSON lines with path and builds: the files whose branches are asked")
+    join.add_argument("--files-output", type=Path, help="for the rows of --files")
     join.add_argument("--build", action="append", required=True, nargs=3, metavar=("NAME", "DATABASE", "RESULTS"),
                       help="a build, its CodeQL database, and the folder with its sealed result sets")
     join.add_argument("--source-root", type=Path, help="the reviewed source, to compare with the source in the databases")
     join.add_argument("--configuration", type=Path,
-                      help="the resolved.json of the run, which tells which files the review leaves out; without it, no missing file is explained")
+                      help="the resolved.json of the run, which tells which files the review leaves out; without it, no missing file is "
+                           "explained")
     options = parser.parse_args(arguments)
     if options.command == "seal":
         seal(options.places, options.database, options.results)
         return 0
-    asked = read_asked(options.asked)
+    asked, files = read_asked(options.asked), read_files(options.files) if options.files else []
     if options.command == "places":
-        options.output.write_bytes(places_csv(asked))
+        options.output.write_bytes(places_csv(asked, files))
         return 0
+    if bool(options.files) != bool(options.files_output):
+        parser.error("--files and --files-output belong together")
     names = [name for name, _, _ in options.build]
     if repeated := {name for name in names if names.count(name) > 1}:
         parser.error(f"--build is given twice for {', '.join(sorted(repeated))}")
-    if missing := {name for place in asked for name in place.builds} - set(names):
+    if missing := {name for place in asked for name in place.builds}.union(name for _, name in files) - set(names):
         parser.error(f"--build is missing for {', '.join(sorted(missing))}")
     if options.source_root and not options.source_root.is_dir():
         parser.error("--source-root isn't a folder")
@@ -568,15 +631,23 @@ def main(arguments: list[str] | None = None) -> int:
     builds = {name: Build(name, Path(database), Path(results), options.source_root, is_left_out)
               for name, database, results in options.build}
     for build in builds.values():
-        build.check(asked)
+        build.check(asked, files)
     counts: Counter[str] = Counter()
     with options.output.open("w", encoding="utf-8", newline="\n") as stream:
         for place in asked:
             found = row(place, builds)
             counts.update(_summary(each) for each in found["builds"])
             stream.write(json.dumps(found, ensure_ascii=False) + "\n")
+    summary: dict[str, Any] = {"places": dict(sorted(counts.items()))}
+    if files:
+        rows = [branches_row(path, builds[name]) for path, name in files]
+        text = "".join(json.dumps(each, ensure_ascii=False) + "\n" for each in rows)
+        options.files_output.write_text(text, encoding="utf-8", newline="\n")
+        known = Counter(f"{each['build']}: {'unknown' if each['not_compiled'] is None else 'known'} ({', '.join(each['reasons'])})"
+                        for each in rows)
+        summary["files"] = dict(sorted(known.items()))
     compared = {name: _comparison(build) for name, build in builds.items() if build.compared}
-    print(json.dumps({"places": dict(sorted(counts.items())), "archived files in the reviewed source": compared}, indent=1))
+    print(json.dumps(summary | {"archived files in the reviewed source": compared}, indent=1))
     return 0
 
 

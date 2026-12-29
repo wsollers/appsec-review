@@ -30,6 +30,9 @@ python -m appsec_review.codeql.macro_facts join --asked asked.jsonl --source-roo
   --configuration runs/RUN/data/configuration/resolved.json --build NAME DB RESULTS --output facts.jsonl
 ```
 
+`places` and `join` also take `--files files.jsonl`, for [the branches of whole files](#branches-of-a-file): one JSON object per line
+with `path` and `builds`, whatever other keys it has. `join` writes their rows to `--files-output`.
+
 `--build` is given once for each build, and all builds use the same list. CodeQL writes into the database folder, so use a copy of a
 database that a run owns.
 
@@ -102,7 +105,27 @@ branch around the line, or an outer one, and no compilation of the file in this 
 - if the database has a use, a definition or a test of the name in the line.
 
 The other reasons that such an entry can have are `no_invocation`, `units_unknown`, `units_differ`, `macro_not_defined`,
-`included_source_not_reviewed`, and `switched_off_in_some_units` for another branch around the line. The claim is: this build leaves this line out. It says nothing about another build.
+`included_source_not_reviewed`, and `switched_off_in_some_units` for another branch around the line. The claim is: this build leaves this
+line out. It says nothing about another build.
+
+## Branches of a file
+
+For questions about code without an asked macro, such as a whole function, `--files-output` has one line for each file and build:
+
+| Key | Meaning |
+| --- | --- |
+| `schema`, `path`, `build` | `appsec-review/compiled-branches/1`, and the file and build |
+| `source_sha256`, `source_matches` | As above |
+| `compiled` | How many compilations of the build have the file as their text: 0 for a header, null if it isn't in the database |
+| `not_compiled` | The lines that no compilation of this build took: `first`, `last` and the line of the `directive`. Null if that isn't known for the file |
+| `reasons` | Why it isn't known, with the names below. Only `included_source_not_reviewed` can come with a list, with the weaker claim above |
+| `branches` | What is recorded for each `#if`, `#elif` and `#else`, also if the file has reasons: `directive`, `first`, `last`, and `taken`, which is `yes`, `no`, `both` or `unknown` |
+
+`first` and `last` are the lines between two directives. What is nested in a skipped branch has no record of its own, or is `unknown`; the
+range around it covers it. `both` can be two compilations, or two times that one unit reads a header, as with an include guard.
+
+The rule for `not_compiled` is that of the places above. An empty list means that nothing is recorded as left out, and a line outside of
+all ranges isn't proven to be compiled. Don't use a `no` of `branches` if `not_compiled` is null.
 
 ## Reasons
 
