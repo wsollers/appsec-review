@@ -61,6 +61,43 @@ def test_a_question_that_every_model_refuses_is_named_as_refused(case, tmp_path,
     assert [gaps for outcome, gaps in outcomes if outcome == "cannot_verify"] == [[
         "refused: no configured model would answer this question, so nothing is known about it"]]
     assert len(outcomes) == 4
+    # The other answers count, but neither the row nor the batch says that everything was answered.
+    assert (row["execution_completion"], result["terminal_state"]) == ("incomplete", "incomplete")
+    assert "worker: incomplete, 1 question(s) were refused" in row["gaps"]
+
+
+def failing(request, broken, count=1):
+    """Every model refuses `count` questions, but the calls to the `broken` ones fail."""
+    if request.model in broken:
+        raise TimeoutError("no reply")
+    return refuse(answer(request, served=request.model), count)
+
+
+def test_a_model_that_fails_does_not_end_the_search_for_an_answer(case, tmp_path, fallbacks):  # noqa: F811
+    result = run(case, tmp_path, lambda request, **_: failing(
+        request, {"third"}, count=0 if request.model == "fourth" else 1), independent=False, **COPILOT)
+    row, = result["results"]
+    supported = [item for item in row["obligations"] if item["obligation"]["supported"]]
+    assert {item["outcome"] for item in supported} != {"cannot_verify"}
+    assert not [gap for item in supported for gap in item["gaps"]]
+    assert (row["execution_completion"], result["terminal_state"]) == ("succeeded", "succeeded")
+    assert not [gap for gap in row["gaps"] if "no reply" in gap or "refused" in gap]
+
+
+@pytest.mark.parametrize("count", [1, 9])
+def test_the_reason_names_the_models_that_failed(case, tmp_path, fallbacks, count):  # noqa: F811
+    result = run(case, tmp_path, lambda request, **_: failing(request, {"third"}, count),
+                 independent=False, **COPILOT)
+    row, = result["results"]
+    reason, = {gap for item in row["obligations"] if item["obligation"]["supported"] for gap in item["gaps"]}
+    assert reason.startswith("refused: ") and "no configured model would" not in reason
+    assert "fourth" in reason.partition(" gave no answer")[0] and "third (" in reason and "imeout" in reason
+
+
+def test_without_a_fallback_a_refused_answer_is_still_counted_as_refused(case, tmp_path):  # noqa: F811
+    result = run(case, tmp_path, lambda request, **_: refuse(answer(request), 1), independent=False)
+    row, = result["results"]
+    assert (row["execution_completion"], result["terminal_state"]) == ("incomplete", "incomplete")
 
 
 def test_a_wholly_refused_part_is_named_as_refused(case, tmp_path, fallbacks):  # noqa: F811
@@ -69,6 +106,7 @@ def test_a_wholly_refused_part_is_named_as_refused(case, tmp_path, fallbacks):  
     assert {gap for item in row["obligations"] if item["obligation"]["supported"] for gap in item["gaps"]} == {
         "refused: no configured model would answer this question, so nothing is known about it"}
     assert "worker: refused" in row["gaps"]
+    assert (row["execution_completion"], result["terminal_state"]) == ("refused", "incomplete")
 
 
 @pytest.mark.parametrize("refused, second", [

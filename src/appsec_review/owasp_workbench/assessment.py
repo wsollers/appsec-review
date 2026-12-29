@@ -119,6 +119,7 @@ REVIEW_NOT_DISPATCHED = "reviewer: not_dispatched"
 NOT_SELECTED_FOR_REVIEW = "not selected for the independent review of cannot_verify answers"
 ROUND_LIMIT = "round_limit"
 REFUSED = "refused"
+INCOMPLETE = "incomplete"  # A row with answers in which some questions were refused.
 REFUSED_ANSWER = "refused: no configured model would answer this question, so nothing is known about it"
 AGREED_ONLY = ("not confirmed: two models agree on this failure, but no accepted fact shows that outside input reaches "
                "the failing code")
@@ -778,6 +779,51 @@ def _merge_status(parts: Sequence[Mapping[str, Any]]) -> str:
     return next(status for status in statuses if status not in {"succeeded", "reused"})
 
 
+def _refusals(attempts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The models that refused in these attempts, and those that gave no answer with the reason."""
+    found: dict[str, Any] = {"by": [], "failed": {}}
+    for attempt in attempts:
+        fallback = attempt.get("refusal_fallback") or {}
+        found["by"].extend(map(_model_name, fallback.get("refused_models") or ()))
+        found["failed"].update({_model_name(item["model"]): item["reason"]
+                                for item in fallback.get("failed_models") or ()})
+        if fallback.get("stopped_by"):
+            found["failed"]["the other models"] = fallback["stopped_by"]
+    return found
+
+
+def _join_refusals(first: Mapping[str, Any], second: Mapping[str, Any]) -> dict[str, Any]:
+    return {"by": list(dict.fromkeys([*first["by"], *second["by"]])), "failed": {**first["failed"], **second["failed"]}}
+
+
+def _refusal_reason(refusals: Mapping[str, Any]) -> str:
+    """Why a question has no answer: refused by every model, or refused by some while others failed."""
+    failed = {model: reason for model, reason in refusals["failed"].items() if model not in refusals["by"]}
+    if not failed:
+        return REFUSED_ANSWER
+    names = ", ".join(refusals["by"]) or "the asked model"
+    return (f"refused: {names} would not answer this question and "
+            + ", ".join(f"{model} ({reason})" for model, reason in failed.items())
+            + " gave no answer, so nothing is known about it")
+
+
+def _refused_in(outcome: Mapping[str, Any], row_id: str) -> dict[str, str]:
+    """The questions of this row that were refused and never answered, each with its reason."""
+    return {identity: _refusal_reason(models["refused"])
+            for identity, models in outcome.get("answered_by", {}).get(row_id, {}).items() if models.get("refused")}
+
+
+def _row_completion(outcome: Mapping[str, Any], row_id: str) -> str:
+    """The row's own status; refused questions keep it from counting as done, whatever else was answered."""
+    status = outcome.get("row_status", {}).get(row_id, outcome["status"])
+    refused = _refused_in(outcome, row_id)
+    if status not in {"succeeded", "reused", REFUSED} or not refused:
+        return status
+    answered = {item["obligation_id"] for row in (outcome.get("proposal") or {"results": ()})["results"]
+                if row["row_id"] == row_id for item in row["obligations"]}
+    return INCOMPLETE if answered - refused.keys() else REFUSED
+
+
 def _refused_questions(proposal: Mapping[str, Any]) -> dict[str, set[str]]:
     """Per row, the questions of an accepted reply whose answer only says that the model did not do the work."""
     refused = {str(row["row_id"]): {item["obligation_id"] for item in row["obligations"] if is_refused_answer(item)}
@@ -1272,7 +1318,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                       part_label: int | str | None = None,
                       response_remediation_attempts: int | None = None,
                       avoid_models: Sequence[str] = (),
-                      refused_by: frozenset[str] = frozenset()) -> dict[str, Any]:
+                      refused_by: frozenset[str] = frozenset(),
+                      ask_refused: bool = True) -> dict[str, Any]:
     packages = part.packages
     key = _receipt_key(
         packages, part, guidance=guidance, profile=profile, settings=settings,
@@ -1411,7 +1458,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         part_label=sub_label,
                         response_remediation_attempts=response_remediation_attempts,
                         avoid_models=avoid_models,
-                        **{"profile": profile, "rescue_profile": rescue_profile, "refused_by": refused_by, **changes},
+                        **{"profile": profile, "rescue_profile": rescue_profile, "refused_by": refused_by,
+                           "ask_refused": ask_refused, **changes},
                     )
                 )
         merged_sub_rows: dict[str, dict[str, Any]] = {}
@@ -1486,35 +1534,70 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
         return sorted(listed, key=lambda model: _model_name(model) in avoid_models)
 
     def _ask_refused_again(outcome: dict[str, Any], made: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-        """Keep the answers that a reply gives and ask the next model only the questions that it refused."""
-        nonlocal refused_by
+        """Keep the answers that a reply gives and ask the other models, in turn, only the questions it refused.
+
+        A model that fails is passed over like one that refuses; what stays open keeps the reason of each.
+        """
         refused = _refused_questions(outcome["proposal"])
-        if not refused or not is_copilot_sdk or safety.active():
+        if not refused:
             return outcome
-        refused_by = refused_by | set(_answer_models(made)["asked"]) | {
-            _model_name(model) for attempt in made
-            for model in (attempt.get("refusal_fallback") or {}).get("refused_models") or ()}
-        others = _fallback_models()
-        if not others:
-            return outcome
-        again = _run_parts([(REFUSED if index == 0 else f"{REFUSED}{index}", sub_part) for index, sub_part in enumerate(
-            plan_parts([_slice_package_obligations(package, [
-                item for item in package["proof_obligations"] if item["obligation_id"] in refused[package["row_id"]]])
-                for package in packages if package["row_id"] in refused],
-                estimate=_estimate_split_view, budget=split_budget))],
-            profile=fallback_profile(profile, others[0]), rescue_profile=None, refused_by=refused_by)
-        reused = outcome["status"] == again["status"] == "reused"
-        answered_by = {row_id: {**items, **again["answered_by"].get(row_id, {})}
-                       for row_id, items in outcome["answered_by"].items()}
-        merged = {
-            **outcome, "status": "reused" if reused else "succeeded", "answered_by": answered_by,
-            "proposal": _with_answers(outcome["proposal"], again["proposal"] or {"results": ()}),
-            "receipt": None, "receipts": [outcome["receipt"], *again["receipts"]],
-            **{key: [*outcome.get(key, ()), *again.get(key, ())] for key in ("attempts", "looked_up", "reuse_basis")},
-            "retrieval_requests": outcome["retrieval_requests"] + again["retrieval_requests"],
-            "unread_sources": outcome.get("unread_sources", 0) + again["unread_sources"],
-            **({"split_gaps": again["split_gaps"]} if again.get("split_gaps") else {})}
-        return merged
+        first = _join_refusals({"by": _answer_models(made)["asked"], "failed": {}}, _refusals(made))
+        still_open = {row_id: dict.fromkeys(items, first) for row_id, items in refused.items()}
+        tried: set[str] = set()
+        while still_open and ask_refused and is_copilot_sdk and not safety.active():
+            for items in still_open.values():
+                for known in items.values():
+                    tried.update([*known["by"], *known["failed"]])
+            others = [model for model in _fallback_models() if _model_name(model) not in tried]
+            if not others:
+                break
+            tried.add(_model_name(others[0]))
+            again = _run_parts([(f"{REFUSED}{len(outcome['receipts']) if 'receipts' in outcome else ''}"
+                                 f"{f'-{index}' if index else ''}", sub_part) for index, sub_part in enumerate(
+                plan_parts([_slice_package_obligations(package, [
+                    item for item in package["proof_obligations"]
+                    if item["obligation_id"] in still_open[package["row_id"]]])
+                    for package in packages if package["row_id"] in still_open],
+                    estimate=_estimate_split_view, budget=split_budget))],
+                profile=fallback_profile(profile, others[0]), rescue_profile=None, ask_refused=False,
+                refused_by=refused_by | tried - {_model_name(others[0])})
+            given = {(str(row["row_id"]), item["obligation_id"])
+                     for row in (again["proposal"] or {"results": ()})["results"] for item in row["obligations"]}
+            left: dict[str, dict[str, Any]] = {}
+            for row_id, items in still_open.items():
+                errors = [item for item in again["attempts"] if row_id in item.get("row_ids", ()) and item.get("error")]
+                reason = str(errors[-1]["error_class"] if errors else again["row_status"].get(row_id, again["status"]))
+                for identity, known in items.items():
+                    now = again["answered_by"].get(row_id, {}).get(identity, {}).get("refused")
+                    if now is None and (row_id, identity) in given:
+                        continue
+                    left.setdefault(row_id, {})[identity] = _join_refusals(
+                        known, now or {"by": [], "failed": {_model_name(others[0]): reason}})
+            still_open = left
+            failures = {f"{item['error_class']}: {item['error']}" for item in again["attempts"] if item.get("error")}
+            split_gaps = {key: list(items) for key, items in outcome.get("split_gaps", {}).items()}
+            for row_id, items in again.get("split_gaps", {}).items():
+                # A failed call is no gap: another model answers, or the question names the failure itself.
+                if kept := [item for item in items if item not in failures]:
+                    split_gaps.setdefault(row_id, []).extend(kept)
+            outcome = {
+                **outcome,
+                "status": "reused" if outcome["status"] == again["status"] == "reused" else "succeeded",
+                "answered_by": {row_id: {**items, **again["answered_by"].get(row_id, {})}
+                                for row_id, items in outcome["answered_by"].items()},
+                "proposal": _with_answers(outcome["proposal"], again["proposal"] or {"results": ()}),
+                "receipt": None,
+                "receipts": [*(outcome.get("receipts") or [outcome["receipt"]]), *again["receipts"]],
+                **{key: [*outcome.get(key, ()), *again.get(key, ())]
+                   for key in ("attempts", "looked_up", "reuse_basis")},
+                "retrieval_requests": outcome["retrieval_requests"] + again["retrieval_requests"],
+                "unread_sources": outcome.get("unread_sources", 0) + again["unread_sources"],
+                **({"split_gaps": split_gaps} if split_gaps else {})}
+        return {**outcome, "answered_by": {
+            row_id: {identity: {**models, "refused": still_open[row_id][identity]}
+                     if identity in still_open.get(row_id, {}) else models for identity, models in items.items()}
+            for row_id, items in outcome["answered_by"].items()}}
+
     _receipt_candidates: list[tuple[str, Path]] = []
     for _lkey in lookup_keys:
         _lrel = (
@@ -2324,6 +2407,10 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     }
     if refused and terminal == "invalid_or_provider_error":
         outcome["status"] = REFUSED
+        refusals = _refusals(attempts)
+        outcome["answered_by"] = {package["row_id"]: {
+            item["obligation_id"]: {"asked": [], "served": [], "refused": refusals}
+            for item in package["proof_obligations"] if item.get("supported")} for package in packages}
     if (
         not is_rescue
         and rescue_profile is not None
@@ -2374,7 +2461,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
 @retrieval_caller(job_id="job_owasp_control_assessment", caller_kind="owasp_assessment")
 def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] | None,
                        resolver: EvidenceResolver | None, *,
-                       unanswered: str = "model did not return this obligation") -> list[dict[str, Any]]:
+                       refused: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
     proposals = {item["obligation_id"]: item for item in proposal["obligations"]} if proposal else {}
     accepted = []
     for obligation in package["proof_obligations"]:
@@ -2383,7 +2470,8 @@ def accept_obligations(package: Mapping[str, Any], proposal: Mapping[str, Any] |
                  "contradictory": [], "citation_checks": [], "hypotheses": [], "assumptions": [],
                  "evidence_requests": [], "limitations": [], "gaps": []}
         if not obligation.get("supported") or item is None or is_refused_answer(item):
-            value["gaps"] = [obligation.get("reason", unanswered if item is None else REFUSED_ANSWER)]
+            value["gaps"] = [obligation.get("reason") or (refused or {}).get(obligation["obligation_id"]) or (
+                "model did not return this obligation" if item is None else REFUSED_ANSWER)]
             value["evidence_requests"] = list(value["gaps"])
             accepted.append(value)
             continue
@@ -2749,8 +2837,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         unreviewed = left_out.get(package["row_id"], set())
         assessed, reviewed_obligations = (
             accept_obligations(package, rows.get(package["row_id"]), resolver,
-                               **({"unanswered": REFUSED_ANSWER} if role_result.get("row_status", {}).get(
-                                   package["row_id"]) == REFUSED else {}))
+                               refused=_refused_in(role_result, package["row_id"]))
             for rows, role_result in ((worker_rows, row_worker), (review_rows, row_reviewer)))
         answered_ids = {item["obligation_id"]
                         for item in (worker_rows.get(package["row_id"]) or {}).get("obligations", ())}
@@ -2824,9 +2911,9 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             else:
                 gaps.append(f"{states.count(NOT_APPLICABLE)} {SOME_NOT_APPLICABLE}")
         # A batch dispatched in parts (batching.plan_parts) reports each row's own status and budget gaps.
-        row_completion = row_worker.get("row_status", {}).get(package["row_id"], row_worker["status"])
+        row_completion = _row_completion(row_worker, package["row_id"])
         for role, result in (("worker", row_worker), ("reviewer", row_reviewer)):
-            role_status = result.get("row_status", {}).get(package["row_id"], result["status"])
+            role_status = _row_completion(result, package["row_id"])
             if role == "reviewer" and unreviewed:
                 gaps.append(f"reviewer: {len(unreviewed)} obligation(s) that the assessor could not verify were "
                             f"{NOT_SELECTED_FOR_REVIEW}")
@@ -2835,6 +2922,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
             if role_status == ROUND_LIMIT:
                 gaps.append(f"{role}: {ROUND_LIMIT}, it still asked for source after "
                             f"{_round_limit(settings, 'control_assessor')} round(s) and gave no verdict")
+            elif role_status == INCOMPLETE:
+                gaps.append(f"{role}: {INCOMPLETE}, {len(_refused_in(result, package['row_id']))} question(s) were refused")
             elif role_status not in {"succeeded", "reused"}:
                 gaps.append(f"{role}: {role_status}"
                             + _lost_to_budget(package, role, role_status, answered_ids - unreviewed, reviewed_ids))
@@ -2865,16 +2954,16 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
     calls = _model_calls(attempts)
     known_input = [item["input_tokens_reported"] for item in calls if item["input_tokens_reported"] is not None]
     known_output = [item["output_tokens_reported"] for item in calls if item["output_tokens_reported"] is not None]
+    completions = {row["execution_completion"] for row in results if row["row_id"] in ready_ids} | {worker["status"]}
     retrieval = {key: value - retrieval_before.get(key, 0) + (validation_retrieval or {}).get(key, 0)
                  for key, value in retrieval_metrics.items()}
     return {
         "schema": "appsec-review/validator-batch-result/1", "batch_id": batch["batch_id"],
         "fingerprint": batch["fingerprint"], "terminal_state": "succeeded"
-        if worker["status"] in {"succeeded", "reused"}
+        if completions <= {"succeeded", "reused"}
         # Not failed, but some questions have no answer; the rows name them.
         else "incomplete"
-        if worker["status"] == ROUND_LIMIT and all(
-            status in {"succeeded", "reused", ROUND_LIMIT} for status in worker["row_status"].values())
+        if completions <= {"succeeded", "reused", ROUND_LIMIT, REFUSED, INCOMPLETE}
         else "failed"
         if worker["proposal"] is not None or any(item.get("dispatched") for item in worker["attempts"])
         or any(part.get("status") == PART_FAILED for part in worker.get("parts", ()))
