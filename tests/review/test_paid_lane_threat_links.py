@@ -10,7 +10,9 @@ import jsonschema
 import pytest
 
 from appsec_review.retrieval import EntityKind, EntityRecord, IndexBuilder, IndexIdentity, LogicalIdentity, write_manifest
+from appsec_review.retrieval.boundary_members import BOUNDARY_SCHEMA
 from appsec_review.retrieval.core import RetrievalCore
+from appsec_review.review.cells import _grant_exploration_row
 from appsec_review.review.hunt_plan import BriefInputs, FileFact, build_brief, gather_inputs
 from appsec_review.review.hunt_plan_settings import BriefBounds
 from appsec_review.review.lead_families import collect_leads
@@ -29,7 +31,7 @@ SETTINGS = replace(PackageSettings(), hunt_max_units="all")
 
 def boundary(name: str, *paths: str, total: int | None = None) -> dict:
     return {"fact_type": "threat_boundary", "query_set": "threat_boundaries", "gaps": [], "result": {
-        "boundary_id": name, "name": f"boundary {name}", "trust_level": "untrusted", "component_ids": [],
+        "schema": BOUNDARY_SCHEMA, "boundary_id": name, "name": f"boundary {name}", "trust_level": "untrusted", "component_ids": [],
         "source_paths": sorted(paths), "evidence_paths": sorted(paths)[:1], "component_links": [],
         "source_path_count": len(paths) if total is None else total}}
 
@@ -246,3 +248,27 @@ def test_a_check_outside_the_listed_files_is_a_gap_of_the_brief(tmp_path: Path) 
     _fixture, scope, _manifest = run_with(tmp_path, [check("gone/auth.c", 1, 2)])
     inputs = gather_inputs(scope, None, (), no_graph(), rank_weights=SETTINGS.rank_weights)
     assert [gap for gap in inputs.gaps if gap.startswith("threat_boundaries: 1 checks")]
+
+
+# The retrieval tool the review cells ask -----------------------------------------------------------------------------
+
+
+def test_a_cell_may_follow_the_boundary_of_its_package_whatever_files_the_record_shows(tmp_path: Path) -> None:
+    many = [f"a/{number:02}.c" for number in range(20)]
+    fixture, scope, manifest = run_with(tmp_path, [boundary("tb-native", PARSE, *many)])
+    package = lead_package(assemble_packages(scope, settings=SETTINGS, collection=collect_leads(scope)),
+                           fixture.ids["sast_critical"])
+    core = RetrievalCore(fixture.runs_dir, fixture.run_id, manifest_path=manifest)
+    row, = core.query_threat_boundaries(boundary_id=package["scope"]["trust_boundary_id"])["results"]
+    shown = row["payload"]["result"]
+    assert PARSE not in shown["source_paths"] and shown["source_paths_omitted"] == 5
+
+    def granted(entities: list[str]) -> set[str]:
+        found: set[str] = set()
+        _grant_exploration_row("query_threat_boundaries", row, SimpleNamespace(entity_in_scope=set(entities).__contains__),
+                               set(), found, {PARSE})
+        return found
+
+    assert granted(package["retrieval"]["entity_ids"]) == {fact_id(0).value}
+    assert granted([item for item in package["retrieval"]["entity_ids"]
+                    if item not in roles(package, "trust_boundary")]) == set()
