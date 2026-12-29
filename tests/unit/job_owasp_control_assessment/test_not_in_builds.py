@@ -15,6 +15,8 @@ from appsec_review.owasp_workbench.preprocessor import Build, Compilation, ReadF
 from appsec_review.runtime.artifacts import resolve_artifact_inputs
 from tests.fixtures.graph.job.builder import SYNTHETIC, SYNTHETIC_PATH, stage_run
 
+from .test_preprocessor import LINUX, build
+
 READS = "int {name}(int s, char *b) {{\n  return recv(s, b, 8, 0);\n}}\n"
 MIXED = """int receive_part(int s, char *b) {
   int n = recv(s, b, 8, 0);
@@ -123,6 +125,41 @@ def test_what_is_recognised_only_on_switched_off_lines_is_no_question(collect):
     assert lost and any(_asks(rule, off) for rule in rules)
     assert all(_asks(rule, off) <= _asks(rule, whole) for rule in rules)
     assert not any(subjects(rule, off[0]) for rule in lost) and all(subjects(rule, whole[0]) for rule in lost)
+
+
+HEADER = ("#ifdef QUIET\n#define LOG_EVENT(...) ((void)0)\n#else\n#define LOG_EVENT(...) put_event(__VA_ARGS__)\n"
+          "#endif\n")
+LOGS = """#include "report.h"
+void store(int s, char *b) {
+  recv(s, b, 8, 0);
+  LOG_EVENT("stored",
+            log_value(b));
+}
+void both(char *b) {
+  LOG_EVENT("one");
+  write_log(b);
+}
+#ifdef SERVER
+void served(char *b) {
+  LOG_EVENT(b);
+}
+#endif
+"""
+
+
+def test_a_log_line_whose_macro_is_empty_in_every_build_is_still_asked_about(accepted, settings, tmp_path):
+    files = {"app/main.cpp": LOGS, "app/report.h": HEADER}
+    recorded = {name: build(tmp_path / name, LINUX, files, options=options)
+                for name, options in (("server", "-DSERVER -DQUIET"), ("client", "-DQUIET"))}
+    boundary = accepted(files, languages=dict.fromkeys(files, "C/C++"))
+    made = BuildFiles({name: frozenset(files) for name in recorded}, switched_off=SwitchedOff(list(recorded.values())),
+                      recorded=recorded)
+    items, gaps = evidence.component_evidence(
+        boundary.resolver, "api", boundary.files, replace(settings, max_evidence_per_component=20), builds=made)
+    rules = {rule.control: rule for rule in PROCEDURES if rule.language == "c-cpp"}
+    for control in ("V16.2.1", "V16.2.5", "V16.4.1"):
+        assert _asks(rules[control], items) == {f"log sink in {name}" for name in ("store", "both", "served")}
+    assert not [gap for gap in gaps if "log entries" in gap]
 
 
 def test_the_request_marks_switched_off_lines_and_is_unchanged_without_them(collect):

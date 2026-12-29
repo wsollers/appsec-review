@@ -15,6 +15,7 @@ from typing import Any, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from urllib.parse import unquote, urlparse
 
+from .accepted_empty_tables import accepted_empty_tables
 from .binary_decompilation import BinaryDecompilationSettings, parse_binary_decompilation
 from .target_acquisition import TargetAcquisitionSettings, parse_target_acquisition
 from .banned_functions import BannedFunctions, parse_banned_functions
@@ -26,6 +27,7 @@ from .vetting import VettingSettings, parse_vetting
 from .turn_limits import TurnLimitSettings, parse_turn_limits
 from .capacity import CapacitySettings, parse_capacity
 from .limits import parse_count_limit, parse_count_or_auto
+from .owasp import batch_names, macro_facts_path
 from .exclusions import (
     INVENTORY_FILE_BYTES_DEFAULT, PathExclusions, asset_class_rules, global_exclusions,
     inventory_max_file_bytes, job_exclusions,
@@ -802,7 +804,7 @@ class JobConfig:
     risk_exceptions: RiskExceptions | None = None
     # The host's list of functions that receive outside data (config/declared_entry_points.py); set only
     # on DECLARED_ENTRY_POINT_JOB and, when it has entries, on DECLARED_ENTRY_POINT_GRAPH_JOB and an enabled
-    # job_library_reachability.
+    # job_library_reachability or job_program_reachability.
     declared_entry_points: DeclaredEntryPoints | None = None
     # The run's shared limits, for calls that have no setting of their own (config/timeouts.py).
     timeouts: TimeoutSettings = TimeoutSettings()
@@ -1687,7 +1689,7 @@ _LATE_JOB_LIMIT_KEYS = {
     }),
     "job_review_data_indexing": frozenset({"max_facts_per_product", "fts_max_records", "fts_max_input_bytes"}),
     "job_owasp_control_assessment": frozenset({
-        "max_batches", "max_discovery_bytes", "max_discovery_files", "max_evidence_per_component", "max_tag_records",
+        "max_batches", "only_batches", "macro_facts", "macro_facts_sha256", "max_discovery_bytes", "max_discovery_files", "max_evidence_per_component", "max_tag_records",
     }),
     "job_review_package_assembly": frozenset({
         "max_sinks_per_package", "max_guards_per_package", "max_findings_per_package", "max_dependencies_per_package",
@@ -1721,6 +1723,7 @@ _LOCAL_EXCLUSIONS_SETTINGS_JOBS = frozenset(
         "job_project_build",
         "job_results_repository_push",
         "job_independent_review_club",
+        "job_program_reachability",
         *_LATE_JOB_LIMIT_KEYS,
     }
 )
@@ -2000,9 +2003,21 @@ def local_exclusions_keys(document: object) -> tuple[str, ...]:
                             f"local exclusions [jobs.{job_id}.settings] may set only " + ", ".join(sorted(allowed_limits))
                         )
                     for lk, lv in sorted(jset.items()):
-                        if type(lv) is not int or lv <= 0:
+                        if lk == "only_batches":
+                            batch_names(lv)
+                        elif lk in {"macro_facts", "macro_facts_sha256"}:
+                            pattern = "(?:[0-9a-f]{64})?" if lk == "macro_facts_sha256" else "[^\n]*"
+                            if not isinstance(lv, str) or not re.fullmatch(pattern, lv) or (
+                                    lk == "macro_facts" and not macro_facts_path(lv)):
+                                raise ValueError(f"jobs.{job_id}.settings.{lk} must name a file below data/, or its sha256")
+                        elif type(lv) is not int or lv <= 0:
                             raise ValueError(f"jobs.{job_id}.settings.{lk} must be a positive integer")
                         keys.add(f"jobs.{job_id}.settings.{lk}")
+                elif job_id == "job_program_reachability":
+                    if not isinstance(jset, Mapping) or set(jset) != {"accepted_empty_tables"}:
+                        raise ValueError(f"local exclusions [jobs.{job_id}.settings] may set only accepted_empty_tables")
+                    accepted_empty_tables(jset["accepted_empty_tables"])
+                    keys.add(f"jobs.{job_id}.settings.accepted_empty_tables")
                 elif job_id == "job_project_build":
                     if (
                         not isinstance(jset, Mapping)
@@ -2155,6 +2170,8 @@ def _apply_local_exclusions(document: dict[str, Any], exclusions_doc: Mapping[st
                     if "control_groups" in late:
                         late["control_groups"] = {**jsettings.get("control_groups", {}), **late["control_groups"]}
                     jsettings.update(late)
+                elif job_id == "job_program_reachability":
+                    jsettings["accepted_empty_tables"] = list(job_in["settings"]["accepted_empty_tables"])
                 elif job_id == "job_project_build":
                     if "windows_build_script" in job_in["settings"]:
                         wbs_in = copy.deepcopy(dict(job_in["settings"]["windows_build_script"]))
@@ -3054,9 +3071,10 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         for declared_job_id in (DECLARED_ENTRY_POINT_JOB, *((DECLARED_ENTRY_POINT_GRAPH_JOB,) if declared.entries else ())):
             if declared_job_id in jobs:
                 jobs[declared_job_id] = _replace_declared(jobs[declared_job_id], declared_entry_points=declared)
-        library_job = jobs.get("job_library_reachability")
-        if declared.entries and library_job is not None and library_job.settings["enabled"]:
-            jobs["job_library_reachability"] = _replace_declared(library_job, declared_entry_points=declared)
+        for reader_job_id in ("job_library_reachability", "job_program_reachability"):
+            reader_job = jobs.get(reader_job_id)
+            if declared.entries and reader_job is not None and reader_job.settings["enabled"]:
+                jobs[reader_job_id] = _replace_declared(reader_job, declared_entry_points=declared)
     openvex_job = jobs.get("job_openvex_export")
     if openvex_job is not None and openvex_job.settings["enabled"]:
         for prerequisite in ("job_final_publication_gate", "job_inference_security_review"):

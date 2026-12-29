@@ -3,10 +3,44 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
 from enum import StrEnum
+import re
 from typing import Any, Mapping
 
 from appsec_review.config.turn_limits import TurnLimitSettings
 from appsec_review.review.dispositions import SourceDispositions
+
+
+# The shipped max_batches: more batches than a review has, so nothing is kept back.
+NO_BATCH_CAP = 10_000
+
+
+def batch_names(value: Any) -> tuple[str, ...]:
+    """The ids listed in ``only_batches``; whether the run has them is known only once it has its batches."""
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("OWASP only_batches must be a list of batch ids")
+    for position, name in enumerate(value):
+        if not isinstance(name, str) or not re.fullmatch(r"batch-[0-9a-f]{20}", name):
+            raise ValueError(f"OWASP only_batches: not a batch id: {name!r}")
+        if name in value[:position]:
+            raise ValueError(f"OWASP only_batches names {name} twice")
+    return tuple(value)
+
+
+def macro_facts(path: Any, sha256: Any) -> tuple[str, str]:
+    """The file with recorded macro expansions and its hash; both are empty when there is none."""
+    if not isinstance(path, str) or not isinstance(sha256, str) or bool(path) != bool(sha256):
+        raise ValueError("OWASP macro_facts and macro_facts_sha256 must be set together")
+    if not macro_facts_path(path):
+        raise ValueError("OWASP macro_facts must be a file below data/ of the repository, without .. or links")
+    if sha256 and not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        raise ValueError("OWASP macro_facts_sha256 must be 64 lower-case hexadecimal digits")
+    return path, sha256
+
+
+def macro_facts_path(value: str) -> bool:
+    parts = value.split("/")
+    return not value or (len(parts) > 1 and parts[0] == "data" and not {"", ".", ".."} & {*parts}
+                         and not re.search(r"[\\\x00-\x1f]", value))
 
 
 class AssessmentMode(StrEnum):
@@ -105,6 +139,11 @@ class OwaspSettings:
     # The models profile that first says which questions have nothing to look at; empty asks the assessor everything.
     first_pass_profile: str = ""
     control_groups: ControlGroups = field(default_factory=ControlGroups)
+    # Ask only the questions of these batches; empty asks all of them.
+    only_batches: tuple[str, ...] = ()
+    # What a compiler front end recorded for macro uses, as a file below data/ and its hash; empty when there is none.
+    macro_facts: str = ""
+    macro_facts_sha256: str = ""
 
 
 def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:
@@ -135,6 +174,9 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "cannot_verify_review_share": 0.0,
         "first_pass_profile": "",
         "control_groups": {},
+        "only_batches": (),
+        "macro_facts": "",
+        "macro_facts_sha256": "",
     }
     if not required <= set(value) or set(value) - required - optional.keys():
         raise ValueError(f"OWASP settings missing={sorted(required - set(value))}, "
@@ -187,6 +229,11 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
     for key, maximum in bounds.items():
         if type(value[key]) is not int or not 1 <= value[key] <= maximum:
             raise ValueError(f"OWASP {key} must be between 1 and {maximum}")
+    only_batches = batch_names(value["only_batches"])
+    if only_batches and value["max_batches"] != NO_BATCH_CAP:
+        raise ValueError(f"OWASP only_batches and max_batches cannot both be set: leave max_batches at {NO_BATCH_CAP} "
+                         f"(it is {value['max_batches']})")
+    facts, facts_sha256 = macro_facts(value["macro_facts"], value["macro_facts_sha256"])
     share = value["cannot_verify_review_share"]
     if type(share) not in (int, float) or not 0 <= share <= 1:
         raise ValueError("OWASP cannot_verify_review_share must be a number between 0 and 1")
@@ -205,7 +252,8 @@ def parse_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings |
         "max_obligations_per_batch", "max_obligations_per_part", "high_reasoning_tokens_per_subject", "standard_tokens_per_subject",
         "max_discovery_files", "max_discovery_bytes", "max_tag_records", "max_assessor_rounds")},
         source_dispositions=dispositions, review_flow=flow, cannot_verify_review_share=float(share),
-        first_pass_profile=first_pass, control_groups=groups)
+        first_pass_profile=first_pass, control_groups=groups, only_batches=only_batches,
+        macro_facts=facts, macro_facts_sha256=facts_sha256)
 
 
 def parse_resolved_settings(value: Mapping[str, Any], *, turn_limits: TurnLimitSettings | None = None) -> OwaspSettings:

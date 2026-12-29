@@ -81,6 +81,7 @@ class Case:
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             (self.root / path).write_bytes(text if isinstance(text, bytes) else text.encode())
         rows = {"functions.functions": [function(key) for key in (MAIN, RUN, PARSE, PLUGIN)],
+                "calls.calls": [call(MAIN, MAIN)],      # every real program has calls
                 "roots.roots": [[MAIN, "main", "src/main.cpp", 1]],
                 "gaps.files": [[path, "true", "true"] for path in SOURCE],
                 **{name.replace("__", "."): table for name, table in tables.items()}}
@@ -223,6 +224,30 @@ def declaration(key, path, *, virtual=False, line=1):
     return [key, name.rpartition("(")[0], path, line, line, "false", str(virtual).lower(), "function", "true", name]
 
 
+def test_a_finished_query_without_a_row_that_every_program_has_rules_nothing_out(tmp_path):
+    def answer(name, **tables):
+        case = Case(tmp_path / name, **tables)
+        states = case.states("src/parse.cpp:22")
+        manifest = json.loads((case.output / "manifest.json").read_text())
+        return states["src/parse.cpp:22"][0], manifest["complete"], [warning.split(" is empty")[0] for warning in manifest["warnings"]]
+
+    assert answer("whole") == ("not_reachable", True, [])
+    assert answer("calls", calls__calls=[]) == ("unknown", False, ["calls.calls"])
+    with pytest.raises(ValueError, match="the database has no file of the compile list"):
+        answer("files", gaps__files=[])
+    assert answer("bodies", functions__functions=[function(key, body=False) for key in (MAIN, RUN, PARSE, PLUGIN)])[1:] == (
+        False, ["functions.functions"])
+    # Whether there is a place to start at is only known once the declared entry points are read as well.
+    assert answer("roots", roots__roots=[])[0] == "unknown"
+
+
+def test_a_store_without_a_place_to_start_at_says_so(tmp_path):
+    case = Case(tmp_path, roots__roots=[])
+    case.export(compile_lists=[compile_commands(tmp_path, *(f"/workspace/{path}" for path in SOURCE))])
+    metrics = case.load()[0]
+    assert "no function is known where the program starts" in metrics["warnings"][0]
+
+
 def named(key, kind="function", **options):
     """A row whose name has the template arguments of its classes, as those of the queries do."""
     row = function(key, kind=kind, **options)
@@ -235,7 +260,7 @@ def library_case(tmp_path, *rows, calls=(), source=None, **tables):
         function(MAIN), function(PARSE), named("k2|src/parse.cpp:40:3:game::Item::use()"),
         *(named(key, kind) for key, kind in LIBRARY_CODE.items()), *rows],
         gaps__files=[[path, "true", "true"] for path in SOURCE] + [[path, "false", "true"] for path in sorted(files - set(SOURCE))],
-        **{"calls__calls": list(calls), "gaps__class_declarations": CLASSES, **tables})
+        **{"calls__calls": [call(MAIN, MAIN), *calls], "gaps__class_declarations": CLASSES, **tables})
 
 
 CLASSES = [["game::Item", "src/parse.cpp"], ["net::Conn", f"{LIB}/conn.h"], ["Both", "src/parse.cpp"], ["Both", "src/shared/a.h"]]
@@ -1003,9 +1028,9 @@ def test_a_library_may_call_an_override_through_its_base_class(tmp_path):
     case = Case(tmp_path, functions__functions=[function(MAIN), *(function(key, virtual=True) for key in (made, unmade))],
                 shapes__callbacks=[[MAIN, made, "src/w.h", 4], ["", unmade, "src/w.h", 9]])
     case.export(compile_lists=[compile_commands(tmp_path, "/workspace/src/main.cpp")])
-    assert [row[2:5] for row in case.rows("calls")] == [["callback", "src/w.h", 4]]
+    assert [row[2:5] for row in case.rows("calls")] == [["direct", "src/main.cpp", 2], ["callback", "src/w.h", 4]]
     assert case.gaps() == {("callers_not_recorded", "", "Plugin::load()")}
-    assert case.load()[0]["edges"] == {"callback": 1}
+    assert case.load()[0]["edges"] == {"callback": 1, "direct_call": 1}
 
 
 def test_results_without_the_newer_query_still_load_and_say_what_that_means(tmp_path):

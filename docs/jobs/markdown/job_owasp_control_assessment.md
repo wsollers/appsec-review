@@ -290,6 +290,8 @@ flowchart LR
      build macros, exclusions or unavailable imported files are counted too.
    - A tag or index record marked `shared`, `ambiguous` or `unowned` takes the owners of its first-party source.
      It stays rejected when the source was excluded by disposition or is not in the accepted inventory.
+   - Questions about log lines get the possible definitions of the log macros, or the ones the compiler recorded. A
+     macro never removes a question.
 4. Read each component's sources in this order: supported language, indexed subject, accepted review-priority
    rank, path. Files left unread at `max_discovery_bytes` (per component) are counted in one limitation. An index
    location that ends after its hash-verified source is omitted and counted; one that names other source bytes
@@ -302,7 +304,7 @@ flowchart LR
      `max_evidence_per_component` and `max_tag_records` in its untracked `APPSEC_REVIEW_EXCLUSIONS_FILE`, also
      for a run that already started. Raise the first and third together: more bytes alone mostly add omissions.
      The same file can lower `max_batches` for a small trial, which is then spread over the control chapters and
-     the components, and set `control_groups.low_effort`, `.medium_effort`
+     the components, or name the batches of a trial in `only_batches`, and set `control_groups.low_effort`, `.medium_effort`
      (`full`, `sample` or `off`) and `.sample_share`. It cannot reduce the high group. What is not asked stays recorded
      as not assessed.
 5. In `characterization.classify_components`, derive roles from accepted metadata and eligible
@@ -593,7 +595,7 @@ and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_
 | No reviewed versioned proof procedure; dynamic/runtime/manual evidence not authorized or no accepted environment-bound adapter | Control dimension unsupported, not satisfied or N/A by absence. |
 | Discovery scan/file/byte caps; ambiguous/conflicting/unresolved ownership or location (a source belongs to every accepted Visual Studio project that lists it, otherwise to every component with the closest root, and is assessed under each); unsupported language; Python parse failure; subject/evidence bounds | Named component/file/subject population omitted, with known or explicitly unknown counts. |
 | Source lines outside the subject, excerpt/character caps, structured metadata and routing-only evidence notices | The evidence establishes only its stated scope; tags/priority/graph context are not control proof. |
-| Worker failed; `batch not launched: max_batches cap; row remains accounted and unresolved` | Failed/capped batch still needs terminal rows. |
+| Worker failed; `batch not launched: max_batches cap; row remains accounted and unresolved`, or `not in only_batches` in place of `max_batches cap` | Failed or unasked batch still needs terminal rows. |
 | `worker: <status>`, `reviewer: <status>` | Missing evidence, transport, timeout, invalid answer or bounded protocol failure; inspect the retained model receipt. |
 | `worker: round_limit, it still asked for source after N round(s) and gave no verdict` | The assessor asked for source in its last round and again when asked for the verdicts; the affected obligations stay `cannot_verify`. |
 | `reviewer: N obligation(s) that the assessor could not verify were not selected for independent review` | `cannot_verify_review_share` left them out; they stay `cannot_verify`. |

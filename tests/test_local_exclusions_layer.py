@@ -501,6 +501,27 @@ max_tag_records = 1000000
 """
 
 
+def test_a_host_accepts_a_named_empty_table_of_a_named_database(tmp_path: Path) -> None:
+    layer = tmp_path / "local-exclusions.toml"
+
+    def load(value: str):
+        layer.write_text(f"[jobs.job_program_reachability.settings]\n{value}\n", encoding="utf-8")
+        return load_config(ROOT / "appsec-review.toml", exclusions=layer)
+
+    entry = "0123456789abcdef" * 4 + ":input_parameters"
+    accepted = load(f'accepted_empty_tables = ["{entry}"]')
+    assert accepted.job("job_program_reachability").settings["accepted_empty_tables"] == [entry]
+    # A run that already started may take it.
+    base = load_config(ROOT / "appsec-review.toml")
+    assert operational_changes(json.loads(base.resolved_json), json.loads(accepted.resolved_json))
+    assert local_exclusions_keys(tomllib.loads(layer.read_text())) == (
+        "jobs.job_program_reachability.settings.accepted_empty_tables",)
+    for wrong in (f'accepted_empty_tables = "{entry}"', 'accepted_empty_tables = ["input_parameters"]', "enabled = false",
+                  f'accepted_empty_tables = ["{entry[:64]}:inputs"]', f'accepted_empty_tables = ["{entry}"]\nattempts = 3'):
+        with pytest.raises(ValueError, match="accepted_empty_tables"):
+            load(wrong)
+
+
 def test_local_exclusions_raise_late_job_limits_as_a_same_run_change(tmp_path: Path) -> None:
     layer = tmp_path / "late.toml"
     layer.write_text(LATE_JOB_LIMITS, encoding="utf-8")
@@ -536,6 +557,17 @@ def test_a_host_caps_the_owasp_batches_and_samples_the_lower_control_groups(tmp_
                       "control_groups": {**shipped["control_groups"], "low_effort": "sample"}}
     only_groups = settings(f'{section}.control_groups]\nmedium_effort = "off"\n')
     assert only_groups["control_groups"] == {**shipped["control_groups"], "medium_effort": "off"}
+
+    named = settings(f'{section}]\nonly_batches = ["batch-{"a" * 20}"]\n')
+    assert named == {**shipped, "only_batches": ["batch-" + "a" * 20]}
+    with pytest.raises(ValueError, match="only_batches and max_batches cannot both be set"):
+        settings(f'{section}]\nmax_batches = 6\nonly_batches = ["batch-{"a" * 20}"]\n')
+
+    facts = settings(f'{section}]\nmacro_facts = "data/facts.jsonl"\nmacro_facts_sha256 = "{"b" * 64}"\n')
+    assert facts == {**shipped, "macro_facts": "data/facts.jsonl", "macro_facts_sha256": "b" * 64}
+    for body in ('macro_facts = "data/facts.jsonl"', 'macro_facts = "data/../x"', 'macro_facts_sha256 = "abc"'):
+        with pytest.raises(ValueError, match="macro_facts"):
+            settings(f"{section}]\n{body}\n")
 
     for body in ('high_effort = "off"', 'low = ["V7.2.1"]', 'low_effort = "model"', "sample_share = 2"):
         with pytest.raises(ValueError, match="control_groups"):

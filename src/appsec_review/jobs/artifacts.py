@@ -2653,6 +2653,24 @@ THREAT_MODEL_REPORTS = Artifact(
     description='Published Markdown/HTML threat model reports and embedded diagrams.',
 )
 
+# 33a. job_program_reachability
+PROGRAM_REACHABILITY_SUMMARY = Artifact(
+    job='job_program_reachability',
+    name='program_reachability_summary',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/program-reachability/1',
+    step='acceptance',
+    family='codeql',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='The program store of each C++ CodeQL database: its hash, what it was made from, how each query ran, and what is missing.',
+)
+
 # 34a. job_library_reachability
 LIBRARY_REACHABILITY_SUMMARY = Artifact(
     job='job_library_reachability',
@@ -4023,6 +4041,7 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         THREAT_MODEL_OBSERVATIONS,
     ),
     "job_threat_model_report": (THREAT_MODEL_REPORTS,),
+    "job_program_reachability": (PROGRAM_REACHABILITY_SUMMARY,),
     "job_library_reachability": (
         LIBRARY_REACHABILITY_SUMMARY,
         LIBRARY_VULNERABILITIES,

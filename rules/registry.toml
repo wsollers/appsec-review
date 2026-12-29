@@ -155,7 +155,7 @@ image = "audit-codeql:custom-2.27.0"
 library = "codeql/cpp-all@12.1.0"
 verify = "check-only"
 warm = false
-warm_skip_reason = "no review job runs it; an operator runs it on a finished database (docs/architecture/reachability-core.md)"
+warm_skip_reason = "job_program_reachability compiles it in the container that runs it, once per database (docs/operations/job_program_reachability.md)"
 state = "enabled"
 description = "Repository-authored whole-program export for the reachability analysis (functions, calls, roots, untrusted inputs, gaps)."
 
@@ -244,3 +244,16 @@ library = "codeql/cpp-all@5.0.0"
 verify = "check-only"
 state = "deferred"
 description = "Partial vendored snapshot of CERT C++ 2016, superseded by the in-image licensed pack; retained for diff and provenance only."
+
+[[packs]]
+id = "macro-facts-cpp"
+path = "rules/codeql-macro-facts/cpp"
+engine = "codeql"
+language = "cpp"
+image = "audit-codeql:custom-2.27.0"
+library = "codeql/cpp-all@12.1.0"
+verify = "check-only"
+warm = false
+warm_skip_reason = "not run by the review graph; an operator runs it for a list of places"
+state = "enabled"
+description = "Which macro definitions the compiler front end expanded at a given list of C/C++ source lines, what they generated, and which lines `#if` left out."

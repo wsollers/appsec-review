@@ -264,9 +264,9 @@ class IssueGate:
         if self._missing:
             advice = []
             if self.stores.gaps:
-                advice.append({True: f"Run {STORE_JOB} again", False: f"Switch {STORE_JOB} on and run it"}.get(
-                    self._store_job, "Make and publish the program store of each C++ database (python -m "
-                                     "appsec_review.reachability; docs/architecture/reachability-core.md)")
+                advice.append({True: f"If it says what to do, do that first. Then run {STORE_JOB} again",
+                               False: f"Switch {STORE_JOB} on and run it"}.get(
+                    self._store_job, f"Add {STORE_JOB} to the configuration and run it (docs/operations/{STORE_JOB}.md)")
                     + "; if there's no C++ database, the summary of job_codeql_analysis says why.")
             if not self._parsed:
                 advice.append("Run job_tree_sitter_ast again.")

@@ -793,6 +793,14 @@
       "subsystem": "review inference and guidance"
     },
     {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
+      "path": "docs/architecture/macro-facts.md",
+      "reason": "Contract of the macro query and its join: rows, reasons and limits, checked against the code by its tests.",
+      "subsystem": "code intelligence"
+    },
+    {
       "decision_record": true,
       "disposition": "keep",
       "kind": "architecture",
@@ -2742,6 +2750,14 @@
       "kind": "operations",
       "path": "docs/operations/job_profile_data.md",
       "reason": "Retain the authored T-130 job process and acceptance around its regenerated contract.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/operations/job_program_reachability.md",
+      "reason": "Canonical operational job contract for job_program_reachability.",
       "subsystem": "scanners and evidence collection"
     },
     {

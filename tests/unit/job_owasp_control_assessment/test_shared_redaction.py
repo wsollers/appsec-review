@@ -20,9 +20,30 @@ from appsec_review.review.secret_redaction import redact_source_text
     'out << "password=" << password;',
     "int max_tokens = 4096;",
     "std::string password = request.password;",
+    '#define TOKEN_TYPE "header"',
+    '#define CHECK_PASSWORD(x) report("password is wrong", x)',
+    '#define PASSWORD_FORMAT "%s"',
+    "#define API_KEY getKey()",
+    "#define TOKEN_LIMIT 40",
+    "cc -DTOKEN_LIMIT=40 -DUSE_PASSWORDS main.c",
     "X509_STORE_CTX *copy = X509_STORE_CTX_get1_certs(ctx);",
     "case NET_IPV4_NF_CONNTRACK_TCP_MAX_RETRANS: break;",
     "m_pPrimitive3DProgramTextured->CreateProgram();",
+    "#define API_KEY kDefaultKeyV2",
+    "#define API_KEY config.access_key",
+    "#define SECRET_SIZE_MAX KEY_BYTES+16-SALT_BYTES",
+    "#define SECRET_FLAGS flag_one|flag_two",
+    "#define PASSWORD_SUPPORT enabled",
+    "#define HAVE_API_KEY // set by the build",
+    "#define HAVE_API_KEY /* set by the build */",
+    "#define PRIVATE_KEY_WORD uint32_t",
+    "#define TOKEN_END newline",
+    "#define PASSWORD(x) x",
+    "#define USE_PASSWORD",
+    'password = _T("");',
+    'password = R"()";',
+    'password = LoadText("login.password");',
+    "password = TEXT(name);",
 ])
 def test_code_beside_a_credential_name_is_not_a_secret(line):
     assert evidence.redact(line) == (line, False)
@@ -32,6 +53,29 @@ def test_code_beside_a_credential_name_is_not_a_secret(line):
     ('if (password == "hunter2")', "hunter2"),
     ('const char *password = "short";', "short"),
     ("API_KEY=opaqueCredential", "opaqueCredential"),
+    ('#define API_KEY "hunter2abc"', "hunter2abc"),
+    ('  #  define SESSION_KEY(id) (L"hunter2abc")', "hunter2abc"),
+    ('#define DB_PASSWORD "first" "hunter2abc"', "hunter2abc"),
+    ('cc -DAPI_KEY="hunter2abc" main.c', "hunter2abc"),
+    ('cc -DAPI_KEY=\\"hunter2abc\\" main.c', "hunter2abc"),
+    ("cc '-DAPI_KEY=\"hunter2abc\"' main.c", "hunter2abc"),
+    ("#define API_KEY hunter2abc", "hunter2abc"),
+    ("#define DB_PASSWORD (swordfish) // for tests", "swordfish"),
+    ("#define API_KEY 3f2a-77b0-hunter2", "3f2a-77b0-hunter2"),
+    ("#define API_KEY hunter2abc \\", "hunter2abc"),
+    ('#define API_KEY _T("hunter2abc")', "hunter2abc"),
+    ('#define API_KEY (TEXT("first") TEXT("hunter2abc"))', "hunter2abc"),
+    ('#define API_KEY R"(hunter2abc)"', "hunter2abc"),
+    ('#define API_KEY u8R"x(a "hunter2abc)" b)x"', "hunter2abc"),
+    ("cc -DAPI_KEY=hunter2abc main.c", "hunter2abc"),
+    ("cl /DAPI_KEY=hunter2abc main.c", "hunter2abc"),
+    ('cc -DAPI_KEY=_T(\\"hunter2abc\\") main.c', "hunter2abc"),
+    ('const wchar_t *password = L"hunter2abc";', "hunter2abc"),
+    ('const TCHAR *password = _T("hunter2abc");', "hunter2abc"),
+    ('settings.password = TEXT( L"hunter2abc" );', "hunter2abc"),
+    ('auto password = R"(hunter2abc)";', "hunter2abc"),
+    ('auto password = LR"x(a "hunter2abc)" b)x";', "hunter2abc"),
+    ('auto password = R"(hunter2abc', "hunter2abc"),
     ("password=correcthorsebatterystaple", "correcthorsebatterystaple"),
     ("Authorization: Bearer abc123456", "abc123456"),
     ('if (token == "Zk39fLq0Xw7Tb2")', "Zk39fLq0Xw7Tb2"),
@@ -48,6 +92,11 @@ def test_the_other_users_of_the_shared_redactor_see_no_change():
     text = 'password = "short"\nfoo(X509V3_EXT_METHOD_sk_type)\n'
     assert "short" in redact_source_text(text)[0]
     assert "short" not in redact_source_text(text, named_credentials=True)[0]
+    assert "short" in redact_source_text('#define API_KEY "short"\n')[0]
+    for value in ('"Zk39fLq0Xw7Tb2"', "Zk39fLq0Xw7Tb2", '_T("Zk39fLq0Xw7Tb2")'):
+        assert "Zk39fLq0Xw7Tb2" not in redact_source_text(f"#define API_KEY {value}\n")[0]
+    for text in ('auto password = _T("short");\n', "#define API_KEY hunter2abc\n", "#define API_KEY swordfish\n"):
+        assert redact_source_text(text) == (text, False)
 
 
 def test_only_what_the_excerpt_can_show_is_redacted(monkeypatch):
@@ -68,3 +117,11 @@ def test_a_secret_across_the_excerpt_bound_is_hidden_whole():
     cap = raw.index(secret) + 6
     text, changed, _ = evidence._redact_window(raw, cap)
     assert changed and secret[:6] not in text[:cap]
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n"])
+def test_a_credential_on_a_continued_line_is_hidden_and_the_lines_stay(end):
+    text = end.join(("int a;", "#define API_KEY \\", '    "hunter2abc"', "#define TWO(x) one(x); \\", "    two(x)", "int b;"))
+    clean, changed = evidence.redact(text)
+    assert changed and "hunter2abc" not in clean and clean.count(end) == text.count(end)
+    assert clean.split(end)[0] == "int a;" and clean.split(end)[3:] == text.split(end)[3:]

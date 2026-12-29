@@ -906,11 +906,12 @@ def _encode_owasp_packages(
             crow["call_context"] = {**row["call_context"], "links": [
                 {**link, **{key: codec.ev_to_alias.get(link[key], link[key])
                             for key in ("evidence_id", "primary_evidence_id")}} for link in row_links]}
-            if unknown := row["call_context"].get("unknown"):
-                crow["call_context"]["unknown"] = [
-                    {**item, "primary_evidence_ids": [codec.ev_to_alias.get(identity, identity)
-                                                      for identity in item["primary_evidence_ids"]]}
-                    for item in unknown]
+            for key in ("unknown", "context"):
+                if row["call_context"].get(key):
+                    crow["call_context"][key] = [
+                        {**item, "primary_evidence_ids": [codec.ev_to_alias.get(identity, identity)
+                                                          for identity in item["primary_evidence_ids"]]}
+                        for item in row["call_context"][key]]
         compact_rows.append(crow)
     return compact_rows
 

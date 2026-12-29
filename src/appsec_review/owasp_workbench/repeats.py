@@ -50,7 +50,7 @@ def _rests_on(package: Mapping[str, Any], item: Mapping[str, Any]) -> str:
         sorted(own[identity] for identity in item["evidence_ids"] if identity in own), sorted(own.values()),
         sorted(digest([own.get(link["primary_evidence_id"]), own.get(link["evidence_id"]), _unbound(link)])
                for link in context.get("links", ())),
-        _same(context.get("unknown", ()))])
+        _same(context.get("unknown", ())), *([_same(context["context"])] if context.get("context") else ())])
 
 
 def ask_once(packages_by_batch: Mapping[str, Sequence[dict[str, Any]]]) -> int:

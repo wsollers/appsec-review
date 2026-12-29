@@ -1,0 +1,7 @@
+name: appsec-review/macro-facts-cpp
+version: 1.0.0
+description: >-
+  What the compiler front end expanded for the macros at a given list of source lines in a C/C++ database
+  (appsec-review/macro-facts/1). Nothing is evaluated for lines that aren't in the list.
+dependencies:
+  codeql/cpp-all: 12.1.0

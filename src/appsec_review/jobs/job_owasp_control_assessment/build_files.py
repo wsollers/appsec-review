@@ -57,10 +57,19 @@ def accepted_build_files(job: Any) -> tuple[BuildFiles, list[str]]:
             read, uncompiled, left_out=uncompiled & decided,
             planned_folders=frozenset(PurePosixPath(path).parent.as_posix() for path in decided)
             if everywhere else frozenset(),
-            switched_off=SwitchedOff(list(builds.values()), None if everywhere else decided)), reasons
+            switched_off=SwitchedOff(list(builds.values()), None if everywhere else decided),
+            recorded=_named_builds(builds, scopes), unrecorded=len(scopes) - len(builds)), reasons
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
         return BuildFiles(), [_unavailable(f"the accepted CodeQL plan or summary could not be read "
                                            f"({type(exc).__name__})")]
+
+
+def _named_builds(builds: Mapping[str, Build], scopes: Sequence[Mapping[str, Any]]) -> dict[str, Build]:
+    """The builds by the name of the database they came from, or by scope where that name is missing or shared."""
+    names = {str(scope["scope_id"]): str(scope.get("external_database_id") or "").strip() for scope in scopes}
+    given = list(names.values())
+    return {names[scope_id] if names[scope_id] and given.count(names[scope_id]) == 1 else scope_id: build
+            for scope_id, build in builds.items()}
 
 
 def _recorded(run_root: Path, scopes: Sequence[Mapping[str, Any]], summary: Mapping[str, Any]

@@ -32,7 +32,7 @@ from appsec_review.review.lead_first_check import (
     UnusableAnswersError, VettingNotConfiguredError,
 )
 from appsec_review.review.lead_triage_settings import FirstCheckSettings
-from appsec_review.review.issue_stream import IssueGateWriter, Rating
+from appsec_review.review.issue_stream import IssueGateWriter, Rating, _rows_root
 from appsec_review.review.ledger import LedgerWriter
 from appsec_review.review.models import (
     CellRecord, CellStatus, Claim, ClaimState, IntegrityError, Lane, Role, SecurityPredicate,
@@ -43,7 +43,7 @@ from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json, bounded_file_lock, file_sha256
-from appsec_review.storage.shared import publication_scope
+from appsec_review.storage.shared import REQUESTS, publication_scope
 from appsec_review.storage.validation import validation_scope
 from tests.fixtures.inference_review.acceptance import ROOT
 from tests.fixtures.inference_review.builder import FILES
@@ -684,6 +684,7 @@ def test_a_configuration_without_the_vetting_table_pays_for_nothing(_packages_te
 
     job = build_job(infer=infer, repository_root=ROOT)
     outputs = {uid: _packages_template.outputs[uid] for uid in EARLY_UNITS[:2]}
+    shutil.rmtree(run_root / REQUESTS)          # the template's answers would be used again
     with_table = config_path.read_text()
     config_path.write_text(with_table.replace("[vetting]\nallow_missing_reachability = true\n", ""))
     frozen = _make_job_ctx(run_root, config_path, _packages_template.run_id, job, typed_settings=settings, attempt_id="attempt-old")
@@ -804,8 +805,8 @@ def _composed(template, tmp_path: Path, monkeypatch, found: Mapping[str, _Found]
         return reference(path)
 
     writer = LedgerWriter(job_ctx.attempt_root / "found.jsonl", "lead_review.teams")
-    if not gate_ran:
-        shutil.rmtree(job_ctx.attempt_root / "issue-gate")          # the scope step opened the gate
+    if not gate_ran:                # accepting the inputs opened it
+        shutil.rmtree(_rows_root(job_ctx.attempt_root))
     gate = IssueGateWriter(job_ctx.attempt_root, "lead") if gate_ran else None
     adjudications, scores = [], []
     for name, finding in found.items():

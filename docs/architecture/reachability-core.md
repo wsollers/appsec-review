@@ -3,8 +3,8 @@ title: "Reachability core"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+jobs: ["job_program_reachability"]
+last reconciled: "1504ebf454934d1e343cb088277c863cc4bb6d91"
 ---
 # Reachability core
 
@@ -15,8 +15,9 @@ counted. An `unknown` one is neither: a model reads its best path and the source
 evidence sets it aside. The core also answers whether one function can reach another, which attack chains use as the
 link between two findings.
 
-The package uses the Python standard library only and imports nothing else from this repository. No job calls it
-yet: the filter, the export that feeds it and the binary call graph are separate changes that build on this page.
+The package uses the Python standard library only and imports nothing else from this repository.
+[`job_program_reachability`](../operations/job_program_reachability.md) makes the stores and `job_inference_security_review` asks them.
+The binary call graph is a separate change that builds on this page.
 
 ## The three answers
 
@@ -231,8 +232,9 @@ Unresolved calls in code that never runs don't count.
 
 ### Missing data flow
 
-Data flow over a whole program may need more time or memory than there is. The store is still useful, because the calls
-don't depend on it. Load the rows that were found, and name what is missing or partial:
+Data flow over a whole program may need more time or memory than there is. The queries that import `Page.qll` can run in
+parts: put a part's number and the number of parts into a copy of that file, run each part, and join the rows. The job does
+this by itself. Even without all of it the store is useful, because the calls don't depend on it. Load the rows that were found, and name what is missing or partial:
 
 - **`input_returned` missing**: the core assumes that input goes back to every caller. Such code is `unknown` with
   `input_return_not_proved`. It would have been `reachable` with the proof.
@@ -274,8 +276,9 @@ id. One row per edge would make the pass several times slower.
 ### Whole-program export
 
 The query pack `rules/codeql-program-calls/cpp` reads a finished CodeQL database: every function and call, no seed, no row
-limit. Two steps turn its results into a store, and the third makes the stores of all builds available to the reviews that use
-the database:
+limit. [`job_program_reachability`](../operations/job_program_reachability.md) does this in a review: it runs the pack on a copy of each
+database, makes the store and publishes it. By hand, two steps turn the results into a store, and the
+third makes the stores of all builds available to the reviews that use the database:
 
 ```text
 python -m appsec_review.reachability export --results RESULTS --source-root SOURCE --database-sha256 SHA \
@@ -290,6 +293,14 @@ python -m appsec_review.reachability publish --store STORE [--store STORE ...] -
 `--windows-paths` to both commands for a program that was built on Windows. `functions`, `calls`, `roots` and `gaps` must be
 there. The other queries may be missing or partial, and `warnings` in the manifest says what that costs. Without a finished
 `shapes` the export isn't `complete`: nobody knows then which functions a library calls, so nothing is `not_reachable`.
+The same holds if `functions` has no function with a body, or `calls` or the files of `gaps` have no row: every program has some, so
+the query lost its results. In a program with 1000 or more functions of its own with a body, `pointer_calls`, `input_parameters` and
+`input_returned` must have rows too, unless `inputs` found only kinds that the last two don't follow, or the operator accepted the
+empty table for this database ([how](../operations/job_program_reachability.md#empty-tables-in-a-large-program)). `rows` in the
+manifest has the size of every table, also 0. `load` also refuses to call a store `complete` if no function is known where the
+program starts or gets input.
+A store with one of these faults, or without any other query or part of one, can still show that code is reachable. A run never uses
+it to hold a finding back: `published_stores` returns a gap that names the queries.
 
 **Order and cost of the queries.** Run them one after another on one writable copy of the database: `gaps`, `functions`,
 `calls`, `roots`, `shapes`, `pointer_calls`, `input_parameters`, `inputs`, `input_returned`. The later ones reuse what the
@@ -1241,3 +1252,5 @@ seconds and peak memory per phase, and whether the pass was reused. For a store 
 [evidence from binaries](#evidence-from-binaries), `summary` also has its totals under `evidence`. `summary` also has `functions_by_reason`: how many
 functions of the whole build have each reason, whether or not an item asks about them. One function can have several. Its field `unknown`
 says [what the unknown functions wait for](#what-unknown-functions-wait-for). The stores are opened read-only.
+
+`import` takes over a published store from another host, see [the job's page](../operations/job_program_reachability.md#take-over-a-store-from-another-host).

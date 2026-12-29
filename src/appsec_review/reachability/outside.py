@@ -69,13 +69,16 @@ class CompileList(NamedTuple):
 
 
 def read_compile_list(path: Path) -> list[str]:
-    """The files of a ``compile_commands.json``, or of a text file with one path per line."""
+    """The files of a ``compile_commands.json``, of a JSON list of paths, or of a text file with one path per line."""
     data = path.read_bytes()
     text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
     if not text.lstrip().startswith("["):
-        return [line.strip() for line in text.splitlines() if line.strip()]
+        return [path for line in text.split("\n") if (path := line.strip(" \t\r"))]
     files = []
     for entry in json.loads(text):
+        if isinstance(entry, str):
+            files.append(entry)
+            continue
         absolute = re.match(r"[A-Za-z]:|[\\/]", entry["file"])
         files.append(entry["file"] if absolute else f"{entry['directory']}/{entry['file']}")
     return files

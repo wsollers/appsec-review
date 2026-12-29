@@ -126,6 +126,11 @@ a run that is still in its lanes (cells of an unsealed lane appear as `unattribu
 `data/verification/cell-outcomes.json` and `.txt` only with `--write`. Its numbers describe the run's spend,
 never the target (T-5028).
 
+`scripts/owasp-batches.py --run runs/<run-id> [--attempt attempt_0003]` lists the batch ids of an OWASP control
+assessment attempt with the questions of each batch per control, to choose
+[`only_batches`](../docs/operations/job_owasp_control_assessment.md#validation) for a trial. It reads the attempt
+only and calls no model.
+
 `scripts/attack-chain-load.py --findings 2462 --work-dir test/tmp/<new-name> [--slots 8] [--batch-pairs 25]
 [--chain-every N] [--chains-per-batch X] [--hub-share X] [--stub-cells]` works an attack chain queue of that many findings through the
 real stage with a stub in place of the model and prints one JSON line per step: pairs, batches, seconds, peak memory of
@@ -205,7 +210,8 @@ It writes a receipt to `logs\last-intake-receipt.json` under `-DataRoot`, or to 
 `setup-windows-docker-context.ps1` makes new certificates, valid for 825 days, and restarts the
 `docker-windows` service. The engine listens only on `127.0.0.1` and on the WSL gateway address. The script
 also creates the private network for offline builds and two scheduled tasks: one keeps WSL from stopping,
-the other starts the engine at boot and repairs the setup if the gateway address has changed. Put
+the other starts the engine at boot and repairs the setup if the gateway address has changed. Windows
+restarts the engine if it crashes. Put
 the context directory in `APPSEC_MSVC_CONTEXTS_DIR` in `deploy/dagster/.env`; the next stack start then adds
 `compose.msvc.yaml`. Defaults: `-ContextName windows-codeql`, `-OfflineNetwork appsec-build-offline`,
 `-DataRoot D:\docker-windows`, `-TlsPort 2376`. `Get-Help` on the script lists the other options, such as

@@ -212,6 +212,8 @@ def test_context_cap_retains_dependency_and_scorecard_roles() -> None:
                for index in range(1, 4)]
     context.extend(ContextEntry(f"asr:review_signal:{index:064x}", "review_signal", "openssf_scorecard")
                    for index in range(1, 4))
-    chosen, omitted, gaps = assembler._cap(context, "unit", "lane_b_hunt")
+    chosen, beyond = assembler._cap(context)
     assert {item.role for item in chosen} == {"dependency", "openssf_scorecard"}
-    assert omitted == 4 and gaps[0].state == "truncated"
+    assert len(beyond) == 4
+    assert sorted(item.id for item in [*chosen, *beyond]) == sorted(item.id for item in context)
+    assert assembler._cap_gap("lane_b_hunt", "unit", chosen, beyond, "listed elsewhere").state == "truncated"

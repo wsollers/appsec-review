@@ -305,6 +305,17 @@ def test_input_source_matrix_matches_design_document_and_registry() -> None:
     assert {producer for producer in named if producer.startswith("job_")} <= registered
 
 
+def test_the_index_expects_input_only_from_jobs_that_finish_before_it() -> None:
+    from appsec_review.orchestration.topology import upstream_closure, wave1_dependencies
+    from appsec_review.runtime.registry import builtin_registry
+    graph = wave1_dependencies(set(builtin_registry().job_ids()))
+    assert graph is not None
+    before = upstream_closure("job_review_data_indexing", graph, set(graph))
+    after = {name for name, _ in input_matrix.downstream_consumers("job_review_data_indexing")}
+    beside = set(graph) - set(before) - after - {"job_review_data_indexing"}
+    assert beside <= input_matrix.ASYNC_NON_INDEXED_JOBS
+
+
 def _graph_shards(tmp_path: Path, specs) -> ShardSet:
     """Accepted-style ``graph`` shards: one per (scope, family) with the given coverage statuses."""
     run_root = tmp_path / "run"

@@ -203,6 +203,7 @@
     "probe_workspaces": "build_and_deployment",
     "profile_data": "metrics",
     "profile_data_handoff": "metrics",
+    "program_reachability_summary": "symbols_and_calls",
     "project_build_dispatch": "build_and_deployment",
     "publication_gate_decisions": "review_products",
     "raw_artifact_refs": "symbols_and_calls",

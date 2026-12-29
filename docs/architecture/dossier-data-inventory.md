@@ -193,7 +193,7 @@ pagination/truncation; exhausted bounds are never evidence of absence.
 | `query_cpg_slice` | `subject`, bounded direction/depth | Accepted alternate CPG slices with resolution tiers. |
 | `query_call_paths` | source/target identities, bounded depth | Bounded call-path navigation, not confirmation of exploitability. |
 | `query_threat_boundaries` | `subject`, `path`, `boundary_id`, `trust_level` | Declared or source-resolved trust boundaries; unassigned threats stay gaps. `path` also finds the boundaries of every process that the file is part of, not only the files listed in the row. |
-| `query_owasp_gaps` | `component_id`, `control_id`, `status` | Independently assessed `not_satisfied` controls with re-resolved evidence. |
+| `query_owasp_gaps` | `component_id`, `control_id`, `status` | Independently assessed `not_satisfied` controls with re-resolved evidence, one result per failing function. |
 | `query_doc_drift` | `subject`, `path`, `drift_kind`, `severity` | Recognized document-drift kinds; coverage gaps are not drift findings. |
 | `query_engineering_signals` | `path`, bounded filters/paging | Engineering context and prioritization signals, not adjudicated findings. |
 | `query_sca_reachability` | bounded dependency/advisory filters | Pinned SCA reachability records; no-call observations do not establish unreachability. |

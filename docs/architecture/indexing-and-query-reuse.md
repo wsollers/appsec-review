@@ -175,6 +175,7 @@ a silent allowlist. `query_precomputed` is abbreviated `QP`; existing generic `f
 | ASan/UBSan-instrumented native rebuild; `job_sanitizer_build` | Hash-bound instrumented-output catalog and per-unit runtime-reference readiness; never execution evidence | Protected workspaces/artifacts stay private; per-unit inventory readiness is indexed ([operations](../operations/sanitizer-build.md)) | `inventory` readiness | `coverage`, `query_sanitizer_readiness`; registration is not a worker grant |
 | Compile-checked proof-of-concept unit-test functions; `job_poc_generation` (default enabled for new configurations) | Protected developer reproducers; final report receives only certified status/function-name/file refs | Artifact-only `/2` summary; protected writer cells and immutable `package.files` attempt-owned source/compile/README/provenance; never indexed as text, linked or executed ([operations](../operations/poc-generation.md)) | none | `coverage`; no general retrieval grant |
 | Baseline Lean 4 formalization build, kernel replay, and correspondence map; `job_lean_formalization` | Verify target `check-sources.sh` SHA-256 excerpts, `leanchecker` replay, `#print axioms` safety, and publish sealed `.olean` cache | Artifact-only summary and coverage map plus protected `.lake/build` directory clump; runs asynchronously off the critical indexing path (`ASYNC_NON_INDEXED_JOBS`) | none | `coverage`; no general retrieval grant |
+| Whole-program reachability stores; `job_program_reachability` | Tell the review whether code that handles outside input can reach a function | Artifact-only summary; the store lies in the metadata folder and is read by the reachability gate. Runs next to indexing (`ASYNC_NON_INDEXED_JOBS`) | none | `coverage`; no skill |
 | Forked Lean 4 finding verification verdicts and counterexample witnesses; `job_lean_finding_verification` | Independent kernel-checked corroboration (`COUNTEREXAMPLE_CHECKED`) and refutation (`SOURCE_PROPERTY_PROVEN` vs `MODEL_PROVEN`) over modeled findings | Artifact-only summary and finding results plus protected counterexample witnesses and cells consumed by PoC generation, dossiers, and the publication gate | none | `coverage`; no general retrieval grant |
 | Verdicts on findings from their text and the source alone; `job_source_only_judgment` | A second opinion that is independent of every other result of the run | Artifact-only summary and one record per finding, read by the publication gate, the final report and the run metrics; never indexed, so that no agent can retrieve a verdict. The job reads the accepted `core` source index only to list and search files, and serves lines from the hash-checked target bytes | none | `coverage`; no retrieval grant |
 | Copy of selected sealed reports in a results repository; `job_results_repository_push` | Keep the reports of a run outside the run tree | Artifact-only push receipt; the job is off in the checked-in recipe and nothing later reads it | none | `coverage`; no skill |
@@ -771,7 +772,11 @@ inference jobs never scan raw target trees:
   produces `coverage_gaps`, not a verified finding. Observation prose and mixed obligation
   outcomes never invent an `absent` or `weak` verdict. The `control_evidence` shard and
   `query_owasp_gaps` use the same strict verification predicate; provisional dissent remains
-  available as assessment context, not as a verified gap. Indexing reads the completed producer
+  available as assessment context, not as a verified gap. `query_owasp_gaps` answers with one
+  record per confirmed failing function, under every component that builds it, however other
+  functions of the same control were judged. The summary row is returned only when one of its
+  failures has no record of its own; a failure whose untrusted input is not shown never is.
+  Indexing reads the completed producer
   instance under `jobs/job_owasp_control_assessment/*/current/out/owasp_workbench/` before its
   pinned OWASP manifest, never a mutable workbench pointer.
 - API drift (`appsec-review/document-drift-issue/1`): bounded literal-registration/annotation

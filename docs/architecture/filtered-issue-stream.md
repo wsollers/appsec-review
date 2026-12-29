@@ -130,8 +130,8 @@ aside or hold it, and every C++ issue that is severe enough would be paid for. S
   the review goes on and holds their issues ([held issues](#held-issues)).
 
 The error names the database or the output that is missing and which job to run again: `job_program_reachability` for a
-store, `job_tree_sitter_ast` for the parser's output. In a configuration without `job_program_reachability`, it says how to
-[make and publish the store](reachability-core.md#whole-program-export) by hand. If there is no C++ database, the summary of
+store, `job_tree_sitter_ast` for the parser's output. In a configuration without `job_program_reachability`, it says to add
+[that job](../operations/job_program_reachability.md). If there is no C++ database, the summary of
 `job_codeql_analysis` says why. A review of a target without C or C++ files needs no database and no store.
 
 `[vetting] allow_missing_reachability = true` lets the review go on. It then vets every C++ issue that is severe enough,

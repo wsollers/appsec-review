@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -55,6 +56,7 @@ NATIVE_IO_SOURCE = (
 )
 
 
+@cache  # The configuration is frozen.
 def _base_app_config() -> AppConfig:
     return load_config(ROOT / "appsec-review.toml")
 
@@ -329,7 +331,6 @@ def publish_owasp_records(fixture, records: list[dict], *, mode: str = "assessme
 
 def project_and_assemble(fixture):
     """Project an accepted OWASP publication into a downstream retrieval manifest and assemble packages."""
-    import json
     from appsec_review.storage import file_sha256
     from appsec_review.indexing import products
     from appsec_review.indexing.derive import publish_derived

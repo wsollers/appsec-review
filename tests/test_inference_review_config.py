@@ -704,10 +704,11 @@ def test_ship_block_and_verification_default_to_the_recorded_decisions(tmp_path:
     assert record["distinct"] is True and record["warning"] is None
     # Omitting both tables keeps the same defaults.
     source = (ROOT / "appsec-review.toml").read_text(encoding="utf-8")
-    start = source.index(f"{SECTION}.verification]")
-    end = source.index(f"{SECTION}.routing]")
-    assert source.index(f"{SECTION}.ship_block]") < end
-    omitted = _settings(_variant(tmp_path / "omitted", (source[start:end], "")))
+    tables = []
+    for name in ("verification", "ship_block"):
+        start = source.index(f"{SECTION}.{name}]")
+        tables.append((source[start:source.index("\n[", start) + 1], ""))
+    omitted = _settings(_variant(tmp_path / "omitted", *tables))
     assert omitted.ship_block == settings.ship_block and omitted.verification == settings.verification
 
 

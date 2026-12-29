@@ -168,8 +168,8 @@ def test_the_review_stops_before_vetting_when_reachability_cannot_be_decided(tmp
 
 
 @pytest.mark.parametrize(("store_job", "advice"), [
-    (True, "Run job_program_reachability again;"), (False, "Switch job_program_reachability on and run it;"),
-    (None, "Make and publish the program store of each C++ database (python -m appsec_review.reachability;"),
+    (True, "do that first. Then run job_program_reachability again;"), (False, "Switch job_program_reachability on and run it;"),
+    (None, "Add job_program_reachability to the configuration and run it (docs/operations/job_program_reachability.md);"),
 ], ids=["on", "off", "no-such-job"])
 def test_the_stop_says_what_to_do_in_this_configuration(tmp_path, store_job, advice) -> None:
     def message(name: str, **missing) -> str:
@@ -178,7 +178,7 @@ def test_the_stop_says_what_to_do_in_this_configuration(tmp_path, store_job, adv
         return str(raised.value)
 
     text = message("no-store", stores=PublishedStores(gaps=(OLD_FORMAT,)))
-    assert advice in text and ("python -m" in text) is (store_job is None) and "job_tree_sitter_ast" not in text
+    assert advice in text and "python -m" not in text and "job_tree_sitter_ast" not in text
     text = message("not-parsed", parsed=False)
     assert "Run job_tree_sitter_ast again." in text and advice not in text
 

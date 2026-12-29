@@ -1,4 +1,4 @@
-"""A capped attempt and an uncapped one of the same run: every question already paid for is answered from it."""
+"""A limited attempt and a full one of the same run: every question already paid for is answered from it."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -8,10 +8,14 @@ import os
 import pytest
 
 from appsec_review.inference import ModelResult, recording
-from appsec_review.jobs.job_owasp_control_assessment import build_job
+from appsec_review.jobs.job_owasp_control_assessment import build_job, job as job_module
+from appsec_review.jobs.job_owasp_control_assessment.job import _questions
 from appsec_review.owasp_workbench.assessment import TURN_SCHEMA
 from appsec_review.owasp_workbench.batching import without_location
 from appsec_review.owasp_workbench.engine import package_identity
+from appsec_review.owasp_workbench.recorded_expansions import load
+from appsec_review.owasp_workbench.standards import load_catalogs
+from appsec_review.reporting import owasp_batches
 from appsec_review.runtime import capacity
 from appsec_review.runtime.runner import JobRunner
 from tests.unit.job_owasp_control_assessment.support import (
@@ -51,7 +55,14 @@ class Provider(ScriptedAssessment):
 
 
 @pytest.fixture
-def linked(tmp_path):
+def linked(tmp_path, monkeypatch):
+    monkeypatch.setattr(os, "fsync", lambda _descriptor: None)
+    # Fixed worker counts: measuring the host before every task is slow and differs per machine.
+    monkeypatch.setattr(capacity, "dispatcher", lambda: None)
+    # The catalogs are read-only files of the repository; one reading of them serves every step of every attempt.
+    catalogs = {}
+    monkeypatch.setattr(job_module, "load_catalogs", lambda root, sources: (
+        catalogs.get(repr(sources)) or catalogs.setdefault(repr(sources), load_catalogs(root, sources))))
     return accepted_fixture(tmp_path, facets="native-network-service", extra_files={
         "store/store.cpp": ("C++", STORE),
         "store/CMakeLists.txt": ("CMake", "add_library(store store.cpp)\n"),
@@ -60,8 +71,8 @@ def linked(tmp_path):
     }, extra_components={"component:0003": ("store", "store/CMakeLists.txt")})
 
 
-def attempt(fixture, provider, max_batches, *, last="publication.publish_handoff"):
-    settings = context_for(fixture, changes={"max_batches": max_batches}).config
+def attempt(fixture, provider, *, last="publication.publish_handoff", **changes):
+    settings = context_for(fixture, changes=changes).config
     base = _base_app_config()
     config = replace(base, runtime=replace(base.runtime, runs_dir=fixture.runs_dir), jobs={**base.jobs, JOB: settings})
     job, runner = build_job(infer=provider), JobRunner(config)
@@ -70,33 +81,100 @@ def attempt(fixture, provider, max_batches, *, last="publication.publish_handoff
     return {unit: runner.execute_or_reuse_unit(job, claim, unit) for unit in units[:units.index(last) + 1]}
 
 
-def test_an_uncapped_attempt_pays_only_for_the_batches_that_the_capped_one_left(linked, monkeypatch):
-    monkeypatch.setattr(os, "fsync", lambda _descriptor: None)
-    # Fixed worker counts: measuring the host before every task is slow and differs per machine.
-    monkeypatch.setattr(capacity, "dispatcher", lambda: None)
+@pytest.mark.parametrize("named", (False, True))
+def test_a_full_attempt_pays_only_for_the_batches_that_the_limited_one_left(linked, monkeypatch, named):
     monkeypatch.setenv(recording.MODE_ENVIRONMENT, "reuse")
+    limit = {"max_batches": CAP}
+    if named:
+        packages = attempt(linked, Provider(), last="batching.build_packages")["batching.build_packages"]["packages"]
+        limit = {"only_batches": [max(batch_id for batch_id, values in packages.items() if _questions(values))]}
     capped, uncapped = Provider(), Provider()
 
-    first = attempt(linked, capped, CAP)
-    second = attempt(linked, uncapped, 10_000, last="join.deterministic_join")
+    first = attempt(linked, capped, last="join.deterministic_join", **limit)
+    # The review after the full attempt is the same for both limits, so only one of them pays for it.
+    second = attempt(linked, uncapped, last="validation.cell_04" if named else "join.deterministic_join")
 
     paid, new = capped.asked(), uncapped.asked()
-    assert len(paid) == CAP and new and not set(paid) & set(new)
+    assert (list(paid) == limit["only_batches"] if named else len(paid) == CAP) and new and not set(paid) & set(new)
     steps = [("control_assessor", 0, False), ("control_assessor", 2, False), ("control_assessor", 2, True),
              ("independent_reviewer", 0, False), ("independent_reviewer", 2, False)]
-    assert all(sorted(asked) == steps for asked in (*paid.values(), *new.values()))
+    assert all(sorted(asked) == steps for asked in paid.values())
+    assert all(sorted(asked) == (steps[:3] if named else steps) for asked in new.values())
 
     def answered(outputs):
         return {row["row_id"]: (row["control_status"], row["verification_status"], row["evidence_used"])
                 for row in outputs["join.deterministic_join"]["joined"]["results"] if row["worker_attempt_count"]}
 
+    packages, joined = first["batching.build_packages"], first["join.deterministic_join"]["joined"]["results"]
+    assert packages["limited_run"] == {
+        "setting": next(iter(limit)), "batches_run": list(paid), "batches_not_run": len(new)}
+    assert packages["questions_not_run"] > 0 and second["batching.build_packages"]["limited_run"] is None
+    unasked = {package["row_id"] for batch_id in new for package in packages["packages"][batch_id]}
+    left = [row for row in joined if row["row_id"] in unasked]
+    assert {(row["execution_completion"], row["control_status"], row["lead_eligible"]) for row in left} == {
+        ("not_dispatched", "cannot_verify", False)}
+    reason = "batch not launched: " + ("not in only_batches" if named else "max_batches cap")
+    assert all(any(gap.startswith(reason) for gap in row["gaps"]) for row in left)
+    if named:
+        return
+
     before, after = answered(first), answered(second)
     assert before and before.items() <= after.items() and len(after) > len(before)
 
-    end = first["publication.publish_handoff"]
+
+def test_a_limited_attempt_is_published_as_partial(linked):
+    outputs = attempt(linked, Provider(), max_batches=CAP)
+    limited_run = outputs["batching.build_packages"]["limited_run"]
+    end = outputs["publication.publish_handoff"]
     record = json.loads((linked.run_root / end["artifact"]["path"]).read_text(encoding="utf-8"))
     assert end["terminal_status"] == "COMPLETED_WITH_GAPS" and record["coverage_disposition"] == "partial"
     assert any("max_batches cap" in gap for gap in record["gaps"])
+    assert record["coverage"]["limited_run"] == limited_run
+    assert any(line.startswith(f"Limited run: max_batches kept back {limited_run['batches_not_run']} batches")
+               for line in record["limitations"])
+
+
+@pytest.mark.parametrize("problem", ("no such batch", "nothing to ask"))
+def test_a_named_batch_that_cannot_be_asked_stops_the_job_before_any_model_call(linked, capsys, problem):
+    packages = attempt(linked, Provider(), last="batching.build_packages")["batching.build_packages"]["packages"]
+    wrong = "batch-" + "0" * 20 if problem == "no such batch" else min(
+        batch_id for batch_id, values in packages.items() if not _questions(values))
+    right = next(batch_id for batch_id, values in packages.items() if _questions(values))
+    provider = Provider()
+    with pytest.raises(Exception, match=f"only_batches: .*{problem}.*: {wrong}$"):
+        attempt(linked, provider, only_batches=[right, wrong])
+    assert not provider.calls
+
+    # The refused attempt has what the listing needs to name the right ones.
+    owasp_batches.main(["--run", str(linked.run_root)])
+    newest = max(path.name for path in (linked.run_root / "jobs" / JOB).glob("*/attempt_*"))
+    first, second, *listed = capsys.readouterr().out.splitlines()
+    assert first == f"{newest}: {len(packages)} batches"
+    if problem == "no such batch":
+        assert "only the rows" in second and len(listed) == len(packages)
+    else:
+        assert {(line.split()[0], int(line.split()[1])) for line in listed} == {
+            (batch_id, _questions(values)) for batch_id, values in packages.items() if _questions(values)}
+        assert wrong not in "".join(listed) and "V" in listed[0].split()[3]
+
+
+def test_a_facts_file_that_is_not_used_changes_no_question_and_one_that_cannot_be_read_stops_the_job(linked, monkeypatch):
+    name, sha256 = "data/expansions.jsonl", "0" * 64
+    (linked.runs_dir / "data").mkdir(exist_ok=True)
+    (linked.runs_dir / name).write_text("{}\n", encoding="utf-8")
+    monkeypatch.setattr(job_module, "load_macro_facts", lambda _root, *named: load(linked.runs_dir, *named))
+
+    def packages(**changes):
+        outputs = attempt(linked, Provider(), last="batching.build_packages", **changes)
+        return outputs["characterization.load_inputs"], outputs["batching.build_packages"]["packages"]
+
+    (before, plain), (after, named) = packages(), packages(macro_facts=name, macro_facts_sha256=sha256)
+    assert {key: [package_identity(package) for package in values] for key, values in named.items()} == {
+        key: [package_identity(package) for package in values] for key, values in plain.items()}
+    gap, = [item["reason"] for item in after["gaps"] if item not in before["gaps"]]
+    assert gap.startswith(f"macro_facts: {name} has another sha256")
+    with pytest.raises(Exception, match="macro_facts: data/gone.jsonl cannot be read"):
+        packages(macro_facts="data/gone.jsonl", macro_facts_sha256=sha256)
 
 
 def test_a_package_is_the_same_wherever_its_retrieval_copy_is_stored():

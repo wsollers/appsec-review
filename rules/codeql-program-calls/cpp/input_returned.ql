@@ -12,6 +12,7 @@ import semmle.code.cpp.ir.dataflow.TaintTracking
 import semmle.code.cpp.ir.dataflow.internal.DataFlowImplCommon as Common
 import semmle.code.cpp.ir.dataflow.internal.DataFlowPrivate as Private
 import Inputs
+import Page
 import Program
 
 /** `n` is a value that `f` hands back in `output`. */
@@ -19,6 +20,7 @@ predicate handedBack(DataFlow::Node n, Function f, string output) {
   exists(Private::ReturnKind kind |
     kind = n.(Private::ReturnNode).getKind() and
     f = n.getFunction() and
+    Page::has(f) and
     Program::inSource(f.getFile())
   |
     kind.isNormalReturn() and output = "return"

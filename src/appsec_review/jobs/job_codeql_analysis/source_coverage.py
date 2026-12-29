@@ -226,7 +226,12 @@ def archived_texts(database: Path, digests: Mapping[str, str], *, source_prefix:
 
 
 def archived_contents(database: Path, *, source_prefix: str | None = None) -> Iterator[tuple[str | None, bytes]]:
-    """Every file in the database's source archive: its target-relative path, or ``None`` outside the target.
+    """Every file in the database's source archive: its target-relative path, or ``None`` outside the target."""
+    return ((path, data) for path, _, data in archived_members(database, source_prefix=source_prefix))
+
+
+def archived_members(database: Path, *, source_prefix: str | None = None) -> Iterator[tuple[str | None, str, bytes]]:
+    """Every file in the source archive with its path as in ``archived_contents`` and its name in the archive.
 
     Raises ``ValueError`` when the archive cannot be read as a whole within fixed limits.
     """
@@ -244,7 +249,7 @@ def archived_contents(database: Path, *, source_prefix: str | None = None) -> It
                 room -= len(data)
                 if len(data) > _CONTENT_FILE_BYTES or room < 0:
                     raise ValueError("the source archive of the CodeQL database is too large to read")
-                yield _target_path(member.filename, prefixes), data
+                yield _target_path(member.filename, prefixes), member.filename, data
     except (_TooLarge, *_UNREADABLE_ARCHIVE) as exc:
         raise ValueError("the source archive of the CodeQL database could not be read") from exc
 

@@ -20,6 +20,9 @@ Possible = frozenset[str]
 _ABSENT: Possible = frozenset({UNDEFINED})
 _ANYTHING: Possible = frozenset({UNDEFINED, UNKNOWN_VALUE})
 _MOST_VALUES = 16
+#: Rows of a packed file besides its directives: an include, that the file cannot be read reliably, and that all of
+#: it is between its first and its last directive.
+INCLUDE, UNCLEAR, WRAPPED = "include", "unclear", "wrapped"
 #: Any record of a function or type with its ``kind``, ``name``, ``first`` and ``last`` line.
 Definition = TypeVar("Definition", bound=Any)
 
@@ -30,8 +33,13 @@ _OPAQUE = re.compile(
 _DIRECTIVE = re.compile(r"^[ \t\f\v]*(?:#|%:|\?\?=)[ \t]*"
                         r"(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif|define|undef)\b"
                         r"((?:[^\n\\]|\\\r?\n|\\(?!\r?\n))*)", re.M)
-_INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(?:["<]([^">\n]+)[">]|([A-Za-z_][^\n]*))', re.M)
+_INCLUDE = re.compile(r'^[ \t]*(?:#|%:|\?\?=)[ \t]*(?:include_next|include|import)[ \t]*'
+                      r'(?:["<]([^">\n]+)[">]|([A-Za-z_][^\n]*))', re.M)
+_FOLLOWED = re.compile(r"^[ \t\f\v]*(?:#|%:|\?\?=)[ \t]*(?:include_next|include|import)\b([^\n]*)", re.M)
+# Line ends, characters and split directive words that this reader and a compiler can take differently.
+_UNCLEAR = re.compile(r"\r(?!\n)|\0|\?\?/\r?\n|^[ \t\f\v]*(?:#|%:|\?\?=)[ \t]*\w*\\\r?\n", re.M)
 _JOINED = re.compile(r"\\\r?\n")
+_NO_CODE = re.compile(r"[ \t]*#[ \t]*pragma[ \t]+once\b|\\\r?\n|\s")
 _DEFINE = re.compile(r"\s*([A-Za-z_]\w*)(\()?(.*)", re.S)
 _NAME = re.compile(r"[A-Za-z_]\w*")
 _TOKEN = re.compile(r"\s*(?:(0[xX][0-9a-fA-F']+|0[bB][01']+|\d[\d']*)([uUlLzZ]*)(?![\w.])|([A-Za-z_]\w*)"
@@ -68,7 +76,9 @@ class Branch(NamedTuple):
     parent: int
 
 
-def directives(text: str) -> tuple[Directive, ...]:
+def _without_comments(text: str) -> str:
+    text = text.removeprefix("\ufeff")
+
     def blank(match: re.Match[str]) -> str:
         found = match[0]
         if found[0] == "/":
@@ -76,7 +86,14 @@ def directives(text: str) -> tuple[Directive, ...]:
             return " " + "\\\n" * found.count("\n") if "\n" in found else " "
         return re.sub(r"[^\n]", "x", found) if "\n" in found and found[0] != "'" and 'R"' in found[:4] else found
 
-    text = _OPAQUE.sub(blank, text) if "/" in text or 'R"' in text else text
+    return _OPAQUE.sub(blank, text) if "/" in text or 'R"' in text else text
+
+
+def directives(text: str) -> tuple[Directive, ...]:
+    return _directives(_without_comments(text))
+
+
+def _directives(text: str) -> tuple[Directive, ...]:
     found, line, position = [], 1, 0
     for match in _DIRECTIVE.finditer(text):
         line += text.count("\n", position, match.start())
@@ -84,6 +101,23 @@ def directives(text: str) -> tuple[Directive, ...]:
         body = match[2]
         found.append(Directive(line, line + body.count("\n"), match[1], _JOINED.sub(" ", body).strip()))
     return tuple(found)
+
+
+def _is_wrapped(text: str) -> bool:
+    """If a file without comments has nothing before its first ``#if`` and after its last ``#endif``."""
+    found = list(_DIRECTIVE.finditer(text))
+    return (bool(found) and found[0][1] in {"if", "ifndef"} and found[-1][1] == "endif"
+            and not _NO_CODE.sub("", text[:found[0].start()] + text[found[-1].end():]))
+
+
+def _followed(text: str) -> list[Directive]:
+    """The includes of a file without comments, each with what is written after the word."""
+    found, line, position = [], 1, 0
+    for match in _FOLLOWED.finditer(text):
+        line += text.count("\n", position, match.start())
+        position = match.start()
+        found.append(Directive(line, line, INCLUDE, match[1].strip()))
+    return found
 
 
 def branches(found: Sequence[Directive], last_line: int) -> tuple[list[Branch], list[int]] | None:
@@ -167,15 +201,18 @@ class Build:
     """What one build recorded, and what follows from it about the macros a file can see.
 
     ``compiled`` gives per compiled target file the numbers of its command lines. ``sites`` names per macro the
-    files that define or remove it, and ``included`` the names of source files another file includes. A macro one
-    source file defines is not visible in another, unless that file is included.
+    files that define or remove it, and ``included`` the names of compiled files another file includes. A macro one
+    source file defines is not visible in another, unless that file is included. ``names`` are the names, without
+    folders, of all files the build read; ``complete`` says that no compiler run stopped early, so that none is missing.
     """
 
     def __init__(self, compilations: Sequence[Compilation], compiled: Mapping[str, Sequence[int]],
                  files: Sequence[ReadFile], sites: Mapping[str, Sequence[int]], included: Iterable[str] = (),
-                 *, folds_case: bool = False) -> None:
+                 *, folds_case: bool = False, names: Iterable[str] = (), complete: bool = False) -> None:
         self._compilations, self._files, self._sites = tuple(compilations), files, sites
         self._folds_case = folds_case
+        self._names = frozenset(self._key(name) for name in names)
+        self._complete = complete
         included = {self._key(name) for name in included}
         commands = {self._key(path): tuple(numbers) for path, numbers in compiled.items()
                     if self._key(path).rsplit("/", 1)[-1] not in included}
@@ -355,16 +392,19 @@ def compiled_definitions(every: Iterable[Definition], compiled: Iterable[Definit
 
 
 def pack(text: str) -> tuple[bytes, frozenset[str], frozenset[str], frozenset[str]]:
-    """A file's directives in a small form, the macros it defines or removes, and what it includes.
+    """A file's directives and includes in a small form, the macros it defines or removes, and what it includes.
 
     That is the names of the files, and the text of every ``#include`` that leaves the name to a macro.
     """
-    found = directives(text)
+    plain = _without_comments(text)
+    unclear = [Directive(1, 1, UNCLEAR, "")] if _UNCLEAR.search(plain) else []
+    wrapped = [Directive(1, 1, WRAPPED, "")] if _is_wrapped(plain) else []
+    found = sorted([*unclear, *wrapped, *_directives(plain), *_followed(plain)], key=lambda item: (item.line, item.kind != UNCLEAR))
     names = frozenset(match[1] for item in found if item.kind in {"define", "undef"}
                       if (match := _DEFINE.match(item.text)))
     rows = "\n".join(f"{item.line} {item.kind} {' '.join(item.text.split())}" for item in found)
     included, computed = set(), set()
-    for match in _INCLUDE.finditer(text):
+    for match in _INCLUDE.finditer(text.removeprefix("\ufeff")):
         if match[1]:
             included.add(re.split(r"[\\/]", match[1])[-1])
         else:
@@ -375,6 +415,11 @@ def pack(text: str) -> tuple[bytes, frozenset[str], frozenset[str], frozenset[st
 def unpack(data: bytes) -> tuple[Directive, ...]:
     rows = (row.split(" ", 2) for row in zlib.decompress(data).decode("utf-8").split("\n") if row)
     return tuple(Directive(int(line), int(line), kind, text) for line, kind, text in rows)
+
+
+def is_unclear(data: bytes) -> bool:
+    """If a packed file has text that a compiler can split into other lines than this reader."""
+    return zlib.decompressobj().decompress(data, 32).startswith(f"1 {UNCLEAR} ".encode())
 
 
 def replacements(computed: Iterable[str], compilations: Sequence[Compilation], files: Sequence[ReadFile],
