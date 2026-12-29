@@ -50935,7 +50935,7 @@
     "src/appsec_review/review/budget_archive.py": "51c1b0e3155b32826ec74e44f32b1e9ad42553baa5356582f7cb14b7e69fbf2e",
     "src/appsec_review/review/capability.py": "85b43de0ea2676f49765f7fa2cc6bf4f7b6a9b44e166eff0993963523463c431",
     "src/appsec_review/review/cell_retrieval.py": "791aa366b460166c8f23ad93ee186cc6a82425f291ce6dfd542c54da903d6465",
-    "src/appsec_review/review/cells.py": "1aa064df7371c5cbe171e4b6377c1a996236b120332e1153e122ee8484dd5735",
+    "src/appsec_review/review/cells.py": "ec6d5870c0e1354c905b829be94322e9c84031932e1a0b07975c674fd159e9ea",
     "src/appsec_review/review/cert_weaknesses.py": "3b63d88c34d096e901068f9c7a0b5c35fc76da54aa0dcdc321aa73bd19209d02",
     "src/appsec_review/review/chain_composition/__init__.py": "b1d242861739f6b870dc863f344d4bd83e1c8304bc8e236a6bfadad47b854a2e",
     "src/appsec_review/review/chain_composition/contracts.py": "96bb31326b489cb45b734aaace292965ffbe5ab4bd73111103c5397ca805007d",
