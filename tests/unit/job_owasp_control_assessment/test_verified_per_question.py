@@ -77,6 +77,38 @@ def test_an_agreed_failure_is_a_gap_beside_a_dispute_and_the_dispute_is_not(tmp_
     assert [item["path"] for item in payload["gaps"]] == [HANDLER] and payload["unconfirmed_gap_count"] == 0
 
 
+def test_a_failure_with_unresolved_evidence_is_named_and_the_other_failures_stay(tmp_path):
+    fixture = _fixture(tmp_path)
+    row = {**one_row(answered(failure(fixture, HANDLER, [1, 9], "handle", takes_input=True), "agreed"),
+                     answered(failure(fixture, HELPER, [1, 4], "helper", takes_input=True), "agreed"),
+                     answered(failure(fixture, HANDLER, [3, 3], "inner", takes_input=True), "disputed")),
+           "verification_status": "dissent"}
+    row = deepcopy(row)
+
+    def spoil(answer):
+        for item in (answer, answer["independent_assessment"]):
+            for citation in item["contradictory"]:
+                citation["content_sha256"] = "0" * 64
+
+    spoil(row["obligations"][2])
+    summary = gaps_of(fixture, row)
+    assert [item["function"] for item in summary["control_gaps"][0]["failures"]] == ["handle", "helper"]
+    assert summary["coverage_gaps"] == []  # The disputed answer is no part of the gap, nor are its citations.
+
+    spoil(row["obligations"][1])
+    summary = gaps_of(fixture, row)
+    [gap] = summary["control_gaps"]
+    assert [item["function"] for item in gap["failures"]] == ["handle"]
+    assert {span["path"] for span in gap["subject_spans"]} == {HANDLER}
+    [missing] = summary["coverage_gaps"]
+    assert (missing["row_id"], missing["code"]) == (row["row_id"], "unresolved_control_evidence")
+    assert missing["summary"].startswith(row["obligations"][1]["obligation"]["obligation_id"])
+
+    spoil(row["obligations"][0])
+    summary = gaps_of(fixture, row)
+    assert summary["control_gaps"] == [] and len(summary["coverage_gaps"]) == 2
+
+
 def test_in_the_index_only_the_agreed_failure_is_verified_and_the_dispute_stays_visible(tmp_path):
     fixture = _fixture(tmp_path)
     row = mixed_row(fixture)
@@ -89,7 +121,7 @@ def test_in_the_index_only_the_agreed_failure_is_verified_and_the_dispute_stays_
         "handle": ("independently_assessed", True), "helper": ("dissent", False), "inner": ("unresolved", False)}
     assert leads["helper"]["dispute"]["independent_reviewer"] == "not_satisfied"
     [summary] = rows_of(result)
-    assert (summary["verification_status"], summary["agreed_failures"], summary["verified_gap"]) == ("dissent", 1, True)
+    assert (summary["verification_status"], summary["verified_gap"]) == ("dissent", True)
     assert summary["failure_count"] == 3
 
     [found] = result.core.query_owasp_gaps()["results"]
@@ -155,7 +187,8 @@ def test_the_same_agreed_failure_in_two_components_is_one_verified_finding(tmp_p
     _publish(fixture, [asked, copy])
     result = project_and_assemble(fixture)
     verified = [item["payload"]["result"] for item in result.product_rows
-                if "failure" in item["payload"]["result"] and item["payload"]["result"]["agreed_failures"]]
+                if "failure" in item["payload"]["result"]
+                and item["payload"]["result"]["verification_status"] == "independently_assessed"]
     [finding] = verified
     assert finding["failure"]["function"] == "parse"
     assert finding["failure"]["components"] == ["component:0008", "component:0009"]

@@ -1525,7 +1525,7 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
                         reference: Mapping[str, Any], resolver: Any) -> dict[str, Any]:
     """Re-resolve the original references, including the independent review and counterevidence."""
     from appsec_review.owasp_workbench.engine import (
-        CONTROL_CWE_IDS, REACH_NOT_SHOWN, agreed_failures, control_evidence_references, untrusted_input_reach,
+        CONTROL_CWE_IDS, REACH_NOT_SHOWN, control_evidence_references, untrusted_input_reach,
         verified_control_gap_candidate,
     )
     from appsec_review.owasp_workbench.evidence import redact
@@ -1647,7 +1647,6 @@ def _control_assessment(record: Mapping[str, Any], publication: Mapping[str, Any
         "applicability": record.get("applicability"), "control_status": record.get("control_status"),
         "verification_status": record.get("verification_status"), "assessment_mode": mode,
         "lead_eligible": eligible, "production_eligible": eligible, "provisional": True,
-        **({"agreed_failures": len(agreed_failures(record))} if record.get("obligations") else {}),
         **(
             {"verified_gap": True}
             if (

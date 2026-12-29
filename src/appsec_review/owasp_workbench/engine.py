@@ -1244,8 +1244,8 @@ def agreed_failures(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 def verified_control_gap_candidate(record: Mapping[str, Any]) -> bool:
     """True only for assessed, applicable control rows with at least one confirmed failure.
 
-    A row holds the answers about many functions, so a dispute about one of them says nothing about the others. An
-    indexed row has no answers but their count. Only a row with neither is judged by its own status.
+    A row holds the answers about many functions, so a dispute about one of them says nothing about the others. Only a
+    row without answers is judged by its own status.
     """
     if str(record.get("assessment_mode") or "") != "assessment":
         return False
@@ -1255,8 +1255,6 @@ def verified_control_gap_candidate(record: Mapping[str, Any]) -> bool:
         return False
     if record.get("obligations"):
         return bool(agreed_failures(record))
-    if "agreed_failures" in record:
-        return bool(record["agreed_failures"])
     return record.get("verification_status") == "independently_assessed"
 
 
@@ -1317,29 +1315,28 @@ def _failing_references(record: Mapping[str, Any]) -> list[Any]:
 
 
 def _extract_subject_spans(record: Mapping[str, Any], resolver: Any) -> list[dict[str, Any]]:
-    spans: dict[str, dict[str, Any]] = {}
+    """The places cited for the failures of a row; a citation of its other answers has no say in them."""
+    spans: list[dict[str, Any]] = []
     if resolver is None:
         raise ValueError("accepted evidence resolver is unavailable")
-    for citation in control_evidence_references(record):
+    for citation in _failing_references(record):
         if not isinstance(citation, Mapping):
             raise ValueError("citation is not a typed evidence reference")
         material = resolver.resolve(citation, component_id=str(record["component_id"]))
         reference = material["reference"]
         locator = reference["locator"]
         lines = locator.get("lines")
-        spans[_hash(citation)] = {
+        spans.append({
             "citation_type": locator["kind"],
             "ref": reference["source_identity"],
             "path": locator.get("path"),
             "start_line": lines[0] if lines else None,
             "end_line": lines[1] if lines else None,
             "evidence_reference": dict(reference),
-        }
-    # Every citation of the row must resolve; only those of the failing obligations are reported.
-    failing = [spans[_hash(citation)] for citation in _failing_references(record)]
-    if not failing:
+        })
+    if not spans:
         raise ValueError("no resolving evidence was supplied for this control")
-    return failing
+    return spans
 
 
 def _failing_mechanisms(record: Mapping[str, Any]) -> list[str]:
@@ -1376,6 +1373,23 @@ def _gap_failures(record: Mapping[str, Any]) -> list[dict[str, Any]]:
     return found
 
 
+def _with_resolved_failures(row: Mapping[str, Any], resolver: Any) -> tuple[Mapping[str, Any] | None, list[str]]:
+    """The row with the confirmed failures whose citations all resolve, and why each other one is left out."""
+    agreed = agreed_failures(row)
+    kept, unresolved = [], []
+    for answer in agreed or [None]:
+        try:
+            _extract_subject_spans({**row, "obligations": [answer]} if answer else row, resolver)
+        except (ValueError, OSError, UnicodeError) as exc:
+            name = str(((answer or {}).get("obligation") or {}).get("obligation_id") or "")
+            unresolved.append(f"{name}: {exc}" if name and len(agreed) > 1 else str(exc))
+        else:
+            kept.append(answer)
+    if not kept:
+        return None, unresolved
+    return ({**row, "obligations": kept} if agreed else row), unresolved
+
+
 def extract_verified_control_gaps(
     run_id: str,
     assessment_mode: str,
@@ -1386,6 +1400,7 @@ def extract_verified_control_gaps(
     """Project only independently assessed failures with re-resolved, pinned evidence.
 
     A gap holds the confirmed failures of its row and nothing of the disputed or open ones, so its status is theirs.
+    A confirmed failure whose evidence does not resolve is named as a coverage gap; the others stay.
     """
     controls_assessed = sum(
         1 for row in results
@@ -1398,12 +1413,13 @@ def extract_verified_control_gaps(
     for row in sorted(results, key=lambda r: (str(r.get("component_id") or ""), str(r.get("control_identity") or ""))):
         if assessment_mode != "assessment" or not verified_control_gap_candidate(row):
             continue
-        try:
-            spans = _extract_subject_spans(row, resolver)
-        except (ValueError, OSError, UnicodeError) as exc:
-            coverage_gaps.append({"row_id": str(row["row_id"]), "code": "unresolved_control_evidence",
-                                  "summary": str(exc)})
+        resolved, unresolved = _with_resolved_failures(row, resolver)
+        coverage_gaps.extend({"row_id": str(row["row_id"]), "code": "unresolved_control_evidence", "summary": reason}
+                             for reason in unresolved)
+        if resolved is None:
             continue
+        row = resolved
+        spans = _extract_subject_spans(row, resolver)
         verdict = str(row["control_status"])
         counts[verdict] += 1
         control_identity = str(row.get("control_identity") or "")

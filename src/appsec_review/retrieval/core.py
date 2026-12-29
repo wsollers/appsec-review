@@ -4811,8 +4811,11 @@ class RetrievalCore:
 
         def pred(_payload: Mapping[str, Any], res: Mapping[str, Any]) -> bool:
             evidence = res.get("evidence") or ()
+            # A row with a confirmed failure is marked as such although a dispute about another function gave it its status.
+            confirmed = res.get("verified_gap") is True
             is_verified = (
-                verified_control_gap_candidate(res)
+                verified_control_gap_candidate(
+                    {**res, "verification_status": "independently_assessed"} if confirmed else res)
                 and res.get("unresolved_evidence") == 0
                 and bool(evidence)
                 and all(isinstance(item, Mapping) and item.get("resolved") is True
@@ -4822,9 +4825,9 @@ class RetrievalCore:
                 return False
             failure = res.get("failure") or {}
             if failure:
-                if res.get("verified_gap") is not True:
+                if not confirmed:
                     return False
-            elif res.get("failures") and not res.get("failures_without_lead"):
+            elif res.get("failures") and not (res.get("failures_without_lead") or res.get("failures_beyond_fact_bound")):
                 return False  # Each failure of this row is a record of its own, with its own standing.
             if component_id is not None and component_id not in (
                     res.get("component_id"), *(failure.get("components") or ())):

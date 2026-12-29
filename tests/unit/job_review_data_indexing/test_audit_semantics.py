@@ -723,8 +723,8 @@ def _stored_gaps(tmp_path):
         # Everything in this row was agreed on: its functions are the answer, not the row once more.
         row("openStore", component_id="component:0002", **agreed),
         # A function of this row was too much for the index.
-        row("saveStore", control_identity="ASVS:5.0.0:V5.2.1", failures_without_lead=1, failures_beyond_fact_bound=1,
-            **agreed)])[0]
+        row("saveStore", control_identity="ASVS:5.0.0:V5.2.1", failures_beyond_fact_bound=1,
+            **{**agreed, "verification_status": "dissent"})])[0]
 
 
 @pytest.mark.parametrize("component,functions", [

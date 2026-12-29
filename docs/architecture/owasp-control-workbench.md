@@ -857,8 +857,9 @@ a lead with its own file, line, rationale, evidence, score and `untrusted_input`
 - A failure that names no function stays one lead per row. So does a row from an index that was written before
   this rule. If only some of these failures were confirmed by the reviewer, the others are a second lead.
 - Each lead has the `verification_status` of its own answers. The row has one status for all its answers, and one
-  dispute makes it `dissent`, so it does not say whether the row holds a verified failure. `agreed_failures`, the
-  number of failures that both models agreed on, and `verified_gap` do.
+  dispute makes it `dissent`, so it does not say whether the row holds a verified failure. `verified_gap` does.
+- A verified failure needs evidence that resolves. If the evidence of one does not, the gap list names it under
+  `coverage_gaps` and keeps the other verified failures of the row. Citations of other answers have no say.
 - The lead's identity comes from the snapshot, control, place, function and question. The place includes the columns
   of the site, or its text where it has no columns, so two calls on one line are two leads. The identity does not
   change with the attempt, batch, component or wording.

@@ -1306,8 +1306,9 @@ _RECOGNIZED_DOC_DRIFT_KINDS: frozenset[str] = frozenset({
 })
 _MAX_CLUB_DOC_DRIFT_ITEMS = 6
 _MAX_CLUB_DOC_DRIFT_CHARS = 2_400
-_MAX_CLUB_OWASP_GAP_ITEMS = 6
-_MAX_CLUB_OWASP_GAP_CHARS = 4_000
+_MAX_CLUB_OWASP_GAP_CHARS = 6_000
+_MAX_CLUB_OWASP_GAP_NAMES = 30  # Of those that did not fit; the rest is a number.
+_MAX_CLUB_OWASP_GAP_PAGES = 5
 _SAST_PROSE_TOKEN_RE = re.compile(
     r"(?i)\b(?:"
     + "|".join(re.escape(name) for name in sorted(_SAST_PRODUCER_NAMES | set(SAST_PRODUCER_JOBS)))
@@ -1497,12 +1498,15 @@ def build_inline_owasp_gaps_context(
     *,
     component_id: str = "",
     area_entities: Sequence[str] = (),
-    max_items: int = _MAX_CLUB_OWASP_GAP_ITEMS,
     max_total_chars: int = _MAX_CLUB_OWASP_GAP_CHARS,
     meta_out: dict[str, dict[str, Any]] | None = None,
+    left_out: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
-    """Fetch compact, 100% SAST-blind ``not_satisfied`` OWASP control gaps matching an area."""
-    if raw_core is None or max_items <= 0 or max_total_chars <= 0:
+    """Fetch compact, 100% SAST-blind ``not_satisfied`` OWASP control gaps matching an area.
+
+    ``left_out`` receives the name and place of each gap that did not fit.
+    """
+    if raw_core is None or max_total_chars <= 0:
         return [], ()
     blind = bind_cell_core(raw_core, scanner_blind=True)
     if not hasattr(blind, "query_owasp_gaps"):
@@ -1523,7 +1527,9 @@ def build_inline_owasp_gaps_context(
     records: list[dict[str, Any]] = []
     out_eids: list[str] = []
     seen_ids: set[str] = set()
+    names: list[str] = []
     total_chars = 0
+    more_pages = False
 
     def _failure_path(row: Any) -> str | None:
         """The file of a record about one failing function."""
@@ -1540,9 +1546,7 @@ def build_inline_owasp_gaps_context(
 
     def _ingest_rows(rows: Sequence[Any], *, require_area_match: bool) -> None:
         nonlocal total_chars
-        for row in sorted(rows, key=_outside_area):  # The area's own files first; the list is short.
-            if len(records) >= max_items or total_chars >= max_total_chars:
-                break
+        for row in sorted(rows, key=_outside_area):  # The area's own files first; the space is limited.
             if not isinstance(row, Mapping):
                 continue
             if row.get("index") == "observations" or row.get("kind") == "tool_observation":
@@ -1644,9 +1648,11 @@ def build_inline_owasp_gaps_context(
             if audit_sast_blind_read_view(entry):
                 continue
             rendered_len = len(json.dumps(entry, sort_keys=True))
-            if records and total_chars + rendered_len > max_total_chars:
-                break
             seen_ids.add(eid)
+            if records and total_chars + rendered_len > max_total_chars:
+                place = f"{blind_paths[0]}:{entry['lines'][0]}" if failure_path else entry.get("component_id", "")
+                names.append(" ".join(filter(None, (entry["control_id"], entry.get("function"), place))))
+                continue
             total_chars += rendered_len
             records.append(entry)
             out_eids.append(eid)
@@ -1658,18 +1664,35 @@ def build_inline_owasp_gaps_context(
 
     raw_max = getattr(getattr(raw_core, "limits", None), "max_results", 20)
     max_limit = int(raw_max) if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1 else 20
+
+    def _gap_rows(**filters: Any) -> list[Any]:
+        nonlocal more_pages
+        rows: list[Any] = []
+        with contextlib.suppress(Exception), retrieval_caller(
+                job_id=JOB_ID, caller_kind="club_inline_owasp_gaps", if_unset=True):
+            for _ in range(_MAX_CLUB_OWASP_GAP_PAGES):
+                resp = blind.query_owasp_gaps(status="not_satisfied", limit=min(20, max_limit), **filters)
+                filters.pop("cursor", None)
+                if not isinstance(resp, Mapping):
+                    break
+                rows.extend(resp.get("results") or ())
+                if not (cursor := (resp.get("pagination") or {}).get("next_cursor")):
+                    break
+                filters["cursor"] = cursor
+        more_pages = more_pages or "cursor" in filters  # Also when a later page failed.
+        return rows
+
     if clean_comp_id:
-        with contextlib.suppress(Exception):
-            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_owasp_gaps", if_unset=True):
-                resp = blind.query_owasp_gaps(component_id=clean_comp_id, status="not_satisfied", limit=min(12, max_limit))
-            _ingest_rows(resp.get("results", ()) if isinstance(resp, Mapping) else (), require_area_match=False)
+        _ingest_rows(_gap_rows(component_id=clean_comp_id), require_area_match=False)
+    if clean_comp_id or area_path_variants or area_eid_set:
+        _ingest_rows(_gap_rows(), require_area_match=True)
 
-    if len(records) < max_items and total_chars < max_total_chars and (clean_comp_id or area_path_variants or area_eid_set):
-        with contextlib.suppress(Exception):
-            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_owasp_gaps", if_unset=True):
-                resp = blind.query_owasp_gaps(status="not_satisfied", limit=min(20, max_limit))
-            _ingest_rows(resp.get("results", ()) if isinstance(resp, Mapping) else (), require_area_match=True)
-
+    if left_out is not None:
+        left_out.extend(names[:_MAX_CLUB_OWASP_GAP_NAMES])
+        if len(names) > _MAX_CLUB_OWASP_GAP_NAMES:
+            left_out.append(f"and {len(names) - _MAX_CLUB_OWASP_GAP_NAMES} more")
+        if more_pages:
+            left_out.append("and those beyond the query limit, not counted")
     return records, tuple(out_eids)
 
 
@@ -1690,12 +1713,14 @@ def build_area_read_view(
         area_entities=(*area.entity_ids, *extra_entities),
         meta_out=meta_found,
     )
+    owasp_gaps_left_out: list[str] = []
     raw_owasp_gaps, owasp_gap_eids = build_inline_owasp_gaps_context(
         raw_core,
         all_paths,
         component_id=area.component_id,
         area_entities=(*area.entity_ids, *extra_entities),
         meta_out=meta_found,
+        left_out=owasp_gaps_left_out,
     )
     merged_extra = tuple(sorted({*extra_entities, *doc_drift_eids, *owasp_gap_eids}))
     all_entities = _ordered_area_entities(area.entity_ids, merged_extra)
@@ -1731,6 +1756,7 @@ def build_area_read_view(
         **({"module_dfd_threat_boundaries": dfd_context} if dfd_context else {}),
         **({"module_doc_drift_facts": doc_drift_facts} if doc_drift_facts else {}),
         **({"module_owasp_control_gaps": owasp_control_gaps} if owasp_control_gaps else {}),
+        **({"module_owasp_control_gaps_left_out": owasp_gaps_left_out} if owasp_gaps_left_out else {}),
         **({"module_source_excerpts": inline_excerpts} if inline_excerpts else {}),
     }
     leaks = audit_sast_blind_read_view(read_view)
@@ -5606,7 +5632,7 @@ class ClubManager:
         self._excerpts_cache = _ExcerptCache()
         self._dfd_context_cache: dict[tuple[tuple[str, ...], tuple[str, ...]], list[dict[str, Any]]] = {}
         self._doc_drift_cache: dict[tuple[Any, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
-        self._owasp_gaps_cache: dict[tuple[Any, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
+        self._owasp_gaps_cache: dict[tuple[Any, ...], tuple[list[dict[str, Any]], tuple[str, ...], list[str]]] = {}
         self._caller_entities_cache: dict[Any, Any] = {}
         self._dfd_route_peers_cache: dict[str | tuple[str, ...], tuple[tuple[str, ...], tuple[dict[str, Any], ...]]] = {}
         self._selecting_areas: set[str] = set()
@@ -5907,30 +5933,32 @@ class ClubManager:
         area_entities: Sequence[str],
         *,
         area_id: str = "",
-    ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+    ) -> tuple[list[dict[str, Any]], tuple[str, ...], list[str]]:
         key = ("owasp_gaps", area_id, component_id, all_paths)
         with self._lock:
             hit = self._owasp_gaps_cache.get(key)
         if hit is not None:
-            return [dict(item) for item in hit[0]], hit[1]
+            return [dict(item) for item in hit[0]], hit[1], list(hit[2])
         with self._key_lock(("owasp_gaps_context", key)):
             with self._lock:
                 hit = self._owasp_gaps_cache.get(key)
             if hit is not None:
-                return [dict(item) for item in hit[0]], hit[1]
+                return [dict(item) for item in hit[0]], hit[1], list(hit[2])
             meta_found: dict[str, dict[str, Any]] = {}
+            left_out: list[str] = []
             records, eids = build_inline_owasp_gaps_context(
                 self._core,
                 all_paths,
                 component_id=component_id,
                 area_entities=area_entities,
                 meta_out=meta_found,
+                left_out=left_out,
             )
             with self._lock:
                 if meta_found:
                     self._entity_meta_cache.update(meta_found)
-                self._owasp_gaps_cache[key] = (records, eids)
-            return [dict(item) for item in records], eids
+                self._owasp_gaps_cache[key] = (records, eids, left_out)
+            return [dict(item) for item in records], eids, list(left_out)
 
     def _register_stealable_assignment(
         self,
@@ -6572,7 +6600,7 @@ class ClubManager:
                     (*area.entity_ids, *extra_entities),
                     area_id=area.area_id,
                 )
-                raw_owasp_gaps, owasp_gap_eids = self._cached_owasp_gaps_context(
+                raw_owasp_gaps, owasp_gap_eids, owasp_gaps_left_out = self._cached_owasp_gaps_context(
                     all_paths,
                     area.component_id,
                     (*area.entity_ids, *extra_entities),
@@ -6582,7 +6610,7 @@ class ClubManager:
                 raw_contract_excerpts, contract_entity_ids = [], ()
                 peer_entity_ids, raw_dfd_route_peers = (), []
                 raw_doc_drift, doc_drift_eids = [], ()
-                raw_owasp_gaps, owasp_gap_eids = [], ()
+                raw_owasp_gaps, owasp_gap_eids, owasp_gaps_left_out = [], (), []
             eff_extra_entities = (
                 tuple(sorted({
                     *extra_entities,
@@ -6741,6 +6769,7 @@ class ClubManager:
                 **({"module_contract_excerpts": contract_excerpts} if contract_excerpts else {}),
                 **({"module_doc_drift_facts": doc_drift_facts} if doc_drift_facts else {}),
                 **({"module_owasp_control_gaps": owasp_control_gaps} if owasp_control_gaps else {}),
+                **({"module_owasp_control_gaps_left_out": owasp_gaps_left_out} if owasp_gaps_left_out else {}),
                 **({"asvs_mitre_crosswalk": asvs_crosswalk} if asvs_crosswalk else {}),
                 **({"module_binary_dissection": bin_dissection} if bin_dissection else {}),
                 **({"compiled_debug_layouts": compiled_debug_layouts} if compiled_debug_layouts else {}),
