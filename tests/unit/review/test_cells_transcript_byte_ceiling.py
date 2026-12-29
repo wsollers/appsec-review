@@ -423,14 +423,14 @@ def test_genuine_single_turn_oversize_initial_prompt_fails_pre_dispatch_with_cel
 
     assert infer_calls == 1
     assert core.calls == []
-    assert outcome.record.status is CellStatus.TIMED_OUT
+    assert outcome.record.status is CellStatus.FAILED
     assert outcome.result is None
     assert outcome.counts["attempts"] == 1
     assert [(g.gap_class, g.reason) for g in outcome.gaps] == [
-        (GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_token_cap")
+        (GapClass.BUDGET_GAP, "cell_budget_exceeded:model_token_cap")
     ]
     receipt = json.loads(outcome.receipt_paths[0].read_text(encoding="utf-8"))
-    assert receipt["reason"] == "cell_budget_exceeded:cell_token_cap"
+    assert receipt["reason"] == "cell_budget_exceeded:model_token_cap"
     assert receipt["turns"][0]["execution"]["served_model"] is None
     assert receipt["turns"][0]["execution"]["failure_code"] == "model_token_cap"
 
