@@ -40,6 +40,7 @@ _NUMBER = re.compile(rb"\b\d[\w.'\x80-\xff]*")
 _PIECE = re.compile(rb"[\w$\x80-\xff]+")
 _BLOCK = re.compile(r"(?:^|[);:]|\b(?:else|do|try|const|noexcept|override|final|mutable))\s*$"
                     r"|^\s*(?:template\b.*>\s*)?(?:class|struct|union|enum|namespace|extern)\b[^=(]*$")
+_TYPE_BODY = re.compile(rb"\b(?:class|struct|union|enum)\b[^=(]*$")
 _ELSE = re.compile(r"\s*(?:else|catch|while)\b")
 _OPERATORS = re.compile(rb"[^\w\s\x80-\xff]+")
 _OTHER_SPELLINGS = {"and": "&&", "or": "||", "not": "!", "xor": "^", "bitand": "&", "bitor": "|", "compl": "~", "and_eq": "&=",
@@ -838,9 +839,41 @@ def _balanced_parts(lines: list[bytes]) -> Iterable[bytes]:
     yield b"\n".join(part)
 
 
+def _brackets(line: bytes) -> tuple[int, int]:
+    """How many brackets in the line close one of an earlier line, and how many are still open at its end."""
+    closed = open_ = 0
+    for letter in line:
+        if letter in _OPEN:
+            open_ += 1
+        elif letter in _CLOSE:
+            closed, open_ = closed + (not open_), max(open_ - 1, 0)
+    return closed, open_
+
+
+def _ends_declaration(structure: list[bytes], line: int) -> bool:
+    """Whether the `}` at the end of ``line`` ends a declaration, not a value or the class before the name of an object."""
+    if next(filter(None, map(bytes.strip, structure[line:])), b"").startswith((b">", b",", b")", b"]")):
+        return False
+    depth, text = 0, b""
+    for number in range(line, 0, -1):
+        for at in range(len(structure[number - 1]) - 1, -1, -1):
+            letter = structure[number - 1][at]
+            depth += (letter in _CLOSE) - (letter in _OPEN)
+            if depth == 0 and letter in _OPEN:
+                text = structure[number - 1][:at].rstrip()
+                break
+        else:
+            continue
+        while number > 1 and not _DIRECTIVE.match(before := structure[number - 2]) and not before.rstrip().endswith((b";", b"{", b"}", b":")):
+            number, text = number - 1, before + b" " + text
+        return (text.endswith(b"}") or _BLOCK.search(text.decode("latin-1")) is not None) and _TYPE_BODY.search(text) is None
+    return True
+
+
 def _head(structure: list[bytes], line: int) -> int:
     """The first line of a declaration with its name in ``line``: its type, a `template` and attributes can be before that."""
     first = line
+    closed = _brackets(structure[line - 1].rstrip(b" \t;}"))[0]        # it starts before a bracket that ends before its name
     while line > 1:
         line -= 1
         before = structure[line - 1].strip()
@@ -848,8 +881,11 @@ def _head(structure: list[bytes], line: int) -> int:
             if not found[1].startswith((b"if", b"el", b"endif", b"pragma")):
                 break
             continue
-        if before.endswith((b";", b"{", b"}")) or before.endswith(b":") and not before.endswith(b"::"):
+        if not closed and (before.endswith((b";", b"{")) or before.endswith(b":") and not before.endswith(b"::")
+                           or before.endswith(b"}") and _ends_declaration(structure, line)):
             break
+        more, open_ = _brackets(before)
+        closed = max(closed - open_, 0) + more
         first = line
     return first
 

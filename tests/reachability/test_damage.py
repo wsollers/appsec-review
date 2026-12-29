@@ -423,12 +423,32 @@ def test_a_coroutine_calls_the_functions_of_its_promise_and_of_what_it_waits_for
 
 
 @pytest.mark.parametrize("text", [
-    "template <class A>\nMade\nBox<A>::\nf(Bad a) {\n}\n", "Made\n#if X\n__declspec(a)\n#endif\nf(Bad a) {\n}\n"])
+    "template <class A>\nMade\nBox<A>::\nf(Bad a) {\n}\n", "Made\n#if X\n__declspec(a)\n#endif\nf(Bad a) {\n}\n",
+    "Box<Made, int{\n3}>\nf(Bad a) {\n}\n", "Box<Made, int{\ng(3)}> f(Bad a) {\n}\n", "Box<Made, int{3}\n, 4>\nf(Bad a) {\n}\n",
+    "Box<Made, [] {\n g();\n}>\nf(Bad a) {\n}\n", "struct { Made made; }\nf(Bad a) {\n}\n"])
 def test_the_lines_before_a_lost_name_are_lost_too(text):
     line = text[:text.index("f(Bad")].count("\n") + 1
     rows = {"named_types": types(("Made", "Made"), ("Far", "Far")), "class_functions": objects("Made", "Far")}
     found = damage("int x = Far();\n" + text, ("signature", "function", line + 1, line + 2), **rows)
     assert found.unnamed.keys() == {"Made()"}
+
+
+@pytest.mark.parametrize("before", [
+    "int g() { Far(); }", "int g() {\n Far();\n}", "int g() const\n{ if (x) Far(); }", "A::A() : far{Far()} {}", "namespace a { int x = Far(); }",
+    "int x = Far();\nnamespace a {", "struct Far {};\npublic:"])
+def test_a_declaration_does_not_start_in_the_one_before(before):
+    line = before.count("\n") + 2
+    found = damage(before + "\nint f(Bad a) {\n}\n", ("signature", "function", line, line + 1), named_types=types(("Far", "Far")),
+                   class_functions=objects("Far"))
+    assert not found.unnamed
+
+
+@pytest.mark.parametrize("text", ["item<:bad:>;", "item<:bad];", "INDEX(item);"])
+def test_brackets_can_be_written_in_another_way(text):
+    files = {"a.h": "#define INDEX(x) x<:bad:>\n"}
+    rows = {"named_types": types(("item", "Item")), "class_functions": objects("Item", token="[]") + objects("Far", token="[]")}
+    assert lost_in(f"void f() <% {text} %>\nvoid g() {{ far(); }}\n", 1, last=1, files=files, **rows).unnamed.keys() == {"Item()"}
+    assert not lost_in("void f() { g<::item>(); }\n", 1, **rows).unnamed
 
 
 @pytest.mark.parametrize("text", [

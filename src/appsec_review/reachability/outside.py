@@ -44,6 +44,8 @@ _HALF_A_LETTER = re.compile(rb"[\x80-\xff]\\[\n\"'\\]")
 # GCC ignores the spaces after the backslash, so the comment goes on in the next line. MSVC doesn't.
 _ENDLESS_COMMENT = re.compile(rb"//[^\n]*\\[ \t]+\n[^\n]*(?:/\*|\")")
 _MESSAGE = re.compile(rb"[ \t]*(?:#|%:)[ \t]*(?:error|warning|pragma|include\w*|import|line)\b")
+_DIGRAPH = re.compile(rb"<::(?![:>])|<[:%]|[:%]>")       # in `a<::b>`, `<` and `::` are two tokens
+_DIGRAPHS = {b"<:": b"[ ", b":>": b"] ", b"<%": b"{ ", b"%>": b"} "}
 _LINKER_NAME = re.compile(rb"\?[?\w]\w*@|_Z\w+")
 _LENGTH = re.compile(r"\d+")
 _SECTION = re.compile(r"(NAME|LIBRARY|EXPORTS|IMPORTS|SECTIONS|SEGMENTS|STUB|HEAPSIZE|STACKSIZE|VERSION|DESCRIPTION|CODE|DATA)\b(.*)")
@@ -170,7 +172,7 @@ def without_comments(text: bytes) -> tuple[bytes, bytes]:
 
     Both are the whole text if compilers can disagree about it, see ``is_clear``.
     """
-    return _parts(text) or (text, text)
+    return _parts(text) or (_without_digraphs(text),) * 2
 
 
 def is_clear(text: bytes) -> bool:
@@ -183,7 +185,7 @@ def _parts(text: bytes) -> tuple[bytes, bytes] | None:
         return None
     code, structure, at = [], [], 0
     for found in _CODE_TOKENS.finditer(text):
-        token, before = found[0], text[at:found.start()]
+        token, before = found[0], _without_digraphs(text[at:found.start()])
         at = found.end()
         blank = b" " + b"\n" * token.count(b"\n")
         if found[2]:
@@ -198,7 +200,13 @@ def _parts(text: bytes) -> tuple[bytes, bytes] | None:
             in_code, in_structure = token, blank + (b'""' if _WORD_LETTER.match(text, at) else b"")
         code += before, in_code
         structure += before, in_structure
-    return b"".join([*code, text[at:]]), b"".join([*structure, text[at:]])
+    rest = _without_digraphs(text[at:])
+    return b"".join([*code, rest]), b"".join([*structure, rest])
+
+
+def _without_digraphs(text: bytes) -> bytes:
+    """`<:` is another way to write `[`. The text keeps its length."""
+    return _DIGRAPH.sub(lambda found: _DIGRAPHS.get(found[0], found[0]), text)
 
 
 def mentions(path: Path, text: bytes | None = None) -> tuple[dict[str, int], dict[str, int]] | None:
