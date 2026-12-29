@@ -3787,6 +3787,9 @@ def _parse_turn(value: Any, *, min_requests: int = MIN_REQUESTS_PER_TURN,
 def _verifier_final_has_citations(final: Mapping[str, Any]) -> bool:
     if bool(final.get("proposed_relations")) or bool(final.get("evidence_relations")):
         return True
+    citations = final.get("citations")
+    if isinstance(citations, Mapping) and any(citations.values()):
+        return True
     per_pred = final.get("per_predicate")
     if isinstance(per_pred, Mapping):
         for item in per_pred.values():

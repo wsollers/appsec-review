@@ -22,7 +22,9 @@ from appsec_review.jobs.job_inference_security_review.job import (
     TARGET_GUIDANCE, _excluded, lead_package_rank, package_works, review_context,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
-from appsec_review.jobs.job_inference_security_review.teams import lane_allocation, lane_failure, run_lane, run_team
+from appsec_review.jobs.job_inference_security_review.teams import (
+    lane_allocation, lane_failure, run_lane, run_team, team_semaphore_for_run,
+)
 from appsec_review.review.accounting import exact_accounting
 from appsec_review.review.adjudication import adjudicate
 from appsec_review.review.budget import JobBudget
@@ -345,7 +347,9 @@ def test_lane_dispatch_and_shared_reservations_follow_profile(tmp_path, monkeypa
                                                              lane_order) -> None:
     settings = load_config(ROOT / "appsec-review.toml", profile=profile).job(JOB).typed_settings
     budget = JobBudget(tmp_path / "budget", settings.budgets, clock=_mono_clock)
-    ctx = SimpleNamespace(settings=settings, budget=budget)
+    ctx = SimpleNamespace(settings=settings, budget=budget,
+                          semaphore=team_semaphore_for_run(tmp_path, settings.teams.review_teams),
+                          _red_pool=None, _review_pool=None, _judge_pool=None)
     counts = {Lane.LEAD: 485, Lane.HUNT: 114}
 
     def reserve_team(ctx, work, *, launch, not_launched_reason):

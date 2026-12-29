@@ -523,6 +523,10 @@ def test_end_to_end_novel_club_promotion_through_poc_remediation_validation_and_
         },
     )
 
+    # The filtered issue stream takes the lane's claims from the ledger.
+    _write_bound_ref(run_root, "jobs/job_inference_security_review/default/attempt_0001/out/claim_ledger/projection.json",
+                     {"claims": [{"claim_id": lane_claim_id, "state": "confirmed"}]})
+
     lane_finding_proj = {
         "finding_package_id": lane_finding_id,
         "path": lane_finding_ref["path"],
@@ -563,7 +567,8 @@ def test_end_to_end_novel_club_promotion_through_poc_remediation_validation_and_
 
     with patch(
         "appsec_review.jobs.job_poc_generation.inputs.load_accepted_review",
-        return_value=SimpleNamespace(document=copy.deepcopy(verified_review_doc)),
+        return_value=SimpleNamespace(document=copy.deepcopy(verified_review_doc),
+                                     degraded_after_retry_fault=False),
     ):
         poc_ver = poc_inputs.verify_inputs(run_root, review_schemas=review_schemas)
 
@@ -578,7 +583,8 @@ def test_end_to_end_novel_club_promotion_through_poc_remediation_validation_and_
 
     with patch(
         "appsec_review.jobs.accepted_review.load_accepted_review",
-        return_value=SimpleNamespace(document=copy.deepcopy(verified_review_doc)),
+        return_value=SimpleNamespace(document=copy.deepcopy(verified_review_doc),
+                                     degraded_after_retry_fault=False),
     ):
         rem_review = rp_inputs.load_review(run_root, REPO_ROOT, RemediationBounds())
 

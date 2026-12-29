@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import time
 
+import pytest
+
 from appsec_review.config import load_config
 from appsec_review.orchestration.dagster.adapter import _build_dagster_graph
 from appsec_review.runtime import Job, Unit, UnitExecutor
@@ -20,7 +22,7 @@ def _touch(name: str) -> None:
 
 
 def define_job():
-    install_dagster_subgraph_projection()
+    install_dagster_subgraph_projection(pytest.MonkeyPatch())
     config = load_config(_root() / "appsec-review.toml")
 
     def slow_scan(context):
