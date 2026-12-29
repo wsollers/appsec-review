@@ -31,6 +31,7 @@ def gate_claims(gate: IssueGate, context: Any, work: Any, candidates: Sequence[t
     # A hunter may give a secret scanner's finding another weakness type. It stays a secret, and no question is about it.
     secrets = {claim.claim_id for claim, proposals in candidates if any(
         lead.get("family") == SECRET_FAMILY for lead in leads_of_claim(view, claim, proposals))}
+    exploited = {issue.issue_id for issue in issues if issue.known_exploited}
     return gate.settle(work.lane.value, work.package_id, [ScoredIssue(
         issue_id=issue.issue_id, weaknesses=(issue.weakness,) if issue.weakness else (), statement=issue.statement,
         locations=tuple({"path": place.path, "start_line": place.start_line, "end_line": place.end_line}
@@ -40,6 +41,7 @@ def gate_claims(gate: IssueGate, context: Any, work: Any, candidates: Sequence[t
             entity for entity in claims[issue.issue_id].affected_entities
             if entity.startswith(TOOL_OBSERVATION_PREFIX))),
         facts={"family": SECRET_FAMILY} if issue.issue_id in secrets else {},
+        known_exploited=issue.issue_id in exploited,
     ) for issue in issues])
 
 

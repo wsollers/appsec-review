@@ -230,11 +230,12 @@ An issue gets there in two steps:
 1. **Severity.** An issue whose range reaches a listed severity goes on (`low` to `high` with the default). A SAST claim
    that only a model rated lower also goes on if its weakness type is usually critical. An issue that has no valid score
    after all tries is never treated as low: it is held as "not scored", and the report shows what a tool said of it. Only
-   one that is known to be exploited goes on without a score. All others stay in the report as "not vetted".
+   one that is known to be exploited or is about an open password or key goes on without a score. All others stay in the report as "not vetted".
 2. **Reachability.** An issue that untrusted input can reach goes on. So does one for which this can't be decided,
    unless the analysis can name the fact that it lacks, every analysed build records the C or C++ file as not compiled, or
    tree-sitter has no usable output for it. A missing fact doesn't stop an issue whose weakness type does harm without any input, such as a certificate that
-   isn't checked, weak encryption or missing authentication. All others stay in the report as "no route found, not ruled out",
+   isn't checked, weak encryption or missing authentication, and a file that isn't built doesn't stop one that is known to be
+   exploited. All others stay in the report as "no route found, not ruled out",
    with the missing fact if there is one, as "route not checked", or as "no input path found (model-judged)" (a model ruled out every way in).
 
 | Setting under `[vetting]` | Default | Meaning |

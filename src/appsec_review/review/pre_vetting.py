@@ -5,10 +5,11 @@ candidate is true. Which ratings are vetted is ``job.vetting``'s decision (``con
 issue out has to meet more conditions (``review.issue_scores``): it names shown source lines, and where a tool reported
 critical or high or the weakness type usually is, a second conversation that knows nothing of the first one agrees.
 
-An issue without a valid answer is ``unscored`` with the cause and never reads as harmless. ``issue_stream.decide`` holds
-it, unless it is known to be exploited. What one model refuses, the other one is asked. When no configured model can be
-reached any more, the call raises ``LeadCheckOutageError`` and the job stops. A rate limit is waited for. The job also
-stops when too large a share of the attempt's issues has no usable answer (``check_claims_usable``).
+An issue without a valid answer is ``unscored`` with the cause and never reads as harmless. ``issue_stream.decide``
+holds it, except for the kinds that ``issue_gate.ScoredIssue`` names. What one model refuses, the other one is asked.
+When no configured model can be reached any more, the call raises ``LeadCheckOutageError`` and the job stops. A rate
+limit is waited for. The job also stops when too large a share of the attempt's issues has no usable answer
+(``check_claims_usable``).
 
 One request holds issues of one scope (a review package) only. Everything in it follows from the issues themselves: no
 run or attempt id, no time, no running number. A restarted attempt that finds the same candidates therefore sends the
@@ -710,9 +711,9 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
     later attempt of the run asks only about new or changed issues. Safe to call from many threads; no lock is held
     during a call.
 
-    ``issue_stream.decide`` says which issues go on. One without a rating waits, unless it is known to be exploited. An
-    issue of the hunt or of a lead package whose weakness type usually has a critical impact goes on whatever the models
-    rate it; its rating stays. For another ``lane`` such as the club the run log counts what that would have kept.
+    ``issue_stream.decide`` says which issues go on. An issue of the hunt or of a lead package whose weakness type
+    usually has a critical impact goes on whatever the models rate it; its rating stays. For another ``lane`` such as
+    the club the run log counts what that would have kept.
 
     Raises ``UnusableAnswersError`` when more than ``first_check.max_unusable_share`` of all issues that this process has
     rated for the attempt so far have no usable answer. ``claim_gate.check_lanes`` does the same for both lanes together.
@@ -763,9 +764,6 @@ def score_issues(context: Any, settings: Any, *, scope_id: str, lane: Any, issue
                  replace(reduce(combined, (scores[key] for key in contents)), issue_id=issue_id), vetting,
                  next((critical[key] for key in contents if key in critical), None), goes_on=lane in CLAIM_LANES)
              for issue_id, contents in rows.items()}
-    for issue_id, score in found.items():
-        if score.status != SCORED and any(issue.known_exploited for issue in rows[issue_id].values()):
-            found[issue_id] = replace(score, goes_on=True)
     _event(context, SCORED_EVENT, scope_id, lane, duplicate_ids=len(duplicates),
            **score_counts((lane, score) for score in found.values())[lane])
     if vetting.rates:

@@ -1,15 +1,16 @@
 """The filtered issue stream: which potential issues are vetted and used by later stages.
 
-Every potential issue from the SAST lanes and the review club is scored. An issue goes on when its severity
-reaches ``[vetting] severities`` and code that handles untrusted input can reach it. :func:`decide` holds that
-rule and :func:`filtered_issues` is the only source of work for the stages after it. An issue that doesn't go
-on is set aside: it keeps its score and place in the reports, and nothing says that it is false or safe. An issue that
-has no valid score after all tries is held, because nobody knows whether it is worth its price; only one that is known to
-be exploited goes on without a score. The reachability step only holds an issue whose file tree-sitter has no usable
-output for, one in a C or C++ file that every analysed build records as not compiled and, while ``[vetting]
-not_reachable_is_proof`` is off, one to which it found no route or for which it lacks a named fact: that issue doesn't go
-on either, and nothing says that input can't get there. A missing fact doesn't hold an issue whose weakness type does
-harm without any input; ``KEPT_WITHOUT_FACT`` marks it. ``docs/architecture/filtered-issue-stream.md`` describes the whole path.
+Every potential issue from the SAST lanes and the review club is scored. An issue goes on when its severity reaches
+``[vetting] severities`` and code that handles untrusted input can reach it. :func:`decide` holds that rule and
+:func:`filtered_issues` is the only source of work for the stages after it. An issue that doesn't go on is set aside: it
+keeps its score and place in the reports, and nothing says that it is false or safe. An issue that has no valid score
+after all tries is held, because nobody knows whether it is worth its price; only one that is known to be exploited or
+is about an open password or key goes on without a score. The reachability step only holds an issue whose file
+tree-sitter has no usable output for, one in a C or C++ file that every analysed build records as not compiled (unless
+it is known to be exploited) and, while ``[vetting] not_reachable_is_proof`` is off, one to which it found no route or
+for which it lacks a named fact: that issue doesn't go on either, and nothing says that input can't get there. A missing
+fact doesn't hold an issue whose weakness type does harm without any input; ``KEPT_WITHOUT_FACT`` marks it.
+``docs/architecture/filtered-issue-stream.md`` describes the whole path.
 """
 
 from __future__ import annotations
@@ -122,7 +123,7 @@ class Rating:
 
     ``critical_type`` is the usually critical weakness type of an issue that a model rated below the setting.
     ``goes_on``: vetted all the same, for that type, because a rule admits the lead whatever its severity, or without a
-    rating because the issue is known to be exploited.
+    rating because the issue is known to be exploited or about an open password or key (``issue_gate.ScoredIssue``).
     """
 
     floor: str | None = None
@@ -337,8 +338,7 @@ class IssueRecord:
 
 
 def lacks_score(rating: Rating, vetting: VettingSettings) -> bool:
-    """Whether the issue got no valid score although a score decides what is vetted. One that is known to be exploited
-    goes on without it."""
+    """Whether the issue waits because it got no valid score although a score decides what is vetted."""
     return vetting.rates and not rating.rated and not rating.goes_on
 
 
@@ -347,8 +347,8 @@ def decide(*, issue_id: str, lane: str, package_id: str, weaknesses: Iterable[st
            tools: Iterable[str] = (), leads: Iterable[str] = (), vetting: VettingSettings) -> IssueRecord:
     """Whether an issue goes on. This is the only place with the rule.
 
-    Severity decides first, then the reachability step. An issue without a severity score waits, unless it is known to be
-    exploited; then it goes on with a mark. An issue whose reachability isn't known goes on with a mark, unless the
+    Severity decides first, then the reachability step. An issue without a severity score waits, unless its rating says
+    that it goes on; then it has a mark. An issue whose reachability isn't known goes on with a mark, unless the
     reachability step holds it.
     """
     if lane not in LANES:

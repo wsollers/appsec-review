@@ -54,6 +54,8 @@ STORE_MISSING = "program_store_missing"
 #: The run has no tree-sitter output at all, so no line's function can be confirmed.
 NOTHING_PARSED = "no_tree_sitter_output"
 SWITCHED_OFF = "reachability_not_required"
+#: No analysed build has the issue's file, but it is known to be exploited and goes on.
+KNOWN_EXPLOITED = "known_exploited"
 #: An issue with several places is as reachable as the best of them. A place that is unknown and goes on only for its weakness
 #: type comes after the other unknown ones.
 BEST = ("reachable", "model_judged", "unknown", "file_not_parsed", "file_not_built", "missing_fact", "no_route_found",
@@ -182,6 +184,9 @@ class ScoredIssue:
 
     ``facts`` are the further fields of a scanner's finding that ``reach_outside_code`` reads: its rule, family, package
     and advisory.
+
+    An issue that is known to be exploited and an open password or key never wait for a rating. Without one, they go on
+    unrated.
     """
 
     issue_id: str
@@ -192,6 +197,15 @@ class ScoredIssue:
     tools: tuple[str, ...] = ()
     leads: tuple[str, ...] = ()
     facts: Mapping[str, Any] = field(default_factory=dict)
+    known_exploited: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.rating.rated and (self.known_exploited or self.secret):
+            object.__setattr__(self, "rating", replace(self.rating, goes_on=True))
+
+    @property
+    def secret(self) -> bool:
+        return is_secret(self.weaknesses, self.facts.get("family"))
 
 
 class _Ticket:
@@ -283,10 +297,11 @@ class IssueGate:
             NO_STORE if self._judge is None or not self.stores.paths else None)
         if reason is not None:
             return {issue.issue_id: Reachability("unknown", reasons=(reason,)) for issue in issues}
-        asked = {issue.issue_id: _asked(issue) for issue in issues if not _is_secret(issue)}
+        asked = {issue.issue_id: _asked(issue) for issue in issues if not issue.secret}
         found = self._ask({key: item for group in asked.values() for key, item in group.items()})
         return {issue.issue_id: Reachability("unknown", reasons=(NOT_INPUT,)) if issue.issue_id not in asked else
-                min((found[key] for key in asked[issue.issue_id]), key=_best_first) for issue in issues}
+                _without_build(issue, min((found[key] for key in asked[issue.issue_id]), key=_best_first))
+                for issue in issues}
 
     def _ask(self, asked: Mapping[Key, Asked]) -> Mapping[Key, Reachability]:
         ticket, leader = _Ticket(asked), False
@@ -397,8 +412,11 @@ def _silent(summary: Mapping[str, Any]) -> int:
     return 0 if sum(summary["answers"].values()) else _unreached(summary)
 
 
-def _is_secret(issue: ScoredIssue) -> bool:
-    return is_secret(issue.weaknesses, issue.facts.get("family"))
+def _without_build(issue: ScoredIssue, found: Reachability) -> Reachability:
+    """One that is known to be exploited doesn't wait for a build that has its file."""
+    if found.state != "file_not_built" or not issue.known_exploited:
+        return found
+    return replace(found, state="unknown", reasons=(KNOWN_EXPLOITED, *found.reasons))
 
 
 def _best_first(found: Reachability) -> tuple[int, bool]:

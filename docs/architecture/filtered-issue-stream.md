@@ -16,7 +16,7 @@ expensive work after that takes its issues from one place: the filtered issue st
 flowchart LR
   sast["SAST leads and hunt"] --> score["Severity score"]
   club["Review club"] --> score
-  score -->|"reaches the setting, kept for its type, or known to be exploited"| reach["Reachability"]
+  score -->|"reaches the setting, kept for its type, or can go without a score"| reach["Reachability"]
   score -->|"no valid score"| held
   score -->|"below the setting"| aside["Set aside, listed in the reports"]
   reach -->|"reachable, or not known"| vet["Refutation, verification, judgment"]
@@ -33,15 +33,15 @@ rule, and `filtered_issues` is the only reader for the stages after it.
 
 ## What goes on
 
-Severity decides first, then reachability. An issue without a severity score is held, and only one that is known to be
-exploited goes on with a mark. An issue whose reachability isn't known goes on with a mark, unless the reachability step can name why it
+Severity decides first, then reachability. An issue without a severity score is held; only one that is known to be
+exploited or is about an open password or key goes on with a mark. An issue whose reachability isn't known goes on with a mark, unless the reachability step can name why it
 doesn't know.
 
 | What is known | Goes on? | Shown in the reports as |
 | --- | --- | --- |
 | The upper end of the severity range is below the setting | No | "not vetted" |
 | No valid severity score after all tries: a tool's lead, or a claim of the hunt, of a lead package or of the club | No, it is held | "not scored (no valid rating after all tries)" |
-| The same, but the issue is known to be exploited (KEV list) | Yes | "severity not rated" |
+| The same, but the issue is known to be exploited (KEV list), or it is about a password or key that lies open | Yes | "severity not rated" |
 | Only a model rated it below the setting, and its weakness type is usually critical (SAST claims only) | Yes | "rated below the setting, kept for its weakness type" |
 | The code shows a way from untrusted input to the issue | Yes | |
 | A model confirmed the steps that the code alone doesn't show | Yes | "reachable by model judgement" |
@@ -50,6 +50,7 @@ doesn't know.
 | Reachability isn't known, and a named fact is missing on every path to the issue | No, it is held | "no route found, not ruled out (missing fact: class of the object)", for example |
 | The same, but the issue's weakness type does harm without any input, such as a certificate that isn't checked | Yes, without a question | "reachability unknown" and "a named fact is missing, kept for its weakness type" |
 | The issue is in a C or C++ file that every analysed build records as not compiled | No, it is held | "route not checked, the file is in no analysed build" |
+| The same, but the issue is known to be exploited | Yes, without a question | "reachability unknown" |
 | A model closed every way in, each with cited source lines and twice independently | No | "no input path found (model-judged)" |
 
 The setting is `[vetting] severities`, by default critical and high.
@@ -85,9 +86,10 @@ An issue that has no valid score after all tries doesn't go on either, whatever 
 a missing second opinion, no source to show, or an advisory without a usable CVSS score. A lead then gets no package, and a
 claim isn't vetted, also if its weakness type is usually critical. The outcome is `not_scored`, and nothing is asked about
 its reachability. The list shows the cause and, for a lead, the severity that its tool reported (`rating.reported`), which
-is no score. A restart asks the models again about each issue without an answer. An issue that is known to be exploited goes
-on without a score, because it is never rated below high. With all five severities listed, no score is needed and every
-issue goes on.
+is no score. A restart asks the models again about each issue without an answer. Two kinds of issues go on without a score,
+marked "severity not rated": one that is known to be exploited, because it is never rated below high, and one about a
+password or key that lies open (`SECRET_TYPES`, or a finding of a secret scanner). With all five severities listed, no
+score is needed and every issue goes on.
 
 If too many issues of a review have no usable answer,
 [the job stops](../operations/lead-severity-triage.md#when-too-many-answers-cant-be-used) instead of holding them all.
@@ -202,6 +204,9 @@ reasons hold issues of every type: if the analysis finds no route at all, nothin
 
 Passwords and keys that lie open, hard-coded or stored or sent in the clear (`SECRET_TYPES`), and claims about a finding of
 a secret scanner are never held here: they skip the reachability step and always go on.
+
+An issue that is known to be exploited isn't held for a file that isn't built. It goes on as `unknown` with the reasons
+`known_exploited` and `source_file_not_compiled`, so the totals count it. The other reasons hold it like any other issue.
 
 An issue is only held as `missing_fact` if the program store itself is complete enough to say so. These issues go on as
 `unknown`, as they do with `true`, if tree-sitter parsed their file:

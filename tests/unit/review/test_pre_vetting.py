@@ -408,16 +408,6 @@ def test_one_refused_issue_does_not_cost_its_neighbours_their_rating(tmp_path, s
     assert {score.model for score in scores.values()} == {MAIN, None}
 
 
-def test_an_issue_that_nobody_can_rate_goes_on_only_if_it_is_known_to_be_exploited(tmp_path, settings) -> None:
-    infer = _failing(_Model(), lambda _request: _refusal())
-
-    scores = score_issues(_context(tmp_path, settings, infer), settings, scope_id="package-1", lane="lead",
-                          issues=[_issue(1, known_exploited=True), _issue(2)])
-
-    assert {key: (score.status, score.goes_on) for key, score in scores.items()} == {
-        "claim-001": ("unscored", True), "claim-002": ("unscored", False)}
-
-
 def test_too_many_claims_without_a_usable_answer_end_the_job_and_a_restart_asks_only_about_them(tmp_path, settings) -> None:
     refusing = _failing(_Model(), lambda request: _refusal() if any(number > 1 for number in _numbers(request)) else None)
     context = _context(tmp_path, settings, refusing)

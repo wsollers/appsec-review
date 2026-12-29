@@ -17,9 +17,12 @@ from appsec_review.inference.errors import ProviderError
 from appsec_review.reachability.published import PublishedStores
 from appsec_review.reachability.store import Gap, Program
 from appsec_review.review.issue_gate import (
-    NO_STORE, NOTHING_PARSED, PAUSES, SILENT_QUESTIONS, STORE_MISSING, SWITCHED_OFF, IssueGate, ReachStep, ScoredIssue, reach_totals,
+    KNOWN_EXPLOITED, NO_STORE, NOTHING_PARSED, PAUSES, SILENT_QUESTIONS, STORE_MISSING, SWITCHED_OFF, IssueGate,
+    ReachStep, ScoredIssue, reach_totals,
 )
-from appsec_review.review.issue_stream import LEAD_SCOPE, Rating, merge_records, read_records
+from appsec_review.review.issue_stream import (
+    LEAD_SCOPE, REACHABILITY_UNKNOWN, SEVERITY_NOT_RATED, Rating, merge_records, read_records,
+)
 from appsec_review.review.lead_first_check import OUTAGE_LEADS, LeadCheckOutageError, ReachabilityMissingError
 from appsec_review.review.line_owners import Node, ParsedFile
 from appsec_review.review.obligations import SECRET_CWES
@@ -552,6 +555,24 @@ def test_a_secret_is_not_asked_about_and_goes_on(tmp_path, weakness, facts) -> N
     records = gate(tmp_path, judge := Judge()).settle("lead", "", [secret, issue("dead", "not_reachable")], scope=LEAD_SCOPE)
     assert outcomes(records) == {"key": "passed", "dead": "not_reachable"} and len(judge.asked[0]) == 1
     assert records["key"].reachability.state == "unknown" and records["key"].reachability.reasons
+
+
+@pytest.mark.parametrize("held", ["file_not_built", "not_scored"])
+@pytest.mark.parametrize("kind", [
+    {"known_exploited": True}, {"weaknesses": ("CWE-798",)}, {"weaknesses": (), "facts": {"family": "secret"}},
+], ids=["exploited", "password", "secret-scanner"])
+def test_an_exploited_issue_and_an_open_password_wait_for_neither_a_rating_nor_a_build(tmp_path, kind, held) -> None:
+    given = Step(tmp_path, model := always("yes"), not_reachable_is_proof=False)
+    row = scored(NOT_BUILT) if held == "file_not_built" else replace(scored(SCRIPT_READ), rating=Rating(cause="refused"))
+    records = gate(tmp_path / "attempt", given.step, stores=given.stores).settle(
+        "hunt", "p", [replace(row, issue_id="ordinary"), replace(row, issue_id="kept", **kind)])
+    assert outcomes(records) == {"ordinary": held, "kept": "passed"}
+    if held == "not_scored":
+        assert records["kept"].marks[0] == SEVERITY_NOT_RATED and records["kept"].rating.cause == "refused"
+    else:
+        assert records["kept"].marks == (REACHABILITY_UNKNOWN,) and model.asked == []
+        assert records["kept"].reachability.reasons == (
+            (KNOWN_EXPLOITED, "source_file_not_compiled") if "known_exploited" in kind else ("not_about_input",))
 
 
 def test_a_weakness_that_needs_no_input_goes_on_and_both_steps_count_it(tmp_path) -> None:

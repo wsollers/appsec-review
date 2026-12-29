@@ -251,6 +251,25 @@ def test_a_claim_about_a_secret_scanners_finding_stays_a_secret_whatever_its_typ
     assert (record.goes_on, record.leads, bool(judge.where)) == (goes_on, (key,), not goes_on)
 
 
+@pytest.mark.parametrize(("lead", "outcome"), [
+    ({"family": "secret"}, "passed"), ({"admission": ["kev_listed"]}, "passed"), ({}, "not_scored"),
+], ids=["secret", "exploited", "ordinary"])
+def test_a_claim_without_a_score_goes_on_only_if_its_lead_is_a_secret_or_known_to_be_exploited(
+        tmp_path, monkeypatch, lead, outcome) -> None:
+    key = "asr:tool_observation:" + "a" * 64
+    view = {"lane": "lead", "source": [], "leads": [{"ref": key, "family": "source_sast", "severity": "high", **lead}]}
+    context = SimpleNamespace(package_view=lambda _work: SimpleNamespace(document=view), settings=None,
+                              location=lambda _entity: {"path": "src/dead.cpp", "start_line": 3})
+    claim = SimpleNamespace(claim_id="claim", weakness_cwe="CWE-200", statement="The token is in the source.",
+                            security_predicate="info_disclosure", affected_entities=(key,))
+    monkeypatch.setattr(claim_gate, "score_issues", lambda *_args, issues, **_options: {
+        issue.issue_id: PreVettingScore(issue.issue_id, UNSCORED, None, None, None, "", cause="refused")
+        for issue in issues})
+    record = claim_gate.gate_claims(gate(tmp_path, PathJudge({})), context,
+                                    SimpleNamespace(package_id="pkg", lane=Lane.LEAD), [(claim, [])])["claim"]
+    assert (record.outcome, record.rating.rated, record.rating.cause) == (outcome, False, "refused")
+
+
 class TwoHunters(Model):
     """Both hunters report the same defect, each in its own words and with one of ``predicates``."""
 
