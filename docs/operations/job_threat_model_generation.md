@@ -431,13 +431,16 @@ The consumer boundary is explicit in [review behavior context](../../src/appsec_
    crosswalks (`max_threats = 16000`, `max_threats_per_piece = 2000`).
 2. Read `threats[].priority_factors` for why a threat has its priority. Input from another machine or
    another user ranks above local input, for the part of a program that receives it first and one step
-   lower for its other parts. Test code and code that is not in the reviewed builds rank
-   lower but stay listed; what the evidence does not settle is called unknown and lowers nothing. "Not
-   in the reviewed builds" means that the program's own build was captured without it, not that it is
-   not shipped. A program whose own build failed, was skipped or has no build unit is unknown; the gap
-   `assembly.programs_with_unknown_build_state` counts those that have a build unit, by cause. No threat
-   gets points for a protection or for a gap in one today, because the control assessment never
-   establishes either.
+   lower for its other parts. "Local input only" is said only of a program with a build unit; code
+   grouped by folder next to code that receives remote input, in the same component and language, is
+   unknown. Test code and code that is not in the reviewed builds rank lower but stay listed; what
+   the evidence does not settle is called unknown and lowers nothing. "Not in the reviewed builds"
+   means that the program's own build was captured without it, not that it is not shipped; a program
+   that takes remote input or contacts another machine is unknown instead. A program whose own build
+   failed, was skipped or has no build unit is unknown; the gap
+   `assembly.programs_with_unknown_build_state` counts those that have a build unit, by cause. No
+   threat gets points for a protection or for a gap in one today, because the control assessment
+   never establishes either.
    `asset_ids` starts with the `relevant_asset_count` assets tied to the threat or seen in its files.
    The points and the asset rules are in the
    [design](../architecture/dfd-and-threat-model-generation.md#63-threat-model).

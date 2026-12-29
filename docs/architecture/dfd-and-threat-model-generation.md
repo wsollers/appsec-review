@@ -589,6 +589,13 @@ How elements are established:
   one process: when one part receives remote input, no other part is called local only. The receiving
   part still ranks one step above the others, and each reason names the part that receives.
 
+  "Takes local input only" is said only when the extent of the program is known, which its build unit
+  shows. Code without a build unit is grouped by folder, so two folders of one program look like two
+  programs. When another such group of the same component shares a language with it and receives, or may
+  receive, remote input, the input is unknown (2 points) and the reason names that group. Groups of
+  another component or another language change nothing, so a folder of local scripts stays local. Without
+  such a neighbour the factor gives 1 point and says that no build shows which program the code belongs to.
+
   The control assessment sets a threat's mitigation only to `partially_mitigated`,
   `not_found_in_evidence` or `not_examined`, so the two `mitigation` rows change no priority today. They
   apply once the assessment can establish `gap_identified` or `evidence_found`.
@@ -603,7 +610,8 @@ How elements are established:
   - no build of its own build unit was captured;
   - the captured build of its build unit has no code in the program's language;
   - the records of that build do not settle whether the program is in it;
-  - that build does not have the program, but the program takes remote input or has a stated deployment.
+  - that build does not have the program, but the program takes remote input, contacts another machine
+    (and so receives its replies) or has a stated deployment.
 
   When some build was captured, the gap `assembly.programs_with_unknown_build_state` counts the programs
   that have a build unit and stay unknown, by cause. `not_included` says nothing about what is shipped.

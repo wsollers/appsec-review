@@ -336,9 +336,11 @@ def test_code_its_own_captured_build_leaves_out_ranks_lower_but_is_still_listed(
     (Interaction.NETWORK_RECEIVE, {}, "no build of its own build unit was captured"),
     (Interaction.ARGUMENT_READ, {}, "no build of its own build unit was captured"),
     (Interaction.NETWORK_RECEIVE, {"codeql_scope_ids": ("scope-t",), "capture_match": "absent"}, "takes remote input"),
+    (Interaction.NETWORK_CONNECT, {"codeql_scope_ids": ("scope-t",), "capture_match": "absent"},
+     "contacts another machine"),
     (Interaction.ARGUMENT_READ, {"codeql_scope_ids": ("scope-t",), "capture_match": "other_language"}, "its language"),
     (Interaction.ARGUMENT_READ, {"codeql_scope_ids": ("scope-t",), "capture_match": "unconfirmed"}, "do not settle"),
-], ids=["remote", "local", "absent-remote", "language", "unconfirmed"])
+], ids=["remote", "local", "absent-remote", "absent-outbound", "language", "unconfirmed"])
 def test_a_program_no_build_is_known_to_leave_out_is_unknown_and_loses_nothing(
         interaction: Interaction, attributes: dict[str, object], reason: str) -> None:
     kind = PriorityFactorKind.REVIEWED_BUILDS
@@ -348,6 +350,48 @@ def test_a_program_no_build_is_known_to_leave_out_is_unknown_and_loses_nothing(
         points, why = _factors(item)[kind]
         assert points == 0 and why.startswith("unknown: ") and reason in why
         assert _score(item) == _score(inside[key])
+
+
+def test_a_test_program_that_contacts_another_machine_still_ranks_lower() -> None:
+    found = _tool(Interaction.NETWORK_CONNECT, codeql_scope_ids=("scope-t",), capture_match="absent", test_only=True)
+    assert {_factors(item)[PriorityFactorKind.REVIEWED_BUILDS] for item in found.values()} == {(-3, "test code")}
+
+
+def _in_component(fact: Fact, component: str | None) -> Fact:
+    return replace(fact, attributes={**fact.attributes, "component_id": component})
+
+
+def _origins(ranked: dict[tuple[str, str], Threat], folder: str) -> set[tuple[int, str]]:
+    return {_factors(item)[PriorityFactorKind.INPUT_ORIGIN] for (name, _), item in ranked.items()
+            if name.startswith(f"{folder} (")}
+
+
+@pytest.mark.parametrize("component", ["shop", None])
+def test_a_folder_beside_one_that_receives_remote_input_is_unknown_not_local(component: str | None) -> None:
+    def service(folder: str) -> dict[tuple[str, str], Threat]:
+        return _ranked(*(_in_component(item, component) for item in (
+            site(Interaction.HTTP_REQUEST_HANDLE, "api/views.py", 3, unit=None),
+            site(Interaction.DATASTORE_QUERY, f"{folder}/orders.py", 5, unit=None),
+            site(Interaction.DESERIALIZE, f"{folder}/orders.py", 9, unit=None))))
+    split, together = service("models"), service("api")
+    assert {points for points, _ in _origins(split, "models")} == {2}
+    assert all(why.startswith("unknown: no build says which program") and "api (" in why
+               for _, why in _origins(split, "models"))
+    flows = {(key, item.priority) for ranked in (together,) for (_, key), item in ranked.items() if item.flow_ids}
+    apart = {(key, item.priority) for (_, key), item in split.items() if item.flow_ids}
+    assert apart == flows != set()
+
+
+def test_a_local_script_of_another_component_language_or_build_does_not_rise() -> None:
+    view = _in_component(site(Interaction.HTTP_REQUEST_HANDLE, "api/views.py", 3, unit=None), "shop")
+    def script(path: str, component: str) -> Fact:
+        return _in_component(site(Interaction.PROCESS_SPAWN, path, 5, unit=None), component)
+    seen = {(1, "only local input is seen in this code; no build says which program it belongs to")}
+    assert _origins(_ranked(view, script("tools/pack.py", "tooling")), "tools") == seen
+    assert _origins(_ranked(view, script("tools/pack.ps1", "shop")), "tools") == seen
+    # A program with a build unit is known to be another one.
+    built_api = _captured(process("api", unit="u-a", paths=("api/views.py",), roots=()), "scope-a")
+    assert _origins(_ranked(built_api, view, script("tools/pack.py", "shop")), "tools") == seen
 
 
 def test_programs_with_an_unknown_build_state_are_a_named_gap() -> None:

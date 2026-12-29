@@ -27,6 +27,7 @@ from appsec_review.threat_model.contract import (
     Limits, Mitigation, MitigationState, PriorityFactor, PriorityFactorKind, Stride, Threat, ThreatPriority, ThreatState,
     element_id,
 )
+from appsec_review.threat_model.languages import runtime_family
 from appsec_review.threat_model.reference import Reference
 from appsec_review.threat_model.view import truncated_gap
 
@@ -282,6 +283,9 @@ class _InputOrigins:
 
     A program the model shows in several parts is one process at run time: what one part receives can
     reach the others. The part that receives it ranks one step above the rest of its program.
+
+    "Local input only" is said only of a program whose extent is known, which its build unit states. Code
+    without one is grouped by folder, so the code that receives its input may stand in another folder group.
     """
 
     def __init__(self, assembly: Assembly, reference: Reference) -> None:
@@ -301,10 +305,35 @@ class _InputOrigins:
         self._exposed = {self._program[item] for boundary in assembly.boundaries
                          if boundary.kind is BoundaryKind.DEPLOYMENT_EXPOSURE
                          for item in boundary.inside if item in self._program}
+        self._loose = {self._program[item.id] for item in processes if item.attributes.get("build_unit_id") is None}
+        self._neighbour = self._receiving_neighbours(processes)
         self._flows: dict[str, list[Flow]] = defaultdict(list)
         for flow in assembly.flows:
             for end in self._ends(flow):
                 self._flows[end].append(flow)
+
+    def _receiving_neighbours(self, processes: Sequence[Element]) -> dict[str, str]:
+        """For each program of unknown extent, one it may be the same program as and that may receive remote input.
+
+        Both are in the same component (or neither has one) and share a language.
+        """
+        languages: dict[str, set[str]] = defaultdict(set)
+        components: dict[str, set[str]] = defaultdict(set)
+        receiving: dict[str, str] = {}
+        possible = {program for program, _ in self._possible} | self._exposed
+        for item in sorted(processes, key=lambda item: (item.name, item.id)):
+            program = self._program[item.id]
+            if program not in self._loose:
+                continue
+            paths = {str(path) for key in ("source_paths", "source_modules") for path in item.attributes.get(key) or ()}
+            languages[program].update(filter(None, (item.attributes.get("runtime"), *map(runtime_family, paths))))
+            components[program].update(item.component_ids)
+            if item.id in self._receiving or program in possible:
+                receiving.setdefault(program, item.name)
+        return {program: name for program in sorted(languages) for other, name in sorted(
+                    receiving.items(), key=lambda found: (found[1], found[0]), reverse=True)
+                if other != program and languages[program] & languages[other]
+                and (components[program] & components[other] or not components[program] and not components[other])}
 
     def _ends(self, flow: Flow) -> tuple[str, ...]:
         return tuple(end for end in (flow.source, flow.target) if end in self._processes)
@@ -333,6 +362,14 @@ class _InputOrigins:
                        "another machine or another user (whether that reaches this place is not shown)")
         if any((self._program[end], flow.interaction) in self._possible for end in ends):
             return 2, "unknown: the sender is only possibly another machine or another user"
+        programs = [self._program[end] for end in ends]
+        if any(program in self._exposed for program in programs):
+            return 2, "unknown: a declared deployment exposes it, but no flow shows who reaches it"
+        if neighbours := [self._neighbour[program] for program in programs if program in self._neighbour]:
+            return 2, (f"unknown: no build says which program this code belongs to, and {neighbours[0]}, in the same "
+                       "component and language, receives or may receive input from another machine or another user")
+        if any(program in self._loose for program in programs):
+            return 1, "only local input is seen in this code; no build says which program it belongs to"
         return 1, "takes local input only"
 
     def of_element(self, element_ids: Sequence[str], touching: Iterable[Flow], exposed: bool) -> tuple[int, str]:

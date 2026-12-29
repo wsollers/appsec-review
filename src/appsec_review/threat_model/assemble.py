@@ -690,8 +690,9 @@ def _reviewed_builds(
 
     Only the program's own build unit can say no: it was captured and the program is not in the
     capture. The build of another program says nothing, because a build that failed or was not tried
-    looks the same. A ``reachable`` program (remote input, or a stated deployment) runs somewhere, so
-    its absence from one capture settles nothing either.
+    looks the same. A ``reachable`` program (it takes remote input, contacts another machine, whose
+    replies it then receives, or has a stated deployment) runs somewhere, so its absence from one
+    capture settles nothing either.
     """
     def state(key: bytes, thing: _Thing) -> tuple[str, str | None]:
         matches = {str(found) for fact in thing.facts if (found := fact.attributes.get("capture_match"))}
@@ -707,7 +708,7 @@ def _reviewed_builds(
             return REVIEWED_BUILDS_UNKNOWN, _CAPTURE_DOUBTS[doubts[0]]
         if key in reachable:
             return REVIEWED_BUILDS_UNKNOWN, "the captured build of its build unit does not have it, but it takes " \
-                                            "remote input or has a stated deployment"
+                                            "remote input, contacts another machine or has a stated deployment"
         return NOT_IN_REVIEWED_BUILDS, None
 
     return {key: state(key, thing) for key, thing in processes.items()}
@@ -2509,7 +2510,8 @@ def assemble(lane_results: Sequence[LaneResult], reference: Reference, limits: L
         elem, attributes={**elem.attributes, "shared_entry_point_count": shared_count[elem.id]})
         for key, elem in elements.items()}
 
-    remote = {by_flow[flow.id][1].process for flow in flows if takes_remote_input(reference, flow.interaction)}
+    remote = {by_flow[flow.id][1].process for flow in flows
+              if takes_remote_input(reference, flow.interaction) or contacts_other_machine(reference, flow.interaction)}
     remote.update(item.process for item in entry_points if remote_sender(item.source_class))
     exposed = {pid for pid, items in hint_boundaries_by_proc.items()
                if any(bkind is BoundaryKind.DEPLOYMENT_EXPOSURE for _, bkind, _, _, _ in items)}
